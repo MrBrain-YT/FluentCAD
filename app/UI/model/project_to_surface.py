@@ -19,7 +19,11 @@ from UI.model.sketch_round_vector import (
     project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere,
 )
 from UI.model.sketch_surface_intersections import (
-    CURTAIN_KINDS, PLANAR_CURVE_KINDS, intersect_sketch_curtain, intersect_two_sketch_curves, project_curve_to_plane,
+    CURTAIN_KINDS, PLANAR_CURVE_KINDS, intersect_sketch_curtain, intersect_sketch_curtain_pieces,
+    intersect_trimmed_faces, intersect_two_sketch_curves, project_curve_to_plane,
+)
+from UI.model.sketch_intersection_groups import (
+    group_section_pieces, section_topology_record, validate_section_topology,
 )
 
 PROJECT_SURFACE = 'project_surface'
@@ -28,7 +32,13 @@ ANALYTIC_INTERSECTION_MODES = ('intersection', 'intersection_cylinder', 'interse
 _CURTAIN_TARGET_MODES = {kind: 'curtain_' + kind.name.lower() for kind in CURTAIN_KINDS}
 CURTAIN_MODES = tuple(_CURTAIN_TARGET_MODES.values())
 SKETCH_PAIR = 'curtain_sketch'
-INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, SKETCH_PAIR)
+SKETCH_PAIR_GROUP = 'curtain_sketch_group'
+FACE_PAIR_GROUP = 'section_face_pair'
+SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP)
+_CURTAIN_GROUP_TARGET_MODES = {kind: mode + '_group' for kind, mode in _CURTAIN_TARGET_MODES.items()}
+CURTAIN_GROUP_MODES = tuple(_CURTAIN_GROUP_TARGET_MODES.values())
+SECTION_GROUP_MODES = (*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, FACE_PAIR_GROUP)
+INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES, *SKETCH_PAIR_MODES, FACE_PAIR_GROUP)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
 PLANAR_CLOSEST = 'closest_planar'
 VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES)
@@ -650,9 +660,31 @@ def closest_projection_of_circle(edge, face):
     return result
 
 
+def _exact_face_reference(target):
+    return (isinstance(target, dict) and target.get('kind') == 'face'
+            and isinstance(target.get('feature_id'), str) and bool(target['feature_id'])
+            and isinstance(target.get('body_id'), str) and bool(target['body_id'])
+            and target.get('version') == 3 and target.get('body_frame') is True
+            and target.get('track_survivors') is False)
+
+
 def validate_surface_projection(link):
     mode = link.get('direction_mode')
-    if mode == SKETCH_PAIR:
+    if mode in SECTION_GROUP_MODES:
+        validate_section_topology(link.get('section_topology'))
+    elif 'section_topology' in link:
+        raise ValueError('A single projection cannot carry a linked intersection topology.')
+    if mode == FACE_PAIR_GROUP:
+        first, second = link.get('source_face'), link.get('target_face')
+        if (link.get('kind') != 'face' or not _exact_face_reference(first) or not _exact_face_reference(second)
+                or first['feature_id'] != link.get('source_id') or first['feature_id'] == second['feature_id']
+                or first['body_id'] == second['body_id']
+                or any(field in link for field in ('curve', 'vector', 'target_sketch'))):
+            raise ValueError('Face section needs two exact faces from different solid features.')
+        return
+    if link.get('kind') != 'sketch_curve' or 'source_face' in link:
+        raise ValueError('Project to Surface requires a named sketch curve.')
+    if mode in SKETCH_PAIR_MODES:
         target = link.get('target_sketch')
         if (not isinstance(target, dict) or set(target) != {'feature_id', 'curve'}
                 or not isinstance(target['feature_id'], str) or not target['feature_id']
@@ -665,14 +697,12 @@ def validate_surface_projection(link):
     if 'target_sketch' in link:
         raise ValueError('A surface projection cannot also reference a second sketch.')
     target = link.get('target_face')
-    if (not isinstance(target, dict) or target.get('kind') != 'face' or not isinstance(target.get('feature_id'), str)
-            or not target['feature_id'] or target.get('version') != 3 or target.get('body_frame') is not True
-            or target.get('track_survivors') is not False or not isinstance(link.get('curve'), str)):
+    if not _exact_face_reference(target) or not isinstance(link.get('curve'), str):
         raise ValueError('Project to Surface requires a stable named curve and body-local face.')
     if mode in VECTOR_MODES:
         _direction(link.get('vector'))
     elif (mode not in ('normal', 'normal_curve', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
-                      *CIRCULAR_CLOSEST_MODES, *ADVANCED_SURFACE_SKETCH_MODES) or 'vector' in link):
+                      *CIRCULAR_CLOSEST_MODES, *ADVANCED_SURFACE_SKETCH_MODES, *CURTAIN_GROUP_MODES) or 'vector' in link):
         raise ValueError('Invalid sketch surface projection mode or vector.')
 
 
@@ -681,14 +711,18 @@ class SurfaceProjectionReferenceLost(ValueError):
 
 
 def surface_projection_target_id(link):
-    field = 'target_sketch' if link['direction_mode'] == SKETCH_PAIR else 'target_face'
+    field = 'target_sketch' if link['direction_mode'] in SKETCH_PAIR_MODES else 'target_face'
     return link[field]['feature_id']
 
 
 def same_surface_projection(first, second):
     if first.get('operation') != PROJECT_SURFACE or second.get('operation') != PROJECT_SURFACE:
         return False
-    if first['direction_mode'] == second['direction_mode'] == SKETCH_PAIR:
+    if first['direction_mode'] == second['direction_mode'] == FACE_PAIR_GROUP:
+        a, b = first['source_face'], first['target_face']
+        c, d = second['source_face'], second['target_face']
+        return (a == c and b == d) or (a == d and b == c)
+    if first['direction_mode'] == second['direction_mode'] and first['direction_mode'] in SKETCH_PAIR_MODES:
         def sources(link):
             target = link['target_sketch']
             return {(link['source_id'], link['curve']), (target['feature_id'], target['curve'])}
@@ -698,24 +732,134 @@ def same_surface_projection(first, second):
     return all(first.get(key) == second.get(key) for key in fields)
 
 
-def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sketch, other_key, *, link_id=None):
+def _section_geometry(link, pieces, plane, *, creating=False):
+    from UI.model.sketch_links import LinkedSketchGeometry
+
+    section = group_section_pieces(pieces, plane)
+    topology = section_topology_record(section.topology)
+    if creating:
+        link['section_topology'] = topology
+    elif topology != link['section_topology']:
+        raise SurfaceProjectionReferenceLost('The linked intersection split, merged, or changed its native curve types.')
+    return LinkedSketchGeometry(tuple((f"{link['id']}:{name}", edge) for name, edge in section.edges), (), spatial=True)
+
+
+def _require_named_section_curves(link, sketch, other_sketch):
+    source = dict(named_surface_projection_curves(sketch)).get(link['curve'])
+    other = dict(named_surface_projection_curves(other_sketch)).get(link['target_sketch']['curve'])
+    if source is None or other is None:
+        raise SurfaceProjectionReferenceLost('A named curve for the two-sketch intersection is missing or ambiguous.')
+    return source, other
+
+
+def _pair_group(link, sketch, other_sketch, *, creating=False):
+    source, other = _require_named_section_curves(link, sketch, other_sketch)
+    try:
+        pieces = intersect_two_sketch_curves(source, tuple(sketch.plane.z_dir), other,
+                                            tuple(other_sketch.plane.z_dir), all_pieces=True)
+        return _section_geometry(link, pieces, sketch.plane, creating=creating)
+    except SurfaceProjectionReferenceLost:
+        raise
+    except (ValueError, RuntimeError) as exc:
+        if creating:
+            raise
+        raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
+
+
+def _face_group(link, source, plane, face, *, creating=False):
+    try:
+        if _CURTAIN_GROUP_TARGET_MODES.get(face.geom_type) != link['direction_mode']:
+            raise ValueError('The selected intersection support changed type.')
+        pieces = intersect_sketch_curtain_pieces(source, tuple(plane.z_dir), face)
+        return _section_geometry(link, pieces, plane, creating=creating)
+    except SurfaceProjectionReferenceLost:
+        raise
+    except (ValueError, RuntimeError) as exc:
+        if creating:
+            raise
+        raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
+
+
+def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sketch, other_key, *, link_id=None,
+                                   all_pieces=False):
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'sketch_curve',
             'source_id': source_id, 'curve': key, 'target_sketch': {'feature_id': target_id, 'curve': other_key},
-            'direction_mode': SKETCH_PAIR}
+            'direction_mode': SKETCH_PAIR_GROUP if all_pieces else SKETCH_PAIR}
+    if all_pieces:
+        geometry = _pair_group(link, sketch, other_sketch, creating=True)
+        validate_surface_projection(link)
+        return link, geometry
     return link, rebuild_surface_projection(link, sketch, other_sketch, None)
 
+def _pin_section_face(feature_id, shape, names, index):
+    if (type(index) is not int or not 0 <= index < len(shape.faces())
+            or shape.faces()[index].geom_type not in CURTAIN_KINDS):
+        raise ValueError('Choose a supported face on the selected solid feature.')
+    ref = make_reference(feature_id, shape, 'face', index, names, body_frame=True)
+    ref['track_survivors'] = False
+    if (not _exact_face_reference(ref)
+            or resolve_reference(ref, shape, feature_id, tolerance=1.e-6, body_names=names) != index):
+        raise ValueError('The selected section face cannot be identified uniquely.')
+    return ref
 
-def rebuild_surface_projection(link, sketch, target_shape, target_names):
+
+def _resolve_section_face(reference, shape, names):
+    if shape is None or not shape.solids():
+        raise SurfaceProjectionReferenceLost('A solid used by the face section is no longer available.')
+    feature_id = reference['feature_id']
+    try:
+        index = resolve_reference(reference, shape, feature_id, tolerance=1.e-6, body_names=names)
+        body_index = names.index(reference['body_id'])
+        body = shape.solids()[body_index]
+        return shape.faces()[index], body
+    except (ValueError, KeyError, IndexError) as exc:
+        raise SurfaceProjectionReferenceLost('A support face of the linked intersection is unresolved.') from exc
+
+
+def _two_face_group(link, source_shape, source_names, target_shape, target_names, *, creating=False):
+    first, first_body = _resolve_section_face(link['source_face'], source_shape, source_names)
+    second, second_body = _resolve_section_face(link['target_face'], target_shape, target_names)
+    try:
+        if link['source_face']['body_id'] == link['target_face']['body_id'] or first_body.is_same(second_body):
+            raise ValueError('Choose support faces owned by two separate solids.')
+        plane = cad.Plane(first_body.location)
+        return _section_geometry(link, intersect_trimmed_faces(first, second), plane, creating=creating)
+    except SurfaceProjectionReferenceLost:
+        raise
+    except (ValueError, RuntimeError) as exc:
+        if creating:
+            raise
+        raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
+
+
+def make_face_pair_intersection(source_id, source_shape, source_names, face_index,
+                                target_id, target_shape, target_names, target_index, *, link_id=None):
+    if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
+        raise ValueError('Face section needs two exact faces from different solid features.')
+    link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'face',
+            'source_id': source_id, 'direction_mode': FACE_PAIR_GROUP,
+            'source_face': _pin_section_face(source_id, source_shape, source_names, face_index),
+            'target_face': _pin_section_face(target_id, target_shape, target_names, target_index)}
+    geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names, creating=True)
+    validate_surface_projection(link)
+    return link, geometry
+
+
+def rebuild_surface_projection(link, sketch, target_shape, target_names, *, source_names=None):
     from UI.model.sketch_links import LinkedSketchGeometry
     validate_surface_projection(link)
     mode = link['direction_mode']
+    if mode == FACE_PAIR_GROUP:
+        return _two_face_group(link, sketch, source_names, target_shape, target_names)
     named = (named_surface_projection_curves
              if mode in (*PARALLEL_CURVE_MODES, *CIRCULAR_CLOSEST_MODES, *SKEW_CURVE_MODES, *CURTAIN_MODES,
-                         SKETCH_PAIR, PLANAR_CLOSEST)
+                         *SKETCH_PAIR_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST)
              else named_surface_projection_lines)
     source = dict(named(sketch)).get(link['curve'])
     if source is None:
         raise SurfaceProjectionReferenceLost('The selected named sketch curve is missing or ambiguous.')
+    if mode == SKETCH_PAIR_GROUP:
+        return _pair_group(link, sketch, target_shape)
     if mode == SKETCH_PAIR:
         other = dict(named_surface_projection_curves(target_shape)).get(link['target_sketch']['curve'])
         if other is None:
@@ -731,6 +875,8 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names):
     except ValueError as exc:
         raise SurfaceProjectionReferenceLost(f'The target face reference is unresolved: {exc}') from exc
     face = list(target_shape.faces())[face_index]
+    if mode in CURTAIN_GROUP_MODES:
+        return _face_group(link, source, sketch.plane, face)
     if mode in PARALLEL_CURVE_MODES:
         result = exact_curve_projection_on_parallel_face(source, tuple(sketch.plane.z_dir), face, link.get('vector'))
     elif mode in SKEW_CURVE_MODES:
@@ -789,8 +935,9 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names):
 
 def make_surface_projection(source_id, sketch, key, target_id, target_shape, face_index, target_names, vector=None,
                             *, closest=False, intersection=False, link_id=None, preserve_trim=False,
-                            preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False):
-    if (closest and intersection or use_curtain and not intersection
+                            preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False,
+                            all_pieces=False):
+    if (closest and intersection or (use_curtain or all_pieces) and not intersection
             or preserve_skew and (closest or intersection) or (closest or intersection) and vector is not None):
         raise ValueError('Choose one projection mode.')
     accepted = {cad.GeomType.PLANE}
@@ -818,7 +965,9 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         raise ValueError('Relink must keep the original surface projection direction and mode.')
     if preserve_skew and not curved:
         raise ValueError('Relink requires another curved sketch edge.')
-    if intersection:
+    if all_pieces:
+        mode = _CURTAIN_GROUP_TARGET_MODES[target_kind]
+    elif intersection:
         mode = (_CURTAIN_TARGET_MODES[target_kind] if curved or use_curtain
                 or target_kind not in _INTERSECTION_TARGET_MODES else _INTERSECTION_TARGET_MODES[target_kind])
     elif closest:
@@ -844,9 +993,13 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             'direction_mode': mode}
     if vector is not None:
         link['vector'] = list(vector)
-    validate_surface_projection(link)
     if resolve_reference(reference, target_shape, target_id, tolerance=1.e-6, body_names=target_names) != face_index:
         raise ValueError('The selected face cannot be identified uniquely.')
+    if all_pieces:
+        geometry = _face_group(link, source, sketch.plane, face, creating=True)
+        validate_surface_projection(link)
+        return link, geometry
+    validate_surface_projection(link)
     try:
         geometry = rebuild_surface_projection(link, sketch, target_shape, target_names)
     except SurfaceProjectionReferenceLost:

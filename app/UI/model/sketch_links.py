@@ -132,8 +132,6 @@ def validate_sketch_links(links):
             from UI.model.sketch_component_origin import validate_origin_link
             validate_origin_link(link)
         if operation == 'project_surface':
-            if kind != 'sketch_curve':
-                raise ValueError('Project to Surface currently requires a named sketch curve.')
             from UI.model.project_to_surface import validate_surface_projection
             validate_surface_projection(link)
         anchors = link.get('anchors', [])

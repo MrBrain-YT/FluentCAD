@@ -39,6 +39,8 @@ class ParametricSketch:
     suppressed_pattern_instances: frozenset = frozenset()
     blend_projected_edges: dict = field(default_factory=dict)
     live_blend_projections: frozenset = frozenset()
+    unresolved_section_curves: frozenset = frozenset()
+    reference_section_curves: frozenset = frozenset()
 
     @cached_property
     def whole_sketch_extrude_indices(self):
@@ -710,6 +712,10 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
     detached_points = tuple(point for result in detached_geometry for point in result.points)
     spatial_edges = tuple((name, edge) for result in (*linked_geometry, *detached_geometry)
                           if result.spatial for name, edge in result.edges)
+    from UI.model.sketch_intersection_groups import has_group_section_name
+    sections = frozenset(name for name, _ in spatial_edges if has_group_section_name(name))
+    stale_sections = frozenset(name for result in linked_geometry if result.spatial and not result.live
+                               for name, _ in result.edges if name in sections)
     off_plane = set()
     for name, edge in spatial_edges:
         bounds = plane.to_local_coords(edge).bounding_box()
@@ -745,7 +751,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
     if offsets is not None:
         from UI.model.sketch_offset import rebuild_sketch_offsets
         offset_edges = rebuild_sketch_offsets(offsets, plane, entities, tools, normal, number, corner_edges)
-    boundary_edges = tuple((name, edge) for name, edge in (*links, *detached, *offset_edges) if name not in off_plane)
+    boundary_edges = tuple((name, edge) for name, edge in (*links, *detached, *offset_edges) if name not in off_plane and name not in sections)
     mirror_edges, mirror_points, mirror_construction = (), (), frozenset()
     if mirrors is not None:
         from UI.model.sketch_mirror import rebuild_sketch_mirrors
@@ -776,4 +782,5 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                             pattern_edges, pattern_points, pattern_construction,
                             suppressed_pattern_instances=suppressed_pattern_instances,
                             blend_projected_edges=blend_projections,
-                            live_blend_projections=frozenset(live_blend_projections))
+                            live_blend_projections=frozenset(live_blend_projections),
+                            unresolved_section_curves=stale_sections, reference_section_curves=sections)

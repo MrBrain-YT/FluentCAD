@@ -70,7 +70,7 @@ def _construction_keys(sketch):
     return named
 
 
-def candidate_curves(sketch, wanted=None):
+def candidate_curves(sketch, wanted=None, *, spatial_sections=False):
     if not isinstance(getattr(sketch, 'plane', None), cad.Plane):
         raise ValueError('Tangent Chain requires one planar sketch.')
     records = projectable_sketch_curves(sketch)
@@ -78,6 +78,7 @@ def candidate_curves(sketch, wanted=None):
         raise ValueError('Tangent Chain supports up to 1000 source curves.')
     counts = Counter(token for token, _ in records)
     construction = _construction_keys(sketch)
+    sections = {'derived:' + name for name in getattr(sketch, 'reference_section_curves', ())}
     curves = {}
     for token, edge in records:
         if ((wanted is not None and token not in wanted) or counts[token] != 1
@@ -85,6 +86,10 @@ def candidate_curves(sketch, wanted=None):
             continue
         length = edge.length
         if not math.isfinite(length) or length <= 1e-6:
+            continue
+        if token in sections:
+            if spatial_sections:
+                curves[token] = edge
             continue
         box = sketch.plane.to_local_coords(edge).bounding_box()
         if max(abs(box.min.Z), abs(box.max.Z)) <= POSITION_TOLERANCE:
@@ -175,9 +180,9 @@ def _trace(seed, junctions):
     return [*((key, not reverse) for key, reverse in reversed(previous)), (seed, False), *forward]
 
 
-def resolve_tangent_plan(seeds, sketch_id, results):
+def resolve_tangent_plan(seeds, sketch_id, results, *, spatial_sections=False):
     tokens = _seed_keys(seeds, sketch_id)
-    curves = candidate_curves(results.get(sketch_id))
+    curves = candidate_curves(results.get(sketch_id), spatial_sections=spatial_sections)
     if any(token not in curves for token in tokens):
         raise ValueError('A tangent-chain seed is missing, ambiguous or is construction geometry.')
     junctions = _Junctions(curves)

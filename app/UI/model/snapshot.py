@@ -26,7 +26,7 @@ from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
 from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, CIRCULAR_CLOSEST_MODES, PARALLEL_CURVE_MODES
-from UI.model.project_to_surface import has_sketch_surface_projection_manifest
+from UI.model.project_to_surface import SECTION_GROUP_MODES, has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
 from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
@@ -522,11 +522,31 @@ _PROJECTION_ARCHIVE_MODES = (
     (186, ('closest_trim_cylinder',)),
     (192, ('closest_sector_arc_cylinder',)),
     (251, ADVANCED_SURFACE_SKETCH_MODES),
+    (261, SECTION_GROUP_MODES),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
 
+def _has_detached_intersection_group(manifest):
+    from UI.model.sketch_intersection_groups import has_group_section_name
+
+    for args in _feature_records(manifest, 'planar_sketch'):
+        entries = args.get('detached_links')
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if not isinstance(item, dict) or not isinstance(geometry := item.get('geometry'), dict):
+                continue
+            if (geometry.get('space') == 'model' and isinstance(edges := geometry.get('edges'), list)
+                    and any(isinstance(edge, list) and len(edge) == 2 and has_group_section_name(edge[0])
+                            for edge in edges)):
+                return True
+    return False
+
+
 def _advanced_projection_archive_version(manifest):
+    if _has_detached_intersection_group(manifest):
+        return 261
     version = next((version for version, modes in reversed(_PROJECTION_ARCHIVE_MODES)
                     if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), 0)
     if version < 96 and any(isinstance(links := args.get('links'), list)

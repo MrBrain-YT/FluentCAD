@@ -10678,6 +10678,8 @@ class LayoutManager:
             ('intersection_curve', 'Intersection Curve', lambda: self.start_sketch_surface_projection(intersection=True)),
             ('intersection_sketch_pair', 'Intersection Curve from Sketches',
              lambda: self.start_sketch_surface_projection(sketch_pair=True)),
+            ('intersection_face_pair', 'Intersection Curve from Faces',
+             lambda: self.start_sketch_surface_projection(face_pair=True)),
             ('include', 'Include 3D Geometry — Edges', lambda: self.start_sketch_link_command('include', 'edge')),
             ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: self.start_sketch_link_command('include', 'sketch_curve')),
             ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
@@ -11013,17 +11015,19 @@ class LayoutManager:
             return False
 
 
-    def start_sketch_surface_projection(self, *, intersection=False, repair_id=None, sketch_pair=False):
+    def start_sketch_surface_projection(self, *, intersection=False, repair_id=None, sketch_pair=False, face_pair=False):
         from UI.main.sketch_tool_settings import SketchModifierPanel
         from UI.model.project_to_surface import (
-            ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_MODES, INTERSECTION_MODES,
-            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, SKETCH_PAIR, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
+            ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
+            FACE_PAIR_GROUP, INTERSECTION_MODES, SECTION_GROUP_MODES,
+            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         title = tr('Intersection Curve from Sketches' if sketch_pair else
+                   'Intersection Curve from Faces' if face_pair else
                    'Intersection Curve' if intersection else 'Project to Surface')
         self.disable_active_tool()
         manager = self.action_manager
@@ -11034,7 +11038,8 @@ class LayoutManager:
             graph = manager.history_edit_graph if edit_id is not None else manager.parametric_graph
             original = None
             original_mode = None
-            types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS') if intersection else ('PLANE', 'CYLINDER', 'SPHERE', 'CONE')
+            section_types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS')
+            types = section_types if intersection or face_pair else section_types[:-1]
             if repair_id is not None:
                 from UI.model.sketch_lost_projections import lost_projections
 
@@ -11045,14 +11050,16 @@ class LayoutManager:
                 original = next(link for link in feature.parameters['links'] if link['id'] == repair_id)
                 original_mode = original['direction_mode']
                 intersection = original_mode in INTERSECTION_MODES
-                sketch_pair = original_mode == SKETCH_PAIR
+                sketch_pair = original_mode in SKETCH_PAIR_MODES
+                face_pair = original_mode == FACE_PAIR_GROUP
                 title = tr('Relink Surface Projection')
-                kind = (original_mode.removeprefix('curtain_').upper() if original_mode in CURTAIN_MODES
+                kind = (original_mode.removeprefix('curtain_').removesuffix('_group').upper()
+                        if original_mode in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES)
                         else 'CYLINDER' if original_mode == 'closest' or original_mode.endswith('cylinder')
                         or original_mode in VECTOR_CYLINDER_MODES
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone') else 'PLANE')
-                types = (kind,)
+                types = section_types if face_pair else (kind,)
 
             def usable_sources(sketch):
                 if original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
@@ -11061,7 +11068,7 @@ class LayoutManager:
                 curves = named_surface_projection_curves(sketch)
                 if original_mode in CIRCULAR_CLOSEST_MODES:
                     return [(key, edge) for key, edge in curves if edge.geom_type.name == 'CIRCLE']
-                if original_mode is not None and original_mode not in (*CURTAIN_MODES, PLANAR_CLOSEST, SKETCH_PAIR):
+                if original_mode is not None and original_mode not in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *SKETCH_PAIR_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name != 'LINE']
                 return curves
 
@@ -11070,8 +11077,12 @@ class LayoutManager:
                         and manager.history_edit_id == edit_id
                         and (manager.history_edit_graph if edit_id is not None else manager.parametric_graph) is graph)
 
-            valid_sources = {item.id for item in manager.sketch_link_sources('sketch_curve')
-                             if usable_sources(graph.results[item.id])}
+            source_kind = 'face' if face_pair else 'sketch_curve'
+            valid_sources = {item.id for item in manager.sketch_link_sources(source_kind)
+                             if (any(face.geom_type.name in section_types for face in graph.results[item.id].faces())
+                                 if face_pair else usable_sources(graph.results[item.id]))}
+            if face_pair and len(valid_sources) < 2:
+                raise ValueError('Choose two different solid features earlier in the Timeline.')
             if sketch_pair:
                 normals = {key: graph.results[key].plane.z_dir for key in valid_sources}
                 valid_sources = {key for key, n in normals.items()
@@ -11079,7 +11090,7 @@ class LayoutManager:
             if not valid_sources:
                 raise ValueError('Choose two different sketches on nonparallel planes earlier in the Timeline.'
                                  if sketch_pair else 'No earlier sketch has a compatible named source curve.')
-            source_id = self.choose_sketch_link_source('sketch_curve', title, allowed=valid_sources)
+            source_id = self.choose_sketch_link_source(source_kind, title, allowed=valid_sources)
             if source_id is None or not current():
                 return False
             if sketch_pair:
@@ -11092,24 +11103,43 @@ class LayoutManager:
                                                           allowed=valid_targets)
             else:
                 valid_targets = {item.id for item in manager.sketch_link_sources('face')
-                                 if any(face.geom_type.name in types for face in graph.results[item.id].faces())}
+                                 if item.id != source_id
+                                 and any(face.geom_type.name in types for face in graph.results[item.id].faces())}
                 if not valid_targets:
                     raise ValueError('No earlier solid has a supported target face.')
-                target_id = self.choose_sketch_link_source('face', title, allowed=valid_targets)
+                target_id = self.choose_sketch_link_source('face', tr('Choose the Second Solid') if face_pair else title,
+                                                          allowed=valid_targets)
             if target_id is None or not current():
                 return False
 
-            apply = 'Relink' if original else 'Apply Intersection' if intersection or sketch_pair else 'Apply Projection'
+            apply = 'Relink' if original else 'Apply Intersection' if intersection or sketch_pair or face_pair else 'Apply Projection'
             panel = SketchModifierPanel(title, tr(apply), self.stop_sketch_modifier)
-            if sketch_pair:
-                note = QtWidgets.QLabel(tr('Select one curve in each sketch. The result follows both sketches.'))
+            panel.done_button.setText(tr('Done'))
+            if face_pair:
+                note = QtWidgets.QLabel(tr('Select one face on each solid. Only curves on both trimmed faces are kept.'))
                 note.setWordWrap(True)
                 panel.label_field(tr('Geometry'), note)
 
                 def settings():
-                    return 'intersection_sketches', None
+                    return 'intersection_group', None
+            elif sketch_pair:
+                note = QtWidgets.QLabel(tr('Select one curve in each sketch. The result follows both sketches.'))
+                note.setWordWrap(True)
+                panel.label_field(tr('Geometry'), note)
+
+                if original is None:
+                    all_segments = QtWidgets.QCheckBox(tr('Keep all intersection curves'))
+                    all_segments.setObjectName('sketchIntersectionAllCurves')
+                    all_segments.setToolTip(tr('Keep disconnected curves and pieces separated by a seam as one linked group.'))
+                    panel.form.addRow(all_segments)
+                    all_segments.toggled.connect(panel.refresh)
+
+                def settings():
+                    keep_group = (original_mode in SECTION_GROUP_MODES if original else all_segments.isChecked())
+                    return 'intersection_group' if keep_group else 'intersection_sketches', None
             elif original:
-                fixed_mode = ('intersection_curtain' if original_mode in CURTAIN_MODES
+                fixed_mode = ('intersection_group' if original_mode in CURTAIN_GROUP_MODES
+                              else 'intersection_curtain' if original_mode in CURTAIN_MODES
                               else 'intersection' if intersection else 'closest' if original_mode.startswith('closest')
                               else 'vector' if original_mode in VECTOR_MODES else 'normal')
                 direction = tuple(original['vector']) if fixed_mode == 'vector' else None
@@ -11123,6 +11153,7 @@ class LayoutManager:
                 mode_picker.setObjectName('sketchIntersectionMode')
                 mode_picker.addItem(tr('Automatic (prefer analytic section)'), 'intersection')
                 mode_picker.addItem(tr('Intersect the trimmed face'), 'intersection_curtain')
+                mode_picker.addItem(tr('Keep all intersection curves'), 'intersection_group')
                 mode_picker.setToolTip(tr('Use the trimmed-face mode for partial faces or clipped sections.'))
                 panel.label_field(tr('Geometry'), mode_picker)
                 mode_picker.currentIndexChanged.connect(panel.refresh)
@@ -11150,15 +11181,25 @@ class LayoutManager:
                     mode = combo.currentData()
                     return mode, tuple(field.value() for field in fields) if mode == 'vector' else None
 
-            if original is None and not sketch_pair:
+            if original is None and not sketch_pair and not face_pair:
                 multiple = QtWidgets.QCheckBox(tr('Select multiple target faces'))
                 multiple.setToolTip(tr('Click faces on the same target to add or remove them. Apply saves all curves together.'))
                 panel.form.addRow(multiple)
                 multiple.toggled.connect(lambda enabled: panel.session.set_multiple_faces(enabled)
                                          if panel.session is not None else None)
-            panel.action_button(tr('Reselect Both Curves' if sketch_pair else 'Reselect Curve and Face'), 'reset_selection')
+            review = None
+            if intersection or sketch_pair or face_pair:
+                from UI.main.sketch_intersection_review import SketchIntersectionReview
+
+                review = SketchIntersectionReview(tr, panel)
+                panel.form.addRow(review)
+            panel.action_button(tr('Reselect Both Faces' if face_pair else
+                                   'Reselect Both Curves' if sketch_pair else 'Reselect Curve and Face'), 'reset_selection')
             manager.start_sketch_surface_projection(source_id, target_id, settings,
-                                                    repair_id=repair_id, sketch_pair=sketch_pair, translate=tr)
+                                                    repair_id=repair_id, sketch_pair=sketch_pair, face_pair=face_pair,
+                                                    translate=tr)
+            if review is not None:
+                review.attach(manager.sketch_modifier)
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))
             return False

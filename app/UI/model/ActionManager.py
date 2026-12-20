@@ -2240,22 +2240,26 @@ class ActionManager():
         self.status_callback('Component origin projected onto the sketch plane.')
         return True
 
-    def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None, sketch_pair=False,
+    def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None, sketch_pair=False, face_pair=False,
                                        translate=str):
         from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
         target_kind = 'sketch_curve' if sketch_pair else 'face'
-        if (source_id == target_id or not any(item.id == source_id for item in self.sketch_link_sources('sketch_curve'))
+        source_kind = 'face' if face_pair else 'sketch_curve'
+        if ((sketch_pair and face_pair) or source_id == target_id
+                or not any(item.id == source_id for item in self.sketch_link_sources(source_kind))
                 or not any(item.id == target_id for item in self.sketch_link_sources(target_kind))):
             raise ValueError('Choose two different sketches earlier in the Timeline.' if sketch_pair
+                             else 'Choose two different solid features earlier in the Timeline.' if face_pair
                              else 'Choose a source sketch and target solid earlier in the Timeline.')
         if self.history_edit_id is None:
             self.promote_current_sketch(allow_empty=True)
         else:
             self.flush_history_tools()
         self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings,
-                                                                repair_id=repair_id, sketch_pair=sketch_pair, translate=translate)
+                                                                repair_id=repair_id, sketch_pair=sketch_pair, face_pair=face_pair,
+                                                                translate=translate)
 
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None, *, repair_lost=False):
         from UI.model.sketch_link_session import SketchLinkSession
@@ -4044,7 +4048,8 @@ class ActionManager():
                 points.append(world)
         for name, edge in (*sketch.linked_edges, *sketch.detached_edges, *sketch.offset_edges,
                            *sketch.corner_edges, *sketch.mirror_edges, *sketch.pattern_edges):
-            if name not in sketch.off_plane_edge_names and not edge.is_closed:
+            if (name not in sketch.off_plane_edge_names and name not in sketch.reference_section_curves
+                    and not edge.is_closed):
                 points.extend(tuple(edge.position_at(t)) for t in (0, 1))
         coordinates = np.asarray(points, dtype=float)
         self._history_snap_cache = sketch, plane, coordinates

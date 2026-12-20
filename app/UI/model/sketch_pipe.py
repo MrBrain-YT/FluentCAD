@@ -40,7 +40,7 @@ def pipe_path(path, results, *, reverse=False):
     keys = [ref[1] for ref in path]
     if len(set(keys)) != len(keys):
         raise ValueError('The same pipe path segment was selected twice.')
-    curves = candidate_curves(results.get(sketch_id), wanted=set(keys))
+    curves = candidate_curves(results.get(sketch_id), wanted=set(keys), spatial_sections=True)
     if any(key not in curves for key in keys):
         raise ValueError('A pipe path segment is missing, ambiguous or is construction geometry.')
     try:
@@ -57,10 +57,28 @@ def pipe_path(path, results, *, reverse=False):
     return [edge.reversed() for edge in reversed(edges)] if reverse else edges
 
 
+def section_pipe_paths(sketch_id, sketch, eligible):
+    """Offer one complete native branch at a time; don't drop unsupported pieces."""
+    groups = {}
+    sections = getattr(sketch, 'reference_section_curves', ())
+    for name, _ in (*getattr(sketch, 'linked_edges', ()), *getattr(sketch, 'detached_edges', ())):
+        if name not in sections:
+            continue
+        link, _, branch, piece = name.rsplit(':', 3)
+        groups.setdefault((link, int(branch)), []).append((int(piece), (sketch_id, f'derived:{name}')))
+    paths = []
+    for path in groups.values():
+        members = tuple(ref for _, ref in sorted(path))
+        if all(ref in eligible for ref in members) and len(set(members)) == len(members):
+            paths.append(members)
+    return tuple(paths)
+
+
+
 def pipe_tangent_expansion(path, results):
     """Expand a reviewable selection; a saved Pipe never auto-adds new curves."""
     sketch_id = pipe_path_source(path)
-    plan, _ = resolve_tangent_plan(path, sketch_id, results)
+    plan, _ = resolve_tangent_plan(path, sketch_id, results, spatial_sections=True)
     if len(plan.paths) != 1:
         raise ValueError('Select seed curves on one tangent chain.')
     # The first clicked curve defines the traversal. Explicit, full membership

@@ -12,7 +12,7 @@ from UI.model.expressions import model_expression
 from UI.model.feature_graph import Feature
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
-    PIPE_CURVE_TYPES, PIPE_KIND, pipe_input_edges, pipe_input_id, pipe_tangent_expansion,
+    PIPE_CURVE_TYPES, PIPE_KIND, pipe_input_edges, pipe_input_id, pipe_tangent_expansion, section_pipe_paths,
 )
 from UI.model.plane_along_path import path_plane_references
 from UI.model.parametric_sketch import ParametricSketch
@@ -49,16 +49,18 @@ class PipeDialog(QtWidgets.QDialog):
         settings = editing.parameters if editing else {}
         self.base_id = settings.get('base_id') if editing else self.source.latest_solid_id
         self.curves = {}
+        self.section_paths = {}
         for sketch_id, result in self.source.results.items():
             if not isinstance(result, ParametricSketch):
                 continue
             try:
-                curves = {(sketch_id, token): edge for token, edge in candidate_curves(result).items()
+                curves = {(sketch_id, token): edge for token, edge in candidate_curves(result, spatial_sections=True).items()
                           if edge.geom_type in PIPE_CURVE_TYPES}
             except (ValueError, RuntimeError):
                 continue
             if curves:
                 self.curves[sketch_id] = curves
+                self.section_paths[sketch_id] = section_pipe_paths(sketch_id, result, curves)
         self.solid_path = settings.get('solid_path')
         edge_source = self.solid_path[0]['feature_id'] if self.solid_path else self.base_id
         self.edge_source = edge_source
@@ -98,6 +100,10 @@ class PipeDialog(QtWidgets.QDialog):
         index = self.sketch.findData(source_id)
         self.sketch.setCurrentIndex(max(0, index))
         form.addRow(tr('Path sketch'), self.sketch)
+        self.section_path = QtWidgets.QComboBox(self)
+        self.section_path.setObjectName('pipe-intersection-curve')
+        self.section_path.setToolTip(tr('Choose one complete intersection curve, including pieces at a seam.'))
+        form.addRow(tr('Intersection curve'), self.section_path)
         self.path_controls = QtWidgets.QWidget(self)
         controls = QtWidgets.QHBoxLayout(self.path_controls)
         controls.setContentsMargins(0, 0, 0, 0)
@@ -184,6 +190,7 @@ class PipeDialog(QtWidgets.QDialog):
 
         self.path_mode.currentIndexChanged.connect(self._change_source)
         self.sketch.currentIndexChanged.connect(self._change_sketch)
+        self.section_path.currentIndexChanged.connect(self._select_section_path)
         self.use_chain.clicked.connect(self._whole_sketch)
         self.expand_tangent.clicked.connect(self._extend_tangent)
         self.clear_path.clicked.connect(self._clear_path)
@@ -197,6 +204,7 @@ class PipeDialog(QtWidgets.QDialog):
         self.operation.currentIndexChanged.connect(self._schedule)
         self.component_name.textEdited.connect(self._schedule)
         self.bodies.itemChanged.connect(self._schedule)
+        self._update_section_paths()
         self._redraw_path()
         self.refresh()
 
@@ -232,6 +240,12 @@ class PipeDialog(QtWidgets.QDialog):
         sketch_id = self.sketch.currentData()
         using_solid = self._using_solid_edge()
         self.form.setRowVisible(self.sketch, not using_solid)
+        self.form.setRowVisible(self.section_path, not using_solid and self.section_path.count() > 1)
+        with QtCore.QSignalBlocker(self.section_path):
+            path = set(self.path)
+            index = next((i for i in range(1, self.section_path.count())
+                          if path == set(map(tuple, self.section_path.itemData(i)))), 0)
+            self.section_path.setCurrentIndex(index)
         self.use_chain.setVisible(not using_solid)
         self.expand_tangent.setVisible(not using_solid)
         if using_solid:
@@ -255,8 +269,26 @@ class PipeDialog(QtWidgets.QDialog):
         self.clear_path.setEnabled(bool(self.solid_path if using_solid else self.path))
         self.manager.plotter.reset_camera_clipping_range()
 
+    def _update_section_paths(self):
+        sketch_id = self.sketch.currentData()
+        with QtCore.QSignalBlocker(self.section_path):
+            self.section_path.clear()
+            self.section_path.addItem(self.translate('Select an intersection curve'), None)
+            for i, path in enumerate(self.section_paths.get(sketch_id, ()), 1):
+                edges = [self.curves[sketch_id][ref] for ref in path]
+                closed = (edges[-1].position_at(1.) - edges[0].position_at(0.)).length <= 2.e-6
+                label = self.translate('Closed curve') if closed else self.translate('Open curve')
+                display = self.translate('Curve {index}: {type}').format(index=i, type=label)
+                self.section_path.addItem(display, [list(ref) for ref in path])
+
+    def _select_section_path(self, index):
+        self.path = list(map(tuple, self.section_path.itemData(index) or ()))
+        self._redraw_path()
+        self._schedule()
+
     def _change_sketch(self):
         self.path.clear()
+        self._update_section_paths()
         self._redraw_path()
         self._schedule()
 
@@ -363,7 +395,10 @@ class PipeDialog(QtWidgets.QDialog):
 
     def _station_plane(self, params, edges, source_id):
         if 'path' in params:
-            return self.source.results[source_id].plane
+            source = self.source.results[source_id]
+            names = {'derived:' + name for name in source.reference_section_curves}
+            if not any(token in names for _, token in params['path']):
+                return source.plane
         edge = edges[0]
         tangent = edge.tangent_at(0).normalized()
         if edge.geom_type in (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE):
@@ -374,7 +409,12 @@ class PipeDialog(QtWidgets.QDialog):
             if normal.length < 1.e-6:
                 normal = tangent.cross(min((cad.Vector(1, 0, 0), cad.Vector(0, 1, 0), cad.Vector(0, 0, 1)),
                                            key=lambda v: abs(v.dot(tangent))))
-        return cad.Plane(edge.position_at(0), x_dir=tangent, z_dir=normal.normalized())
+        plane = cad.Plane(edge.position_at(0), x_dir=tangent, z_dir=normal.normalized())
+        for segment in edges:
+            bounds = plane.to_local_coords(segment).bounding_box(optimal=True)
+            if max(abs(bounds.min.Z), abs(bounds.max.Z)) > 2.e-6:
+                return None
+        return plane
 
     def refresh(self):
         if self._closed:
@@ -394,7 +434,11 @@ class PipeDialog(QtWidgets.QDialog):
                 params = self._params()
                 source_id = pipe_input_id(params)
                 edges = pipe_input_edges(params, self.source.results, self.source.body_names)
-                self.distance_handle.show(edges, self._station_plane(params, edges, source_id))
+                plane = self._station_plane(params, edges, source_id)
+                self.percent.setToolTip(self.translate('Enter a percentage or drag the gold endpoint on the path.'
+                                                       if plane else 'Enter a percentage for this spatial path.'))
+                if plane is not None:
+                    self.distance_handle.show(edges, plane)
                 feature = (replace(self.editing, input_id=source_id, parameters=params) if self.editing
                            else Feature.create('Pipe', PIPE_KIND, params, source_id))
                 if self.editing is not None:

@@ -104,7 +104,7 @@ def _bounds_of_cut(face, frame):
     return lo - margin, hi + margin
 
 
-def project_curve_to_plane(edge, source_normal, face, direction, *, forward=False, clip=False):
+def project_curve_to_plane(edge, source_normal, face, direction, *, forward=False, clip=False, all_pieces=False):
     """Apply one affine map to an entire edge, preserving its rational geometry."""
     if face.geom_type != cad.GeomType.PLANE:
         raise ValueError('Choose a planar target face.')
@@ -156,6 +156,22 @@ def project_curve_to_plane(edge, source_normal, face, direction, *, forward=Fals
     if not common.IsDone() or common.Shape().IsNull():
         raise ValueError('Could not verify the projection on the trimmed planar face.')
     pieces = cad.Compound(common.Shape()).edges()
+    if all_pieces:
+        if not clip:
+            raise ValueError('Collecting intersection pieces requires clipping to a trimmed face.')
+        # A completely retained analytic edge should not acquire a seam merely
+        # because OCCT chose different boundaries for the Boolean result.
+        if (len(pieces) == 1 and pieces[0].is_closed == result.is_closed
+                and math.isclose(pieces[0].length, result.length, rel_tol=1.e-9, abs_tol=_MAX_TOLERANCE)):
+            return (result,)
+        if not 1 <= len(pieces) <= 16:
+            raise ValueError('The intersection needs between 1 and 16 native edges.')
+        for piece in pieces:
+            _require_valid_edge(piece)
+        if any(all(vertex.distance_to(piece) > _MAX_TOLERANCE for piece in pieces)
+               for vertex in cad.Compound(common.Shape()).vertices()):
+            raise ValueError('The section includes disconnected tangent points.')
+        return tuple(_oriented_piece(piece, result) for piece in pieces)
     if clip:
         if len(pieces) != 1:
             raise ValueError('Intersection Curve requires exactly one connected curve on the trimmed face.')
@@ -193,7 +209,7 @@ def _curtain(edge, frame, lo, hi):
     return curtain
 
 
-def _section_edge(first, second):
+def _section_edge(first, second, *, all_pieces=False):
     if (first.is_planar and second.is_planar
             and first.normal_at().cross(second.normal_at()).length <= 1.e-9):
         raise ValueError('Coincident or parallel curtain planes do not define a unique crossing curve.')
@@ -206,20 +222,23 @@ def _section_edge(first, second):
         raise ValueError('Could not intersect the two finite trimmed surfaces.')
     shape = cad.Compound(section.Shape())
     pieces = shape.edges()
-    if len(pieces) != 1:
+    if not all_pieces and len(pieces) != 1:
         raise ValueError('Intersection Curve requires exactly one native edge; split branches and seams are not supported.')
-    result = pieces[0]
-    _require_valid_edge(result)
-    if any(vertex.distance_to(result) > _MAX_TOLERANCE for vertex in shape.vertices()):
+    if not 1 <= len(pieces) <= 16:
+        raise ValueError('The intersection needs between 1 and 16 native edges.')
+    for piece in pieces:
+        _require_valid_edge(piece)
+    if any(all(vertex.distance_to(piece) > _MAX_TOLERANCE for piece in pieces) for vertex in shape.vertices()):
         raise ValueError('The section includes disconnected tangent points.')
-    for station in (0., .125, .25, .375, .5, .625, .75, .875, 1.):
-        point = result.position_at(station)
-        witness = cad.Vertex(*tuple(point))
-        if max(witness.distance_to(first), witness.distance_to(second)) > _MAX_TOLERANCE:
-            raise ValueError('The section failed verification on both trimmed surfaces.')
-        if 0. < station < 1. and first.normal_at(point).cross(second.normal_at(point)).length <= 1.e-6:
-            raise ValueError('Tangent surfaces do not define a unique crossing curve.')
-    return result
+    for result in pieces:
+        for station in (0., .125, .25, .375, .5, .625, .75, .875, 1.):
+            point = result.position_at(station)
+            witness = cad.Vertex(*tuple(point))
+            if max(witness.distance_to(first), witness.distance_to(second)) > _MAX_TOLERANCE:
+                raise ValueError('The section failed verification on both trimmed surfaces.')
+            if 0. < station < 1. and first.normal_at(point).cross(second.normal_at(point)).length <= 1.e-6:
+                raise ValueError('Tangent surfaces do not define a unique crossing curve.')
+    return tuple(pieces) if all_pieces else pieces[0]
 
 
 def _orient_section(result, edge, frame):
@@ -230,7 +249,7 @@ def _orient_section(result, edge, frame):
     return _oriented_piece(result, edge, source_projection)
 
 
-def intersect_two_sketch_curves(edge, source_normal, other, other_normal):
+def intersect_two_sketch_curves(edge, source_normal, other, other_normal, *, all_pieces=False):
     """Intersection of the two finite normal sweeps of curves on different sketches."""
     a, b = _source_frame(edge, source_normal), _source_frame(other, other_normal)
     cosine = a.z_dir.dot(b.z_dir)
@@ -251,4 +270,45 @@ def intersect_two_sketch_curves(edge, source_normal, other, other_normal):
 
     first = limited_curtain(edge, a, other, b)
     second = limited_curtain(other, b, edge, a)
-    return _orient_section(_section_edge(first, second), edge, a)
+    section = _section_edge(first, second, all_pieces=all_pieces)
+    if all_pieces:
+        return tuple(_orient_section(piece, edge, a) for piece in section)
+    return _orient_section(section, edge, a)
+
+
+def intersect_sketch_curtain_pieces(edge, source_normal, target):
+    """Preserve every finite crossing edge, including native seam pieces."""
+    if target.geom_type not in CURTAIN_KINDS:
+        raise ValueError('Choose a trimmed planar, cylindrical, conical, spherical or toroidal face.')
+    _check_face(target)
+    frame = _source_frame(edge, source_normal)
+    if target.geom_type == cad.GeomType.PLANE:
+        return project_curve_to_plane(edge, source_normal, target, source_normal, clip=True, all_pieces=True)
+    curtain = _curtain(edge, frame, *_bounds_of_cut(target, frame))
+    return tuple(_orient_section(piece, edge, frame)
+                 for piece in _section_edge(curtain, target, all_pieces=True))
+
+
+def intersect_trimmed_faces(first, second):
+    """Section of two finite model faces with a native transverse orientation."""
+    for face in (first, second):
+        if face.geom_type not in CURTAIN_KINDS:
+            raise ValueError('Choose two planar, cylindrical, conical, spherical or toroidal faces.')
+        _check_face(face)
+        _station_range(face, cad.Plane(origin=face.center()))
+    if first.is_same(second):
+        raise ValueError('Select two distinct support faces.')
+    oriented = []
+    for edge in _section_edge(first, second, all_pieces=True):
+        signs = []
+        for station in (.23, .47, .77):
+            point = edge.position_at(station)
+            direction = first.normal_at(point).cross(second.normal_at(point))
+            projection = direction.dot(edge.tangent_at(station))
+            if abs(projection) <= 1.e-6:
+                raise ValueError('Cannot establish a transverse direction for this face section.')
+            signs.append(projection > 0.)
+        if len(set(signs)) != 1:
+            raise ValueError('The face section reverses direction across a tangency.')
+        oriented.append(edge if signs[0] else edge.reversed())
+    return tuple(oriented)

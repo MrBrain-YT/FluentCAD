@@ -749,6 +749,12 @@ class FeatureGraph:
                         else feature.parameters)
                 if ALIASES in args or BINDINGS in args:
                     args = {key: value for key, value in args.items() if key not in (ALIASES, BINDINGS)}
+                if link_issues:
+                    from UI.model.sketch_intersection_groups import uses_unresolved_section
+                    parents = feature_dependencies(feature) & link_issues.keys()
+                    if parents and uses_unresolved_section(args, (results.get(key) for key in parents)):
+                        blocked[feature.id] = 'A linked intersection curve used by this operation is unresolved.'
+                        continue
                 full_source, body_index = source, None
                 if 'body_face' in args:
                     if feature.kind not in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern', 'offset', 'shell', 'hole'):
@@ -1619,7 +1625,8 @@ class FeatureGraph:
                     if not isinstance(source, cad.Plane):
                         raise ValueError('Sketch requires a datum plane.')
                     from UI.model.project_to_surface import (
-                        SurfaceProjectionReferenceLost, rebuild_surface_projection, surface_projection_target_id,
+                        SECTION_GROUP_MODES, SurfaceProjectionReferenceLost, rebuild_surface_projection,
+                        surface_projection_target_id,
                     )
 
                     links = validate_sketch_links(args.get('links', []))
@@ -1645,13 +1652,17 @@ class FeatureGraph:
                             target_id = surface_projection_target_id(link)
                             try:
                                 geometry = rebuild_surface_projection(
-                                    link, results.get(source_id), results.get(target_id), body_names.get(target_id))
+                                    link, results.get(source_id), results.get(target_id), body_names.get(target_id),
+                                    source_names=body_names.get(source_id))
                             except SurfaceProjectionReferenceLost as exc:
                                 if 'fallback' not in link:
                                     raise
                                 geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
                                 if not geometry.spatial or geometry.points or not geometry.edges:
                                     raise ValueError('Invalid saved surface projection geometry.') from exc
+                                if link['direction_mode'] in SECTION_GROUP_MODES:
+                                    from UI.model.sketch_intersection_groups import verify_cached_section
+                                    verify_cached_section(link, geometry)
                                 # Keep the last model-space curves visibly unresolved. Do not
                                 # hide invalid new geometry (e.g. projection outside a trim).
                                 link_issues.setdefault(feature.id, {})[link['id']] = str(exc)

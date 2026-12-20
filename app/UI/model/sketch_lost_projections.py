@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph, sketch_profile_index
-from UI.model.project_to_surface import SKETCH_PAIR, same_surface_projection, surface_projection_target_id
+from UI.model.project_to_surface import FACE_PAIR_GROUP, SECTION_GROUP_MODES, SKETCH_PAIR_MODES, same_surface_projection, surface_projection_target_id
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import restore_sketch_geometry
 from UI.model.sketch_face_relink import rectangular_face_relink_available
@@ -80,10 +80,11 @@ def lost_projections(graph, sketch_id):
         fallback = link.get('fallback', {})
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
         relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
+                  or surface_projection and link['direction_mode'] in SECTION_GROUP_MODES
                   or not surface_projection and link['kind'] == 'face'
                   and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
         name = source.name if source else 'Missing source'
-        if surface_projection and link['direction_mode'] == SKETCH_PAIR:
+        if surface_projection and link['direction_mode'] in (*SKETCH_PAIR_MODES, FACE_PAIR_GROUP):
             other = features.get(parent_ids[1])
             name += ' / ' + (other.name if other else 'Missing source')
         rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink,
@@ -151,7 +152,7 @@ def remove_lost_projection(graph, sketch_id, identifier):
 def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
     if not row.can_relink:
-        raise ValueError('Relink here requires a single edge, vertex, sketch curve, or compatible rectangular face.')
+        raise ValueError('Relink here requires a compatible edge, vertex, sketch curve, intersection group or rectangular face.')
     original = params['links'][index]
     if any(replacement.get(field) != original[field] for field in ('id', 'operation', 'kind')):
         raise ValueError('The replacement must match the original projection type and identity.')
@@ -162,19 +163,19 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
         raise ValueError('Choose a replacement with the same curve type and projection topology.')
     fields = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
     if row.surface_projection:
-        if any(replacement.get(key) != original.get(key) for key in ('direction_mode', 'vector')):
+        if any(replacement.get(key) != original.get(key) for key in ('direction_mode', 'vector', 'section_topology')):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
     if any(item['id'] != identifier and (same_surface_projection(item, replacement) if row.surface_projection
                                           else all(item.get(key) == replacement.get(key) for key in fields))
            for item in params['links']):
         raise ValueError('That replacement is already projected into the sketch.')
-    if original['kind'] == 'face':
+    if original['kind'] == 'face' and not row.surface_projection:
         from UI.model.sketch_face_relink import is_managed_rectangular_face
         if not is_managed_rectangular_face(replacement):
             raise ValueError('Pick a rectangular face replacement with stable body-local boundary identities.')
     params['links'][index] = {**replacement, 'fallback': original['fallback']}
     candidate = _checked_candidate(graph, sketch_id, (identifier,), params)
-    if original['kind'] == 'face':
+    if original['kind'] == 'face' and not row.surface_projection:
         before, after = graph.results[sketch_id], candidate.results[sketch_id]
         for selector in _dependent_profile_selectors(graph, sketch_id):
             old = before.profile_keys[sketch_profile_index(before, selector)]
@@ -215,11 +216,16 @@ def _prove_frozen_curves(before, after, plane, edges):
 
     old, new = (_named_curves(projectable_sketch_curves(result)) for result in (before, after))
     detached = _named_curves(after.detached_edges)
+    cached = _named_curves(before.linked_edges)
     for name, frozen, spatial in edges:
         # Compare model-space curves in the world frame, not the sketch frame.
         frame = cad.Plane.XY if spatial else plane
         identity = f'derived:{name}'
         previous, current = old.get(identity, ()), new.get(identity, ())
+        if name in getattr(before, 'unresolved_section_curves', ()):
+            # An unresolved native section is still displayed exactly, but is
+            # deliberately absent from the model's pickable path catalog.
+            previous = cached.get(name, ())
         if (len(previous) != 1 or len(current) != 1 or len(detached.get(name, ())) != 1
                 or any(not same_native_planar_curve(edge, frozen, frame) for edge in (*previous, *current))):
             raise ValueError('Breaking this link cannot preserve the exact projected curve identity.')
