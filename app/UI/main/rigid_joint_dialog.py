@@ -2,9 +2,12 @@
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
+
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
+from UI.model.serial_joint import SERIAL_JOINT_KINDS, SERIAL_PARENT, serial_descendants
 from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, CYLINDRICAL_LIMITS, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, PIN_SLOT_JOINT_KIND,
                                   BALL_DRIVE_XYZ, BALL_JOINT_KIND, EXTENDED_MOTION_LIMITS, PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
                                   REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
@@ -20,6 +23,8 @@ _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
 class RigidJointDialog(QtWidgets.QDialog):
     def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False, ball=False):
         super().__init__(parent)
+        self.setObjectName('rigidJointDialog')
+        self.setProperty('anchorUnderCube', True)
         self.graph, self.editing, self.manager = graph, editing, manager
         self.revolute, self.slider, self.as_built = revolute, slider, as_built
         self.cylindrical, self.pin_slot, self.planar = cylindrical, pin_slot, planar
@@ -110,6 +115,16 @@ class RigidJointDialog(QtWidgets.QDialog):
         form.addRow('Moving pin center' if pin_slot else 'Moving component origin', self.moving)
         form.addRow('Stationary planar slot frame' if pin_slot else 'Stationary origin', self.stationary)
         original = editing.parameters if editing else {}
+        self.follow_support = None
+        if (revolute or slider) and (SERIAL_PARENT in original or any(
+                step.kind in SERIAL_JOINT_KINDS and step.id in graph.results for step in graph.features)):
+            self.follow_support = QtWidgets.QCheckBox('Follow an earlier moving support')
+            self.follow_support.setObjectName('serialJointFollowSupport')
+            self.follow_support.setToolTip(
+                'The stationary origin must belong to the moving component of one earlier Revolute or Slider.')
+            self.follow_support.setChecked(SERIAL_PARENT in original)
+            self.follow_support.setEnabled(not editing)
+            form.addRow(self.follow_support)
         if editing:
             if self.mode is not None:
                 self.mode.setCurrentIndex(self.mode.findData(original.get('mode', 'aligned')))
@@ -215,7 +230,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         layout.addWidget(self.message)
         self.preview = QtWidgets.QPushButton('Preview Placement')
         self.preview.setCheckable(True)
-        self.preview.setToolTip('Show only the moving component at the proposed pose, without changing the model.')
+        self.preview.setToolTip('Show the moving components at the proposed pose without changing the model.')
         self.preview.toggled.connect(self._preview_toggled)
         if not as_built:
             layout.addWidget(self.preview)
@@ -231,6 +246,8 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.mode.currentIndexChanged.connect(self._selection_changed)
         self.moving.currentIndexChanged.connect(self._selection_changed)
         self.stationary.currentIndexChanged.connect(self._selection_changed)
+        if self.follow_support is not None:
+            self.follow_support.toggled.connect(self._selection_changed)
         for control in (*self.offsets, *self.ball_angles, self.travel, self.angle):
             if control is not None:
                 control.valueChanged.connect(self._setting_changed)
@@ -426,10 +443,14 @@ class RigidJointDialog(QtWidgets.QDialog):
                                                              distance=self.travel_value(), angle=angle, limits=limits)
                     feature = Feature.create('Cylindrical Joint', CYLINDRICAL_JOINT_KIND, args, source)
                 elif self.slider:
-                    source, args = prepare_slider_joint(self.graph, moving, stationary, distance=self.travel_value(), limits=limits)
+                    source, args = prepare_slider_joint(self.graph, moving, stationary, distance=self.travel_value(),
+                                                        limits=limits, follow_support=bool(
+                                                            self.follow_support and self.follow_support.isChecked()))
                     feature = Feature.create('Slider Joint', SLIDER_JOINT_KIND, args, source)
                 elif self.revolute:
-                    source, args = prepare_revolute_joint(self.graph, moving, stationary, angle=angle, limits=limits)
+                    source, args = prepare_revolute_joint(self.graph, moving, stationary, angle=angle, limits=limits,
+                                                          follow_support=bool(
+                                                              self.follow_support and self.follow_support.isChecked()))
                     feature = Feature.create('Revolute Joint', REVOLUTE_JOINT_KIND, args, source)
                 else:
                     source, args = prepare_rigid_joint(self.graph, moving, stationary, mode=mode, offset=offset, angle=angle)
@@ -477,16 +498,19 @@ class RigidJointDialog(QtWidgets.QDialog):
             graph = self.candidate
             members = set(self.preview_feature.parameters['members'])
             from UI.model.motion_link import active_endpoint_link
+            roots = {self.preview_feature.id}
             if (self.revolute or self.slider) and (link := active_endpoint_link(graph, self.preview_feature.id)):
-                other = next(endpoint for endpoint in link.endpoints if endpoint != self.preview_feature.id)
-                members.update(graph.feature_step(other).parameters['members'])
+                roots.update(link.endpoints)
+            for identity in (*roots, *serial_descendants(graph.features, roots, solved=graph.results)):
+                members.update(graph.feature_step(identity).parameters['members'])
             names = graph.body_names[graph.latest_solid_id]
             bodies = [cad.Solid(TopoDS.Solid_s(BRepBuilderAPI_Copy(body.wrapped, True, False).Shape()))
                       for body, name in zip(graph.latest_solid.solids(), names, strict=True) if name in members]
             mesh = b123d_to_pro_mesh(cad.Compound(bodies), tol=0.04, ang=0.22)
             plotter = self.manager.plotter
-            plotter.add_mesh(mesh, name=_PREVIEW_ACTOR, color='#25b9bb', opacity=.55,
-                             pickable=False, reset_camera=False, render=False)
+            actor = plotter.add_mesh(mesh, name=_PREVIEW_ACTOR, color='#25b9bb', opacity=.55,
+                                     pickable=False, reset_camera=False, render=False)
+            actor.SetUseBounds(False)
             self._preview_visible = True
             plotter.render()
         except (ValueError, RuntimeError) as exc:
@@ -506,21 +530,32 @@ class RigidJointDialog(QtWidgets.QDialog):
 
 def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False, ball=False):
     manager = owner.action_manager
+    part, revision = manager.current_part, graph.to_data()
+    tabs = getattr(owner, 'documents', None)
+    document = getattr(tabs, 'current', None)
+    translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager, revolute=revolute, slider=slider,
                               as_built=as_built, cylindrical=cylindrical, pin_slot=pin_slot, planar=planar, ball=ball)
+    dialog.setWindowTitle(translate(dialog.windowTitle()))
     try:
-        change = dialog.exec() == QtWidgets.QDialog.Accepted and manager.parametric_graph is graph
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            return False
+        candidate = dialog.candidate
     finally:
         dialog._clear_preview()
-    if not change or dialog.candidate is None:
+        dialog.deleteLater()
+    if (owner.action_manager is not manager or manager.parametric_graph is not graph
+            or manager.current_part is not part or graph.to_data() != revision
+            or getattr(owner, 'documents', None) is not tabs or getattr(tabs, 'current', None) is not document
+            or not owner._direct_model_allowed()):
+        owner.report_status(translate('The model changed. Reopen the command to preview this joint.'))
         return False
-    if dialog.candidate is not graph:
-        manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-        label = ('As-Built Rigid Joint' if as_built else 'Ball Joint' if ball else 'Planar Joint' if planar else 'Pin-Slot Joint' if pin_slot else
-                 'Cylindrical Joint' if cylindrical else
-                 'Slider Joint' if slider else
-                 'Revolute Joint' if revolute else 'Rigid Joint')
-        owner.report_status(f'{label} updated.' if editing else f'{label} added.')
+    if candidate is not graph:
+        manager.install_parametric_graph(candidate, preserve_camera=True)
+        label = ('As-Built Rigid Joint' if as_built else 'Ball Joint' if ball else 'Planar Joint' if planar else
+                 'Pin-Slot Joint' if pin_slot else 'Cylindrical Joint' if cylindrical else
+                 'Slider Joint' if slider else 'Revolute Joint' if revolute else 'Rigid Joint')
+        owner.report_status(translate(f'{label} updated.' if editing else f'{label} added.'))
     return True
 
 

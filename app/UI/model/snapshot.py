@@ -663,6 +663,8 @@ _SPATIAL_PATTERN_ARCHIVE_VERSION = 235
 _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION = 236
 _PARALLEL_JOINT_ARCHIVE_VERSION = 237
 _PARALLEL_SHEET_ARCHIVE_VERSION = 238
+_SERIAL_JOINT_ARCHIVE_VERSION = 239
+_ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION = 240
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1182,7 +1184,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0,
                               _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION if _uses_reviewed_pattern_compute(manifest) else 0,
                               _PARALLEL_JOINT_ARCHIVE_VERSION if _uses_parallel_joints(manifest) else 0,
-                              _PARALLEL_SHEET_ARCHIVE_VERSION if _uses_parallel_sheet(manifest) else 0)
+                              _PARALLEL_SHEET_ARCHIVE_VERSION if _uses_parallel_sheet(manifest) else 0,
+                              _SERIAL_JOINT_ARCHIVE_VERSION if _uses_serial_joints(manifest) else 0,
+                              _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION if _uses_assembly_pose_presets(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1287,6 +1291,18 @@ def _uses_parallel_sheet(manifest):
             or any('selected_bends' in args for args in _feature_records(manifest, UNFOLD_KIND))
             or any({PUNCH_LEG, PUNCH_OFFSET, CUT_SKETCH, CUT_PROFILES, CROSS_BEND_CUT} & args.keys()
                    for args in _feature_records(manifest, UNFOLD_HOLE_KIND)))
+
+
+def _uses_assembly_pose_presets(manifest):
+    from UI.model.assembly_pose_preset import POSE_PRESET_KIND
+    return any(True for _ in _feature_records(manifest, POSE_PRESET_KIND))
+
+
+def _uses_serial_joints(manifest):
+    from UI.model.serial_joint import SERIAL_JOINT_KINDS, SERIAL_PARENT
+
+    return any(SERIAL_PARENT in args for kind in SERIAL_JOINT_KINDS
+               for args in _feature_records(manifest, kind))
 
 
 def _uses_parallel_joints(manifest):
@@ -1440,10 +1456,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION,
                                                                          _PARALLEL_JOINT_ARCHIVE_VERSION,
                                                                          _PARALLEL_SHEET_ARCHIVE_VERSION,
+                                                                         _SERIAL_JOINT_ARCHIVE_VERSION,
+                                                                         _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION
+                    and _uses_assembly_pose_presets(manifest) != (version == _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION)):
+                raise ValueError('Invalid assembly position preset archive version.')
+            if (version <= _SERIAL_JOINT_ARCHIVE_VERSION
+                    and _uses_serial_joints(manifest) != (version == _SERIAL_JOINT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid following assembly joint archive version.')
             if (version <= _PARALLEL_SHEET_ARCHIVE_VERSION
                     and _uses_parallel_sheet(manifest) != (version == _PARALLEL_SHEET_ARCHIVE_VERSION)):
                 raise ValueError('Invalid parallel sheet bend archive version.')

@@ -1359,6 +1359,8 @@ class LayoutManager:
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return None if from_preview else lambda: edit_rigid_joint(self, feature.id)
+        if feature.kind == 'assembly_pose_preset':
+            return None if from_preview else lambda: self.open_position_presets(feature.id)
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return None if from_preview else lambda: open_screw_boss(self, editing=feature)
@@ -1910,6 +1912,7 @@ class LayoutManager:
                       'ball_joint_center': 'Drive Ball Joint…',
                       'planar_joint_face': 'Drive Planar Joint…',
                       'motion_link_scalar_pair': 'Edit Motion Link…',
+                      'assembly_pose_preset': 'Preview Position Preset…',
                       'base_feature': 'Edit Base Feature',
                       'local_component_instance': 'Edit Linked Position…',
                       'external_component_reference': 'Edit External Position…',
@@ -2327,6 +2330,8 @@ class LayoutManager:
             return self.open_boundary_fill(editing=feature)
         if feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
             return self.open_reinforcement(feature.kind, editing=feature)
+        if feature.kind == 'assembly_pose_preset':
+            return self.open_position_presets(feature.id)
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return open_screw_boss(self, editing=feature)
@@ -5406,6 +5411,10 @@ class LayoutManager:
     def animate_assembly(self):
         from UI.main.assembly_animation import animate_assembly
         return animate_assembly(self)
+
+    def open_position_presets(self, identity=None):
+        from UI.main.assembly_pose_preset_dialog import open_position_presets
+        return open_position_presets(self, identity)
 
     def open_motion_link(self, identity=None):
         from UI.main.motion_link_dialog import open_motion_link
@@ -9824,6 +9833,7 @@ class LayoutManager:
             ("contact_settings", "Contact Settings", self.open_contact_settings),
             ("motion_link_scalar_pair", "Motion Link…", self.open_motion_link),
             ("animate_model", "Animate Model…", self.animate_assembly),
+            ("assembly_pose_preset", "Assembly Position Presets…", self.open_position_presets),
         ], {"rigid_joint_aligned", "rigid_joint_as_built"})
 
         self.ribbon_group(top_layout, 'configure', "Configure", [

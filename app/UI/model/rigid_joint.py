@@ -14,10 +14,13 @@ from UI.model.component_ground import active_grounds, grounded_descendants
 from UI.model.component_pin import require_not_pinned
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame, resolve_origin_frame
+from UI.model.serial_joint import (
+    INVALID_PARENT, SERIAL_PARENT, SERIAL_JOINT_KINDS, find_support_joint, parent_id, validate_serial_order,
+)
 from UI.model.transforms import move_copy_bodies, place_bodies, place_body_groups
 
 _MAX_INDEPENDENT_JOINTS = 16
-SCALAR_MOTION_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND))
+SCALAR_MOTION_KINDS = SERIAL_JOINT_KINDS
 MOTION_LINK_KIND = 'motion_link_scalar_pair'
 SHARED_STATIONARY = 'shared_stationary'
 MAX_RIGID_GROUP_MOVERS = 8
@@ -93,7 +96,7 @@ def dependencies(args):
                         if isinstance(value, str))
         return deps
     members = args.get('members')
-    return {value for value in (args.get('moving'), args.get('stationary'), args.get('component'),
+    return {value for value in (args.get('moving'), args.get('stationary'), args.get('component'), args.get(SERIAL_PARENT),
                                 *(members.values() if isinstance(members, dict) else ()))
             if isinstance(value, str)}
 
@@ -102,11 +105,21 @@ def validate_history(features):
     """The supported assembly block remains terminal for solids and ownership."""
     count, active, group_seen, link_seen = 0, False, False, False
     movers, linked_endpoints = [], set()
+    joints, depths = {}, {}
     tangent_seen = False
-    permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
+    from UI.model.assembly_pose_preset import POSE_PRESET_KIND
+
+    permitted = {POSE_PRESET_KIND, 'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
+        if SERIAL_PARENT in feature.parameters and feature.kind not in SCALAR_MOTION_KINDS:
+            return feature.id, INVALID_PARENT
         if feature.kind in ASSEMBLY_JOINT_KINDS:
+            try:
+                parent = validate_serial_order(feature, joints, depths)
+            except ValueError as exc:
+                return feature.id, str(exc)
+            joints[feature.id] = feature
             if tangent_seen:
                 return feature.id, 'Additional joints cannot follow an active Slider Tangency relationship.'
             count += 1
@@ -120,7 +133,9 @@ def validate_history(features):
                         peer.kind not in SCALAR_MOTION_KINDS
                         or _scalar_origin_conflict(peer, feature.parameters.get('moving'),
                                                    feature.parameters.get('stationary'),
-                                                   feature.parameters.get(SHARED_STATIONARY) is True) for peer in movers)):
+                                                   feature.parameters.get(SHARED_STATIONARY) is True,
+                                                   parent is not None and peer.id == parent.id)
+                        for peer in movers)):
                     return feature.id, 'Only one movable joint is supported except for disjoint Revolute or Slider joints.'
                 movers.append(feature)
             if count > _MAX_INDEPENDENT_JOINTS:
@@ -151,7 +166,9 @@ def _joint_origin_ids(feature):
             if isinstance(value, str)}
 
 
-def _scalar_origin_conflict(peer, moving, stationary, allow_common_anchor):
+def _scalar_origin_conflict(peer, moving, stationary, allow_common_anchor, allow_serial=False):
+    if allow_serial and peer.kind in SCALAR_MOTION_KINDS:
+        return moving in _joint_origin_ids(peer) or stationary == peer.parameters.get('stationary')
     if not allow_common_anchor or peer.kind not in SCALAR_MOTION_KINDS:
         return bool({moving, stationary} & _joint_origin_ids(peer))
     return (moving in _joint_origin_ids(peer)
@@ -183,11 +200,12 @@ def _assembly_source(base, prefix, results, pairs):
 
 
 def _check_independence(previous, member_ids, moving_occ, stationary_occ, stationary_bodies,
-                        results, *, allow_common_anchor=False):
-    """Reject implicit chains; only scalar joints may explicitly share stationary geometry."""
+                        results, *, allow_common_anchor=False, serial_parent=None):
+    """Allow only explicitly reviewed support sharing and ordered serial edges."""
     shared_with_scalar_peer = False
     bodies = set(member_ids) | stationary_bodies
     owners = {entry for entry in (moving_occ, stationary_occ) if entry is not None}
+    saw_parent = False
     for joint in previous:
         prev_move, prev_fixed, _, prev_occ, prev_members, _ = _assembly_joint_arguments(joint)
         moving, stationary = results.get(prev_move), results.get(prev_fixed)
@@ -198,9 +216,14 @@ def _check_independence(previous, member_ids, moving_occ, stationary_occ, statio
         if (actual_prev_occ != prev_occ or not prev_move_bodies <= prev_members.keys()
                 or prev_stationary_occ == prev_occ or prev_stationary_bodies & prev_members.keys()):
             raise ValueError('Earlier rigid-joint ownership changed; cannot prove independence.')
-        if allow_common_anchor and joint.kind in SCALAR_MOTION_KINDS:
-            # No moving body or moving occurrence may be used in ANY role by
-            # another joint, including as its stationary frame.
+        if joint.id == serial_parent:
+            if (joint.kind not in SCALAR_MOTION_KINDS or joint.suppressed or joint.id not in results
+                    or stationary_occ != prev_occ or not stationary_bodies <= prev_members.keys()
+                    or moving_occ in (prev_occ, prev_stationary_occ)
+                    or set(member_ids) & (prev_members.keys() | prev_stationary_bodies)):
+                raise ValueError(INVALID_PARENT)
+            saw_parent = True
+        elif allow_common_anchor and joint.kind in SCALAR_MOTION_KINDS:
             if (moving_occ == prev_occ or moving_occ == prev_stationary_occ or stationary_occ == prev_occ
                     or set(member_ids) & (prev_members.keys() | prev_stationary_bodies)
                     or stationary_bodies & prev_members.keys()):
@@ -211,6 +234,8 @@ def _check_independence(previous, member_ids, moving_occ, stationary_occ, statio
             peer_owners = {owner for owner in (prev_occ, prev_stationary_occ) if owner is not None}
             if owners & peer_owners or bodies & (set(prev_members) | prev_stationary_bodies):
                 raise ValueError('Independent rigid joints cannot share moving or stationary bodies or component owners.')
+    if serial_parent is not None and not saw_parent:
+        raise ValueError(INVALID_PARENT)
     return shared_with_scalar_peer
 
 
@@ -304,9 +329,10 @@ def _limited_revolute_angle(value, limits, *, joint_name='revolute', wrap_unlimi
 
 def revolute_arguments(args):
     if (not isinstance(args, dict) or SHARED_STATIONARY in args and args[SHARED_STATIONARY] is not True
-            or set(args) - {REVOLUTE_LIMITS, SHARED_STATIONARY}
+            or set(args) - {REVOLUTE_LIMITS, SHARED_STATIONARY, SERIAL_PARENT}
             != {'moving', 'stationary', 'component', 'occurrence', 'members', REVOLUTE_DRIVE_ANGLE}):
         raise ValueError('A revolute joint only supports one drive angle; no lift or lateral offsets.')
+    parent_id(args)
     limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS))
     if REVOLUTE_LIMITS in args and not limits:
         raise ValueError('Omit empty revolute motion settings.')
@@ -347,9 +373,10 @@ def _limited_slider_distance(value, limits, *, joint_name='Slider'):
 
 def slider_arguments(args):
     if (not isinstance(args, dict) or SHARED_STATIONARY in args and args[SHARED_STATIONARY] is not True
-            or set(args) - {SLIDER_LIMITS, SHARED_STATIONARY}
+            or set(args) - {SLIDER_LIMITS, SHARED_STATIONARY, SERIAL_PARENT}
             != {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE}):
         raise ValueError('A slider only supports signed axial travel; no rotation or lateral offset.')
+    parent_id(args)
     limits = validate_slider_limits(args.get(SLIDER_LIMITS))
     if SLIDER_LIMITS in args and not limits:
         raise ValueError('Omit empty Slider motion settings.')
@@ -751,11 +778,11 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZE
     return base, args
 
 
-def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
+def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None, follow_support=False):
     limits = validate_revolute_limits(limits)
     angle = _limited_revolute_angle(angle, limits)
-    require_movable_slot(graph.features, REVOLUTE_JOINT_KIND, (moving, stationary))
-    base, args = _prepare_pair(graph, moving, stationary, 'revolute')
+    require_movable_slot(graph.features, REVOLUTE_JOINT_KIND, () if follow_support else (moving, stationary))
+    base, args = _prepare_pair(graph, moving, stationary, 'revolute', follow_support=follow_support)
     args[REVOLUTE_DRIVE_ANGLE] = angle
     if limits:
         args[REVOLUTE_LIMITS] = limits
@@ -786,11 +813,11 @@ def require_movable_slot(features, requested, endpoints=()):
 
 
 
-def prepare_slider_joint(graph, moving, stationary, *, distance=0., limits=None):
+def prepare_slider_joint(graph, moving, stationary, *, distance=0., limits=None, follow_support=False):
     limits = validate_slider_limits(limits)
     distance = _limited_slider_distance(distance, limits)
-    require_movable_slot(graph.features, SLIDER_JOINT_KIND, (moving, stationary))
-    base, args = _prepare_pair(graph, moving, stationary, 'slider')
+    require_movable_slot(graph.features, SLIDER_JOINT_KIND, () if follow_support else (moving, stationary))
+    base, args = _prepare_pair(graph, moving, stationary, 'slider', follow_support=follow_support)
     if limits:
         args[SLIDER_LIMITS] = limits
     return base, {**args, SLIDER_DRIVE_DISTANCE: distance}
@@ -828,7 +855,7 @@ def prepare_planar_joint(graph, moving, stationary, *, xy=(0., 0.), angle=0., li
     return base, {**args, **motion}
 
 
-def _prepare_pair(graph, moving, stationary, mode):
+def _prepare_pair(graph, moving, stationary, mode, *, follow_support=False):
     start = graph.latest_solid_id
     if start is None:
         raise ValueError('Open a parametric model with two Joint Origins.')
@@ -854,13 +881,22 @@ def _prepare_pair(graph, moving, stationary, mode):
     members = _members(graph.features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     if not moving_bodies <= members.keys() or stationary_bodies & members.keys():
         raise ValueError('The selected origins no longer match the owned moving and stationary bodies.')
+    if type(follow_support) is not bool or follow_support and mode not in ('revolute', 'slider'):
+        raise ValueError(INVALID_PARENT)
+    parent = find_support_joint(peers, graph.results, stationary_occ, stationary_bodies) if follow_support else None
     shared = _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, graph.results,
-                                 allow_common_anchor=mode in ('revolute', 'slider'))
+                                 allow_common_anchor=mode in ('revolute', 'slider'),
+                                 serial_parent=parent.id if parent is not None else None)
+    if parent is not None:
+        _, first_pose = _carry_with_support(mode, first, second, first_pose, second_pose,
+                                            base, features, graph.results, graph.body_names)
     _validate_frames(mode, first, second, first_pose, second_pose)
     args = {'moving': moving, 'stationary': stationary, 'component': component,
             'occurrence': moving_occ, 'members': members}
     if shared:
         args[SHARED_STATIONARY] = True
+    if parent is not None:
+        args[SERIAL_PARENT] = parent.id
     return base, args
 
 
@@ -996,6 +1032,23 @@ def native_joint_motion(mode, args, moving, stationary):
     return translation * rotation, desired, None
 
 
+
+def _carry_with_support(mode, moving, stationary, moving_frame, support_frame, base, features, results, names):
+    # Joint Origins are authored in the solid aggregate before the assembly
+    # block. Re-evaluate those exact authored frames to get its neutral pose.
+    # Storing an old world-space support transform would detach the child
+    # on an upstream geometric edit or document-coordinate change.
+    rest_moving = resolve_origin_frame(moving, base, features, results, names)
+    rest_support = resolve_origin_frame(stationary, base, features, results, names)
+    _validate_frames(mode, moving, stationary, rest_moving, rest_support)
+    if not _same_as_built_pose(moving_frame, rest_moving):
+        raise ValueError('A following joint’s moving component already has another placement.')
+    carried = support_frame.location * rest_support.location.inverse()
+    if not all(isfinite(value) for value in carried.position):
+        raise ValueError('The following joint support transform is not finite.')
+    adjusted = cad.Plane(carried * moving_frame.location)
+    return carried, adjusted
+
 def isolated_motion_witness(graph, feature):
     """Return the authored pair and the actual unchanged final moving-body indices."""
     if feature.kind not in MOTION_JOINT_KINDS or feature.id not in graph.results:
@@ -1003,7 +1056,11 @@ def isolated_motion_witness(graph, feature):
     prefix = graph.before(feature.id)
     moving, stationary, _, _, members, mode = _assembly_joint_arguments(feature)
     source, _ = _assembly_source(feature.input_id, prefix.features, prefix.results, (moving, stationary))
-    _, _, first, second = _origins(moving, stationary, prefix.features, prefix.results, prefix.body_names, source)
+    moving_origin, stationary_origin, first, second = _origins(
+        moving, stationary, prefix.features, prefix.results, prefix.body_names, source)
+    if parent_id(feature.parameters) is not None:
+        _, first = _carry_with_support(mode, moving_origin, stationary_origin, first, second,
+                                       feature.input_id, prefix.features, prefix.results, prefix.body_names)
     if graph.latest_solid is None:
         raise ValueError('No final solid is available for joint animation.')
     final_names = graph.body_names.get(graph.latest_solid_id, ())
@@ -1046,13 +1103,20 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         if (_members(prefix, results, creation.definition.identity, names) != members
                 or not moving_bodies <= members.keys() or stationary_bodies & members.keys()):
             raise ValueError('Component ownership changed. No bodies were moved.')
+        parent = parent_id(feature.parameters)
         _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results,
-                            allow_common_anchor=feature.parameters.get(SHARED_STATIONARY) is True)
+                            allow_common_anchor=feature.parameters.get(SHARED_STATIONARY) is True, serial_parent=parent)
+        carry = None
+        if parent is not None:
+            carry, first_pose = _carry_with_support(mode, first, second, first_pose, second_pose,
+                                                    feature.input_id, prefix, results, body_names)
         _validate_frames(mode, first, second, first_pose, second_pose)
         indices = [index for index, identity in enumerate(names) if identity in members]
         if feature.kind in MOTION_JOINT_KINDS:
             transform, desired, translation = native_joint_motion(mode, feature.parameters, first_pose, second_pose)
-            if translation is not None:
+            if carry is not None:
+                updated = place_bodies(original, indices, transform * carry)
+            elif translation is not None:
                 updated = (original if translation.length == 0.
                            else move_copy_bodies(original, indices, tuple(translation)))
             else:

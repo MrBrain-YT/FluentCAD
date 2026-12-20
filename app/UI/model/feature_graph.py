@@ -348,6 +348,9 @@ def feature_dependencies(feature):
         dependencies.update(key for row in contact_settings(args).sets for key in row.components)
     if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
+    if feature.kind == 'assembly_pose_preset':
+        from UI.model.assembly_pose_preset import pose_dependencies
+        dependencies.update(pose_dependencies(args))
     if feature.kind == MOTION_LINK_KIND:
         from UI.model.motion_link import motion_link_endpoint_ids
         dependencies.update(motion_link_endpoint_ids(args))
@@ -783,6 +786,9 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
+                elif feature.kind == 'assembly_pose_preset':
+                    from UI.model.assembly_pose_preset import evaluate_preset
+                    result = evaluate_preset(feature, features[:index])
                 elif feature.kind == MOTION_LINK_KIND:
                     from UI.model.motion_link import evaluate_motion_link
                     result, issue = evaluate_motion_link(feature, features[:index], results)

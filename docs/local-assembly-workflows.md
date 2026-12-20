@@ -61,14 +61,33 @@ are not geometry and disappear on Cancel or Apply. More specialized origins
 (Between Faces, Circular Center, Edge Intersection, and Planar Face Center)
 remain available independently.
 
-## Motion Link and Animate Model
+## Native joint chains and Motion Links
 
-Author the joints before adding motion links. One assembly can contain up to
-16 independently supported native joints, including multiple Revolute and
-Slider joints. Several scalar joints can reference one stationary component, but no moving
-group can also serve as a support or moving group for a different joint.
-Serial kinematic chains and a mix of scalar and multi-axis movable joints
-are outside this workflow.
+Author the joint origins before the assembly block. One assembly can contain
+up to 16 supported joints, including multiple Revolute and Slider joints.
+Several scalar joints can reference one stationary component. A component
+can have only one joint that drives it; the same moving component cannot be
+selected as another mover.
+
+To build an open chain, add a Revolute or Slider joint to a fixed support,
+then open another joint. Select the moving origin on a new component and
+the stationary origin on the preceding joint's moving component. Enable
+**Follow an earlier moving support**. This option records the exact earlier
+joint, not simply the nearest geometry. Body-Attached X, matching native
+axes in the authored neutral configuration and the regular joint limits
+still apply. Add each follower after its support. Multiple branches are
+supported, with up to eight successive following joints on one path.
+A root hinge can carry, for example, a rail perpendicular to its own axis.
+All bodies owned by a moving component retain their relative placement.
+
+The downstream reference frame is recomputed against the current exact
+native geometry. Driving an upstream joint moves its followers even when
+their own travel or angles are unchanged. Suppressing a parent blocks its
+dependent motion instead of attaching the followers to a similar body.
+Restore the parent or suppress the affected descendants; the Timeline's
+deletion review includes all dependent joints and links. Closed chains,
+multiple drives for one component, mixing these chains with multi-axis
+movable joints, and collisions are not solved.
 
 In **Assemble → Motion Link**, choose two solved joints and enter the positive
 motion at each end. Both can rotate, both can slide, or one can rotate while
@@ -82,20 +101,41 @@ Different pairs can have different ratios. Each joint may belong to one
 pair, even if the pair is temporarily suppressed. Suppression frees its
 motion but keeps the pairing; if the saved positions no longer agree after
 an independent drive, edit the suppressed link before restoring it.
-Deleting a joint also proposes deleting its dependent Motion Link, not
-unrelated pairs.
+
+## Preview, capture, and recall a position
 
 **Assemble → Animate Model** can show all active scalar mechanisms at once.
 Each solved pair can be driven by either joint or held at the saved position;
-an unpaired joint can move on its own. Display groups are prepared once
-from the current body mesh. Playback changes display transforms only,
-within the shared motion limits for each pair, and does not change the
-Timeline, body visibility settings, saved geometry, or Undo history.
-**Animate Linked Joints** is still available for an individual link.
-Neither command is a physics or collision prediction. Animate Model
-refuses enabled contact settings or Slider Tangency rather than silently
-ignoring those constraints.
+an unpaired joint can move on its own. Holding a follower keeps its drive
+coordinate, not its world position. A linked or individual animation within
+an open chain opens the common preview focused on that mechanism. The
+standalone animation commands are unchanged for unrelated mechanisms.
 
-Projects with expanded scalar assemblies use archive version 237, including
-when those assemblies are only present in Undo, Redo or a saved draft.
-The original Revolute/Slider pair format is still supported.
+Display groups are prepared once from the current body mesh. Playback changes
+display transforms, not the Timeline, native geometry or Undo history.
+Pause and resume, or enter exact drive values and click **Preview Position**.
+The preview uses the same motion ratios and limits as the CAD replay.
+**Revert Position** restores the committed pose. **Capture Position** rebuilds
+the chosen frame once, checks that the actual BREP poses match the reviewed
+display, and records all drive changes as one Undo action.
+
+For a reusable state, open **Assemble → Assembly Position Presets**, enter a
+name and select **Save Current Position**. A preset records the current
+coordinates, exact Joint Origins, ownership and Motion Links without moving
+any body. Open the preset later from this panel or its Timeline entry.
+**Preview Position** and **Apply Position Preset** are separate steps.
+Up to 24 named positions are supported. A preset can't silently rebind its
+joints, ignore a changed Motion Link, or clamp coordinates after a limit
+change. Cancel restores the original display. Applying a preset is one
+Undo action; the rest of the presets remain in the document.
+
+These commands are not a physics or collision prediction. Animate Model and
+position recall refuse enabled contact settings or Slider Tangency rather
+than silently ignoring them.
+
+Projects with expanded scalar pairs use archive version 237, following
+joints use 239, and saved position presets use 240, including when those
+features are present only in Undo, Redo or a saved draft. The original
+Revolute/Slider pair format is still supported. Checklist #0793–0798 and
+#0806–0808 are expanded within the limits above; this isn't general assembly
+constraint parity.

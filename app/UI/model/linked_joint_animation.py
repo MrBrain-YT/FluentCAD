@@ -53,6 +53,7 @@ class LinkedJointMotion:
                 or not isinstance(link, (MotionLink, ParallelMotionLink))):
             raise ValueError('Select an active solved Motion Link for animation.')
         self.link = link
+        self.step_id = identity
         self.keys = ('angle', 'travel') if isinstance(link, MotionLink) else ('first', 'second')
         self.features = tuple(graph.feature_step(key) for key in link.endpoints)
         self.endpoints = tuple(_Endpoint(graph, feature, key)

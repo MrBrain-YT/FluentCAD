@@ -246,6 +246,10 @@ def animate_revolute_joint(owner, feature_id):
     feature = next((item for item in graph.features if item.id == feature_id), None)
     if feature is None:
         return False
+    from UI.model.serial_joint import SERIAL_PARENT, serial_roles
+    if SERIAL_PARENT in feature.parameters or feature.id in serial_roles(graph.features):
+        from UI.main.assembly_animation import animate_assembly
+        return animate_assembly(owner, focus_joint=feature_id)
     try:
         if feature.kind == REVOLUTE_JOINT_KIND:
             dialog = RevoluteAnimationDialog(manager, graph, feature, owner.window)

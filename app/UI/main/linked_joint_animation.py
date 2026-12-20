@@ -126,6 +126,14 @@ def animate_linked_joint(owner, identity):
     if (not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part
             or manager.active_component_occurrence is not None):
         return False
+    from UI.model.serial_joint import SERIAL_PARENT, serial_roles
+    result = graph.results.get(identity)
+    roles = serial_roles(graph.features)
+    if any((step := graph.feature_step(key)) is not None
+           and (SERIAL_PARENT in step.parameters or key in roles)
+           for key in getattr(result, 'endpoints', ())):
+        from UI.main.assembly_animation import animate_assembly
+        return animate_assembly(owner, focus_link=identity)
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     try:
         dialog = LinkedJointAnimationDialog(manager, graph, identity, owner.window, translate=translate)

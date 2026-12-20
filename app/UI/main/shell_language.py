@@ -3400,6 +3400,68 @@ _RU = {
         'От текущего положения: первое {first} → второе {second}.',
     '{first} ↔ {second}: {delta1} → {delta2}': '{first} ↔ {second}: {delta1} → {delta2}',
     'Drive {joint}': 'Ведущее: {joint}',
+    'Assembly Position Presets': 'Сохранённые положения сборки',
+    'Assembly Position Presets…': 'Сохранённые положения сборки…',
+    'Save the current joint positions by name, or preview a saved position before applying it.':
+        'Сохраните текущие положения шарниров под именем или просмотрите сохранённое положение перед применением.',
+    'Choose a saved position…': 'Выберите сохранённое положение…',
+    'Saved position': 'Сохранённое положение',
+    'New preset name': 'Имя нового положения',
+    'Preview Position Preset…': 'Предпросмотр сохранённого положения…',
+    'Apply Position Preset': 'Применить положение',
+    'Save Current Position': 'Сохранить текущее положение',
+    'The model changed. Reopen Assembly Position Presets.':
+        'Модель изменилась. Откройте сохранённые положения заново.',
+    'The assembly is already in this saved position.': 'Сборка уже находится в этом положении.',
+    'Show the moving components before previewing their saved position.':
+        'Покажите подвижные компоненты перед предпросмотром сохранённого положения.',
+    'The saved position preview is no longer available.': 'Предпросмотр сохранённого положения больше недоступен.',
+    'Preview only. Apply to save this position in the assembly.': 'Это предпросмотр. Примените положение, чтобы сохранить его в сборке.',
+    'Position preset saved.': 'Положение сохранено.',
+    'Saved assembly position applied.': 'Сохранённое положение сборки применено.',
+    'Enter a unique preset name with 1–80 characters.': 'Введите уникальное имя положения от 1 до 80 символов.',
+    'A position preset already uses that name.': 'Сохранённое положение с таким именем уже есть.',
+    'An assembly can contain at most 24 position presets.': 'Для одной сборки можно сохранить до 24 положений.',
+    'Select an active saved position preset.': 'Выберите активное сохранённое положение.',
+    'The saved assembly pose has invalid joint or Motion Link references.':
+        'Сохранённое положение содержит недопустимые ссылки на шарниры или связи движения.',
+    'This position preset no longer matches the active joints or Motion Links.':
+        'Сохранённое положение не соответствует активным шарнирам или связям движения.',
+    'Resume': 'Продолжить',
+    'Preview Position': 'Предпросмотр положения',
+    'Drive position': 'Положение привода',
+    'Choose an active drive and a finite assembly coordinate.':
+        'Выберите активный привод и задайте конечное числовое положение.',
+    'Position preview. Capture it or revert to the saved position.':
+        'Положение показано в предпросмотре. Зафиксируйте его или вернитесь к сохранённому.',
+    'Paused. Capture this pose or revert to the saved position.':
+        'Пауза. Можно сохранить эту позу или вернуться к прежнему положению.',
+    'Assembly position captured. Undo restores the previous pose.':
+        'Положение сборки сохранено. Отмена вернёт предыдущую позу.',
+    'The assembly preview pose does not match the reviewed mechanisms.':
+        'Поза предпросмотра не соответствует проверенным механизмам сборки.',
+    'A reviewed assembly coordinate is outside its joint limits.':
+        'Одно из положений привода выходит за ограничения шарнира.',
+    'Capture Position could not preserve the assembly bodies.':
+        'Не удалось сохранить положение без потери тел сборки.',
+    'The captured CAD pose did not match the reviewed animation frame.':
+        'Итоговое положение тел не совпало с кадром предпросмотра.',
+    'Show the moving components at the proposed pose without changing the model.':
+        'Показать подвижные компоненты в предлагаемом положении, не изменяя модель.',
+    'Follow an earlier moving support': 'Следовать за ранее подвижной опорой',
+    'The stationary origin must belong to the moving component of one earlier Revolute or Slider.':
+        'Опорная точка должна принадлежать подвижному компоненту одного более раннего шарнира вращения или скольжения.',
+    'A following joint needs one earlier active Revolute or Slider as its exact support.':
+        'Ведомому шарниру нужна точная опора из одного более раннего активного шарнира вращения или скольжения.',
+    'At most eight successive following joints are supported on one path.':
+        'В одной цепочке поддерживается до восьми последовательных ведомых шарниров.',
+    'A following joint’s moving component already has another placement.':
+        'Подвижному компоненту ведомого шарнира уже задано другое положение.',
+    'The following joint support transform is not finite.': 'Не удалось определить конечное положение опоры ведомого шарнира.',
+    'A following component moves with its support even when its own drive is held.':
+        'Ведомый компонент движется за опорой даже при удержании собственного привода.',
+    'Carries downstream components.': 'Перемещает ведомые компоненты.',
+    'The selected assembly mechanism has no nonzero preview range.': 'У выбранного механизма нет доступного диапазона движения.',
     'Animate Model': 'Анимация модели',
     'Animate Model…': 'Анимация модели…',
     'Choose which mechanisms to move. The model stays unchanged after playback.':

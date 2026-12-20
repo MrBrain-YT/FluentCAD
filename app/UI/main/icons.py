@@ -576,6 +576,14 @@ def _link(g, key):
         g.polygon((11, 21), (11, 30), (19, 25.5), fill=TEAL, color=TEAL)
         g.line((22, 24), (28, 24), color=TEAL, width=1.5)
         g.line((22, 28), (26, 28), color=TEAL, width=1.5)
+    elif key == 'assembly_pose_preset':
+        g.rect(6, 6, 20, 20, fill=LIGHT, radius=2)
+        g.line((10, 12), (22, 12), color=VIOLET, width=1.6)
+        g.line((10, 17), (22, 17), color=VIOLET, width=1.6)
+        g.line((10, 22), (22, 22), color=VIOLET, width=1.6)
+        g.dot(13, 12, TEAL)
+        g.dot(19, 17, TEAL)
+        g.dot(15, 22, TEAL)
     elif key == 'motion_link_scalar_pair':
         g.oval(9, 15, 5, 5, fill=LIGHT)
         g.line((9, 15), (9, 10), color=VIOLET, width=2.)
@@ -881,7 +889,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern construction_pattern entity_mirror construction_mirror material_mirror'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
-           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair animate_model'.split())
+           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair animate_model assembly_pose_preset'.split())
 
 
 def _draw(g, key):
