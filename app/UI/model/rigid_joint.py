@@ -19,6 +19,7 @@ from UI.model.transforms import move_copy_bodies, place_bodies, place_body_group
 _MAX_INDEPENDENT_JOINTS = 16
 SCALAR_MOTION_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND))
 MOTION_LINK_KIND = 'motion_link_scalar_pair'
+SHARED_STATIONARY = 'shared_stationary'
 MAX_RIGID_GROUP_MOVERS = 8
 INCLUDE_CHILDREN = 'include_children'
 FOLLOW_GROUNDED = 'follow_grounded_children'
@@ -100,7 +101,7 @@ def dependencies(args):
 def validate_history(features):
     """The supported assembly block remains terminal for solids and ownership."""
     count, active, group_seen, link_seen = 0, False, False, False
-    movers = []
+    movers, linked_endpoints = [], set()
     tangent_seen = False
     permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
@@ -110,14 +111,17 @@ def validate_history(features):
                 return feature.id, 'Additional joints cannot follow an active Slider Tangency relationship.'
             count += 1
             if link_seen:
-                return feature.id, 'Assembly joints must precede the Motion Link.'
+                return feature.id, 'Assembly joints must precede all Motion Links.'
             group_seen = group_seen or feature.kind == RIGID_GROUP_KIND
             if group_seen and count > 1:
                 return feature.id, _GROUP_EXCLUSIVE
             if feature.kind in MOTION_JOINT_KINDS:
-                if movers and (len(movers) != 1 or not {movers[0].kind, feature.kind} == SCALAR_MOTION_KINDS
-                               or _joint_origin_ids(movers[0]) & _joint_origin_ids(feature)):
-                    return feature.id, 'Only one movable joint is supported except for a disjoint Revolute and Slider pair.'
+                if movers and (feature.kind not in SCALAR_MOTION_KINDS or any(
+                        peer.kind not in SCALAR_MOTION_KINDS
+                        or _scalar_origin_conflict(peer, feature.parameters.get('moving'),
+                                                   feature.parameters.get('stationary'),
+                                                   feature.parameters.get(SHARED_STATIONARY) is True) for peer in movers)):
+                    return feature.id, 'Only one movable joint is supported except for disjoint Revolute or Slider joints.'
                 movers.append(feature)
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
@@ -125,8 +129,17 @@ def validate_history(features):
         elif feature.kind == 'tangent_slider_relationship':
             tangent_seen = tangent_seen or not feature.suppressed
         elif feature.kind == MOTION_LINK_KIND:
-            if link_seen or len(movers) != 2:
-                return feature.id, 'Motion Link requires exactly one preceding Revolute and Slider pair.'
+            from UI.model.motion_link import read_motion_link
+            try:
+                link = read_motion_link(feature.parameters)
+            except ValueError as exc:
+                return feature.id, str(exc)
+            peers = {joint.id: joint.kind for joint in movers}
+            if tuple(peers.get(key) for key in link.endpoints) != link.kinds:
+                return feature.id, 'Motion Link needs two preceding joints of the saved types.'
+            if linked_endpoints.intersection(link.endpoints):
+                return feature.id, 'A joint can belong to only one Motion Link, even if the link is suppressed.'
+            linked_endpoints.update(link.endpoints)
             link_seen = True
         elif active and not feature.suppressed and feature.kind not in permitted:
             return feature.id, 'Suppress or remove active assembly joints before adding later solid or ownership operations.'
@@ -136,6 +149,14 @@ def validate_history(features):
 def _joint_origin_ids(feature):
     return {value for value in (feature.parameters.get('moving'), feature.parameters.get('stationary'))
             if isinstance(value, str)}
+
+
+def _scalar_origin_conflict(peer, moving, stationary, allow_common_anchor):
+    if not allow_common_anchor or peer.kind not in SCALAR_MOTION_KINDS:
+        return bool({moving, stationary} & _joint_origin_ids(peer))
+    return (moving in _joint_origin_ids(peer)
+            or stationary == peer.parameters.get('moving'))
+
 
 
 def _assembly_source(base, prefix, results, pairs):
@@ -161,8 +182,10 @@ def _assembly_source(base, prefix, results, pairs):
     return effective, previous
 
 
-def _check_independence(previous, member_ids, moving_occ, stationary_occ, stationary_bodies, results):
-    """Reject implicit chains, multiple constraints on a body, and shared owners."""
+def _check_independence(previous, member_ids, moving_occ, stationary_occ, stationary_bodies,
+                        results, *, allow_common_anchor=False):
+    """Reject implicit chains; only scalar joints may explicitly share stationary geometry."""
+    shared_with_scalar_peer = False
     bodies = set(member_ids) | stationary_bodies
     owners = {entry for entry in (moving_occ, stationary_occ) if entry is not None}
     for joint in previous:
@@ -175,9 +198,20 @@ def _check_independence(previous, member_ids, moving_occ, stationary_occ, statio
         if (actual_prev_occ != prev_occ or not prev_move_bodies <= prev_members.keys()
                 or prev_stationary_occ == prev_occ or prev_stationary_bodies & prev_members.keys()):
             raise ValueError('Earlier rigid-joint ownership changed; cannot prove independence.')
-        peer_owners = {owner for owner in (prev_occ, prev_stationary_occ) if owner is not None}
-        if owners & peer_owners or bodies & (set(prev_members) | prev_stationary_bodies):
-            raise ValueError('Independent rigid joints cannot share moving or stationary bodies or component owners.')
+        if allow_common_anchor and joint.kind in SCALAR_MOTION_KINDS:
+            # No moving body or moving occurrence may be used in ANY role by
+            # another joint, including as its stationary frame.
+            if (moving_occ == prev_occ or moving_occ == prev_stationary_occ or stationary_occ == prev_occ
+                    or set(member_ids) & (prev_members.keys() | prev_stationary_bodies)
+                    or stationary_bodies & prev_members.keys()):
+                raise ValueError('A moving component cannot be reused as a mover or support for another joint.')
+            shared_with_scalar_peer |= bool(stationary_bodies & prev_stationary_bodies
+                                            or stationary_occ is not None and stationary_occ == prev_stationary_occ)
+        else:
+            peer_owners = {owner for owner in (prev_occ, prev_stationary_occ) if owner is not None}
+            if owners & peer_owners or bodies & (set(prev_members) | prev_stationary_bodies):
+                raise ValueError('Independent rigid joints cannot share moving or stationary bodies or component owners.')
+    return shared_with_scalar_peer
 
 
 def _pose_owner(origin):
@@ -269,7 +303,8 @@ def _limited_revolute_angle(value, limits, *, joint_name='revolute', wrap_unlimi
 
 
 def revolute_arguments(args):
-    if (not isinstance(args, dict) or set(args) - {REVOLUTE_LIMITS}
+    if (not isinstance(args, dict) or SHARED_STATIONARY in args and args[SHARED_STATIONARY] is not True
+            or set(args) - {REVOLUTE_LIMITS, SHARED_STATIONARY}
             != {'moving', 'stationary', 'component', 'occurrence', 'members', REVOLUTE_DRIVE_ANGLE}):
         raise ValueError('A revolute joint only supports one drive angle; no lift or lateral offsets.')
     limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS))
@@ -311,7 +346,8 @@ def _limited_slider_distance(value, limits, *, joint_name='Slider'):
 
 
 def slider_arguments(args):
-    if (not isinstance(args, dict) or set(args) - {SLIDER_LIMITS}
+    if (not isinstance(args, dict) or SHARED_STATIONARY in args and args[SHARED_STATIONARY] is not True
+            or set(args) - {SLIDER_LIMITS, SHARED_STATIONARY}
             != {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE}):
         raise ValueError('A slider only supports signed axial travel; no rotation or lateral offset.')
     limits = validate_slider_limits(args.get(SLIDER_LIMITS))
@@ -727,15 +763,27 @@ def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
 
 
 def require_movable_slot(features, requested, endpoints=()):
-    if any(feature.kind == requested for feature in features):
+    if requested not in SCALAR_MOTION_KINDS and any(feature.kind == requested for feature in features):
         label = {REVOLUTE_JOINT_KIND: 'revolute', SLIDER_JOINT_KIND: 'slider',
                  CYLINDRICAL_JOINT_KIND: 'cylindrical', PIN_SLOT_JOINT_KIND: 'Pin-Slot',
                  PLANAR_JOINT_KIND: 'planar', BALL_JOINT_KIND: 'ball'}[requested]
         raise ValueError(f'Only one {label} joint is supported per assembly.')
     movers = [feature for feature in features if feature.kind in MOTION_JOINT_KINDS]
-    if movers and (len(movers) != 1 or {requested, movers[0].kind} != SCALAR_MOTION_KINDS
-                   or set(endpoints) & _joint_origin_ids(movers[0])):
-        raise ValueError('Only one movable joint is supported except for a disjoint Revolute and Slider pair.')
+    if requested in SCALAR_MOTION_KINDS and len(endpoints) == 2 and any(
+            step.kind == requested and _scalar_origin_conflict(step, *endpoints, allow_common_anchor=True)
+            for step in movers):
+        label = 'revolute' if requested == REVOLUTE_JOINT_KIND else 'slider'
+        raise ValueError(f'Only one {label} joint can use these Joint Origins.')
+    if movers and (requested not in SCALAR_MOTION_KINDS or any(
+            step.kind not in SCALAR_MOTION_KINDS or
+            len(endpoints) == 2 and _scalar_origin_conflict(step, *endpoints, allow_common_anchor=True)
+            for step in movers)):
+        raise ValueError('Only one movable joint is supported except for disjoint Revolute or Slider joints.')
+    if any(feature.kind == MOTION_LINK_KIND for feature in features):
+        raise ValueError('Add assembly joints before creating Motion Links.')
+    if sum(feature.kind in ASSEMBLY_JOINT_KINDS for feature in features) >= _MAX_INDEPENDENT_JOINTS:
+        raise ValueError('An assembly can contain at most 16 independent joints.')
+
 
 
 def prepare_slider_joint(graph, moving, stationary, *, distance=0., limits=None):
@@ -806,10 +854,13 @@ def _prepare_pair(graph, moving, stationary, mode):
     members = _members(graph.features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     if not moving_bodies <= members.keys() or stationary_bodies & members.keys():
         raise ValueError('The selected origins no longer match the owned moving and stationary bodies.')
-    _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, graph.results)
+    shared = _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, graph.results,
+                                 allow_common_anchor=mode in ('revolute', 'slider'))
     _validate_frames(mode, first, second, first_pose, second_pose)
     args = {'moving': moving, 'stationary': stationary, 'component': component,
             'occurrence': moving_occ, 'members': members}
+    if shared:
+        args[SHARED_STATIONARY] = True
     return base, args
 
 
@@ -995,7 +1046,8 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         if (_members(prefix, results, creation.definition.identity, names) != members
                 or not moving_bodies <= members.keys() or stationary_bodies & members.keys()):
             raise ValueError('Component ownership changed. No bodies were moved.')
-        _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results)
+        _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results,
+                            allow_common_anchor=feature.parameters.get(SHARED_STATIONARY) is True)
         _validate_frames(mode, first, second, first_pose, second_pose)
         indices = [index for index, identity in enumerate(names) if identity in members]
         if feature.kind in MOTION_JOINT_KINDS:

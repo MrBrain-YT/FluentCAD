@@ -60,3 +60,42 @@ wall can expose the centers of its circular rims while Ctrl is held. Markers
 are not geometry and disappear on Cancel or Apply. More specialized origins
 (Between Faces, Circular Center, Edge Intersection, and Planar Face Center)
 remain available independently.
+
+## Motion Link and Animate Model
+
+Author the joints before adding motion links. One assembly can contain up to
+16 independently supported native joints, including multiple Revolute and
+Slider joints. Several scalar joints can reference one stationary component, but no moving
+group can also serve as a support or moving group for a different joint.
+Serial kinematic chains and a mix of scalar and multi-axis movable joints
+are outside this workflow.
+
+In **Assemble → Motion Link**, choose two solved joints and enter the positive
+motion at each end. Both can rotate, both can slide, or one can rotate while
+the other slides. Reverse changes the sign, not the saved pose. For example,
+12° ↔ 36° with Reverse means +12° on the first joint moves the second by
+−36° from the saved reference. Either joint can lead. Drives that would put
+the follower beyond its limit are refused; the assembly is not partly
+updated. Editing reviews the ratio at the current pose without moving bodies.
+
+Different pairs can have different ratios. Each joint may belong to one
+pair, even if the pair is temporarily suppressed. Suppression frees its
+motion but keeps the pairing; if the saved positions no longer agree after
+an independent drive, edit the suppressed link before restoring it.
+Deleting a joint also proposes deleting its dependent Motion Link, not
+unrelated pairs.
+
+**Assemble → Animate Model** can show all active scalar mechanisms at once.
+Each solved pair can be driven by either joint or held at the saved position;
+an unpaired joint can move on its own. Display groups are prepared once
+from the current body mesh. Playback changes display transforms only,
+within the shared motion limits for each pair, and does not change the
+Timeline, body visibility settings, saved geometry, or Undo history.
+**Animate Linked Joints** is still available for an individual link.
+Neither command is a physics or collision prediction. Animate Model
+refuses enabled contact settings or Slider Tangency rather than silently
+ignoring those constraints.
+
+Projects with expanded scalar assemblies use archive version 237, including
+when those assemblies are only present in Undo, Redo or a saved draft.
+The original Revolute/Slider pair format is still supported.

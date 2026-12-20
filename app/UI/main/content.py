@@ -5397,6 +5397,10 @@ class LayoutManager:
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
 
+    def animate_assembly(self):
+        from UI.main.assembly_animation import animate_assembly
+        return animate_assembly(self)
+
     def open_motion_link(self, identity=None):
         from UI.main.motion_link_dialog import open_motion_link
         return open_motion_link(self, identity)
@@ -6415,7 +6419,7 @@ class LayoutManager:
         cube.gestureStarted.connect(self.camera_transition.stop)
 
     def exec_viewport_tool(self, dialog):
-        """Keep surface tools on the operation panel below the ViewCube."""
+        """Keep viewport tools on the operation panel below the ViewCube."""
         from UI.main.panel_inputs import run_viewport_tool
         return run_viewport_tool(self, dialog)
 
@@ -9811,6 +9815,7 @@ class LayoutManager:
             ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
             ("contact_settings", "Contact Settings", self.open_contact_settings),
             ("motion_link_scalar_pair", "Motion Link…", self.open_motion_link),
+            ("animate_model", "Animate Model…", self.animate_assembly),
         ], {"rigid_joint_aligned", "rigid_joint_as_built"})
 
         self.ribbon_group(top_layout, 'configure', "Configure", [

@@ -344,7 +344,8 @@ def feature_dependencies(feature):
     if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
     if feature.kind == MOTION_LINK_KIND:
-        dependencies.update(value for value in (args.get('revolute'), args.get('slider')) if isinstance(value, str))
+        from UI.model.motion_link import motion_link_endpoint_ids
+        dependencies.update(motion_link_endpoint_ids(args))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
     if (feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD

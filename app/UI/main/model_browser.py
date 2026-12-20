@@ -2175,13 +2175,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 hint = self._translate('Suppressed Motion Link' if step.suppressed else graph.blocked.get(step.id, ''))
             else:
                 link = graph.results[step.id]
-                first = graph.feature_name(link.revolute)
-                second = graph.feature_name(link.slider)
                 from UI.model.document_units import LENGTH_UNITS
+                from UI.model.rigid_joint import SLIDER_JOINT_KIND
                 units = getattr(manager, 'document_units', 'mm')
-                length = link.angle_unit * link.pitch / LENGTH_UNITS[units]
-                hint = self._translate('{first} ↔ {second}: +{angle}° → {length} {units}').format(
-                    first=first, second=second, angle=f'{link.angle_unit:.8g}', length=f'{length:+.8g}', units=units)
+                first, second = (graph.feature_name(key) for key in link.endpoints)
+                shifts = []
+                for i, (kind, value) in enumerate(zip(link.kinds, link.ratio_units, strict=True)):
+                    if i == 1 and link.reverse:
+                        value = -value
+                    if kind == SLIDER_JOINT_KIND:
+                        shifts.append(f'{value / LENGTH_UNITS[units]:+.8g} {units}')
+                    else:
+                        shifts.append(f'{value:+.8g}°')
+                hint = self._translate('{first} ↔ {second}: {delta1} → {delta2}').format(
+                    first=first, second=second, delta1=shifts[0], delta2=shifts[1])
             row.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
         has_rows = bool(self.joint_symbols.rows)
         has_links = bool(self.motion_link_group.childCount())

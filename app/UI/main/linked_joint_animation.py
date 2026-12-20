@@ -4,6 +4,7 @@ from time import monotonic
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.main.move_display_preview import LinkedMoveDisplayPreview, display_location_matrix
 from UI.main.revolute_animation import DisplayJointPlayback
 from UI.model.document_units import LENGTH_UNITS
@@ -17,7 +18,7 @@ class LinkedJointPlayback(DisplayJointPlayback):
         self.plan = LinkedJointMotion(graph, identity)
         super().__init__(manager, graph, self.plan.groups, parent, clock=clock,
                          actor_prefix='fluent_linked_joint_playback_', preview_type=LinkedMoveDisplayPreview)
-        self.driver = 'angle'
+        self.driver = self.plan.keys[0]
 
     def frame(self, elapsed):
         pose = self.plan.pose_at(elapsed, self.driver)
@@ -32,6 +33,7 @@ class LinkedJointAnimationDialog(QtWidgets.QDialog):
     def __init__(self, manager, graph, identity, parent=None, *, translate=lambda text: text):
         super().__init__(parent)
         self.setObjectName('linkedJointAnimation')
+        self.setProperty('anchorUnderCube', True)
         self.setWindowTitle(translate('Animate Linked Joints'))
         self.translate = translate
         self.playback = LinkedJointPlayback(manager, graph, identity, self)
@@ -44,8 +46,13 @@ class LinkedJointAnimationDialog(QtWidgets.QDialog):
         layout.addWidget(description)
         self.driver = QtWidgets.QComboBox()
         self.driver.setObjectName('linkedJointAnimationDriver')
-        self.driver.addItem(translate('Drive Revolute'), 'angle')
-        self.driver.addItem(translate('Drive Slider'), 'travel')
+        plan = self.playback.plan
+        if plan.keys == ('angle', 'travel'):
+            self.driver.addItem(translate('Drive Revolute'), 'angle')
+            self.driver.addItem(translate('Drive Slider'), 'travel')
+        else:
+            for feature, key in zip(plan.features, plan.keys, strict=True):
+                self.driver.addItem(translate('Drive {joint}').format(joint=translate(feature.name)), key)
         layout.addWidget(self.driver)
         self.interval = QtWidgets.QLabel()
         self.interval.setTextFormat(QtCore.Qt.PlainText)
@@ -78,9 +85,19 @@ class LinkedJointAnimationDialog(QtWidgets.QDialog):
             minimum=f'{axis.minimum / factor:.6g}{unit}', maximum=f'{axis.maximum / factor:.6g}{unit}'))
         self._show_pose(*self.playback.plan.initial)
 
-    def _show_pose(self, angle, distance):
-        self.pose.setText(self.translate('Revolute: {angle}°\nSlider: {travel} {unit}').format(
-            angle=f'{angle:.6g}', travel=f'{distance / self.factor:.6g}', unit=self.units))
+    def _show_pose(self, first, second):
+        plan = self.playback.plan
+        if plan.keys == ('angle', 'travel'):
+            self.pose.setText(self.translate('Revolute: {angle}°\nSlider: {travel} {unit}').format(
+                angle=f'{first:.6g}', travel=f'{second / self.factor:.6g}', unit=self.units))
+            return
+        rows = []
+        for feature, key, value in zip(plan.features, plan.keys, (first, second), strict=True):
+            linear = plan.axis(key).linear
+            suffix = ' ' + self.units if linear else '°'
+            value /= self.factor if linear else 1.
+            rows.append(f'{self.translate(feature.name)}: {value:.6g}{suffix}')
+        self.pose.setText('\n'.join(rows))
 
     def play(self):
         if self.playback.play():
@@ -119,7 +136,7 @@ def animate_linked_joint(owner, identity):
         if not dialog.play():
             owner.report_status(dialog.status.text())
             return False
-        dialog.exec()
+        run_viewport_tool(owner, dialog)
         return True
     finally:
         if dialog.playback.timer.isActive():

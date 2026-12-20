@@ -3275,6 +3275,38 @@ _RU = {
     'Suppressed Motion Link': 'Связь движения подавлена',
     'One Revolute and one Slider, linked in both directions.': 'Шарнир и ползун связаны в обоих направлениях.',
     'Link one Revolute and one independent Slider. The current positions are the reference; editing the ratio keeps them where they are.': 'Свяжи шарнир и независимый ползун. Текущие положения берутся за исходные; изменение отношения их не сдвигает.',
+    ('Link two independent Revolute or Slider joints. Editing the ratio '
+     'uses the current positions as the reference without moving either component.'):
+        'Свяжи два независимых вращательных или поступательных соединения. Изменение отношения не сдвигает компоненты: исходными будут текущие положения.',
+    'First Joint': 'Первое соединение',
+    'Second Joint': 'Второе соединение',
+    'First Joint movement': 'Перемещение первого',
+    'Second Joint movement': 'Перемещение второго',
+    'From this pose: first joint {first} → second joint {second}.':
+        'От текущего положения: первое {first} → второе {second}.',
+    '{first} ↔ {second}: {delta1} → {delta2}': '{first} ↔ {second}: {delta1} → {delta2}',
+    'Drive {joint}': 'Ведущее: {joint}',
+    'Animate Model': 'Анимация модели',
+    'Animate Model…': 'Анимация модели…',
+    'Choose which mechanisms to move. The model stays unchanged after playback.':
+        'Выбери механизмы для анимации. Сохранённое положение модели не изменится.',
+    'Mechanism {number}': 'Механизм {number}',
+    'Hold saved position': 'Оставить в сохранённом положении',
+    'Animate Model does not simulate contacts or Slider Tangency.':
+        'Анимация модели не рассчитывает столкновения и касательность ползуна.',
+    'Animate Model supports Revolute and Slider joints. Use Animate Joint for other types.':
+        'Анимация модели поддерживает вращательные и поступательные соединения. Для других типов используй анимацию соединения.',
+    'Resolve or suppress the unavailable joints before animating the model.':
+        'Исправь или подави недоступные соединения перед анимацией.',
+    'Animate Model needs solved joints with distinct moving body groups.':
+        'Для анимации модели нужны рассчитанные соединения с разными подвижными группами.',
+    'No solved joint has a nonzero animation range.': 'У рассчитанных соединений нет диапазона для анимации.',
+    'A joint can belong to only one Motion Link, even if the link is suppressed.':
+        'Соединение может входить только в одну связь движения, даже если она подавлена.',
+    'Select two distinct solved Revolute or Slider joints.':
+        'Выбери два разных рассчитанных вращательных или поступательных соединения.',
+    'The same-type Motion Link ratio is outside the supported range.':
+        'Отношение движений для одинаковых типов соединений вне допустимого диапазона.',
     'For this rotation': 'На этот угол',
     'Use this travel': 'Такой ход',
     'From this pose: +{angle}° means {distance} {units} of travel.': 'От текущего положения: +{angle}° соответствует ходу {distance} {units}.',

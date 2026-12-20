@@ -478,7 +478,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             members = set(self.preview_feature.parameters['members'])
             from UI.model.motion_link import active_endpoint_link
             if (self.revolute or self.slider) and (link := active_endpoint_link(graph, self.preview_feature.id)):
-                other = link.slider if self.revolute else link.revolute
+                other = next(endpoint for endpoint in link.endpoints if endpoint != self.preview_feature.id)
                 members.update(graph.feature_step(other).parameters['members'])
             names = graph.body_names[graph.latest_solid_id]
             bodies = [cad.Solid(TopoDS.Solid_s(BRepBuilderAPI_Copy(body.wrapped, True, False).Shape()))

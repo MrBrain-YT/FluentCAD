@@ -661,6 +661,7 @@ _TRI_CORNER_ARCHIVE_VERSION = 233
 _EXTENDED_LOFT_ARCHIVE_VERSION = 234
 _SPATIAL_PATTERN_ARCHIVE_VERSION = 235
 _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION = 236
+_PARALLEL_JOINT_ARCHIVE_VERSION = 237
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1178,7 +1179,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
                               _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0,
                               _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0,
-                              _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION if _uses_reviewed_pattern_compute(manifest) else 0)
+                              _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION if _uses_reviewed_pattern_compute(manifest) else 0,
+                              _PARALLEL_JOINT_ARCHIVE_VERSION if _uses_parallel_joints(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1271,6 +1273,21 @@ def validate_sketch_draft(draft, *, previous=None):
     if feature is None or feature.kind != 'planar_sketch' or feature.id not in graph.results:
         raise ValueError('The recovered sketch draft is unavailable.')
     return graph, feature.id, draft['is_new']
+
+
+def _uses_parallel_joints(manifest):
+    from UI.model.rigid_joint import MOTION_LINK_KIND, SCALAR_MOTION_KINDS, SHARED_STATIONARY
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        kinds = [row.get('kind') for row in graph['features'] if isinstance(row, dict)]
+        if (any(kinds.count(kind) > 1 for kind in SCALAR_MOTION_KINDS) or kinds.count(MOTION_LINK_KIND) > 1
+                or sum(kind in SCALAR_MOTION_KINDS for kind in kinds if isinstance(kind, str)) > 2):
+            return True
+    return (any('joint_kind' in args for args in _feature_records(manifest, MOTION_LINK_KIND))
+            or any(SHARED_STATIONARY in args for kind in SCALAR_MOTION_KINDS
+                   for args in _feature_records(manifest, kind)))
 
 
 def _uses_scalar_motion_links(manifest):
@@ -1407,10 +1424,14 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _EXTENDED_LOFT_ARCHIVE_VERSION,
                                                                          _SPATIAL_PATTERN_ARCHIVE_VERSION,
                                                                          _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION,
+                                                                         _PARALLEL_JOINT_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _PARALLEL_JOINT_ARCHIVE_VERSION
+                    and _uses_parallel_joints(manifest) != (version == _PARALLEL_JOINT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid same-type scalar joint archive version.')
             if (version <= _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION
                     and _uses_reviewed_pattern_compute(manifest) != (version == _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION)):
                 raise ValueError('Invalid reviewed feature pattern compute archive version.')
