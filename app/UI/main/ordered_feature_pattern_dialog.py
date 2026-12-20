@@ -15,8 +15,11 @@ from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature
 from UI.model.feature_pattern import PATTERNABLE_FEATURES
-from UI.model.geometry_references import make_reference
-from UI.model.ordered_feature_pattern import (MAX_COPIES, ORDERED_FIELD, adjust_recipe, apply_ordered_changes,
+from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.body_pattern import CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH
+from UI.model.component_spatial_pattern import native_pattern_wire, spatial_path_reference
+from UI.model.plane_along_path import NATIVE_PATH_TYPES
+from UI.model.ordered_feature_pattern import (ADJUST_STRATEGY, MAX_COPIES, NATIVE_ENDS, ORDERED_FIELD, PLANAR_LIMITS, apply_reviewed_pattern,
                                                ordered_slots, review_sequence, seed_base_id)
 from UI.model.path_pattern import eligible_sketch_paths, open_path
 from UI.model.transforms import body_index_for_face
@@ -28,6 +31,7 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
     def __init__(self, manager, parent=None, *, editing=None, selection=(), hidden_body_ids=(), translate=None,
                  open_single=None):
         super().__init__(parent)
+        self.setProperty('anchorUnderCube', True)
         self.manager, self.editing = manager, editing
         self.graph = manager.parametric_graph
         self.translate = tr = translate if callable(translate) else lambda text: text
@@ -79,7 +83,7 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         self.scope = QtWidgets.QLabel()
         self.scope.setWordWrap(True)
         self.form.addRow(tr('Target body'), self.scope)
-        self.calculation = self.combo('Compute Type', [('Identical', 'identical'), ('Adjust', 'adjust')],
+        self.calculation = self.combo('Compute Type', [('Optimized', 'optimized'), ('Identical', 'identical'), ('Adjust', 'adjust')],
                                       stored.get('mode', 'identical'))
         self.explanation = QtWidgets.QLabel()
         self.explanation.setWordWrap(True)
@@ -107,9 +111,24 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         for key, value in zip('xyz', settings.get('center', (0., 0., 0.)), strict=True):
             self.number('center_' + key, 'Center ' + key.upper(), value)
 
-        self.paths = tuple(eligible_sketch_paths(self.features, self.results))
-        self.path = self.combo('Sketch path', [('Choose a sketch path', None),
-            *((label, refs) for label, refs, _wire in self.paths)], settings.get('path'))
+        self.paths = tuple(eligible_sketch_paths(self.features, self.results, include_closed_circles=True))
+        self.model_path_edges = set()
+        self.saved_model_path = settings.get(MODEL_BODY_PATH)
+        if self.saved_model_path:
+            try:
+                refs = next(iter(self.saved_model_path.values()))
+                self.model_path_edges.update(resolve_reference(ref, self.source, self.source_id, body_names=self.names)
+                                              for ref in refs[:-1])
+            except (ValueError, StopIteration):
+                self.model_path_edges.clear()
+        source_choice = ('model' if self.saved_model_path else {'circle_sketch': settings['path']}
+                         if settings.get(CLOSED_BODY_PATH) is True else settings.get('path'))
+        self.path = self.combo('Pattern path', [('Choose a pattern path', None),
+            *((label, {'circle_sketch': refs} if wire.is_closed else refs) for label, refs, wire in self.paths),
+            ('Model edges', 'model')], source_choice)
+        self.path.setObjectName('orderedFeaturePatternPath')
+        self.path_edges = SelectionInput(tr('model path edges'), lambda: self.toggle_axis('path'), self.clear_model_path)
+        self.form.addRow(self.path_edges)
         self.make_count('p', 'Total count', settings.get('count', 3) if self.current_layout == 'path' else 3, minimum=2)
         self.path_mode = self.combo('Distribution', [('Full path', 'full_path'), ('Spacing', 'spacing'),
             ('Extent', 'extent')], settings.get('path_distribution', 'full_path'))
@@ -293,6 +312,24 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         self.pick_axis = key
         self.queue_refresh()
 
+    @staticmethod
+    def _allows_model_path_edge(edge):
+        return edge.geom_type in NATIVE_PATH_TYPES and (not edge.is_closed or edge.geom_type == cad.GeomType.CIRCLE)
+
+    def clear_model_path(self):
+        self.model_path_edges.clear()
+        self.saved_model_path = None
+        self.pick_axis = 'path'
+        self.queue_refresh()
+
+    def _path_closed(self):
+        selection = self.path.currentData()
+        if selection != 'model':
+            return isinstance(selection, dict)
+        if self.saved_model_path:
+            return 'circle' in self.saved_model_path
+        return len(self.model_path_edges) == 1 and self.edges[next(iter(self.model_path_edges))].is_closed
+
     def cancel_geometry_pick(self):
         if self.pick_axis is None:
             return False
@@ -333,14 +370,27 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         else:
             path = self.path.currentData()
             if path is None:
-                raise ValueError('Choose a named sketch containing one continuous open path.')
+                raise ValueError('Choose a sketch path or select model edges for the feature pattern.')
             distribution = self.path_mode.currentData()
-            args.update(layout=self.orientation.currentData(), count=self.count_input('p'), path=path,
+            args.update(layout=self.orientation.currentData(), count=self.count_input('p'),
                         reverse=self.fields['reverse_path'].isChecked(), path_distribution=distribution,
                         distance=0. if distribution == 'full_path' else self.number_input('path_distance'))
+            if path == 'model':
+                args[MODEL_BODY_PATH] = (self.saved_model_path or spatial_path_reference(
+                    self.source, self.source_id, self.names, sorted(self.model_path_edges)))
+            elif isinstance(path, dict):
+                args['path'] = path['circle_sketch']
+                args[CLOSED_BODY_PATH] = True
+            else:
+                args['path'] = path
+                if args['layout'] == 'path_direction':
+                    wire = next((wire for _, refs, wire in self.paths if refs == path), None)
+                    if wire is not None and (len(wire.edges()) != 1
+                                             or wire.edges()[0].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE)):
+                        args[PLANAR_BODY_PATH] = True
             if (start := self.number_input('start')) != 0.:
                 options['path_start_percent'] = start
-            if self.fields['symmetric_path'].isChecked():
+            if self.fields['symmetric_path'].isChecked() and not self._path_closed():
                 options['symmetric_path'] = True
         return args
 
@@ -371,6 +421,13 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
                        self.fields['start'], self.fields['reverse_path'], self.fields['symmetric_path']):
             self.form.setRowVisible(widget, mode == 'path')
         self.form.setRowVisible(self.fields['path_distance'], mode == 'path' and self.path_mode.currentData() != 'full_path')
+        model = mode == 'path' and self.path.currentData() == 'model'
+        if not model and self.pick_axis == 'path':
+            self.pick_axis = None
+        self.form.setRowVisible(self.path_edges, model)
+        self.path_edges.set_selection(self.translate('{count} model edges selected').format(count=len(self.model_path_edges)),
+                                      bool(self.saved_model_path or self.model_path_edges), picking=self.pick_axis == 'path')
+        self.fields['symmetric_path'].setEnabled(not self._path_closed())
 
     def change_slot(self, item):
         key = item.data(QtCore.Qt.UserRole)
@@ -428,6 +485,17 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         if owner is None or self.names[owner] in self.hidden:
             return
         local = self.faces[face].edges()
+        if key == 'path':
+            choices = [i for i, edge in enumerate(self.edges) if self._allows_model_path_edge(edge)
+                       and any(edge.is_same(current) for current in local)]
+            index = self.manager._nearest_edge(self.edges, choices)
+            if index is None:
+                self.message.setText(self.translate('Click closer to a supported model path edge.'))
+                return
+            self.model_path_edges.symmetric_difference_update({index})
+            self.saved_model_path = None
+            self.queue_refresh()
+            return
         types = (cad.GeomType.LINE, cad.GeomType.CIRCLE) if key == 'c' else (cad.GeomType.LINE,)
         choices = [i for i, edge in enumerate(self.edges) if edge.geom_type in types
                    and any(edge.is_same(candidate) for candidate in local)]
@@ -480,9 +548,16 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         self.scope.clear()
         self.ok.setEnabled(False)
         self._show_fields()
+        if self.pick_axis == 'path':
+            for index in sorted(self.model_path_edges):
+                self.overlays.append(self.manager.draw_sketch_edge(self.edges[index], '#e6ab54', 4, pickable=False))
         mode = self.calculation.currentData()
-        self.explanation.setText(self.translate('Adjust: recalculate one simple Hole to the same planar face.' if
-            mode == 'adjust' else 'Identical: repeat only the selected operations, in their original Timeline order.'))
+        explanation = {
+            'adjust': 'Adjust: recalculate supported holes and one-sided Extrudes at each position.',
+            'optimized': 'Optimized: batch copied faces on complete planar contacts, in Timeline order.',
+            'identical': 'Identical: repeat only the selected operations, in their original Timeline order.',
+        }
+        self.explanation.setText(self.translate(explanation[mode]))
         layout_available = False
         try:
             steps = tuple(self.selected_steps())
@@ -498,8 +573,20 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
             placement = self.placement()
             spec = {'mode': mode, 'target': target, 'steps': [item.record() for item in reviewed],
                     'placement': placement}
+            if mode == 'adjust':
+                selected = [step for step in self.features if step.id in steps]
+                if any(step.parameters.get('through_all') or step.parameters.get('extent') == 'all'
+                       for step in selected):
+                    spec[ADJUST_STRATEGY] = NATIVE_ENDS
+                elif len(selected) > 1 or any(step.kind == 'extrude' or step.kind == 'hole' and (
+                        step.parameters.get('hole_kind', 'simple') != 'simple' or step.parameters.get('centers'))
+                        for step in selected):
+                    spec[ADJUST_STRATEGY] = PLANAR_LIMITS
             if self.current_layout == 'path':
-                wire = open_path(placement['path'], self.results, placement['reverse'])
+                wire = (native_pattern_wire(placement[MODEL_BODY_PATH], placement['reverse'], self.results,
+                                            {self.source_id: self.names})[0] if MODEL_BODY_PATH in placement
+                        else open_path(placement['path'], self.results, placement['reverse'],
+                                       closed_circle=placement.get(CLOSED_BODY_PATH, False)))
                 points = np.asarray([tuple(wire.position_at(t)) for t in np.linspace(0., 1., 97)])
                 self.overlays.append(self.manager._highlight_geometry(pv.lines_from_points(points), '#e6ab54', width=3))
             slots, _ = ordered_slots(spec, self.source, self.source_id, self.names, self.results,
@@ -514,9 +601,9 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
             if not copies:
                 raise ValueError('Keep at least one pattern instance besides the original.')
             if spec != self.preview_key:
-                adjusted = adjust_recipe(spec, reviewed, self.features, self.results, self.prefix.body_names,
-                                         self.read_numeric)
-                self.preview_geometry = apply_ordered_changes(self.source, owner, reviewed, copies, adjusted=adjusted)
+                self.preview_geometry = apply_reviewed_pattern(self.source, owner, spec, reviewed, copies,
+                                                               self.features, self.results, self.prefix.body_names,
+                                                               self.read_numeric)
                 self.preview_key, self.preview_mesh = spec, None
             if self.preview.isChecked():
                 if self.preview_mesh is None:

@@ -11,9 +11,12 @@ from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.expressions import evaluate_expression
+from UI.model.body_pattern import CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH
+from UI.model.component_spatial_pattern import native_pattern_wire, spatial_path_reference
+from UI.model.plane_along_path import NATIVE_PATH_TYPES
 from UI.model.feature_graph import Feature
-from UI.model.geometry_references import make_reference
-from UI.model.native_face_pattern import (FACE_PATTERN_KIND, MAX_FACE_INSTANCES, apply_face_pattern,
+from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.native_face_pattern import (FACE_PATTERN_KIND, FACE_PATH_START, FACE_PATH_SYMMETRIC, MAX_FACE_INSTANCES, apply_face_pattern,
                                           face_pattern_seed_indices, face_pattern_slots, prepare_face_pattern)
 from UI.model.path_pattern import eligible_sketch_paths, open_path
 from UI.model.transforms import body_index_for_face
@@ -24,6 +27,7 @@ class FacePatternDialog(QtWidgets.QDialog):
 
     def __init__(self, manager, parent=None, *, editing=None, hidden_body_ids=(), translate=None):
         super().__init__(parent)
+        self.setProperty('anchorUnderCube', True)
         self.manager, self.editing = manager, editing
         self.translate = translate if callable(translate) else lambda text: text
         tr = self.translate
@@ -128,11 +132,28 @@ class FacePatternDialog(QtWidgets.QDialog):
         for tag, center in zip('xyz', saved.get('center', (0., 0., 0.)), strict=True):
             self.number('center_' + tag, f'Center {tag.upper()}', center)
         self.path_list = QtWidgets.QComboBox()
-        self.path_list.addItem(tr('Choose a sketch path'), None)
-        for label, path, _wire in eligible_sketch_paths(self.features, self.results):
-            self.path_list.addItem(label, path)
-        self.path_list.setCurrentIndex(max(0, self.path_list.findData(saved.get('path'))))
-        form.addRow(tr('Sketch path'), self.path_list)
+        self.path_list.setObjectName('localFacePatternPath')
+        self.path_list.addItem(tr('Choose a pattern path'), None)
+        self.paths = tuple(eligible_sketch_paths(self.features, self.results, include_closed_circles=True))
+        for label, path, wire in self.paths:
+            self.path_list.addItem(label, {'circle_sketch': path} if wire.is_closed else path)
+        self.path_list.addItem(tr('Model edges'), 'model')
+        self.model_path_edges = set()
+        self.saved_model_path = saved.get(MODEL_BODY_PATH)
+        if self.saved_model_path:
+            try:
+                refs = next(iter(self.saved_model_path.values()))
+                self.model_path_edges.update(resolve_reference(ref, self.source, self.source_id, body_names=self.names)
+                                              for ref in refs[:-1])
+            except (ValueError, StopIteration):
+                self.model_path_edges.clear()
+        source_choice = ('model' if self.saved_model_path else {'circle_sketch': saved['path']}
+                         if saved.get(CLOSED_BODY_PATH) is True else saved.get('path'))
+        self.path_list.setCurrentIndex(max(0, self.path_list.findData(source_choice)))
+        form.addRow(tr('Pattern path'), self.path_list)
+        self.path_edges = SelectionInput(tr('model path edges'), lambda: self.toggle_pick('model_path'),
+                                         self.clear_model_path)
+        form.addRow(self.path_edges)
         self.path_count = QtWidgets.QSpinBox()
         self.path_count.setRange(2, MAX_FACE_INSTANCES)
         self.count_sources['path'] = saved.get('count', 3)
@@ -146,6 +167,11 @@ class FacePatternDialog(QtWidgets.QDialog):
                                                                                                   'full_path'))))
         form.addRow(tr('Distribution'), self.path_distribution)
         self.number('path_distance', 'Path distance', saved.get('path_distance', 10.))
+        self.number('path_start', 'Start Point', saved.get(FACE_PATH_START, 0.), percent=True)
+        self.symmetric_path = QtWidgets.QCheckBox(tr('Symmetric'))
+        self.symmetric_path.setChecked(saved.get(FACE_PATH_SYMMETRIC, False))
+        self.symmetric_path.toggled.connect(self.change_path_symmetry)
+        form.addRow(self.symmetric_path)
         self.path_orientation = QtWidgets.QComboBox()
         self.path_orientation.addItem(tr('Identical'), False)
         self.path_orientation.addItem(tr('Path Direction'), True)
@@ -200,12 +226,15 @@ class FacePatternDialog(QtWidgets.QDialog):
             self.cleanup()
             raise
 
-    def number(self, key, label, value, *, angular=False):
+    def number(self, key, label, value, *, angular=False, percent=False):
         field = self.fields[key] = ExpressionSpinBox()
         field.setDecimals(6)
         field.setRange(-360. if angular else -1.e6, 360. if angular else 1.e6)
         if angular:
             field.setSuffix('°')
+        elif percent:
+            field.setRange(0., 100.)
+            field.setSuffix(' %')
         else:
             field.set_length_unit(self.manager.document_units)
         field.load_parameter(value, self.values)
@@ -253,7 +282,7 @@ class FacePatternDialog(QtWidgets.QDialog):
         return owner is not None and owner < len(self.names) and self.names[owner] not in self.hidden
 
     def change_pattern(self):
-        if self.role in ('x', 'y', 'c'):
+        if self.role in ('x', 'y', 'c', 'model_path'):
             self.role = None
         self.queue_refresh()
 
@@ -276,6 +305,29 @@ class FacePatternDialog(QtWidgets.QDialog):
     def clear_axis(self, tag):
         self.axis_edges.pop(tag, None)
         self.role = tag
+        self.queue_refresh()
+
+    @staticmethod
+    def _allows_model_path_edge(edge):
+        return edge.geom_type in NATIVE_PATH_TYPES and (not edge.is_closed or edge.geom_type == cad.GeomType.CIRCLE)
+
+    def clear_model_path(self):
+        self.model_path_edges.clear()
+        self.saved_model_path = None
+        self.role = 'model_path'
+        self.queue_refresh()
+
+    def _path_closed(self):
+        choice = self.path_list.currentData()
+        if choice != 'model':
+            return isinstance(choice, dict)
+        if self.saved_model_path:
+            return 'circle' in self.saved_model_path
+        return len(self.model_path_edges) == 1 and self.source.edges()[next(iter(self.model_path_edges))].is_closed
+
+    def change_path_symmetry(self, enabled):
+        if enabled and self.fields['path_start'].value() == 0.:
+            self.fields['path_start'].setValue(50.)
         self.queue_refresh()
 
     def cancel_geometry_pick(self):
@@ -325,11 +377,19 @@ class FacePatternDialog(QtWidgets.QDialog):
         else:
             local = tuple(self.source.faces()[face].edges())
             edges = list(self.source.edges())
-            candidates = [i for i, edge in enumerate(edges)
-                          if edge.geom_type == cad.GeomType.LINE and any(edge.is_same(item) for item in local)]
+            candidates = [i for i, edge in enumerate(edges) if any(edge.is_same(item) for item in local)
+                          and (self._allows_model_path_edge(edge) if role == 'model_path'
+                               else edge.geom_type == cad.GeomType.LINE)]
             index = self.manager._nearest_edge(edges, candidates)
             if index is None:
-                self.message.setText(self.translate('Click closer to a straight edge.'))
+                message = ('Click closer to a supported model path edge.' if role == 'model_path'
+                           else 'Click closer to a straight edge.')
+                self.message.setText(self.translate(message))
+                return
+            if role == 'model_path':
+                self.model_path_edges.symmetric_difference_update({index})
+                self.saved_model_path = None
+                self.queue_refresh()
                 return
             try:
                 reference = make_reference(self.source_id, self.source, 'edge', index, self.names, body_frame=True)
@@ -360,10 +420,28 @@ class FacePatternDialog(QtWidgets.QDialog):
     def _layout(self, layout):
         params = {'layout': layout}
         if layout == 'path':
-            params.update(count=self.count_value('path'), path=self.path_list.currentData(),
-                          follow_path=self.path_orientation.currentData(), reverse_path=self.reverse_path.isChecked(),
-                          path_distribution=self.path_distribution.currentData(),
+            choice = self.path_list.currentData()
+            if choice is None:
+                raise ValueError('Choose a sketch path or select model edges for the face pattern.')
+            params.update(count=self.count_value('path'), follow_path=self.path_orientation.currentData(),
+                          reverse_path=self.reverse_path.isChecked(), path_distribution=self.path_distribution.currentData(),
                           path_distance=self.value(self.fields['path_distance']))
+            if choice == 'model':
+                params[MODEL_BODY_PATH] = (self.saved_model_path or spatial_path_reference(
+                    self.source, self.source_id, self.names, sorted(self.model_path_edges)))
+            elif isinstance(choice, dict):
+                params['path'] = choice['circle_sketch']
+                params[CLOSED_BODY_PATH] = True
+            else:
+                params['path'] = choice
+                wire = next((wire for _, refs, wire in self.paths if refs == choice), None)
+                if params['follow_path'] and wire is not None and (len(wire.edges()) != 1
+                        or wire.edges()[0].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE)):
+                    params[PLANAR_BODY_PATH] = True
+            if (start := self.value(self.fields['path_start'])) != 0.:
+                params[FACE_PATH_START] = start
+            if self.symmetric_path.isChecked() and not self._path_closed():
+                params[FACE_PATH_SYMMETRIC] = True
         elif layout == 'circular':
             params.update(count=self.count_value('c'), angle=self.value(self.fields['angle']),
                           axis_selection=self._axis('c'), symmetric=self.symmetric['c'].isChecked())
@@ -413,8 +491,17 @@ class FacePatternDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.fields['angle'], circular)
         for tag in 'xyz':
             self.form.setRowVisible(self.fields['center_' + tag], circular and self.axes['c'].currentData() in tuple('XYZ'))
-        for widget in (self.path_list, self.path_count, self.path_distribution, self.path_orientation, self.reverse_path):
+        for widget in (self.path_list, self.path_count, self.path_distribution, self.path_orientation, self.reverse_path,
+                       self.fields['path_start'], self.symmetric_path):
             self.form.setRowVisible(widget, path_layout)
+        model = path_layout and self.path_list.currentData() == 'model'
+        if not model and self.role == 'model_path':
+            self.role = None
+        self.form.setRowVisible(self.path_edges, model)
+        self.path_edges.set_selection(self.translate('{count} model edges selected').format(count=len(self.model_path_edges)),
+                                      bool(self.saved_model_path or self.model_path_edges),
+                                      picking=self.role == 'model_path')
+        self.symmetric_path.setEnabled(not self._path_closed())
         self.form.setRowVisible(self.fields['path_distance'],
                                 path_layout and self.path_distribution.currentData() != 'full_path')
 
@@ -434,7 +521,10 @@ class FacePatternDialog(QtWidgets.QDialog):
     def _mark_path(self, params):
         if params['layout'] != 'path':
             return
-        wire = open_path(params['path'], self.results, params['reverse_path'])
+        wire = (native_pattern_wire(params[MODEL_BODY_PATH], params['reverse_path'], self.results,
+                                    {self.source_id: self.names})[0] if MODEL_BODY_PATH in params
+                else open_path(params['path'], self.results, params['reverse_path'],
+                               closed_circle=params.get(CLOSED_BODY_PATH, False)))
         points = np.asarray([tuple(wire.position_at(t)) for t in np.linspace(0., 1., 97)])
         self.markers.append(self.manager._highlight_geometry(pv.lines_from_points(points), '#e6ab54', width=3))
 
@@ -462,6 +552,10 @@ class FacePatternDialog(QtWidgets.QDialog):
         self.ok.setEnabled(False)
         layout = self.pattern.currentData()
         self._show_fields(layout)
+        if self.role == 'model_path':
+            for index in sorted(self.model_path_edges):
+                edge = self.source.edges()[index]
+                self.markers.append(self.manager._highlight_geometry(self.manager.sketch_edge_mesh(edge), '#e6ab54', width=4))
         faces_caption = (self.translate('{count} faces selected').format(count=len(self.indices)) if self.indices
                          else self.translate('Select'))
         self.faces.set_selection(faces_caption, bool(self.indices), picking=self.role == 'faces')
@@ -508,7 +602,7 @@ class FacePatternDialog(QtWidgets.QDialog):
             label = 'Cut' if self.seed.operation == 'cut' else 'Join'
             self.message.setText(self.translate('{operation}: {count} enabled instances').format(
                 operation=self.translate(label), count=count))
-            self.ok.setEnabled(self.role not in ('x', 'y', 'c'))
+            self.ok.setEnabled(self.role not in ('x', 'y', 'c', 'model_path'))
         except (ValueError, KeyError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
         self.manager.refresh_camera_clipping()

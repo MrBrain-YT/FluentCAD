@@ -3003,6 +3003,15 @@ _RU = {
     'Linked component pattern positions': 'Позиции связанных экземпляров',
     'Original (always kept)': 'Исходный компонент (сохраняется)',
     'Linked copy {index}': 'Связанный экземпляр {index}',
+    'Optimized': 'Оптимизированный',
+    'Optimized: batch copied faces on complete planar contacts, in Timeline order.':
+        'Оптимизированный: копирует грани на плоские опоры и применяет операции по порядку истории.',
+    'Adjust: recalculate supported holes and one-sided Extrudes at each position.':
+        'Пересчёт отверстий и одностороннего выдавливания для каждой позиции массива.',
+    'Choose a sketch path or select model edges for the feature pattern.':
+        'Выберите траекторию эскиза или рёбра модели для массива операций.',
+    'The adjusted Extrude opening must lie on the destination body.':
+        'Контур выдавливания должен целиком лежать на целевом теле.',
     'Keep at least one linked copy active.': 'Оставьте хотя бы один экземпляр включённым.',
     'Select connected model path edges': 'Выбрать связанные рёбра траектории',
     'Model edge {index}': 'Ребро модели {index}', 'Reverse direction': 'Обратное направление',

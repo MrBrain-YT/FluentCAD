@@ -660,6 +660,7 @@ _LINKED_COIL_ARCHIVE_VERSION = 232
 _TRI_CORNER_ARCHIVE_VERSION = 233
 _EXTENDED_LOFT_ARCHIVE_VERSION = 234
 _SPATIAL_PATTERN_ARCHIVE_VERSION = 235
+_REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION = 236
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -683,6 +684,24 @@ def _uses_linked_coil(manifest):
     return any(COIL_PHASE in args or COIL_REFERENCE_DIAMETER in args
                or (isinstance(axis := args.get('coil_axis'), dict) and axis.get('kind') == MODEL_COIL_AXIS)
                for args in _feature_records(manifest, 'coil'))
+
+
+def _uses_reviewed_pattern_compute(manifest):
+    from UI.model.body_pattern import CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH
+    from UI.model.ordered_feature_pattern import ADJUST_STRATEGY, ORDERED_FIELD
+
+    from UI.model.native_face_pattern import FACE_PATH_START, FACE_PATH_SYMMETRIC
+
+    if any({CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH, FACE_PATH_START, FACE_PATH_SYMMETRIC}.intersection(args)
+           for args in _feature_records(manifest, 'face_pattern')):
+        return True
+    for args in _feature_records(manifest, 'feature_pattern'):
+        spec = args.get(ORDERED_FIELD)
+        if isinstance(spec, dict) and (spec.get('mode') == 'optimized' or ADJUST_STRATEGY in spec
+                or isinstance(placement := spec.get('placement'), dict)
+                and {CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH}.intersection(placement)):
+            return True
+    return False
 
 
 def _uses_spatial_component_pattern(manifest):
@@ -1158,7 +1177,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
                               _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
                               _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0,
-                              _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0)
+                              _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0,
+                              _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION if _uses_reviewed_pattern_compute(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1386,10 +1406,14 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _TRI_CORNER_ARCHIVE_VERSION,
                                                                          _EXTENDED_LOFT_ARCHIVE_VERSION,
                                                                          _SPATIAL_PATTERN_ARCHIVE_VERSION,
+                                                                         _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION
+                    and _uses_reviewed_pattern_compute(manifest) != (version == _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION)):
+                raise ValueError('Invalid reviewed feature pattern compute archive version.')
             if (version <= _SPATIAL_PATTERN_ARCHIVE_VERSION
                     and _uses_spatial_component_pattern(manifest) != (version == _SPATIAL_PATTERN_ARCHIVE_VERSION)):
                 raise ValueError('Invalid spatial component pattern archive version.')

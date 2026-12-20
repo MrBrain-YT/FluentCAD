@@ -18,6 +18,8 @@ FACE_PATTERN_KIND = 'face_pattern'
 MAX_PATTERN_FACES = 48
 MAX_FACE_INSTANCES = 48
 MAX_SEED_REGIONS = 8
+FACE_PATH_START = 'face_path_start_percent'
+FACE_PATH_SYMMETRIC = 'face_path_symmetric'
 _GAP = 1.e-7
 
 
@@ -184,14 +186,44 @@ def face_pattern_slots(args, shape, feature_id, names, results, number, count, *
         slots = _circular_locations(count(args['count']), number(args['angle']), axis, args.get('symmetric', False))
         original = '0'
     elif layout == 'path':
+        from UI.model.body_pattern import CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH, model_body_path_dependency
+
         quantity = count(args['count'])
         follow = args.get('follow_path', False)
-        if not 2 <= quantity <= MAX_FACE_INSTANCES or type(follow) is not bool:
-            raise ValueError(f'Use between 2 and {MAX_FACE_INSTANCES} total instances with a valid orientation.')
-        wire = open_path(args.get('path'), results, args.get('reverse_path', False))
-        placements = path_instance_locations(wire, quantity, args.get('path_distribution', 'full_path'),
-                                            number(args.get('path_distance', 0.)), follow=follow)
-        slots = [('0', cad.Location()), *((str(i), pose) for i, pose in enumerate(placements, 1))]
+        reverse = args.get('reverse_path', False)
+        symmetric = args.get(FACE_PATH_SYMMETRIC, False)
+        if (not 2 <= quantity <= MAX_FACE_INSTANCES
+                or any(type(value) is not bool for value in (follow, reverse, symmetric))):
+            raise ValueError(f'Use between 2 and {MAX_FACE_INSTANCES} total instances with valid direction settings.')
+        distribution = args.get('path_distribution', 'full_path')
+        distance = number(args.get('path_distance', 0.))
+        if {CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH, FACE_PATH_START, FACE_PATH_SYMMETRIC} & args.keys():
+            from UI.model.component_spatial_pattern import spatial_path_positions
+
+            if MODEL_BODY_PATH in args:
+                if model_body_path_dependency(args) != feature_id:
+                    raise ValueError('The model path must belong to this face pattern input.')
+                path = args[MODEL_BODY_PATH]
+                closed = 'circle' in path
+            else:
+                if CLOSED_BODY_PATH in args and (args[CLOSED_BODY_PATH] is not True or PLANAR_BODY_PATH in args):
+                    raise ValueError('Choose a valid closed face pattern path.')
+                if PLANAR_BODY_PATH in args and (args[PLANAR_BODY_PATH] is not True or not follow):
+                    raise ValueError('Use Path Direction for the planar face pattern path.')
+                path = {'sketch':args.get('path')}
+                closed = args.get(CLOSED_BODY_PATH, False)
+            if closed and symmetric:
+                raise ValueError('Use a nonsymmetric face pattern for a closed path.')
+            spec = {'path':path, 'count':quantity, 'distribution':distribution, 'distance':distance,
+                    'start':number(args.get(FACE_PATH_START, 0.))/100., 'follow':follow, 'reverse':reverse,
+                    'symmetric':symmetric, 'closed':closed}
+            placements = spatial_path_positions(spec, results, {feature_id:names})
+        else:
+            wire = open_path(args.get('path'), results, reverse)
+            placements = path_instance_locations(wire, quantity, distribution, distance, follow=follow)
+        indices = ([i for n in range(1, quantity//2 + 1) for i in (n,-n)]
+                   if symmetric else range(1, quantity))
+        slots = [('0', cad.Location()), *((str(i), pose) for i, pose in zip(indices, placements, strict=True))]
         original = '0'
     else:
         raise ValueError('Choose Rectangular, Circular or Path pattern.')
@@ -260,12 +292,16 @@ def apply_face_pattern(shape, seed, copies, *, transform=None):
 
 
 def face_pattern_dependencies(args):
+    from UI.model.body_pattern import MODEL_BODY_PATH, model_body_path_dependency
+
     choices = (args.get('direction_x'), args.get('direction_y'), args.get('axis_selection'))
     axis_ids = [item['feature_id'] for item in choices if isinstance(item, dict)
                 and item.get('kind') == 'datum_axis' and isinstance(item.get('feature_id'), str)]
     path = args.get('path')
     path_ids = ([ref[0] for ref in path if isinstance(ref, list) and len(ref) == 2 and isinstance(ref[0], str)]
                 if isinstance(path, list) else ())
+    if MODEL_BODY_PATH in args:
+        path_ids = (*path_ids, model_body_path_dependency(args))
     return tuple(dict.fromkeys([*axis_ids, *path_ids]))
 
 

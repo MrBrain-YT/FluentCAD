@@ -5,13 +5,16 @@ from math import isclose
 import build123d as cad
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 
-from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, body_pattern_slots,
+from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH, body_pattern_slots,
                                    dependencies as placement_dependencies)
 from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.feature_pattern import PATTERNABLE_FEATURES
 from UI.model.native_face_pattern import _boolean, _near_box, _pieces, _touching, _volume
 
 ORDERED_FIELD = 'ordered_pattern'
+ADJUST_STRATEGY = 'adjust_strategy'
+PLANAR_LIMITS = 'planar_limits'
+NATIVE_ENDS = 'native_ends'
 MAX_STEPS = 12
 MAX_COPIES = 32
 MAX_REGION_PLACEMENTS = 128
@@ -96,9 +99,11 @@ def review_sequence(features, selected, results, all_names):
 
 
 def _records(spec):
-    if not isinstance(spec, dict) or set(spec) != {'steps', 'target', 'mode', 'placement'}:
+    if not isinstance(spec, dict) or set(spec) - {ADJUST_STRATEGY} != {'steps', 'target', 'mode', 'placement'}:
         raise ValueError('Invalid ordered feature pattern settings.')
-    if (spec.get('mode') not in ('identical', 'adjust') or not isinstance(spec.get('target'), str)
+    if ADJUST_STRATEGY in spec and (spec[ADJUST_STRATEGY] not in (PLANAR_LIMITS, NATIVE_ENDS) or spec.get('mode') != 'adjust'):
+        raise ValueError('Choose a valid bounded planar Adjust strategy.')
+    if (spec.get('mode') not in ('identical', 'adjust', 'optimized') or not isinstance(spec.get('target'), str)
             or not spec['target'] or len(spec['target']) > 4096):
         raise ValueError('Choose a named target body and a valid calculation mode.')
     return validate_material_records(spec.get('steps'))
@@ -132,7 +137,8 @@ def placement_inputs(spec):
     elif kind == 'circular_pattern':
         permitted.update(('count', 'angle', 'axis', 'center', 'axis_selection'))
     else:
-        permitted.update(('path', 'count', 'reverse', 'path_distribution', 'distance'))
+        permitted.update(('path', 'count', 'reverse', 'path_distribution', 'distance',
+                          MODEL_BODY_PATH, CLOSED_BODY_PATH, PLANAR_BODY_PATH))
     if permitted.issuperset(args) and BODY_PATTERN_OPTIONS in args:
         return kind, args
     raise ValueError('Invalid distribution settings for this pattern layout.')
@@ -167,7 +173,8 @@ def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None, transf
         current = []
         for change in changes:
             try:
-                copies = adjusted.cutter(location, stock) if adjusted else tuple(
+                recipe = (adjusted or {}).get(change.step_id)
+                copies = recipe.cutter(location, stock) if recipe is not None else tuple(
                     region.moved(location) if transform is None else transform(region, location)
                     for region in change.regions)
             except ValueError as exc:
@@ -208,14 +215,40 @@ def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None, transf
 
 
 def adjust_recipe(spec, changes, features, results, all_names, number):
-    if spec['mode'] == 'identical':
-        return None
-    if spec['mode'] != 'adjust' or len(changes) != 1:
+    if spec['mode'] in ('identical', 'optimized'):
+        return {}
+    if spec['mode'] != 'adjust' or len(changes) != 1 and spec.get(ADJUST_STRATEGY) not in (PLANAR_LIMITS, NATIVE_ENDS):
         raise ValueError('Adjust supports one simple Hole to a planar depth face.')
+    from UI.model.adjusted_extrude_pattern import prepare_adjusted_extrude
     from UI.model.adjusted_hole_pattern import prepare_adjusted_hole
 
-    selected = next(step for step in features if step.id == changes[0].step_id)
-    return prepare_adjusted_hole(selected, changes[0], results, all_names, number)
+    by_id = {step.id: step for step in features}
+    recipes = {}
+    for change in changes:
+        selected = by_id[change.step_id]
+        try:
+            if selected.kind == 'hole':
+                recipe = prepare_adjusted_hole(selected, change, results, all_names, number,
+                                               extended=spec.get(ADJUST_STRATEGY) in (PLANAR_LIMITS, NATIVE_ENDS),
+                                               native_ends=spec.get(ADJUST_STRATEGY) == NATIVE_ENDS)
+            elif selected.kind == 'extrude' and spec.get(ADJUST_STRATEGY) in (PLANAR_LIMITS, NATIVE_ENDS):
+                recipe = prepare_adjusted_extrude(selected, change, results, all_names, number,
+                                                  native_ends=spec.get(ADJUST_STRATEGY) == NATIVE_ENDS)
+            else:
+                raise ValueError('Adjust supports Hole or one-sided Extrude to a bounded planar face.')
+            recipes[change.step_id] = recipe
+        except (ValueError, RuntimeError) as exc:
+            raise ValueError(f'{change.step_name}: {exc}') from exc
+    return recipes
+
+
+def apply_reviewed_pattern(shape, owner, spec, changes, slots, features, results, all_names, number):
+    if spec['mode'] == 'optimized':
+        from UI.model.optimized_feature_pattern import optimized_feature_changes
+
+        return optimized_feature_changes(shape, owner, changes, slots, results, all_names)
+    adjusted = adjust_recipe(spec, changes, features, results, all_names, number)
+    return apply_ordered_changes(shape, owner, changes, slots, adjusted=adjusted)
 
 
 def rebuild_ordered_pattern(shape, source_id, spec, features, results, all_names, number, count):
@@ -228,6 +261,5 @@ def rebuild_ordered_pattern(shape, source_id, spec, features, results, all_names
     names = all_names.get(source_id, ())
     owner = resolve_solid_body_reference(spec['target'], list(shape.solids()), names)
     slots, disabled = ordered_slots(spec, shape, source_id, names, results, number, count)
-    adjusted = adjust_recipe(spec, changes, features, results, all_names, number)
-    return apply_ordered_changes(shape, owner, changes, [(key, location) for key, location in slots
-                                                        if key not in disabled], adjusted=adjusted), owner
+    copies = [(key, location) for key, location in slots if key not in disabled]
+    return apply_reviewed_pattern(shape, owner, spec, changes, copies, features, results, all_names, number), owner
