@@ -8,7 +8,11 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
+from UI.model.sheet_cross_bend_cut import CROSS_BEND_CUT, capture_cross_bend_cut, resolve_cross_bend_cut
 from UI.model.sheet_line_bend import LINE_BEND_KIND
+from UI.model.sheet_parallel_bends import (PARALLEL_BEND_KIND, bend_for_face, capture_strip_punch, parallel_spec_from_history,
+                                           resolve_strip_punch, stationary_panel_for_face, strip_fold_frame)
+from UI.model.sheet_sketch_punch import CUT_SKETCH, fully_unfolded
 from UI.model.sheet_unfold import REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND
 
 TITLES = {UNFOLD_KIND: 'Unfold', UNFOLD_HOLE_KIND: 'Cut Unfolded Sheet', REFOLD_KIND: 'Refold'}
@@ -33,7 +37,7 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
     initial = editing.parameters if editing is not None else {}
     source_id = editing.input_id if editing is not None else graph.latest_solid_id
     source = graph.feature_step(source_id)
-    valid_source = (('sheet_edge_flange', LINE_BEND_KIND) if kind == UNFOLD_KIND else (UNFOLD_KIND, UNFOLD_HOLE_KIND))
+    valid_source = (('sheet_edge_flange', LINE_BEND_KIND, PARALLEL_BEND_KIND) if kind == UNFOLD_KIND else (UNFOLD_KIND, UNFOLD_HOLE_KIND))
     if source is None or source.kind not in valid_source:
         owner.report_status(tr('Unfold needs a supported Edge Flange or sketch-line bend.' if kind == UNFOLD_KIND
                                else 'Open a sheet with Unfold first.'))
@@ -41,6 +45,8 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
 
     dialog = QtWidgets.QDialog(owner.window)
     dialog.setWindowTitle(tr(TITLES[kind]))
+    dialog.setObjectName(kind + 'Dialog')
+    dialog.setProperty('anchorUnderCube', True)
     form = QtWidgets.QFormLayout(dialog)
     message = QtWidgets.QLabel()
     message.setTextFormat(QtCore.Qt.PlainText)
@@ -63,31 +69,132 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
         note.setWordWrap(True)
         form.addRow(note)
 
+    frame = None
+    if kind != UNFOLD_KIND:
+        seed = source
+        while seed is not None and seed.kind == UNFOLD_HOLE_KIND:
+            seed = graph.feature_step(seed.input_id)
+        folded = graph.feature_step(seed.input_id) if seed is not None and seed.kind == UNFOLD_KIND else None
+        if folded is not None and folded.kind == PARALLEL_BEND_KIND:
+            try:
+                base = graph.feature_step(folded.input_id)
+                frame = strip_fold_frame(parallel_spec_from_history(base, folded, graph.results, graph.values_for),
+                                         seed.parameters)
+                if kind == UNFOLD_HOLE_KIND and editing and CUT_SKETCH not in initial:
+                    if CROSS_BEND_CUT in initial:
+                        x, y, w, h, _ = resolve_cross_bend_cut(initial, frame.pattern).rectangle
+                        initial = {CROSS_BEND_CUT: True, 'x': x, 'y': y, 'width_x': w, 'width_y': h}
+                    else:
+                        initial = resolve_strip_punch(initial, frame.pattern.straight_legs)
+            except ValueError as exc:
+                owner.report_status(tr(str(exc)))
+                dialog.deleteLater()
+                return False
+
+    toggles = []
+    picker = None
     if kind == UNFOLD_KIND:
         base = graph.feature_step(source.input_id)
         rule = base.parameters.get('rule', {}) if base is not None and base.kind == 'sheet_base_flange' else {}
         k = add_number('K-factor', initial.get('k', rule.get('k_factor', .5)), 0., 1.)
         stationary = QtWidgets.QComboBox()
-        stationary.addItem(tr('Base Flange'), 'base')
-        if not source.parameters.get('rolled_hem'):
-            stationary.addItem(tr('Straight flange'), 'flange')
-        stationary.setCurrentIndex(max(0, stationary.findData(initial.get('stationary', 'base'))))
-        form.addRow(tr('Stationary leg'), stationary)
-        info('Supported: one bend or hem on a rectangular sheet.')
+        stationary.setObjectName('sheetUnfoldStationary')
+        if source.kind == PARALLEL_BEND_KIND:
+            try:
+                spec = parallel_spec_from_history(base, source, graph.results, graph.values_for)
+            except ValueError as exc:
+                owner.report_status(tr(str(exc)))
+                dialog.deleteLater()
+                return False
+            for index in range(spec.bend_count + 1):
+                stationary.addItem(tr('Panel {number}').format(number=index + 1), index)
+            preferred = spec.stationary
+            picked_panels, picked_bends = set(), set()
+            if not editing:
+                face_ids = getattr(manager, 'selected_face_ids', ())
+                target = part.solids()[-1]
+                target_faces, faces = target.faces(), part.faces()
+                # Selected faces only seed the form. Nothing is committed
+                # from a VTK index; saved settings refer to native panels.
+                if len(face_ids) <= 16:
+                    for face_id in face_ids:
+                        if not (0 <= face_id < len(faces) and any(faces[face_id].is_same(face)
+                                                                   for face in target_faces)):
+                            continue
+                        for witness, matches in ((stationary_panel_for_face, picked_panels),
+                                                 (bend_for_face, picked_bends)):
+                            try:
+                                matches.add(witness(spec, faces[face_id]))
+                            except ValueError:
+                                pass
+                if len(picked_panels) == 1:
+                    preferred, = picked_panels
+            stationary.setCurrentIndex(stationary.findData(initial.get('stationary', preferred)))
+            form.addRow(tr('Stationary leg'), stationary)
+            selected = initial.get('selected_bends', picked_bends or range(spec.bend_count))
+            for index, bend in enumerate(spec.bends):
+                direction = tr('Positive' if bend.direction == 'positive' else 'Negative')
+                label = tr('Bend {number}: {angle}° · {direction}').format(
+                    number=index + 1, angle=f'{bend.angle:.8g}', direction=direction)
+                toggle = QtWidgets.QCheckBox(label)
+                toggle.setChecked(index in selected)
+                toggle.setObjectName(f'selectParallelBend_{index}')
+                toggles.append(toggle)
+                form.addRow(toggle)
+            info('Only checked bends unfold; the chosen panel stays in place.')
+            info('You can preselect a broad panel face and cylindrical bend faces.')
 
-        def arguments():
-            return {'k': k.value(), 'stationary': stationary.currentData()}
+            def arguments():
+                return dict(k=k.value(), stationary=stationary.currentData(),
+                            selected_bends=[i for i, toggle in enumerate(toggles) if toggle.isChecked()])
+        else:
+            stationary.addItem(tr('Base Flange'), 'base')
+            if not source.parameters.get('rolled_hem'):
+                stationary.addItem(tr('Straight flange'), 'flange')
+            stationary.setCurrentIndex(max(0, stationary.findData(initial.get('stationary', 'base'))))
+            form.addRow(tr('Stationary leg'), stationary)
+            info('Supported: one bend or hem on a rectangular sheet.')
+
+            def arguments():
+                return {'k': k.value(), 'stationary': stationary.currentData()}
 
     elif kind == UNFOLD_HOLE_KIND:
-        info('X runs from the far end of the base toward the bend; Y runs along the bend.')
+        if frame is None:
+            info('X runs from the far end of the base toward the bend; Y runs along the bend.')
+            start_x = 5.
+        else:
+            info('X uses the full developed length, even when a bend is still folded.')
+            info('Keep ordinary cutouts within one panel. A rectangle across bends must end on two straight panels.')
+            ranges = [tr('Panel {number}: {start}–{end} {unit}').format(
+                number=index + 1, start=f'{left/factor:.5g}', end=f'{right/factor:.5g}', unit=unit)
+                for index, left, right in frame.pattern.straight_legs]
+            info('\n'.join(ranges))
+            _, first, last = frame.pattern.straight_legs[frame.spec.stationary]
+            start_x = (first + last) / 2.
+        method = None
+        if frame is not None and (fully_unfolded(frame) or CUT_SKETCH in initial):
+            from UI.main.sheet_sketch_punch_picker import SketchPunchPicker
+
+            method = QtWidgets.QComboBox()
+            method.setObjectName('sheetPunchMethod')
+            method.addItem(tr('Enter dimensions'), 'numeric')
+            method.addItem(tr('Use saved sketch regions'), 'sketch')
+            method.setCurrentIndex(int(CUT_SKETCH in initial))
+            form.addRow(tr('Cutout source'), method)
+            picker_graph = graph.before(editing.id) if editing else graph
+            picker = SketchPunchPicker(picker_graph, frame, initial, tr=tr)
+            form.addRow(picker)
         shape = QtWidgets.QComboBox()
         shape.addItem(tr('Round'), 'round')
         shape.addItem(tr('Rectangle'), 'rectangle')
         shape.addItem(tr('Obround Slot'), 'slot')
-        shape.setCurrentIndex(shape.findData('slot' if 'slot_length' in initial else
+        if frame is not None:
+            shape.addItem(tr('Rectangle across bends'), 'across')
+        shape.setCurrentIndex(shape.findData('across' if CROSS_BEND_CUT in initial else
+                                             'slot' if 'slot_length' in initial else
                                              'rectangle' if 'width_x' in initial else 'round'))
         form.addRow(tr('Shape'), shape)
-        x = add_number('X', initial.get('x', 5.) / factor, 0., 1.e6 / factor, ' ' + unit)
+        x = add_number('X', initial.get('x', start_x) / factor, 0., 1.e6 / factor, ' ' + unit)
         y = add_number('Y', initial.get('y', 5.) / factor, 0., 1.e6 / factor, ' ' + unit)
         dia = add_number('Diameter', initial.get('diameter', 2.) / factor, 0., 1.e6 / factor, ' ' + unit)
         w = add_number('Width', initial.get('width_x', 2.) / factor, 0., 1.e6 / factor, ' ' + unit)
@@ -97,24 +204,41 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
         slot_width = add_number('Slot width', initial.get('slot_width', 2.) / factor, 0., 1.e6 / factor, ' ' + unit)
         angle = add_number('Rotation', initial.get('angle', 0.), -180., 180., '°')
 
+        shape.setObjectName('sheetPunchShape')
+        for field, name in ((x, 'CenterX'), (y, 'CenterY'), (w, 'Width'), (h, 'Height'), (angle, 'Rotation')):
+            field.setObjectName('sheetPunch' + name)
+
         def update_shape():
             selected = shape.currentData()
-            for field, visible in ((dia, selected == 'round'), (w, selected == 'rectangle'),
-                                   (h, selected == 'rectangle'), (slot_length, selected == 'slot'),
-                                   (slot_width, selected == 'slot'), (angle, selected != 'round')):
-                form.setRowVisible(field, visible)
+            numeric = method is None or method.currentData() == 'numeric'
+            for field, visible in ((shape, True), (x, True), (y, True),
+                                   (dia, selected == 'round'), (w, selected in ('rectangle', 'across')),
+                                   (h, selected in ('rectangle', 'across')), (slot_length, selected == 'slot'),
+                                   (slot_width, selected == 'slot'), (angle, selected in ('rectangle', 'slot'))):
+                form.setRowVisible(field, numeric and visible)
+            if picker is not None:
+                form.setRowVisible(picker, not numeric)
 
         shape.currentIndexChanged.connect(update_shape)
+        if method is not None:
+            method.currentIndexChanged.connect(update_shape)
         update_shape()
 
         def arguments():
+            if picker is not None and method.currentData() == 'sketch':
+                return picker.arguments()
             station = {'x': x.value() * factor, 'y': y.value() * factor}
+            if shape.currentData() == 'across':
+                return capture_cross_bend_cut(station['x'], station['y'], w.value()*factor,
+                                              h.value()*factor, frame.pattern)
             if shape.currentData() == 'round':
-                return {**station, 'diameter': dia.value() * factor}
-            if shape.currentData() == 'slot':
-                return {**station, 'slot_length': slot_length.value() * factor,
-                        'slot_width': slot_width.value() * factor, 'angle': angle.value()}
-            return {**station, 'width_x': w.value() * factor, 'width_y': h.value() * factor, 'angle': angle.value()}
+                raw = {**station, 'diameter': dia.value() * factor}
+            elif shape.currentData() == 'slot':
+                raw = {**station, 'slot_length': slot_length.value() * factor,
+                       'slot_width': slot_width.value() * factor, 'angle': angle.value()}
+            else:
+                raw = {**station, 'width_x': w.value() * factor, 'width_y': h.value() * factor, 'angle': angle.value()}
+            return capture_strip_punch(raw, frame) if frame is not None else raw
 
     else:
         info('Return to the folded shape and carry straight-leg cutouts into it.')
@@ -204,6 +328,10 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
         widget.valueChanged.connect(clear_preview)
     for widget in dialog.findChildren(QtWidgets.QComboBox):
         widget.currentIndexChanged.connect(clear_preview)
+    for toggle in toggles:
+        toggle.toggled.connect(clear_preview)
+    if picker is not None:
+        picker.changed.connect(clear_preview)
     buttons.rejected.connect(dialog.reject)
     form.addRow(buttons)
     try:

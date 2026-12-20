@@ -275,8 +275,9 @@ def line_bend_flat_source(base, bend, results, values_for):
 
 def pattern_input_from_history(features, results, feature_id, values_for):
     from UI.model.sheet_line_bend import LINE_BEND_KIND
+    from UI.model.sheet_parallel_bends import PARALLEL_BEND_KIND, parallel_spec_from_history, strip_fold_frame
     from UI.model.sheet_unfold import (REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND,
-                                      flat_cut_station, sheet_source_frame)
+                                      check_parallel_punch_budget, flat_cut_station, parallel_step_punches, sheet_source_frame)
 
     by_id = {feature.id: feature for feature in features}
     target = by_id.get(feature_id)
@@ -294,12 +295,24 @@ def pattern_input_from_history(features, results, feature_id, values_for):
             raise ValueError('The unfolded source of the Refold step is unavailable.')
         unfold = current
         edge = by_id.get(unfold.input_id)
-    supported = (EDGE_FLANGE_KIND, LINE_BEND_KIND) if unfold else (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND)
+    supported = (EDGE_FLANGE_KIND, LINE_BEND_KIND, PARALLEL_BEND_KIND)
+    if not unfold:
+        supported += (SHEET_CORNER_RELIEF_KIND,)
     if edge is None or edge.kind not in supported or edge.id not in results:
         raise ValueError('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.')
     base = by_id.get(edge.input_id)
     if base is None or base.kind != BASE_FLANGE_KIND or base.id not in results or base.input_id not in results:
         raise ValueError('Flat Pattern needs a valid Base Flange.')
+
+    if edge.kind == PARALLEL_BEND_KIND:
+        spec = parallel_spec_from_history(base, edge, results, values_for)
+        if not cuts:
+            return spec
+        check_parallel_punch_budget(spec, cuts)
+        frame = strip_fold_frame(spec, unfold.parameters)
+        punches = tuple(punch for args in reversed(cuts)
+                        for punch in parallel_step_punches(args, by_id, results, frame))
+        return replace(spec, punches=punches)
 
     def number(value, scope):
         return evaluate_expression(value, scope) if isinstance(value, str) else float(value)
@@ -507,7 +520,9 @@ def bend_table_destination_stamp(path):
 
 def export_bend_table_csv(spec, k, path, *, before_write=None):
     """Export every visible bend with the same developed coordinates as the DXF."""
-    if not isinstance(spec, (FlatPatternInput, CornerFlatPatternInput)):
+    from UI.model.sheet_parallel_bends import StripSpec
+
+    if not isinstance(spec, (FlatPatternInput, CornerFlatPatternInput, StripSpec)):
         raise ValueError('Choose a supported flat pattern for the bend table.')
     options = flat_pattern_parameters(k, True, False)
     pattern = spec.develop(options['k'])
@@ -516,7 +531,14 @@ def export_bend_table_csv(spec, k, path, *, before_write=None):
         target = target.with_suffix('.csv')
     stamp = bend_table_destination_stamp(target)
     directions = {'positive': 'UP', 'negative': 'DOWN'}
-    if isinstance(spec, CornerFlatPatternInput):
+    if isinstance(spec, StripSpec):
+        columns = MULTI_BEND_TABLE_COLUMNS
+        rows = [(index, directions[guide.direction], bend.angle, bend.radius, spec.thickness, options['k'],
+                 allowance, *(coord for segment in (guide.start, guide.center, guide.end)
+                              for point in segment for coord in point))
+                for index, (guide, bend, allowance) in enumerate(
+                    zip(pattern.bend_guides, spec.bends, pattern.allowances, strict=True), 1)]
+    elif isinstance(spec, CornerFlatPatternInput):
         columns = MULTI_BEND_TABLE_COLUMNS
         common = (90., spec.layout.radius, spec.layout.thickness, options['k'], pattern.allowance)
         rows = [(index, directions[guide.direction], *common, *(coord for segment in

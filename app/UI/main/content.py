@@ -1389,6 +1389,9 @@ class LayoutManager:
         if feature.kind == 'sheet_line_bend':
             from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
             return None if from_preview else lambda: open_sheet_line_bend(self, edit_id=feature.id)
+        if feature.kind == 'sheet_parallel_bends':
+            from UI.main.sheet_parallel_bend_dialog import open_parallel_bend
+            return None if from_preview else lambda: open_parallel_bend(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return None if from_preview else lambda: open_sheet_base_flange(self, edit_id=feature.id)
@@ -2341,6 +2344,9 @@ class LayoutManager:
         if feature.kind == 'sheet_line_bend':
             from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
             return open_sheet_line_bend(self, edit_id=feature.id)
+        if feature.kind == 'sheet_parallel_bends':
+            from UI.main.sheet_parallel_bend_dialog import open_parallel_bend
+            return open_parallel_bend(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return open_sheet_base_flange(self, edit_id=feature.id)
@@ -6563,6 +6569,7 @@ class LayoutManager:
         from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
         from UI.main.sheet_flat_pattern_dialog import open_flat_pattern, update_saved_flat_patterns
         from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
+        from UI.main.sheet_parallel_bend_dialog import open_parallel_bend
         from UI.main.sheet_corner_relief_dialog import open_sheet_corner_relief
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'sheet_metal')
@@ -6572,6 +6579,7 @@ class LayoutManager:
             ('sheet_edge_flange', 'Edge Flange', lambda: open_sheet_edge_flange(self)),
             ('sheet_hem', 'Hem', lambda: open_sheet_edge_flange(self, start_hem=True)),
             ('sheet_line_bend', 'Bend from Sketch Line', lambda: open_sheet_line_bend(self)),
+            ('sheet_parallel_bends', 'Parallel Bends…', lambda: open_parallel_bend(self)),
         ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange', 'sheet_hem', 'sheet_line_bend'})
         self.ribbon_group(layout, 'modify', 'Modify', [
             ('sheet_corner_relief', 'Corner Relief', lambda: open_sheet_corner_relief(self)),

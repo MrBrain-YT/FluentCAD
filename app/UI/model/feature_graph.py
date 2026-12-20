@@ -207,6 +207,11 @@ def feature_dependencies(feature):
         dependencies.add(plane_id)
     if feature.kind == 'sheet_line_bend' and isinstance(line_sketch := args.get('line_sketch'), str):
         dependencies.add(line_sketch)
+    if feature.kind == 'sheet_unfold_hole' and isinstance(sketch_id := args.get('cut_sketch'), str):
+        dependencies.add(sketch_id)
+    if feature.kind == 'sheet_parallel_bends':
+        from UI.model.sheet_parallel_bends import parallel_bend_dependencies
+        dependencies.update(parallel_bend_dependencies(args))
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
@@ -1163,6 +1168,38 @@ class FeatureGraph:
                         result = build_sheet_line_bend(results[sheet.input_id], sheet.parameters, source,
                                                        results[line.id], args, number, base_number)
                     except BendLineReferenceError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'sheet_parallel_bends':
+                    from UI.model.sheet_parallel_bends import (build_parallel_bends, describe_parallel_bends,
+                                                               parallel_bend_dependencies)
+
+                    prefix = features[:index]
+                    sheet = next((item for item in prefix if item.id == feature.input_id
+                                  and item.kind == 'sheet_base_flange'), None)
+                    if sheet is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Parallel bends need the active flat Base Flange.')
+                    refs = parallel_bend_dependencies(args)
+                    available = {item.id for item in prefix if item.kind == 'planar_sketch' and item.id != sheet.input_id}
+                    if not refs <= available:
+                        raise ValueError('Parallel bends need earlier saved line sketches other than the stock profile.')
+                    if not refs <= results.keys() or sheet.input_id not in results:
+                        blocked[feature.id] = 'A saved parallel bend line is unavailable or ambiguous.'
+                        continue
+                    base_scope = resolve_parameters(parameters)
+                    for item in prefix:
+                        if item.id == sheet.id:
+                            break
+                        base_scope.update(measurements.get(item.id, {}))
+
+                    def base_number(value):
+                        return evaluate_expression(value, base_scope) if isinstance(value, str) else float(value)
+
+                    try:
+                        spec = describe_parallel_bends(results[sheet.input_id], sheet.parameters, args,
+                                                       results, number, base_number)
+                        result = build_parallel_bends(source, spec)
+                    except (ValueError, RuntimeError) as error:
                         blocked[feature.id] = str(error)
                         continue
                 elif feature.kind in ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'):

@@ -542,6 +542,70 @@ _RU = {
     'A target DXF already exists. Choose a new name for the split export.': 'Один из файлов DXF уже существует. Выберите новое имя для раздельного экспорта.',
     'An existing cutout intersects or touches the corner relief. Move it or reduce the relief.': 'Отверстие пересекает или касается углового выреза. Перенесите отверстие или уменьшите вырез.',
     'Bend Guides DXF': 'DXF линий гиба',
+    'Parallel Bends…': 'Параллельные сгибы…',
+    'Parallel Bends': 'Параллельные сгибы',
+    'Add bend': 'Добавить сгиб',
+    'Remove bend': 'Убрать сгиб',
+    'Bend {number}': 'Сгиб {number}',
+    'Bend {number}: {angle}° · {direction}': 'Сгиб {number}: {angle}° · {direction}',
+    'Panel {number}': 'Полка {number}',
+    'Panel {number}: {start}–{end} {unit}': 'Полка {number}: {start}–{end} {unit}',
+    'Choose 2–6 parallel lines. The numbered panels run in increasing sketch coordinate.':
+        'Выберите от двух до шести параллельных линий. Полки пронумерованы по возрастанию координаты эскиза.',
+    'Only checked bends unfold; the chosen panel stays in place.':
+        'Разворачиваются только отмеченные сгибы. Опорная полка остаётся на месте.',
+    'You can preselect a broad panel face and cylindrical bend faces.':
+        'Можно заранее выбрать широкую грань полки и цилиндрические грани сгибов.',
+    'X uses the full developed length, even when a bend is still folded.':
+        'X отсчитывается по полной развёртке, даже если часть сгибов не разогнута.',
+    'Keep ordinary cutouts within one panel. A rectangle across bends must end on two straight panels.':
+        'Обычные вырезы должны помещаться на одной полке. Концы прямоугольника через сгибы должны лежать на двух прямых полках.',
+    'Blank: {length} × {width} {unit} · Total bend allowance: {allowance} {unit}':
+        'Заготовка: {length} × {width} {unit} · Общий припуск на сгибы: {allowance} {unit}',
+    '{count} parallel bends. The folded model stays unchanged. DXF is written in millimeters.':
+        'Параллельных сгибов: {count}. Согнутая модель не меняется. Единицы DXF: миллиметры.',
+    'Preview only. Apply to save the forming operation.': 'Только предпросмотр. Примените, чтобы сохранить сгибы.',
+    'Unavailable bend line': 'Линия сгиба недоступна',
+    'Replace any unavailable bend lines before applying.': 'Перед применением замените недоступные линии сгиба.',
+    'Parallel bends need the active flat Base Flange.': 'Для параллельных сгибов нужен активный плоский базовый лист.',
+    'Save at least two parallel full-width lines in separate sketches before bending.':
+        'Сохраните не менее двух параллельных линий на всю ширину листа в эскизах, отдельных от заготовки.',
+    'The sheet changed. Reopen Parallel Bends.': 'Лист изменился. Откройте параллельные сгибы заново.',
+    'An original stock cutout touches a bend zone or outside sheet edge.':
+        'Вырез заготовки касается зоны сгиба или наружной кромки.',
+    'Parallel bend zones overlap or leave too little straight sheet.':
+        'Зоны сгибов перекрываются или между ними слишком мало прямого листа.',
+    'The saved bend lines changed order; review the parallel bends.':
+        'Порядок линий изменился. Пересмотрите параллельные сгибы.',
+    'The bends make nonadjacent panels touch or overlap.': 'Несоседние полки соприкасаются или пересекаются.',
+    'Select at least one valid bend and one stationary panel.': 'Выберите хотя бы один сгиб и неподвижную полку.',
+    'Rectangle across bends': 'Прямоугольник через сгибы',
+    'The rectangle must cross at least one full bend between two straight panels.':
+        'Прямоугольник должен полностью пересекать хотя бы один сгиб между двумя прямыми полками.',
+    'Keep the rectangle across bends clear of both long stock edges.':
+        'Оставьте зазор от прямоугольника до обеих продольных кромок.',
+    'A rectangle edge no longer fits on its original straight panel.':
+        'Край прямоугольника больше не помещается на своей исходной полке.',
+    'The rectangle overlaps a prior cutout or did not cut one complete sheet thickness.':
+        'Прямоугольник перекрывает предыдущий вырез или не прорезает лист насквозь.',
+    'Cutout source': 'Источник выреза',
+    'Enter dimensions': 'Задать размеры',
+    'Allow axis-aligned rectangles across bends': 'Разрешить прямоугольники по осям через сгибы',
+    'A sketch rectangle crossing a bend must align with the developed X/Y axes.':
+        'Прямоугольник эскиза через сгиб должен идти вдоль осей X и Y развёртки.',
+    'Use saved sketch regions': 'Из областей сохранённого эскиза',
+    'Cutout sketch': 'Эскиз вырезов',
+    'Closed regions': 'Замкнутые области',
+    'Unavailable cutout region': 'Область выреза недоступна',
+    'Unavailable cutout sketch': 'Эскиз выреза недоступен',
+    'Select one saved sketch and 1–24 distinct closed cutout regions.':
+        'Выберите сохранённый эскиз и от одной до 24 разных замкнутых областей.',
+    'Sketch cutouts need a saved sketch on a face of the fully unfolded sheet.':
+        'Для вырезов нужен сохранённый эскиз на грани полностью развёрнутого листа.',
+    'A sketch cutout must be a single closed region without islands.':
+        'Вырез должен быть замкнутой областью без островков.',
+    'The saved cutout no longer fits on its original straight panel.':
+        'Сохранённый вырез больше не помещается на своей прямой полке.',
     'Bend from Sketch Line': 'Сгиб по линии эскиза',
     'Bend line': 'Линия сгиба',
     'Bend needs the active flat Base Flange as its source.': 'Для сгиба нужна активная плоская базовая полка.',

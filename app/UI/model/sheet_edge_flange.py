@@ -123,7 +123,7 @@ def has_base_cutouts(sketch, base_args):
     return bool(patch_planar_profile(sketch, {'profile_key': base_args['profile_key']}).face.inner_wires())
 
 
-def existing_base_cutouts(sketch, profile, bounds, side):
+def existing_base_cutouts(sketch, profile, bounds, side, *, wires=None):
     """Classify complete circular and rectangular inner wires, not tessellation."""
     x0, x1, y0, y1 = bounds
     mapping = {
@@ -133,7 +133,7 @@ def existing_base_cutouts(sketch, profile, bounds, side):
         'y-max': lambda x, y: (y - y0, x - x0),
     }[side]
     circles, rectangles, corners_by_rect = [], [], []
-    for wire in profile.inner_wires():
+    for wire in profile.inner_wires() if wires is None else wires:
         local = sketch.plane.to_local_coords(wire)
         edges = tuple(local.edges())
         if len(edges) == 1 and edges[0].geom_type == cad.GeomType.CIRCLE and edges[0].is_closed:

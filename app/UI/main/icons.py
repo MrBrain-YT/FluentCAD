@@ -893,6 +893,13 @@ def _draw(g, key):
         g.polygon((5, 9), (24, 6), (28, 22), (9, 25), fill='#bccfdd')
         g.line((13, 8), (17, 24), color='#5c84aa', width=1.6)
         g.line((18, 7), (22, 23), color='#5c84aa', width=1.6)
+    elif key == 'sheet_parallel_bends':
+        g.polygon((4, 9), (12, 5), (18, 8), (10, 12), fill='#bccfdd')
+        g.polygon((4, 9), (10, 12), (18, 19), (12, 16), fill='#8fbce0')
+        g.polygon((12, 16), (18, 19), (28, 14), (22, 11), fill='#bccfdd')
+        g.polygon((22, 11), (28, 14), (28, 22), (22, 19), fill='#8fbce0')
+        g.line((12, 16), (18, 19), color=TEAL, width=1.5)
+        g.line((22, 11), (28, 14), color=TEAL, width=1.5)
     elif key == 'sheet_edge_flange':
         g.polygon((4, 17), (18, 11), (28, 15), (14, 22), fill='#bccfdd')
         g.polygon((4, 17), (14, 22), (28, 15), (28, 18), (14, 25), (4, 20), fill='#7195b4')

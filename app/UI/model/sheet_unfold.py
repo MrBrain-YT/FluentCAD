@@ -183,11 +183,15 @@ def flat_cut_station(args, frame):
 
 
 def cut_flat_sheet(source, frame, args, *, refold=False):
+    from UI.model.sheet_parallel_bends import StripFoldFrame
+
     x, y, hx, hy, side = flat_cut_station(args, frame)
     t = frame.spec.thickness
     over = max(1.e-5, t * 1.e-4)
 
     def mapped(px, py):
+        if isinstance(frame, StripFoldFrame):
+            return frame.drill(px, py, side, refold=refold)
         return frame.drill(px, py, side) if refold else (frame.flat_point(px, py), frame.normal)
 
     center, axis = mapped(x, y)
@@ -218,6 +222,44 @@ def cut_flat_sheet(source, frame, args, *, refold=False):
     return apply_to_body(source, len(solids) - 1, lambda _body: remaining[0])
 
 
+def check_parallel_punch_budget(spec, groups):
+    from UI.model.sheet_sketch_punch import CUT_PROFILES, CUT_SKETCH, sketch_punch_arguments
+
+    count = len(spec.base_punches)
+    for args in groups:
+        count += len(sketch_punch_arguments(args)[1]) if CUT_SKETCH in args or CUT_PROFILES in args else 1
+        if count > 64:
+            raise ValueError('A parallel sheet supports at most 64 total cutouts.')
+    return count
+
+
+def parallel_step_punches(args, steps, results, frame):
+    from UI.model.sheet_cross_bend_cut import CROSS_BEND_CUT, resolve_cross_bend_cut
+    from UI.model.sheet_parallel_bends import validate_strip_punch
+    from UI.model.sheet_sketch_punch import CUT_SKETCH, CUT_PROFILES, sketch_punches
+
+    if CUT_SKETCH in args or CUT_PROFILES in args:
+        return sketch_punches(args, steps, results, frame)
+    if CROSS_BEND_CUT in args:
+        resolve_cross_bend_cut(args, frame.pattern)
+        return (args,)
+    validate_strip_punch(args, frame)
+    return (args,)
+
+
+def apply_parallel_step_punches(source, args, steps, results, frame, *, refold=False):
+    from UI.model.sheet_cross_bend_cut import CROSS_BEND_CUT, cut_across_strip
+    from UI.model.sheet_parallel_bends import validate_strip_punch
+
+    for cut in parallel_step_punches(args, steps, results, frame):
+        if CROSS_BEND_CUT in cut:
+            source = cut_across_strip(source, frame, cut, refold=refold)
+        else:
+            raw = validate_strip_punch(cut, frame)
+            source = cut_flat_sheet(source, frame, raw, refold=refold)
+    return source
+
+
 def rebuild_unfold_operation(feature, prior, results, values_for):
     steps = {step.id: step for step in prior}
     source = results[feature.input_id]
@@ -236,11 +278,28 @@ def rebuild_unfold_operation(feature, prior, results, values_for):
     else:
         options = feature.parameters
         edge = step
-    if set(options) not in ({'k'}, {'k', 'stationary'}):
-        raise ValueError('Invalid Unfold settings.')
+    from UI.model.sheet_parallel_bends import (PARALLEL_BEND_KIND, parallel_spec_from_history, strip_fold_frame,
+                                              unfold_parallel_sheet)
+
     base = steps.get(edge.input_id) if edge is not None else None
     if base is None or edge.id not in results or base.id not in results:
         raise ValueError('The original folded sheet is not available.')
+    if edge.kind == PARALLEL_BEND_KIND:
+        spec = parallel_spec_from_history(base, edge, results, values_for)
+        check_parallel_punch_budget(spec, (*cuts, feature.parameters) if feature.kind == UNFOLD_HOLE_KIND else cuts)
+        frame = strip_fold_frame(spec, options)
+        if feature.kind == UNFOLD_KIND:
+            return unfold_parallel_sheet(source, frame)
+        if feature.kind == UNFOLD_HOLE_KIND:
+            return apply_parallel_step_punches(source, feature.parameters, steps, results, frame)
+        if feature.kind != REFOLD_KIND or feature.parameters:
+            raise ValueError('Invalid Refold settings.')
+        folded = results[edge.id]
+        for cut in reversed(cuts):
+            folded = apply_parallel_step_punches(folded, cut, steps, results, frame, refold=True)
+        return folded
+    if set(options) not in ({'k'}, {'k', 'stationary'}):
+        raise ValueError('Invalid Unfold settings.')
     frame = sheet_source_frame(base, edge, results, values_for, options['k'],
                                stationary=options.get('stationary', 'base'))
     if feature.kind == UNFOLD_KIND:

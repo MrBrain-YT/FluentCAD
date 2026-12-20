@@ -9,6 +9,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.sheet_edge_flange import EDGE_FLANGE_KIND
 from UI.model.sheet_line_bend import LINE_BEND_KIND
+from UI.model.sheet_parallel_bends import PARALLEL_BEND_KIND, StripSpec
 from UI.model.sheet_corner_relief import SHEET_CORNER_RELIEF_KIND
 from UI.model.sheet_unfold import REFOLD_KIND
 from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pattern_dxf, flat_pattern_input,
@@ -138,15 +139,20 @@ class FlatPatternDialog(QtWidgets.QDialog):
         form.addRow(self.centerline)
         form.addRow(self.extents)
         layout.addLayout(form)
+        self.setProperty('anchorUnderCube', True)
         self.view = FlatPatternView(self)
         layout.addWidget(self.view)
         self.dimensions = QtWidgets.QLabel()
         self.dimensions.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(self.dimensions)
         two = getattr(spec, 'bend_count', 1) == 2
-        note = QtWidgets.QLabel(translate(
-            'Two corner bends. The folded model stays unchanged. DXF is written in millimeters.' if two else
-            'One supported bend. The folded model stays unchanged. DXF is written in millimeters.'))
+        if isinstance(spec, StripSpec):
+            note_text = translate('{count} parallel bends. The folded model stays unchanged. DXF is written in millimeters.').format(
+                count=spec.bend_count)
+        else:
+            note_text = translate('Two corner bends. The folded model stays unchanged. DXF is written in millimeters.' if two else
+                                  'One supported bend. The folded model stays unchanged. DXF is written in millimeters.')
+        note = QtWidgets.QLabel(note_text)
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
@@ -190,6 +196,8 @@ class FlatPatternDialog(QtWidgets.QDialog):
         scale = LENGTH_UNITS[self.unit]
         label = ('Blank: {length} × {width} {unit} · Allowance per bend: {allowance} {unit}'
                  if len(self.pattern.bend_guides) > 1 else 'Blank: {length} × {width} {unit} · Bend allowance: {allowance} {unit}')
+        if isinstance(self.spec, StripSpec):
+            label = 'Blank: {length} × {width} {unit} · Total bend allowance: {allowance} {unit}'
         self.dimensions.setText(self.translate(label).format(
             length=f'{self.pattern.length / scale:.6g}', width=f'{self.pattern.width / scale:.6g}',
             allowance=f'{self.pattern.allowance / scale:.6g}', unit=self.unit))
@@ -301,7 +309,7 @@ def open_flat_pattern(owner, *, edit_id=None):
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
     feature = next((item for item in reversed(graph.features) if item.id == graph.latest_solid_id), None) if graph else None
     if (getattr(manager, 'active_component_occurrence', None) is not None
-            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
+            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, PARALLEL_BEND_KIND, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
         owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
         return False
     existing = next((item for item in reversed(graph.features)

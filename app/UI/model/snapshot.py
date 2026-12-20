@@ -662,6 +662,7 @@ _EXTENDED_LOFT_ARCHIVE_VERSION = 234
 _SPATIAL_PATTERN_ARCHIVE_VERSION = 235
 _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION = 236
 _PARALLEL_JOINT_ARCHIVE_VERSION = 237
+_PARALLEL_SHEET_ARCHIVE_VERSION = 238
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1180,7 +1181,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0,
                               _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0,
                               _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION if _uses_reviewed_pattern_compute(manifest) else 0,
-                              _PARALLEL_JOINT_ARCHIVE_VERSION if _uses_parallel_joints(manifest) else 0)
+                              _PARALLEL_JOINT_ARCHIVE_VERSION if _uses_parallel_joints(manifest) else 0,
+                              _PARALLEL_SHEET_ARCHIVE_VERSION if _uses_parallel_sheet(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1273,6 +1275,18 @@ def validate_sketch_draft(draft, *, previous=None):
     if feature is None or feature.kind != 'planar_sketch' or feature.id not in graph.results:
         raise ValueError('The recovered sketch draft is unavailable.')
     return graph, feature.id, draft['is_new']
+
+
+def _uses_parallel_sheet(manifest):
+    from UI.model.sheet_cross_bend_cut import CROSS_BEND_CUT
+    from UI.model.sheet_parallel_bends import PARALLEL_BEND_KIND, PUNCH_LEG, PUNCH_OFFSET
+    from UI.model.sheet_sketch_punch import CUT_PROFILES, CUT_SKETCH
+    from UI.model.sheet_unfold import UNFOLD_HOLE_KIND, UNFOLD_KIND
+
+    return (any(True for _ in _feature_records(manifest, PARALLEL_BEND_KIND))
+            or any('selected_bends' in args for args in _feature_records(manifest, UNFOLD_KIND))
+            or any({PUNCH_LEG, PUNCH_OFFSET, CUT_SKETCH, CUT_PROFILES, CROSS_BEND_CUT} & args.keys()
+                   for args in _feature_records(manifest, UNFOLD_HOLE_KIND)))
 
 
 def _uses_parallel_joints(manifest):
@@ -1425,10 +1439,14 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _SPATIAL_PATTERN_ARCHIVE_VERSION,
                                                                          _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION,
                                                                          _PARALLEL_JOINT_ARCHIVE_VERSION,
+                                                                         _PARALLEL_SHEET_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _PARALLEL_SHEET_ARCHIVE_VERSION
+                    and _uses_parallel_sheet(manifest) != (version == _PARALLEL_SHEET_ARCHIVE_VERSION)):
+                raise ValueError('Invalid parallel sheet bend archive version.')
             if (version <= _PARALLEL_JOINT_ARCHIVE_VERSION
                     and _uses_parallel_joints(manifest) != (version == _PARALLEL_JOINT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid same-type scalar joint archive version.')
