@@ -6,9 +6,11 @@ import math
 import build123d as cad
 from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
 from OCP.Standard import Standard_Failure
+from OCP.StdFail import StdFail_NotDone
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
-from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
+from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, revolution_axis
+from UI.model.round_draft import ROUND_DRAFT_FACES, ROUND_DRAFT_FLAG, draft_round_body
 from UI.model.solid_operations import _solid_result
 from UI.model.transforms import body_index_for_face
 
@@ -21,8 +23,24 @@ def _datum(geometry):
     raise ValueError('Choose a planar face or a construction plane.')
 
 
-def draft_datums(shape, pull, parting, source_id=None, names=(), results=None):
+def draft_datums(shape, pull, parting, source_id=None, names=(), results=None, *, pull_axis=None):
     base = _datum(extrusion_target(pull, shape, source_id, names, results))
+    if pull_axis is not None:
+        kind = pull_axis.get('kind') if isinstance(pull_axis, dict) else None
+        if kind == 'datum_axis':
+            datum_axis = (results or {}).get(pull_axis.get('feature_id'))
+            if not isinstance(datum_axis, cad.Axis):
+                raise ValueError('The selected pull axis is missing.')
+            direction = datum_axis.direction
+        elif kind in ('edge', 'face', 'coordinates'):
+            _, values = revolution_axis(pull_axis, shape=shape, feature_id=source_id, body_names=names)
+            direction = cad.Vector(values)
+        else:
+            raise ValueError('Choose a straight edge, cylindrical face or construction axis for the pull.')
+        if (not all(math.isfinite(value) for value in direction) or direction.length <= 1.e-7
+                or direction.normalized().cross(base.z_dir).length > 1.e-7):
+            raise ValueError('The pull axis must be perpendicular to the neutral plane.')
+        base = cad.Plane(base.origin, x_dir=base.x_dir, z_dir=direction.normalized())
     if parting is None:
         return base, base
     if parting['kind'] == 'edge':
@@ -138,7 +156,7 @@ def _draft_target(body, faces, datum, angle, other, sides, angle_mode, flip, mod
 
 
 def draft_operation(shape, faces, datum, angle, *, other=None, sides='one', angle_mode='relative',
-                    flip=False, mode='fixed'):
+                    flip=False, mode='fixed', round_supports=False):
     if (sides not in ('one', 'two', 'symmetric') or angle_mode not in ('relative', 'absolute')
             or mode not in ('fixed', 'parting') or mode == 'parting' and angle_mode != 'relative'):
         raise ValueError('Choose a supported draft type, angle mode and side setting.')
@@ -161,8 +179,13 @@ def draft_operation(shape, faces, datum, angle, *, other=None, sides='one', angl
             result.append(body)
             continue
         try:
-            drafted, touched = _draft_target(body, groups[i], datum, angle, other, sides, angle_mode, flip, mode)
-        except (RuntimeError, Standard_Failure) as exc:
+            if round_supports and any(face.geom_type in ROUND_DRAFT_FACES for face in groups[i]):
+                if any(face.geom_type not in ROUND_DRAFT_FACES for face in groups[i]):
+                    raise ValueError('Draft planar and round faces on the same body in separate operations.')
+                drafted, touched = draft_round_body(body, groups[i], datum, angle, other, sides, angle_mode, flip, mode)
+            else:
+                drafted, touched = _draft_target(body, groups[i], datum, angle, other, sides, angle_mode, flip, mode)
+        except (RuntimeError, Standard_Failure, StdFail_NotDone) as exc:
             raise ValueError('The kernel could not draft this geometry. Try a smaller angle or different faces.') from exc
         result.append(drafted)
         changed |= touched
@@ -173,10 +196,14 @@ def draft_operation(shape, faces, datum, angle, *, other=None, sides='one', angl
 
 def rebuild_draft(shape, args, source_id, results, names, number):
     mode = args['draft_type']
+    round_supports = args.get(ROUND_DRAFT_FLAG, False)
+    if type(round_supports) is not bool:
+        raise ValueError('Invalid round draft mode.')
     parting = args.get('parting_tool') if mode == 'parting' else None
     if mode == 'parting' and not parting:
         raise ValueError('Select a parting tool.')
-    _, datum = draft_datums(shape, args.get('pull'), parting, source_id, names, results)
+    _, datum = draft_datums(shape, args.get('pull'), parting, source_id, names, results,
+                            pull_axis=args.get('pull_axis'))
     faces = []
     for ref in args.get('faces', ()):
         if ref.get('kind') != 'face':
@@ -185,4 +212,4 @@ def rebuild_draft(shape, args, source_id, results, names, number):
     return draft_operation(shape, faces, datum, number(args['angle']),
                            other=number(args['second_angle']) if 'second_angle' in args else None,
                            sides=args.get('sides', 'one'), angle_mode=args.get('angle_mode', 'relative'),
-                           flip=bool(args.get('flip')), mode=mode)
+                           flip=bool(args.get('flip')), mode=mode, round_supports=round_supports)

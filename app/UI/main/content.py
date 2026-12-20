@@ -2459,9 +2459,11 @@ class LayoutManager:
         if feature.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
-            self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
+            self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature,
+                                                  translate=getattr(getattr(self, 'shell_language', None), 'text', str)), 'Edit Draft')
         elif ShellDialog.can_edit(manager.parametric_graph, feature):
-            self.show_scene_operation(ShellDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Shell')
+            self.show_scene_operation(ShellDialog(manager, self.model_browser, self.window, editing=feature,
+                                                  translate=getattr(getattr(self, 'shell_language', None), 'text', str)), 'Edit Shell')
         elif SolidDetailDialog.can_edit_on_body(manager.parametric_graph, feature, 'press_pull'):
             self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window, editing=feature),
                                       'Edit Offset Face')
@@ -9725,7 +9727,8 @@ class LayoutManager:
             if kind == 'chamfer_selected':
                 dialog = ChamferDialog(manager, self.window)
             elif kind == 'shell':
-                dialog = ShellDialog(manager, self.model_browser, self.window)
+                dialog = ShellDialog(manager, self.model_browser, self.window,
+                                     translate=getattr(getattr(self, 'shell_language', None), 'text', str))
             else:
                 dialog = SolidFeatureDialog(manager, kind, self.window)
             self.show_scene_operation(dialog, "Modify")
@@ -9741,7 +9744,8 @@ class LayoutManager:
             if kind in ('rib', 'web', 'emboss') and manager.parametric_graph is None:
                 self.report_status('Use a parametric sketch as the source for this operation.')
                 return
-            dialog = (DraftDialog(manager, self.model_browser, self.window) if kind == 'draft'
+            dialog = (DraftDialog(manager, self.model_browser, self.window,
+                                   translate=getattr(getattr(self, 'shell_language', None), 'text', str)) if kind == 'draft'
                       else SolidDetailDialog(manager, kind, self.window, settings=self.settings if kind == 'thread' else None))
             if kind == 'press_pull' and dialog.picking_geometry:
                 self.plotter.setFocus()

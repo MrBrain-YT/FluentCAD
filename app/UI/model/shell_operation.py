@@ -1,15 +1,19 @@
-"""Shell a single identified body while leaving every other solid unchanged."""
+"""Shell reviewed bodies while keeping every unselected solid unchanged."""
 
 import math
 
 import build123d as cad
 from OCP.Standard import Standard_Failure
+from OCP.StdFail import StdFail_NotDone
 
 from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.geometry_references import resolve_reference
 from UI.model.transforms import apply_to_body, body_index_for_face
 
 SHELL_JOINS = {'sharp': cad.Kind.INTERSECTION, 'rounded': cad.Kind.ARC}
+SHELL_TARGETS = 'shell_targets'
+MAX_SHELL_TARGETS = 12
+MAX_SHELL_OPENINGS = 128
 
 
 def shell_selection(shape, args, source_id, names):
@@ -31,7 +35,29 @@ def shell_selection(shape, args, source_id, names):
     return target, list(dict.fromkeys(indices))
 
 
-def shell_body(shape, body_index, face_indices, thickness, outside=0., *, join='sharp'):
+def shell_targets(shape, args, source_id, names):
+    if SHELL_TARGETS not in args:
+        return (shell_selection(shape, args, source_id, names),)
+    rows = args[SHELL_TARGETS]
+    if (set(args).intersection(('target', 'face', 'faces')) or not isinstance(rows, list)
+            or not 1 <= len(rows) <= MAX_SHELL_TARGETS):
+        raise ValueError('Select one to twelve distinct bodies for Shell.')
+    result, targets = [], set()
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) not in ({'target', 'faces'}, {'target', 'faces', 'wall'}) or
+                not isinstance(row['faces'], list) or len(row['faces']) > MAX_SHELL_OPENINGS):
+            raise ValueError('Invalid shell body or opening selection.')
+        if 'wall' in row and (not isinstance(row['wall'], dict) or set(row['wall']) != {'thickness', 'outside'}):
+            raise ValueError('Enter valid independent shell thicknesses for this body.')
+        index, openings = shell_selection(shape, row, source_id, names)
+        if index in targets:
+            raise ValueError('Select each body only once for Shell.')
+        targets.add(index)
+        result.append((index, openings))
+    return tuple(result)
+
+
+def _shell_solid(shape, body_index, face_indices, thickness, outside=0., *, join='sharp'):
     if not math.isfinite(thickness) or abs(thickness) <= 1.e-6:
         raise ValueError('Enter a positive shell thickness.')
     if not math.isfinite(outside) or outside < 0 or (outside and (thickness > 0 or outside <= 1.e-6)):
@@ -73,15 +99,50 @@ def shell_body(shape, body_index, face_indices, thickness, outside=0., *, join='
                 if volumes[0] <= 1.e-9 or volumes[1] - volumes[0] <= 1.e-9:
                     raise ValueError('No enclosed cavity was formed.')
             return enclosed
-        except (RuntimeError, ValueError, Standard_Failure) as exc:
+        except (RuntimeError, ValueError, IndexError, Standard_Failure, StdFail_NotDone) as exc:
             raise ValueError('The shell does not fit this body. Try a smaller thickness or another offset type.') from exc
 
-    return apply_to_body(shape, body_index, hollow)
+    return hollow(target)
+
+
+def shell_body(shape, body_index, face_indices, thickness, outside=0., *, join='sharp'):
+    updated = _shell_solid(shape, body_index, face_indices, thickness, outside, join=join)
+    return apply_to_body(shape, body_index, lambda _: updated)
+
+
+def shell_batch(shape, targets, thickness, outside=0., *, join='sharp', overrides=None):
+    original = tuple(shape.solids())
+    requested = tuple(targets)
+    if not 1 <= len(requested) <= MAX_SHELL_TARGETS or len({index for index, _ in requested}) != len(requested):
+        raise ValueError('Select one to twelve distinct bodies for Shell.')
+    overrides = {} if overrides is None else overrides
+    if not set(overrides).issubset({index for index, _ in requested}):
+        raise ValueError('An independent shell thickness refers to a body outside the batch.')
+    replacements = {}
+    for index, faces in requested:
+        # Resolve all openings against the same immutable input, so cap
+        # disappearance on one body cannot change another body's face index.
+        try:
+            inner, outer = overrides.get(index, (thickness, outside))
+            replacements[index] = _shell_solid(shape, index, faces, inner, outer, join=join)
+        except ValueError as exc:
+            detail = f'Body {index + 1}: {exc}' if type(index) is int and index >= 0 else str(exc)
+            raise ValueError(detail) from exc
+    result = cad.Part([replacements.get(i, body) for i, body in enumerate(original)])
+    if not result.is_valid or len(result.solids()) != len(original):
+        raise ValueError('Shell did not preserve the separate bodies.')
+    return result
 
 
 def rebuild_shell(shape, args, source_id, names, number):
     if shape is None or not hasattr(shape, 'solids') or not shape.solids():
         raise ValueError('Create a solid body before applying Shell.')
-    target, openings = shell_selection(shape, args, source_id, names)
-    return shell_body(shape, target, openings, number(args['thickness']), number(args.get('outside', 0)),
-                      join=args.get('join', 'rounded'))
+    targets = shell_targets(shape, args, source_id, names)
+    thickness, outside = number(args['thickness']), number(args.get('outside', 0))
+    join = args.get('join', 'rounded')
+    if SHELL_TARGETS in args:
+        overrides = {index: (number(row['wall']['thickness']), number(row['wall']['outside']))
+                     for (index, _), row in zip(targets, args[SHELL_TARGETS], strict=True) if 'wall' in row}
+        return shell_batch(shape, targets, thickness, outside, join=join, overrides=overrides)
+    (target, openings), = targets
+    return shell_body(shape, target, openings, thickness, outside, join=join)

@@ -52,6 +52,26 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
                 or any(not old.is_same(new) for i, (old, new) in enumerate(zip(inputs, output)) if i != target)):
             raise ValueError('Solid Sweep did not retain every unaffected original body.')
         return (*input_names, f'body:{feature.id}') if target is None else tuple(input_names)
+    if (feature.kind == 'shell' and 'shell_targets' in feature.parameters
+            or feature.kind == 'draft' and feature.parameters.get('round_supports') is True):
+        # The builders replace one closed solid per reviewed input, in
+        # place. Check native identity of all unaffected siblings before
+        # retaining the members' persistent names.
+        if feature.kind == 'shell':
+            from UI.model.shell_operation import shell_targets
+
+            affected = {i for i, _ in shell_targets(parent, feature.parameters, parent_id, input_names)}
+        else:
+            from UI.model.operation_geometry import resolve_operation_geometry
+            from UI.model.transforms import body_index_for_face
+
+            affected = {body_index_for_face(parent, resolve_operation_geometry(ref, parent, parent_id, input_names)[0])
+                        for ref in feature.parameters.get('faces', ())}
+        if (not affected or None in affected or len(output) != len(inputs) or len(input_names) != len(inputs)
+                or any(i not in affected and not old.is_same(new)
+                       for i, (old, new) in enumerate(zip(inputs, output, strict=True)))):
+            raise ValueError(f'{feature.kind.title()} could not preserve the separate body identities.')
+        return tuple(input_names)
     if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces', 'face_pattern'):
         from UI.model.transforms import body_index_for_face
 

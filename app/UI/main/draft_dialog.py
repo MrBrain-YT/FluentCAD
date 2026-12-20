@@ -17,14 +17,18 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import resolve_operation_geometry
+from UI.model.round_draft import ROUND_DRAFT_FACES, ROUND_DRAFT_FLAG
 
 
 class DraftDialog(ExtrudeDialog):
     kind = 'draft'
+    wall_types = (cad.GeomType.PLANE, *ROUND_DRAFT_FACES)
 
-    def __init__(self, manager, browser, parent=None, *, editing=None):
+    def __init__(self, manager, browser, parent=None, *, editing=None, translate=str):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.browser, self.editing = manager, browser, editing
+        self.translate = translate
+        self.setProperty('anchorUnderCube', True)
         self.graph = manager.parametric_graph
         self.source_id = editing.input_id if editing else self.graph.latest_solid_id if self.graph else None
         self.source = self.graph.results[self.source_id] if self.graph else manager.current_part
@@ -35,14 +39,15 @@ class DraftDialog(ExtrudeDialog):
         self.candidate = self.handle = self.result_shape = self.history_preview = None
         self.angles = {}
         self.params_at_input = self.graph.values_for(editing.id) if editing else {}
-        self.setWindowTitle('Edit Draft' if editing else 'Draft')
+        self.setWindowTitle(translate('Edit Draft' if editing else 'Draft'))
         saved = editing.parameters if editing else {}
         self.pull = saved.get('pull')
+        self.pull_axis = saved.get('pull_axis')
         self.parting_tool = saved.get('parting_tool')
         self.selected = ([resolve_operation_geometry(ref, self.source, self.source_id, self.names)[0]
                           for ref in saved['faces']] if editing else
                          sorted(i for i in set(manager.selected_face_ids) | {manager.selected_face_id}
-                                if 0 <= i < len(self.faces) and self.faces[i].geom_type == cad.GeomType.PLANE))
+                                if 0 <= i < len(self.faces) and self.faces[i].geom_type in self.wall_types))
         self.picking_role = None if editing else 'pull'
         self.picking_geometry = not editing
         self.current_datum = None
@@ -54,22 +59,23 @@ class DraftDialog(ExtrudeDialog):
         def combo(label, pairs, value):
             field = QtWidgets.QComboBox()
             for text, key in pairs:
-                field.addItem(text, key)
+                field.addItem(translate(text), key)
             field.setCurrentIndex(field.findData(value))
-            self.form.addRow(label, field)
+            self.form.addRow(translate(label), field)
             return field
 
         self.type = combo('Type', (('Fixed Plane', 'fixed'), ('Parting Line', 'parting')),
                           saved.get('draft_type', 'fixed'))
         self.type.currentIndexChanged.connect(self.change_type)
-        self.pull_row, self.pull_picker = self.add_datum('Pull Direction', 'pull')
+        self.pull_row, self.pull_picker = self.add_datum('Neutral Plane', 'pull')
+        self.axis_row, self.axis_picker = self.add_pull_axis()
         self.angle_mode = combo('Angle Mode', (('Relative', 'relative'), ('Absolute', 'absolute')),
                                 saved.get('angle_mode', 'relative'))
         self.angle_mode.currentIndexChanged.connect(self.request_preview)
         self.parting_row, self.parting_picker = self.add_datum('Parting Tool', 'parting_tool')
-        self.face_picker = SelectionInput('draft faces', lambda: self.pick('faces'), lambda: self.clear('faces'))
-        self.form.addRow('Faces', self.face_picker)
-        self.flip = QtWidgets.QCheckBox('Flip Pull Direction')
+        self.face_picker = SelectionInput(translate('Draft faces'), lambda: self.pick('faces'), lambda: self.clear('faces'))
+        self.form.addRow(translate('Faces'), self.face_picker)
+        self.flip = QtWidgets.QCheckBox(translate('Flip Pull Direction'))
         self.flip.setChecked(bool(saved.get('flip')))
         self.flip.toggled.connect(self.request_preview)
         self.form.addRow(self.flip)
@@ -83,7 +89,7 @@ class DraftDialog(ExtrudeDialog):
             field.setSuffix('°')
             field.valueChanged.connect(self.request_preview)
             self.angles[key] = field, raw, field.value()
-            self.form.addRow('Angle' if key == 'angle' else 'Angle 2', field)
+            self.form.addRow(translate('Angle' if key == 'angle' else 'Angle 2'), field)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -119,12 +125,12 @@ class DraftDialog(ExtrudeDialog):
         layout = QtWidgets.QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
-        picker = SelectionInput(title.lower(), lambda: self.pick(role), lambda: self.clear(role))
+        picker = SelectionInput(self.translate(title), lambda: self.pick(role), lambda: self.clear(role))
         layout.addWidget(picker, 1)
         planes = QtWidgets.QToolButton()
         planes.setText('…')
-        planes.setAccessibleName(f'{title} planes')
-        planes.setToolTip('Choose an origin or construction plane')
+        planes.setAccessibleName(self.translate(title))
+        planes.setToolTip(self.translate('Choose an origin or construction plane'))
         planes.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         menu = QtWidgets.QMenu(planes)
         choices = [(name, {'kind': 'plane', 'origin': [0, 0, 0], 'normal': normal})
@@ -137,7 +143,35 @@ class DraftDialog(ExtrudeDialog):
             menu.addAction(label, lambda _checked=False, selection=ref: self.select_datum(role, selection))
         planes.setMenu(menu)
         layout.addWidget(planes)
-        self.form.addRow(title, row)
+        self.form.addRow(self.translate(title), row)
+        return row, picker
+
+    def add_pull_axis(self):
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        picker = SelectionInput(self.translate('Pull Direction'), lambda: self.pick('pull_axis'),
+                                lambda: self.clear('pull_axis'))
+        picker.setObjectName('draftPullAxisSelection')
+        layout.addWidget(picker, 1)
+        axes = QtWidgets.QToolButton()
+        axes.setText('…')
+        axes.setAccessibleName(self.translate('Choose a pull axis'))
+        axes.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(axes)
+        for label, direction in zip('XYZ', ((1, 0, 0), (0, 1, 0), (0, 0, 1)), strict=True):
+            reference = {'kind': 'coordinates', 'origin': [0, 0, 0], 'direction': list(direction)}
+            menu.addAction(label, lambda _checked=False, ref=reference: self.select_datum('pull_axis', ref))
+        if self.graph:
+            graph = self.graph.before(self.editing.id) if self.editing else self.graph
+            for feature in graph.features:
+                if isinstance(graph.results.get(feature.id), cad.Axis):
+                    ref = {'kind': 'datum_axis', 'feature_id': feature.id}
+                    menu.addAction(feature.name, lambda _checked=False, ref=ref: self.select_datum('pull_axis', ref))
+        axes.setMenu(menu)
+        layout.addWidget(axes)
+        self.form.addRow(self.translate('Pull Direction'), row)
         return row, picker
 
     def select_datum(self, role, selection):
@@ -177,11 +211,12 @@ class DraftDialog(ExtrudeDialog):
         return True
 
     def pick_instruction(self):
-        return {
-            'pull': 'Click a planar face or choose a pull plane.',
+        return self.translate({
+            'pull': 'Click a planar face or choose a neutral plane.',
+            'pull_axis': 'Pick a straight edge or cylindrical face, or choose an axis from the menu.',
             'parting_tool': 'Click a straight parting edge or choose a perpendicular plane.',
-            'faces': 'Click planar walls to draft. Click again to remove a wall.',
-        }.get(self.picking_role, 'Select the pull direction and planar walls.')
+            'faces': 'Click planar or complete round walls to draft. Click again to remove a wall.',
+        }.get(self.picking_role, 'Select a neutral plane and the walls to draft.'))
 
     def reference(self, kind, index):
         if not self.graph:
@@ -197,14 +232,26 @@ class DraftDialog(ExtrudeDialog):
         if not 0 <= index < len(self.faces):
             return
         face = self.faces[index]
-        if role == 'parting_tool':
+        if role in ('parting_tool', 'pull_axis'):
             possible = [self.edge_ids[e] for e in face.edges() if e in self.edge_ids and e.geom_type == cad.GeomType.LINE]
-            edge = self.manager._nearest_edge(self.edges, possible, samples=2)
+            edge = self.manager._nearest_edge(self.edges, possible, samples=2) if possible else None
             if edge is not None:
-                self.select_datum(role, self.reference('edge', edge))
+                selection = self.reference('edge', edge)
+                if role == 'pull_axis':
+                    line = self.edges[edge]
+                    selection['forward'] = list((line.position_at(1) - line.position_at(0)).normalized())
+                self.select_datum(role, selection)
                 return
-        if face.geom_type != cad.GeomType.PLANE:
-            self.message.setText('Choose a planar face.')
+            if role == 'pull_axis':
+                if face.geom_type == cad.GeomType.CYLINDER and (axis := face.axis_of_rotation) is not None:
+                    self.select_datum(role, {**self.reference('face', index), 'forward': list(axis.direction)})
+                else:
+                    self.message.setText(self.pick_instruction())
+                return
+        if (role in ('pull', 'parting_tool') and face.geom_type != cad.GeomType.PLANE
+                or role == 'faces' and face.geom_type not in self.wall_types):
+            self.message.setText(self.translate('Choose a planar face.' if role != 'faces'
+                                               else 'Choose planar or complete round draft walls.'))
             return
         if role in ('pull', 'parting_tool'):
             self.select_datum(role, self.reference('face', index))
@@ -224,6 +271,10 @@ class DraftDialog(ExtrudeDialog):
                   'angle_mode': self.angle_mode.currentData() if mode == 'fixed' else 'relative'}
         if mode == 'parting':
             params['parting_tool'] = self.parting_tool
+        if self.pull_axis is not None:
+            params['pull_axis'] = self.pull_axis
+        if any(self.faces[i].geom_type in ROUND_DRAFT_FACES for i in self.selected):
+            params[ROUND_DRAFT_FLAG] = True
         for key, (field, original, initial) in self.angles.items():
             if key == 'angle' or params['sides'] == 'two':
                 params[key] = original if field.value() == initial else field.value()
@@ -289,15 +340,18 @@ class DraftDialog(ExtrudeDialog):
         self.form.setRowVisible(self.parting_row, mode == 'parting')
         self.form.setRowVisible(self.angle_mode, mode == 'fixed')
         for ref, picker, role in ((self.pull, self.pull_picker, 'pull'),
+                                  (self.pull_axis, self.axis_picker, 'pull_axis'),
                                   (self.parting_tool, self.parting_picker, 'parting_tool')):
-            label = f'{ref["kind"].title()} selected' if ref else 'Select'
+            label = (self.translate('Selected') if ref else
+                     self.translate('Use plane normal' if role == 'pull_axis' else 'Select'))
             picker.set_selection(label, ref is not None, picking=self.picking_role == role)
-        self.face_picker.set_selection(f'{len(self.selected)} selected' if self.selected else 'Select',
+        label = self.translate('{count} selected').format(count=len(self.selected))
+        self.face_picker.set_selection(label if self.selected else self.translate('Select'),
                                        bool(self.selected), picking=self.picking_role == 'faces')
         two = self.sides.currentData() == 'two'
         first = self.angles['angle'][0]
         second = self.angles['second_angle'][0]
-        self.form.labelForField(first).setText('Angle 1' if two else 'Angle')
+        self.form.labelForField(first).setText(self.translate('Angle 1' if two else 'Angle'))
         self.form.setRowVisible(second, two)
         second.setEnabled(two)
         self.current_datum = None
@@ -306,11 +360,12 @@ class DraftDialog(ExtrudeDialog):
             try:
                 _, self.current_datum = draft_datums(self.source, self.pull,
                     self.parting_tool if mode == 'parting' else None, self.source_id, self.names,
-                    self.graph.results if self.graph else None)
+                    self.graph.results if self.graph else None, pull_axis=self.pull_axis)
             except ValueError:
                 pass  # The preview reports the invalid input.
         self.manager.plotter.remove_actor('extrude_preview', render=False)
         self._update_common_preview(live_geometry=ready)
+        self.message.setText(self.translate(self.message.text()))
         if self.result_shape is None and (body := self.preview_body()) is not None:
             if hasattr(self, '_body_original_opacity'):
                 body.GetProperty().SetOpacity(self._body_original_opacity)

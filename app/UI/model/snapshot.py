@@ -667,6 +667,8 @@ _SERIAL_JOINT_ARCHIVE_VERSION = 239
 _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION = 240
 _JOINT_CONTACT_POLICY_ARCHIVE_VERSION = 241
 _CYLINDER_CONTACT_ARCHIVE_VERSION = 242
+_ROUND_DRAFT_ARCHIVE_VERSION = 243
+_MULTI_SHELL_ARCHIVE_VERSION = 244
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1190,7 +1192,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _SERIAL_JOINT_ARCHIVE_VERSION if _uses_serial_joints(manifest) else 0,
                               _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION if _uses_assembly_pose_presets(manifest) else 0,
                               _JOINT_CONTACT_POLICY_ARCHIVE_VERSION if _uses_joint_contact_policy(manifest) else 0,
-                              _CYLINDER_CONTACT_ARCHIVE_VERSION if _uses_cylinder_contact(manifest) else 0)
+                              _CYLINDER_CONTACT_ARCHIVE_VERSION if _uses_cylinder_contact(manifest) else 0,
+                              _ROUND_DRAFT_ARCHIVE_VERSION if _uses_round_draft(manifest) else 0,
+                              _MULTI_SHELL_ARCHIVE_VERSION if _uses_multi_shell(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1295,6 +1299,16 @@ def _uses_parallel_sheet(manifest):
             or any('selected_bends' in args for args in _feature_records(manifest, UNFOLD_KIND))
             or any({PUNCH_LEG, PUNCH_OFFSET, CUT_SKETCH, CUT_PROFILES, CROSS_BEND_CUT} & args.keys()
                    for args in _feature_records(manifest, UNFOLD_HOLE_KIND)))
+
+
+def _uses_multi_shell(manifest):
+    from UI.model.shell_operation import SHELL_TARGETS
+    return any(SHELL_TARGETS in args for args in _feature_records(manifest, 'shell'))
+
+
+def _uses_round_draft(manifest):
+    from UI.model.round_draft import ROUND_DRAFT_FLAG
+    return any(ROUND_DRAFT_FLAG in args or 'pull_axis' in args for args in _feature_records(manifest, 'draft'))
 
 
 def _uses_cylinder_contact(manifest):
@@ -1489,10 +1503,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION,
                                                                          _JOINT_CONTACT_POLICY_ARCHIVE_VERSION,
                                                                          _CYLINDER_CONTACT_ARCHIVE_VERSION,
+                                                                         _ROUND_DRAFT_ARCHIVE_VERSION,
+                                                                         _MULTI_SHELL_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _MULTI_SHELL_ARCHIVE_VERSION
+                    and _uses_multi_shell(manifest) != (version == _MULTI_SHELL_ARCHIVE_VERSION)):
+                raise ValueError('Invalid multiple-body shell archive version.')
+            if (version <= _ROUND_DRAFT_ARCHIVE_VERSION
+                    and _uses_round_draft(manifest) != (version == _ROUND_DRAFT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid round draft or pull axis archive version.')
             if (version <= _CYLINDER_CONTACT_ARCHIVE_VERSION
                     and _uses_cylinder_contact(manifest) != (version == _CYLINDER_CONTACT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid cylindrical contact archive version.')

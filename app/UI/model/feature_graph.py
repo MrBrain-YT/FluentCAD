@@ -268,6 +268,10 @@ def feature_dependencies(feature):
         from UI.model.solid_sweep_linear import linear_solid_sweep_source
 
         dependencies.add(linear_solid_sweep_source(args))
+    if feature.kind == 'draft':
+        for field in ('neutral', 'pull', 'parting_tool', 'pull_axis'):
+            if isinstance(ref := args.get(field), dict) and isinstance(ref.get('feature_id'), str):
+                dependencies.add(ref['feature_id'])
     if feature.kind == 'coil' and isinstance(axis := args.get('coil_axis'), dict):
         dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
@@ -2342,12 +2346,18 @@ class FeatureGraph:
                                                 corner=corner, setback=span)
                     else:
                         result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
-                elif feature.kind == 'shell' and 'target' in args:
-                    from UI.model.shell_operation import rebuild_shell
+                elif feature.kind == 'shell' and ('target' in args or 'shell_targets' in args):
+                    from UI.model.shell_operation import SHELL_TARGETS, rebuild_shell, shell_targets
 
                     if body_index is not None:
-                        raise ValueError('Choose a single target body for Shell.')
-                    result = rebuild_shell(source, args, feature.input_id, body_names.get(feature.input_id), number)
+                        raise ValueError('Choose the target bodies in the Shell selection.')
+                    names = body_names.get(feature.input_id, ())
+                    if SHELL_TARGETS in args and feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Shell needs the active solid input at this Timeline position.')
+                    result = rebuild_shell(source, args, feature.input_id, names, number)
+                    if SHELL_TARGETS in args:
+                        reviewed_touched[feature.id] = tuple(names[i] for i, _ in
+                                                             shell_targets(source, args, feature.input_id, names))
                 elif feature.kind in ('shell', 'hole'):
                     if source is None: raise ValueError('Face operation requires an input feature.')
                     from UI.model.hole_operation import HOLE_BODY_SCOPE, HOLE_PLACEMENT, hole_placement_plane, hole_target_indices
@@ -2658,7 +2668,7 @@ class FeatureGraph:
                     from UI.model.solid_details import rebuild_detail
                     dependencies = {ref[0] for ref in args.get('curves', ())}
                     dependencies.update(ref['sketch_id'] for ref in args.get('profiles', ()))
-                    for key in ('neutral', 'pull', 'parting_tool'):
+                    for key in ('neutral', 'pull', 'parting_tool', 'pull_axis'):
                         if (ref := args.get(key)) and ref.get('feature_id'):
                             dependencies.add(ref['feature_id'])
                     if feature.id in dependencies or dependencies - seen:
