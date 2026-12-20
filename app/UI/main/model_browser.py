@@ -683,6 +683,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command(self._translate('Edit Joint…'), 'joint_edit', available=solved and root)
             if row.kind in MOTION_JOINT_KINDS:
                 command(self._translate('Animate Joint…'), 'joint_animate', available=solved and root)
+            if row.kind == 'slider_joint_axis' and graph is not None and solved:
+                from UI.model.slider_contact_drive import offers_slider_contact_drive
+
+                if offers_slider_contact_drive(graph, graph.feature_step(key[1])):
+                    contact = command(self._translate('Drive Slider with Contacts…'), 'joint_contact_drive',
+                                      available=root)
+                    contact.setObjectName('browserSliderContactDrive')
             command(self._translate('Unsuppress Joint' if row.state == 'suppressed' else 'Suppress Joint'),
                     'joint_suppress', available=root)
             return menu

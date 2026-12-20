@@ -139,3 +139,41 @@ features are present only in Undo, Redo or a saved draft. The original
 Revolute/Slider pair format is still supported. Checklist #0793–0798 and
 #0806–0808 are expanded within the limits above; this isn't general assembly
 constraint parity.
+
+### Contact drive for an independent Slider
+
+Open **Assemble → Contact Settings** and select either the named contact sets or
+all eligible components. A set's name and member list can be changed with
+**Load Selected Set → Update Set**. Saving a policy does not move components or
+rewrite earlier captured moves. The panel is available after creating joints.
+
+Open **Drive Slider with Contacts…** from the solved Slider in the Browser or
+Timeline. **Review Travel Range** reports the two independently reviewed
+directions from the currently committed position, including the first blocker or
+the applicable review/joint limit. Enter a target in document units and choose
+**Preview Position**. A move whose path intersects a blocker previews the
+position immediately before the first strict-volume overlap, even when the
+target would lie beyond the blocker. Grazing and retreat from mere touching are
+allowed; attempts from already overlapping geometry fail rather than teleporting.
+**Capture Position** commits only the reached position in one undoable change.
+The committed position is a native Slider coordinate, not a persistent collision
+constraint; run a new review after changing geometry or contact settings.
+
+The default mode handles rectangular boxes. The sphere policy also accepts
+complete spheres; the cylinder policy instead accepts full capped circular
+cylinders and rectangular boxes. A cylinder pair must have parallel axes, and a
+cylinder paired with a box must be parallel to one of the box's edge directions.
+For these pairs the solver intersects the strict axial overlap interval with
+exact disk/disk or disk/rectangle distance in the transverse plane. It does not
+use view meshes, bounding boxes around cylinders, or discrete motion samples.
+Partial, hollow, drilled or chamfered cylinders and mixed sphere/cylinder pairs
+are not certified. Incompatible eligible axes stop the review with an
+explanation rather than silently dropping a participant.
+
+Each participant is one independent root component with one to four certified
+bodies. Contact drive intentionally excludes Motion Link endpoints, following
+joints or their drivers, and assemblies with active Slider Tangency. It does
+not add collision physics to Animate Model or rotation. The review is bounded
+to one million millimeters of travel in either direction. Contact policies
+after active joints use project format 241, and the cylinder policy uses 242
+(including policies stored in project undo/redo history).

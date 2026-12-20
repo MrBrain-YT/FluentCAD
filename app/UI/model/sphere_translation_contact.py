@@ -32,7 +32,7 @@ def _dot(left, right):
     return sum(a * b for a, b in zip(left, right, strict=True))
 
 
-def _entry(relative, shift, half, radius):
+def _entry(relative, shift, half, radius, *, domain=None):
     """Solve point-to-box squared distance on intervals with the same nearest feature.
 
     Sphere-sphere is the zero-half-length special case. Arithmetic and strict
@@ -45,14 +45,15 @@ def _entry(relative, shift, half, radius):
         return sum(max(Fraction(0), abs(a + b * t) - extent) ** 2
                    for a, b, extent in zip(r, v, h, strict=True))
 
-    if distance(Fraction(0)) < limit:
-        return Fraction(0), True
-    bounds = {Fraction(0), Fraction(1)}
+    low, high = (Fraction(0), Fraction(1)) if domain is None else (domain.start, domain.end)
+    if low == 0 and (domain is None or domain.includes_start) and distance(low) < limit:
+        return low, True
+    bounds = {low, high}
     for initial, speed, extent in zip(r, v, h, strict=True):
         if speed:
             for face in (-extent, extent):
                 cross = (face - initial) / speed
-                if 0 < cross < 1:
+                if low < cross < high:
                     bounds.add(cross)
     ordered = sorted(bounds)
     for lo, hi in zip(ordered, ordered[1:]):

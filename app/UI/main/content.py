@@ -1920,6 +1920,16 @@ class LayoutManager:
                       DERIVE_SKETCH_KIND: 'Update Derived Sketch from File…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
+        contact_drive = None
+        if feature.kind == 'slider_joint_axis':
+            from UI.model.slider_contact_drive import offers_slider_contact_drive
+
+            if offers_slider_contact_drive(graph, feature):
+                language = getattr(getattr(self, 'shell_language', None), 'text', str)
+                contact_drive = menu.addAction(language('Drive Slider with Contacts…'))
+                contact_drive.setObjectName('timelineSliderContactDrive')
+                contact_drive.setEnabled(self._direct_model_allowed()
+                                         and self.action_manager.active_component_occurrence is None)
         animate_link = None
         if feature.kind == 'motion_link_scalar_pair' and feature.id in graph.results:
             language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
@@ -2033,7 +2043,7 @@ class LayoutManager:
             detach_derive = menu.addAction(tool_icon('break_link'), 'Break Derived Sketch Link…'
                                            if feature.kind == DERIVE_SKETCH_KIND else 'Break Derive Link…')
             detach_derive.setEnabled(self._direct_model_allowed())
-        edits = [action for action in (primary_edit, detach_derive, animate_joint, animate_link, edit_profile)
+        edits = [action for action in (primary_edit, detach_derive, animate_joint, animate_link, contact_drive, edit_profile)
                  if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
@@ -2071,6 +2081,11 @@ class LayoutManager:
                 return
             if animate_joint is not None and chosen == animate_joint:
                 self.animate_revolute_joint(feature.id)
+                return
+            if contact_drive is not None and chosen == contact_drive:
+                from UI.main.slider_contact_drive import open_slider_contact_drive
+
+                open_slider_contact_drive(self, feature.id)
                 return
             if animate_link is not None and chosen == animate_link:
                 self.animate_linked_joint(feature.id)

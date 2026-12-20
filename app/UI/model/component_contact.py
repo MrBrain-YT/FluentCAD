@@ -2,9 +2,10 @@
 
 Participants are independent root occurrences with one native world-axis
 rectangular box each in legacy policies. Explicit oriented policies also
-accept rotated rectangular boxes, and a box-group policy accepts up to four boxes
-per component. Contacts concern fixed orientations and a single
-moving component; this is not a physics, rotational, or general joint solver.
+accept rotated rectangular boxes. Modern policies group up to four boxes,
+spheres (sphere policy), or full cylinders (cylinder policy) per component.
+Contacts concern fixed orientations and a single moving component; this is
+not a physics engine or a rotational or general joint solver.
 """
 
 from collections import Counter
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 from UI.model.box_translation_contact import _contact_for_slabs, exact_box_bounds
 from UI.model.component_graph import component_projection
+from UI.model.cylinder_translation_contact import ContactCylinder, certified_cylinder, cylinder_contact_entry
 from UI.model.oriented_box_contact import OrientedBox, oriented_box
 from UI.model.sphere_translation_contact import ContactSphere, sphere_contact_entry
 
@@ -23,6 +25,7 @@ CONTACT_SETTINGS_KIND = 'component_contact_settings'
 ORIENTED_SOLVER = 'oriented_boxes'
 BOX_GROUP_SOLVER = 'box_groups'
 PRIMITIVE_GROUP_SOLVER = 'primitive_groups'
+AXIAL_CYLINDER_SOLVER = 'axial_cylinders'
 MAX_BOX_BODIES = 4
 MAX_SETS = 16
 MAX_SET_MEMBERS = 12
@@ -55,8 +58,9 @@ def _id(value):
 
 
 def contact_settings(args):
+    supported = (ORIENTED_SOLVER, BOX_GROUP_SOLVER, PRIMITIVE_GROUP_SOLVER, AXIAL_CYLINDER_SOLVER)
     if (not isinstance(args, dict) or set(args) not in ({'mode', 'sets'}, {'mode', 'sets', 'solver'})
-            or ('solver' in args and args['solver'] not in (ORIENTED_SOLVER, BOX_GROUP_SOLVER, PRIMITIVE_GROUP_SOLVER))
+            or ('solver' in args and args['solver'] not in supported)
             or args['mode'] not in ('off', 'sets', 'all')
             or not isinstance(args['sets'], list) or len(args['sets']) > MAX_SETS):
         raise ValueError('Choose Off, Contact Sets or All Eligible Contacts.')
@@ -87,15 +91,17 @@ class BoxGroup:
 
 @dataclass(frozen=True)
 class PrimitiveGroup:
-    solids: tuple[OrientedBox | ContactSphere, ...]
+    solids: tuple[OrientedBox | ContactSphere | ContactCylinder, ...]
 
     def __post_init__(self):
         if not 1 <= len(self.solids) <= MAX_BOX_BODIES or not all(
-                isinstance(body, (OrientedBox, ContactSphere)) for body in self.solids):
-            raise ValueError('Contact needs one to four rectangular boxes or complete spheres.')
+                isinstance(body, (OrientedBox, ContactSphere, ContactCylinder)) for body in self.solids):
+            raise ValueError('Contact needs one to four supported primitive solids.')
 
 
-def _contact_primitive(solid):
+def _contact_primitive(solid, solver):
+    if solver == AXIAL_CYLINDER_SOLVER:
+        return certified_cylinder(solid) or oriented_box(solid)
     from UI.model.sphere_translation_contact import certified_sphere
 
     sphere = certified_sphere(solid)
@@ -131,10 +137,10 @@ def _participants(features, results, part, names, *, solver=None):
             continue
         try:
             owned = _members(features, results, definition.identity, names)
-            if solver == PRIMITIVE_GROUP_SOLVER:
+            if solver in (PRIMITIVE_GROUP_SOLVER, AXIAL_CYLINDER_SOLVER):
                 if not 1 <= len(owned) <= MAX_BOX_BODIES:
                     continue
-                bounds = PrimitiveGroup(tuple(_contact_primitive(solid) for name, solid in zip(names, solids, strict=True)
+                bounds = PrimitiveGroup(tuple(_contact_primitive(solid, solver) for name, solid in zip(names, solids, strict=True)
                                               if name in owned))
             elif solver == BOX_GROUP_SOLVER:
                 if not 1 <= len(owned) <= MAX_BOX_BODIES:
@@ -152,10 +158,14 @@ def _participants(features, results, part, names, *, solver=None):
     return eligible
 
 
-def eligible_for_contact(graph, *, include_spheres=False):
+def eligible_for_contact(graph, *, include_spheres=False, include_cylinders=False):
+    if include_cylinders and include_spheres:
+        raise ValueError('Choose either spheres or cylinders for contact.')
+    solver = (AXIAL_CYLINDER_SOLVER if include_cylinders
+              else PRIMITIVE_GROUP_SOLVER if include_spheres else BOX_GROUP_SOLVER)
     return _participants(graph.features, graph.results, graph.latest_solid,
                          graph.body_names.get(graph.latest_solid_id, ()),
-                         solver=PRIMITIVE_GROUP_SOLVER if include_spheres else BOX_GROUP_SOLVER)
+                         solver=solver)
 
 
 def active_contact_settings(features, results):
@@ -237,7 +247,9 @@ def solve_contact_motion(moving, stationary, displacement):
         # Sweeping the union of each participant's actual boxes preserves
         # empty gaps. An enclosing box would stop valid passes through gaps.
         for first, second in product(_bounds_members(moving.bounds), _bounds_members(obstacle.bounds)):
-            if isinstance(first, ContactSphere) or isinstance(second, ContactSphere):
+            if isinstance(first, ContactCylinder) or isinstance(second, ContactCylinder):
+                entry, initially_overlapping = cylinder_contact_entry(first, second, active_motion)
+            elif isinstance(first, ContactSphere) or isinstance(second, ContactSphere):
                 entry, initially_overlapping = sphere_contact_entry(first, second, active_motion)
             else:
                 overlap = _contact_for_slabs(_translation_slabs(first, second, active_motion)).overlap
@@ -272,6 +284,7 @@ def contact_plan(features, results, part, names, creation_id):
                          for key in row.components if key != creation_id})
         if not others:
             return None
+    cylinders = settings.solver == AXIAL_CYLINDER_SOLVER
     primitives = settings.solver == PRIMITIVE_GROUP_SOLVER
     grouped = settings.solver == BOX_GROUP_SOLVER
     oriented = settings.solver == ORIENTED_SOLVER
@@ -280,18 +293,20 @@ def contact_plan(features, results, part, names, creation_id):
     if settings.mode == 'all':
         if moving is None:
             raise ValueError('All Eligible Contacts needs one to four rectangular bodies in the moving component.'
-                             if grouped else 'All Eligible Contacts needs one to four boxes or spheres in the moving component.'
+                             if grouped else 'All Eligible Contacts needs one to four boxes or cylinders in the moving component.'
+                             if cylinders else 'All Eligible Contacts needs one to four boxes or spheres in the moving component.'
                              if primitives else 'All Eligible Contacts only supports translating components with one rectangular box.'
                              if oriented else 'All Eligible Contacts only supports translating single world-axis box components.')
         if len(participants) > MAX_ALL_MEMBERS:
             raise ValueError('All Eligible Contacts is limited to 24 certified components.'
-                             if primitives else 'All Eligible Contacts is limited to 24 certified box components.')
+                             if primitives or cylinders else 'All Eligible Contacts is limited to 24 certified box components.')
         others = sorted(set(participants) - {creation_id})
         if not others:
             return None
     if moving is None or any(key not in participants for key in others):
         raise ValueError('A contact-set component is missing or no longer has one to four rectangular bodies.'
-                         if grouped else 'A contact-set component is missing or no longer has one to four boxes or spheres.'
+                         if grouped else 'A contact-set component is missing or no longer has one to four boxes or cylinders.'
+                         if cylinders else 'A contact-set component is missing or no longer has one to four boxes or spheres.'
                          if primitives else 'A contact-set component is missing or is no longer a single rectangular box.'
                          if oriented else 'A contact-set component is missing or is no longer a single world-axis box.')
     return ContactPlan(witness, moving, tuple(participants[key] for key in others))

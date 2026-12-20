@@ -31,6 +31,10 @@ def run_joint_relationship_command(owner, command, identity):
             return False
         if command == 'joint_animate' and feature.kind in MOTION_JOINT_KINDS:
             return owner.animate_revolute_joint(identity)
+        if command == 'joint_contact_drive' and feature.kind == 'slider_joint_axis':
+            from UI.main.slider_contact_drive import open_slider_contact_drive
+
+            return open_slider_contact_drive(owner, identity)
         if command == 'joint_edit' and (feature.kind in MOTION_JOINT_KINDS or feature.kind == RIGID_JOINT_KIND):
             return owner.edit_feature_settings(feature)
     except (ValueError, RuntimeError) as exc:

@@ -665,6 +665,8 @@ _PARALLEL_JOINT_ARCHIVE_VERSION = 237
 _PARALLEL_SHEET_ARCHIVE_VERSION = 238
 _SERIAL_JOINT_ARCHIVE_VERSION = 239
 _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION = 240
+_JOINT_CONTACT_POLICY_ARCHIVE_VERSION = 241
+_CYLINDER_CONTACT_ARCHIVE_VERSION = 242
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1186,7 +1188,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _PARALLEL_JOINT_ARCHIVE_VERSION if _uses_parallel_joints(manifest) else 0,
                               _PARALLEL_SHEET_ARCHIVE_VERSION if _uses_parallel_sheet(manifest) else 0,
                               _SERIAL_JOINT_ARCHIVE_VERSION if _uses_serial_joints(manifest) else 0,
-                              _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION if _uses_assembly_pose_presets(manifest) else 0)
+                              _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION if _uses_assembly_pose_presets(manifest) else 0,
+                              _JOINT_CONTACT_POLICY_ARCHIVE_VERSION if _uses_joint_contact_policy(manifest) else 0,
+                              _CYLINDER_CONTACT_ARCHIVE_VERSION if _uses_cylinder_contact(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1291,6 +1295,31 @@ def _uses_parallel_sheet(manifest):
             or any('selected_bends' in args for args in _feature_records(manifest, UNFOLD_KIND))
             or any({PUNCH_LEG, PUNCH_OFFSET, CUT_SKETCH, CUT_PROFILES, CROSS_BEND_CUT} & args.keys()
                    for args in _feature_records(manifest, UNFOLD_HOLE_KIND)))
+
+
+def _uses_cylinder_contact(manifest):
+    from UI.model.component_contact import AXIAL_CYLINDER_SOLVER, CONTACT_SETTINGS_KIND
+    return any(args.get('solver') == AXIAL_CYLINDER_SOLVER
+               for args in _feature_records(manifest, CONTACT_SETTINGS_KIND))
+
+
+def _uses_joint_contact_policy(manifest):
+    from UI.model.component_contact import CONTACT_SETTINGS_KIND
+    from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(steps := graph.get('features'), list):
+            continue
+        joint_seen = False
+        for step in steps:
+            if not isinstance(step, dict) or step.get('suppressed'):
+                continue
+            kind = step.get('kind')
+            if isinstance(kind, str) and kind in ASSEMBLY_JOINT_KINDS:
+                joint_seen = True
+            elif joint_seen and kind == CONTACT_SETTINGS_KIND:
+                return True
+    return False
 
 
 def _uses_assembly_pose_presets(manifest):
@@ -1458,10 +1487,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _PARALLEL_SHEET_ARCHIVE_VERSION,
                                                                          _SERIAL_JOINT_ARCHIVE_VERSION,
                                                                          _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION,
+                                                                         _JOINT_CONTACT_POLICY_ARCHIVE_VERSION,
+                                                                         _CYLINDER_CONTACT_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _CYLINDER_CONTACT_ARCHIVE_VERSION
+                    and _uses_cylinder_contact(manifest) != (version == _CYLINDER_CONTACT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid cylindrical contact archive version.')
+            if (version <= _JOINT_CONTACT_POLICY_ARCHIVE_VERSION
+                    and _uses_joint_contact_policy(manifest) != (version == _JOINT_CONTACT_POLICY_ARCHIVE_VERSION)):
+                raise ValueError('Invalid contact policy after assembly joint archive version.')
             if (version <= _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION
                     and _uses_assembly_pose_presets(manifest) != (version == _ASSEMBLY_POSE_PRESET_ARCHIVE_VERSION)):
                 raise ValueError('Invalid assembly position preset archive version.')

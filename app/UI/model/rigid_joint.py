@@ -108,8 +108,9 @@ def validate_history(features):
     joints, depths = {}, {}
     tangent_seen = False
     from UI.model.assembly_pose_preset import POSE_PRESET_KIND
+    from UI.model.component_contact import CONTACT_SETTINGS_KIND
 
-    permitted = {POSE_PRESET_KIND, 'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
+    permitted = {POSE_PRESET_KIND, CONTACT_SETTINGS_KIND, 'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
         if SERIAL_PARENT in feature.parameters and feature.kind not in SCALAR_MOTION_KINDS:
