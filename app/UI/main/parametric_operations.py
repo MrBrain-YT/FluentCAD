@@ -2,6 +2,7 @@
 from UI.model.body_visibility import solid_body_reference
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
+from UI.model.referenced_move import REFERENCED_MOVE
 
 
 def commit_parametric_operation(manager, dialog):
@@ -171,7 +172,7 @@ def commit_parametric_operation(manager, dialog):
         params = dialog.feature_parameters(tuple(body_names or ()))
     else:
         raise ValueError(f'Unsupported parametric operation: {kind}')
-    if kind == 'move' and ('move_origin' in params or 'align_origin' in params):
+    if kind == 'move' and {'move_origin', 'align_origin', REFERENCED_MOVE} & params.keys():
         pass  # Point-based moves already saved ordered body targets, including explicit All.
     elif kind == 'move' and selected_body and hasattr(dialog, 'move_target_indices'):
         indices = dialog.move_target_indices()
@@ -194,4 +195,7 @@ def commit_parametric_operation(manager, dialog):
     data = graph.to_data()
     data['features'].append({'id': feature.id, 'name': feature.name, 'kind': feature.kind,
                              'parameters': feature.parameters, 'input_id': feature.input_id, 'suppressed': False})
-    manager.install_parametric_graph(FeatureGraph.from_data(data))
+    candidate = FeatureGraph.from_data(data)
+    if REFERENCED_MOVE in params and feature.id not in candidate.results:
+        raise ValueError(candidate.blocked.get(feature.id, 'The referenced Move could not be rebuilt.'))
+    manager.install_parametric_graph(candidate)

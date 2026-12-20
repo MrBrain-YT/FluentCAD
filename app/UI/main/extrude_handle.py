@@ -665,17 +665,22 @@ class ParameterHandles:
         length = max(unit * 80, 1e-6)
         return center, length
 
+    def rotation_basis(self):
+        method = getattr(self.dialog, 'rotation_basis', None)
+        basis = method() if callable(method) else None
+        return np.eye(3) if basis is None else MoveAxisHandles._validated_basis(basis)
+
     def sync(self, render=True):
         if self.updating:
             return
         center, length = self.center_and_size()
         if self.mode == 'rotate':
-            coord = np.eye(3)
+            coord = self.rotation_basis()
             bases = {key: (coord[(index + 1) % 3], coord[(index + 2) % 3])
                      for index, key in enumerate(self.keys)}
             angles = {key: np.radians(self.dialog.controls['r' + key].value()) for key in self.keys}
             if self.move_preview_managed:
-                signs = move_gizmo_signs(self.plotter, center)
+                signs = move_gizmo_signs(self.plotter, center, coord)
                 for index, key in enumerate(self.keys):
                     if signs[(index + 1) % 3] < 0:
                         angles[key] += np.pi
@@ -740,8 +745,9 @@ class ParameterHandles:
     def cursor_ring_angle(self, key):
         center, length = self.center_and_size()
         axis_index = 'XYZ'.index(key)
-        axis = np.eye(3)[axis_index]
-        first = np.eye(3)[(axis_index + 1) % 3]
+        basis = self.rotation_basis()
+        axis = basis[axis_index]
+        first = basis[(axis_index + 1) % 3]
         second = np.cross(axis, first)
         renderer = self.plotter.renderer
         def project(point):

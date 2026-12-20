@@ -412,7 +412,7 @@ def _modify(g, key):
         g.polygon((4, 10), (13, 5), (24, 10), (15, 15), fill=LIGHT, color=TEAL)
         g.polygon((8, 24), (17, 19), (28, 24), (19, 29), fill=LIGHT)
         g.arrow((15, 13), (17, 23), TEAL)
-    elif key == 'scale':
+    elif key in ('scale', 'scale_referenced'):
         g.rect(5, 10, 17, 17, fill=LIGHT)
         g.rect(5, 17, 10, 10, color=TEAL)
         g.arrow((17, 16), (27, 6))

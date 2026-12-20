@@ -1719,6 +1719,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         else:
             self.tree_changed.emit()
 
+    def selected_move_occurrences(self):
+        """None means body mode; an empty tuple signals a mixed selection."""
+        roles = [item.data(0, self.COMPONENT_ROLE) for item in self.selectedItems()]
+        if not any(roles):
+            return None
+        return tuple(role[0] for role in roles) if all(roles) else ()
+
     def selected_object_keys(self):
         return [tuple(key) for item in self.selectedItems()
                 if (key := item.data(0, self.OBJECT_ROLE)) is not None]

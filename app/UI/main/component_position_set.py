@@ -322,8 +322,9 @@ def position_components(owner, occurrences=None, *, editing=None, rigid=False):
     if rigid:
         from UI.main.component_rigid_dialog import RigidPositionSetDialog
         dialog_type = RigidPositionSetDialog
+    options = {'coordinate_graph': graph.before(editing.id) if editing else graph} if rigid else {}
     dialog = dialog_type(preview, plan, manager.document_units, prepare_candidate,
-                               owner.window, editing=editing is not None, translate=tr)
+                         owner.window, editing=editing is not None, translate=tr, **options)
     owner.show_scene_operation(dialog, dialog.windowTitle())
     try:
         dialog.mount_handles()

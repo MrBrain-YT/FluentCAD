@@ -2322,6 +2322,15 @@ class LayoutManager:
             raise ValueError('Finish or cancel the current tool first.')
         if feature.kind == 'base_feature':
             return self.open_base_feature(editing=feature)
+        if feature.kind == 'scale' and 'referenced_scale' in feature.parameters:
+            return self.open_referenced_scale(editing=feature)
+        if feature.kind == 'move':
+            from UI.model.referenced_move import REFERENCED_MOVE
+            if REFERENCED_MOVE in feature.parameters:
+                from UI.main.referenced_move_edit import ReferencedMoveEditDialog
+                dialog = ReferencedMoveEditDialog(self, feature)
+                self.show_scene_operation(dialog, dialog.windowTitle())
+                return dialog
         if feature.kind == 'move' and 'align_origin' in feature.parameters:
             from UI.main.align_edit_dialog import AlignEditDialog
             dialog = AlignEditDialog(manager, feature, self.window,
@@ -6174,6 +6183,23 @@ class LayoutManager:
     def open_split_face_command(self):
         return self._open_solid_split(SplitFaceDialog, 'Split Face')
 
+    def open_referenced_scale(self, *, editing=None):
+        from UI.main.referenced_scale_dialog import ReferencedScaleDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            return None
+        if manager.parametric_graph is None or manager.current_part is None:
+            self.report_status('Create or import a solid body first.')
+            return None
+        try:
+            dialog = ReferencedScaleDialog(self, editing)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def open_reinforcement(self, kind, *, editing=None):
         from UI.main.reinforcement_dialog import ReinforcementDialog
 
@@ -6202,6 +6228,8 @@ class LayoutManager:
         from UI.main.offset_face_sets_dialog import OffsetFaceSetsDialog
         from UI.main.split_body_mixed_dialog import MixedSplitBodyDialog
         from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
+        from UI.main.referenced_move_edit import ReferencedMoveEditDialog
+        from UI.main.referenced_scale_dialog import ReferencedScaleDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
@@ -6248,7 +6276,7 @@ class LayoutManager:
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
-                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog,
+                                                        FaceEditDialog, AlignEditDialog, ReferencedMoveEditDialog, ReferencedScaleDialog, FacePatternDialog, BodyPatternDialog,
                                                         OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog,
                                                         NativeEmbossDialog, OffsetFaceSetsDialog, MixedSplitBodyDialog))
         if scene_pick:
@@ -6393,7 +6421,7 @@ class LayoutManager:
                             raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog)):
+                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog, ReferencedMoveEditDialog, ReferencedScaleDialog)):
                         if not dialog.current() or dialog.candidate is None:
                             raise ValueError('The model changed while reviewing the selected operation.')
                         if dialog.candidate is not dialog.graph:
@@ -9778,6 +9806,18 @@ class LayoutManager:
             if manager.current_part is None and kind != 'move':
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
                 return
+            if kind == 'move':
+                browser = getattr(self, 'model_browser', None)
+                selected_moves = getattr(browser, 'selected_move_occurrences', None)
+                if callable(selected_moves):
+                    occurrences = selected_moves()
+                    if isinstance(occurrences, tuple):
+                        if not occurrences:
+                            tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+                            self.report_status(tr('Select only components or only bodies for Move/Copy.'))
+                            return
+                        from UI.main.component_position_set import position_components
+                        return position_components(self, occurrences, rigid=True)
             if kind in ('rectangular', 'circular') and manager.parametric_graph is not None:
                 self.open_body_pattern(kind)
                 return
@@ -9891,6 +9931,7 @@ class LayoutManager:
             ("delete_face_heal", "Delete Face (Heal)", lambda: self.open_face_edit('delete_face_heal')),
             ("move_planar_faces", "Move Faces", lambda: self.open_face_edit('move_planar_faces')),
             ("scale", "Scale bodies", lambda: transform_model("scale")),
+            ("scale_referenced", "Scale with Reference…", self.open_referenced_scale),
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("physical_material", "Physical Material", lambda: self.open_physical_material()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),

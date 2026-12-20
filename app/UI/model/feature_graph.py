@@ -22,6 +22,7 @@ from UI.model.body_material import edit_body_materials, material_for_body, valid
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.move_points import reference_translation
 from UI.model.align_faces import align_datum_dependencies, referenced_alignment
+from UI.model.referenced_move import REFERENCED_MOVE, move_dependencies, referenced_move_values
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
@@ -247,10 +248,16 @@ def feature_dependencies(feature):
             dependencies.update(identity for group in sets if isinstance(group, list)
                                 for identity in group if isinstance(identity, str))
     if feature.kind == 'move':
+        if REFERENCED_MOVE in args:
+            dependencies.update(move_dependencies(args[REFERENCED_MOVE], validated=False))
         for role in ('align_origin', 'align_destination'):
             target = args.get(role)
             if isinstance(target, dict) and target.get('kind') == 'align_datum' and isinstance(target.get('feature_id'), str):
                 dependencies.add(target['feature_id'])
+    if feature.kind == 'scale' and 'referenced_scale' in args:
+        from UI.model.referenced_scale import scale_dependencies
+
+        dependencies.update(scale_dependencies(args['referenced_scale'], validated=False))
     if feature.kind == 'replace_face':
         from UI.model.face_edit_feature import replacement_dependencies
 
@@ -2133,7 +2140,23 @@ class FeatureGraph:
                             guard_pinned_body_move(features[:index], results, names, indices)
                             guard_grounded_body_move(features[:index], results, names, indices)
 
-                    if 'body_targets' in args:
+                    if REFERENCED_MOVE in args:
+                        if set(args) - {REFERENCED_MOVE, 'body_targets', 'copy'} or type(args.get('copy', False)) is not bool:
+                            raise ValueError('A referenced Move cannot combine other transformations.')
+                        recipe = args[REFERENCED_MOVE]
+                        support_ids = move_dependencies(recipe)
+                        if feature.id in support_ids or support_ids - seen:
+                            raise ValueError('The Move support must occur earlier in history.')
+                        if support_ids - results.keys():
+                            blocked[feature.id] = 'The Move support is suppressed or blocked.'
+                            continue
+                        names = body_names.get(feature.input_id, ())
+                        indices = resolve_body_targets(args.get('body_targets'), list(source.solids()), names)
+                        guard_move(indices)
+                        translation, rotation, pivot = referenced_move_values(
+                            recipe, source, feature.input_id, names, indices, results, features[:index], number, copying=copying)
+                        result = move_copy_bodies(source, indices, translation, rotation, pivot, copying)
+                    elif 'body_targets' in args:
                         if body_index is not None:
                             raise ValueError('Choose a single body-selection method for Move.')
                         names = body_names.get(feature.input_id, ())
@@ -2165,6 +2188,18 @@ class FeatureGraph:
                         else:
                             guard_move((body_index,))
                         result = move_copy(source, translation, rotation, pivot, copying)
+                elif feature.kind == 'scale' and 'referenced_scale' in args:
+                    from UI.model.referenced_scale import build_referenced_scale, scale_dependencies
+
+                    support_ids = scale_dependencies(args['referenced_scale'])
+                    if feature.id in support_ids or support_ids - seen:
+                        raise ValueError('The Scale support must occur earlier in history.')
+                    if support_ids - results.keys():
+                        blocked[feature.id] = 'The Scale support is suppressed or blocked.'
+                        continue
+                    result, reviewed_pattern_names = build_referenced_scale(
+                        feature.id, args, source, feature.input_id, body_names.get(feature.input_id, ()),
+                        results, features[:index], number)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')
                     factor = [number(x) for x in args['factors']] if 'factors' in args else number(args['factor'])

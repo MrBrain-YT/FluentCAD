@@ -168,13 +168,22 @@ class ComponentPositionHandles:
         self.controls = {'d'+axis: _WorldOffsetField(field, dialog.factor)
                          for axis, field in zip('XYZ', dialog.fields, strict=True)}
         self._dynamic_center = getattr(dialog, 'position_handle_center', None)
+        self._rotate = rotate
+        self._preferred_basis = getattr(dialog, 'preferred_basis', None)
         if self._dynamic_center is None:
             self._pivot = position_pivot(dialog.preview.part, dialog.preview.indices)
         if rotate:
             self.controls.update(zip(("rX", "rY", "rZ"), dialog.angle_fields, strict=True))
         self.native = ParameterHandles(self, "rotate") if rotate else MoveAxisHandles(self, basis=self.translation_basis())
 
+    def rotation_basis(self):
+        if self._preferred_basis is not None:
+            return self._preferred_basis()
+        return None
+
     def translation_basis(self):
+        if self._preferred_basis is not None:
+            return self._preferred_basis()
         if not getattr(self.dialog, 'local_axes', False):
             return None
         from UI.model.component_placement import rotate_component_offset
@@ -192,6 +201,10 @@ class ComponentPositionHandles:
         self.dialog.finish_move_drag()
 
     def sync(self):
+        if not self._rotate and self._preferred_basis is not None:
+            basis = self.native._validated_basis(self.translation_basis())
+            if not np.allclose(self.native.basis, basis, rtol=0., atol=1e-12):
+                self.native.set_basis(basis)
         self.native.sync()
 
     def close(self):

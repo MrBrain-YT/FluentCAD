@@ -1674,6 +1674,8 @@ class TransformDialog(ExtrudeDialog):
         self._move_display = MoveDisplayPreview(manager) if kind == 'move' else None
         self._move_exact_key = None
         self.handle = None
+        if kind == 'move':
+            self.setProperty('anchorUnderCube', True)
         self.setWindowTitle(self.translate('Align' if align else {'move': 'Move / Copy', 'scale': 'Scale', 'mirror': 'Mirror',
                              'rectangular': 'Rectangular pattern', 'circular': 'Circular pattern'}[kind]))
         self.setMinimumWidth(300)
@@ -1820,6 +1822,10 @@ class TransformDialog(ExtrudeDialog):
                 number('p' + axis, 'Pivot ' + axis, on_change=self._edit_move_pivot)
                 self.controls['p' + axis].setToolTip(self.pivot_button.toolTip())
             copy_option()
+            self.referenced_move = None
+            if not align:
+                from UI.main.referenced_move_controls import ReferencedMoveControls
+                self.referenced_move = ReferencedMoveControls(self, form)
             if align:
                 hidden_copy = self.controls['copy']
                 form.setRowVisible(hidden_copy, False)
@@ -1959,6 +1965,7 @@ class TransformDialog(ExtrudeDialog):
     def _sync_move_handles(self):
         mode = self.move_mode.currentData()
         ready = (mode in self.MANUAL_MOVE_MODES and not self.picking_geometry
+                 and not (self.referenced_move is not None and self.referenced_move.active())
                  and self.move_anchor_pick != 'pivot' and bool(self.move_target_indices()))
         if not ready or mode != self._move_handle_mode:
             if self.handle is not None:
@@ -2174,6 +2181,11 @@ class TransformDialog(ExtrudeDialog):
     def sync_move_anchor_rows(self):
         mode = self.move_mode.currentData()
         visible_fields = {'free': 'drp', 'translate': 'd', 'rotate': 'rp', 'position': 't'}
+        directed = self.referenced_move is not None and self.referenced_move.directed_rotation()
+        if directed or self.referenced_move is not None and (self.referenced_move.framed() or self.referenced_move.using_points()):
+            visible_fields[mode] = ''
+        if self.referenced_move is not None:
+            self.referenced_move.sync(mode)
         for prefix in 'drpt':
             visible = prefix in visible_fields.get(mode, '')
             for axis in 'XYZ':
@@ -2183,7 +2195,9 @@ class TransformDialog(ExtrudeDialog):
                 field.setEnabled(visible and bool(self._move_bodies))
         roles = (() if mode in self.MANUAL_MOVE_MODES else
                  ('origin', 'destination') if mode in ('points', 'align') else ('origin',))
-        self.form.setRowVisible(self.pivot_button, mode in ('free', 'rotate'))
+        if self.referenced_move is not None and self.referenced_move.using_points():
+            roles = ()
+        self.form.setRowVisible(self.pivot_button, mode in ('free', 'rotate') and not directed)
         self.pivot_button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
         self.pivot_button.setText(self.translate('Cancel pivot pick' if self.move_anchor_pick == 'pivot' else
                                                 'Change Pivot…' if self.move_pivot_set else 'Set Pivot…'))
@@ -2233,6 +2247,24 @@ class TransformDialog(ExtrudeDialog):
     def _pick_move_anchor(self):
         role = self.move_anchor_pick
         manager = self.manager
+        if role.startswith('precise_'):
+            try:
+                self.referenced_move.choose_point(role.removeprefix('precise_'))
+            except ValueError as exc:
+                self.message.setText(self.translate(str(exc)))
+                return
+            self.move_anchor_pick = None
+            self.update_preview()
+            return
+        if role == 'axis':
+            try:
+                self.referenced_move.choose_geometry()
+            except ValueError as exc:
+                self.message.setText(self.translate(str(exc)))
+                return
+            self.move_anchor_pick = None
+            self.update_preview()
+            return
         face, _ = manager._get_face_under_mouse()
         try:
             if self.align_uses_edges():
@@ -2297,7 +2329,8 @@ class TransformDialog(ExtrudeDialog):
         self.request_preview()
 
     def _sync_default_move_pivot(self):
-        if self.move_pivot_set or self.move_mode.currentData() not in self.MANUAL_MOVE_MODES or self.picking_geometry:
+        if (self.move_pivot_set or self.move_mode.currentData() not in self.MANUAL_MOVE_MODES or self.picking_geometry
+                or self.referenced_move is not None and self.referenced_move.active()):
             return
         indices = self.move_target_indices()
         if not indices or indices == self._move_pivot_targets:
@@ -2362,6 +2395,8 @@ class TransformDialog(ExtrudeDialog):
     def move_anchor_parameters(self, source_id, shape, body_names):
         from UI.model.geometry_references import make_reference
         mode = self.move_mode.currentData()
+        if self.referenced_move is not None and self.referenced_move.active():
+            return self.referenced_move.arguments(source_id, shape, body_names)
         if mode in self.MANUAL_MOVE_MODES:
             return {}
         def ref(role):
@@ -2682,7 +2717,8 @@ class TransformDialog(ExtrudeDialog):
             translation, rotation, pivot, copying = self._move_values()
             if not copying and not any(translation + rotation):
                 raise ValueError('Enter an offset or angle, or choose Create Copy.')
-            if self.move_mode.currentData() not in self.MANUAL_MOVE_MODES:
+            if (self.move_mode.currentData() not in self.MANUAL_MOVE_MODES
+                    or self.referenced_move is not None and self.referenced_move.active()):
                 return functions.move_copy_bodies(shape, self.move_target_indices(), translation, rotation, pivot, copying)
             if self.scope.currentData() == 'selected':
                 indices = self.move_target_indices()
@@ -2733,6 +2769,8 @@ class TransformDialog(ExtrudeDialog):
     def _move_values(self):
         copying = self.controls['copy'].isChecked()
         mode = self.move_mode.currentData()
+        if self.referenced_move is not None and self.referenced_move.active():
+            return (*self.referenced_move.values(), copying)
         if mode in self.MANUAL_MOVE_MODES:
             offset = (self._rotate_pivot_compensation if mode == 'rotate' else
                       tuple(self.controls['d' + axis].value() + remainder
@@ -2855,6 +2893,8 @@ class TransformDialog(ExtrudeDialog):
             detail = (self.pick_instruction() if not indices or self.picking_geometry else
                       'Click a source vertex on a selected body.' if self.move_anchor_pick == 'origin' else
                       'Click a destination vertex.' if self.move_anchor_pick == 'destination' else
+                      'Select the requested axis geometry on a visible body.' if self.move_anchor_pick == 'axis' else
+                      'Click exact point geometry…' if (self.move_anchor_pick or '').startswith('precise_') else
                       problem or ('' if copying else 'Enter an offset or angle, or choose Create Copy.'
                                   if self.move_mode.currentData() in self.MANUAL_MOVE_MODES else 'The source and destination coincide.'))
             if self.align_command and indices and not self.picking_geometry:
