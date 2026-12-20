@@ -1292,7 +1292,8 @@ class RevolveDialog(ExtrudeDialog):
         self.second_angle = self.number(45., .001, 359.999)
         self.second_angle.setSuffix('°')
         self.direction = QtWidgets.QComboBox()
-        for label, key in [('One side', 'one'), ('Symmetric (angle per side)', 'symmetric'), ('Two sides', 'two'),
+        for label, key in [('Partial', 'one'), ('Full (360°)', 'full'),
+                           ('Symmetric (angle per side)', 'symmetric'), ('Two sides', 'two'),
                            ('To face', 'to_face'), ('To body', 'to_body'), ('To plane', 'to_plane'),
                            ('To vertex', 'to_vertex')]:
             self.direction.addItem(label, key)
@@ -1360,7 +1361,10 @@ class RevolveDialog(ExtrudeDialog):
 
     def build_shape(self):
         return self.manager.build_revolution(self.profile_selection(), self.current_axis(),
-                                             self.angle.value(), self.operation.currentData(), **self.revolution_options())
+                                             self.effective_angle(), self.operation.currentData(), **self.revolution_options())
+
+    def effective_angle(self):
+        return 360. if self.direction.currentData() == 'full' else self.angle.value()
 
     def profile_selection(self):
         return self.indices[0] if len(self.indices) == 1 else self.indices
@@ -1380,7 +1384,9 @@ class RevolveDialog(ExtrudeDialog):
         options = {}
         if self.project_axis.isChecked():
             options['project_axis'] = True
-        if direction == 'symmetric':
+        if direction == 'full':
+            options['full_revolution'] = True
+        elif direction == 'symmetric':
             options['second_angle'] = self.angle.value()
         elif direction == 'two':
             options['second_angle'] = self.second_angle.value()
@@ -1489,7 +1495,7 @@ class RevolveDialog(ExtrudeDialog):
         direction = self.direction.currentData()
         limited = direction == 'to_plane' or direction in self.SCENE_LIMITS
         self.form.setRowVisible(self.pick_axis, custom)
-        self.form.setRowVisible(self.angle, not limited)
+        self.form.setRowVisible(self.angle, not limited and direction != 'full')
         self.form.setRowVisible(self.second_angle, direction == 'two')
         self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS)
         self.form.setRowVisible(self.limit_plane, direction == 'to_plane')
@@ -1499,7 +1505,8 @@ class RevolveDialog(ExtrudeDialog):
         label = f'{self.axis_label} · Change' if self.axis_label else 'Select in scene'
         self.pick_axis.setText('Cancel selection' if self.picking_geometry and not self.picking_limit else label)
         self.pick_axis.setEnabled(bool(self.indices))
-        self.angle.setEnabled(not limited and not self.picking_geometry and self.current_axis() is not None)
+        self.angle.setEnabled(not limited and direction != 'full' and not self.picking_geometry
+                              and self.current_axis() is not None)
         self._update_common_preview()
         self._finish_preview()
 

@@ -22,6 +22,7 @@ from UI.model.form_plane import FORM_PLANE_KIND
 from UI.model.form_bridge import FORM_BRIDGE_KIND
 from UI.model.bezier_surface import BEZIER_SURFACE_KIND
 from UI.model.rail_patch import RAIL_PATCH_KIND
+from UI.model.ruled_surface_loft import RULED_LOFT_KIND
 
 
 from UI.model.surface_body_mirror import SURFACE_MIRROR_KIND
@@ -54,11 +55,12 @@ EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
+SURFACE_PATH_FRACTION = 'path_fraction'
 LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND,
                           PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
-                          SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND, FORM_PLANE_KIND, FORM_BRIDGE_KIND, BEZIER_SURFACE_KIND, RAIL_PATCH_KIND, SURFACE_PATTERN_KIND, SURFACE_MIRROR_KIND))
+                          SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND, RULED_LOFT_KIND, FORM_PLANE_KIND, FORM_BRIDGE_KIND, BEZIER_SURFACE_KIND, RAIL_PATCH_KIND, SURFACE_PATTERN_KIND, SURFACE_MIRROR_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -182,8 +184,12 @@ def extrude_sketch_segment(sketch, selection, number):
 
 
 def surface_revolution_axis_id(selection):
+    from UI.model.surface_revolution import REVOLUTION_MODE, REVOLUTION_MODES
+
     axis = selection.get('axis_selection')
-    if (set(selection) != {'segment_key', 'axis_selection', 'angle'}
+    required = {'segment_key', 'axis_selection', 'angle'}
+    if (not required <= set(selection) <= required | {REVOLUTION_MODE}
+            or REVOLUTION_MODE in selection and selection[REVOLUTION_MODE] not in REVOLUTION_MODES
             or not isinstance(axis, dict) or set(axis) != {'kind', 'feature_id'}
             or axis['kind'] != 'datum_axis' or not isinstance(axis['feature_id'], str)
             or not axis['feature_id']):
@@ -191,12 +197,16 @@ def surface_revolution_axis_id(selection):
     return axis['feature_id']
 
 
-def surface_revolution_segment(sketch, key, axis):
+def surface_revolution_segment(sketch, key, axis, *, extended=False):
+    from UI.model.surface_revolution import arc_meridian_mean_radius
+
     edge = resolve_surface_segment(sketch, key)
-    if edge.geom_type != cad.GeomType.LINE:
-        raise ValueError('Surface Revolve currently requires one open straight sketch segment.')
     if not isinstance(axis, cad.Axis):
         raise ValueError('Surface Revolve requires one referenced construction axis.')
+    if extended and edge.geom_type == cad.GeomType.CIRCLE:
+        return edge, arc_meridian_mean_radius(edge, sketch.plane, axis)
+    if edge.geom_type != cad.GeomType.LINE:
+        raise ValueError('Surface Revolve currently requires one open straight sketch segment.')
     origin, direction = axis.position, axis.direction
     first, last = (edge.position_at(i) - origin for i in (0, 1))
     a, b = (point - direction * point.dot(direction) for point in (first, last))
@@ -208,33 +218,57 @@ def surface_revolution_segment(sketch, key, axis):
 
 
 def revolve_sketch_segment(sketch, axis, selection, number):
-    edge, mean_radius = surface_revolution_segment(sketch, selection['segment_key'], axis)
+    from UI.model.surface_revolution import REVOLUTION_MODE
+
+    mode = selection.get(REVOLUTION_MODE)
+    edge, mean_radius = surface_revolution_segment(sketch, selection['segment_key'], axis, extended=mode is not None)
+    if mode == 'arc' and edge.geom_type != cad.GeomType.CIRCLE:
+        raise ValueError('The saved curved Surface Revolve profile is no longer an arc.')
     angle = number(selection['angle'])
-    if not math.isfinite(angle) or not 1.e-5 <= abs(angle) <= 360. - 1.e-5:
+    if mode == 'full':
+        if angle != 360.:
+            raise ValueError('Full Surface Revolve requires exactly 360°.')
+    elif not math.isfinite(angle) or not 1.e-5 <= abs(angle) <= 360. - 1.e-5:
         raise ValueError('Surface Revolve needs a non-zero signed angle smaller than 360°.')
     copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
     if not copied.IsDone():
         raise ValueError('Could not copy the exact sketch segment.')
     direction = cad.Axis(axis.position, -axis.direction) if angle < 0. else axis
     face = cad.Face.revolve(cad.Edge(TopoDS.Edge_s(copied.Shape())), abs(angle), direction)
-    if (face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE)
-            or not face.is_valid or face.inner_wires()
+    kinds = ((cad.GeomType.SPHERE, cad.GeomType.TORUS, cad.GeomType.REVOLUTION)
+             if edge.geom_type == cad.GeomType.CIRCLE else (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE))
+    if (face.geom_type not in kinds or not face.is_valid or face.inner_wires()
             or not math.isclose(face.area, math.radians(abs(angle)) * edge.length * mean_radius,
                                 rel_tol=1.e-8, abs_tol=1.e-9)):
         raise ValueError('Could not build one exact revolved surface from the segment.')
     return SurfaceBody(face, REVOLVE_SURFACE_KIND)
 
 
-def surface_sweep_path(selection):
+def surface_sweep_path(selection, *, arc=False):
     path = selection.get('path')
-    if (set(selection) != {'segment_key', 'path'} or not isinstance(path, list) or len(path) != 1
+    fields = {'segment_key', 'path'}
+    if SURFACE_PATH_FRACTION in selection:
+        fields.add(SURFACE_PATH_FRACTION)
+    if arc and selection.get('meridian_section') is True:
+        fields.add('meridian_section')
+    if (set(selection) != fields or not isinstance(path, list) or len(path) != 1
             or not isinstance(path[0], list) or len(path[0]) != 2
             or any(not isinstance(item, str) or not item for item in path[0])):
         raise ValueError('Surface Sweep needs one straight path from another saved planar sketch.')
     return tuple(path[0])
 
 
-def sweep_sketch_segment(sketch, guide, selection):
+def surface_path_fraction(selection, number):
+    value = selection.get(SURFACE_PATH_FRACTION, 1.)
+    if type(value) is bool:
+        raise ValueError('Surface Sweep distance must be a fraction greater than zero and at most one.')
+    amount = number(value)
+    if type(amount) not in (int, float) or not math.isfinite(amount) or not 1.e-6 <= amount <= 1.:
+        raise ValueError('Surface Sweep distance must be a fraction greater than zero and at most one.')
+    return float(amount)
+
+
+def sweep_sketch_segment(sketch, guide, selection, number=float):
     """Translate a profile along the real bounded guide, with no twist or repositioning."""
     _guide_id, guide_key = surface_sweep_path(selection)
     edge = resolve_surface_segment(sketch, selection['segment_key'])
@@ -247,7 +281,7 @@ def sweep_sketch_segment(sketch, guide, selection):
     if len(touching) != 1:
         raise ValueError('Exactly one path endpoint must coincide with an endpoint of the open profile.')
     start, = touching
-    translation = points[1 - start] - points[start]
+    translation = (points[1 - start] - points[start]) * surface_path_fraction(selection, number)
     if edge.geom_type == cad.GeomType.LINE:
         area = (ends[1] - ends[0]).cross(translation).length
         expected = cad.GeomType.PLANE

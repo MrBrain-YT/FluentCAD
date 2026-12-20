@@ -59,7 +59,8 @@ from UI.model.thin_tangent_chain import has_v44_thin_chain_manifest
 from UI.model.extrude_cut_scope import has_v44_extrude_options
 from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
-from UI.model.sketch_sweep import has_v45_sweep_options
+from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, has_v45_sweep_options
+from UI.model.surface_body import SURFACE_PATH_FRACTION
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND, POSITION_SET_KIND, RIGID_POSITION_SET_KIND
@@ -643,6 +644,14 @@ _ASSEMBLY_ARCHIVE_VERSION = 215
 _NESTED_ASSEMBLY_ARCHIVE_VERSION = 217
 _MATERIAL_COLOR_ARCHIVE_VERSION = 218
 _FACE_IMAGE_ARCHIVE_VERSION = 219
+_SOLID_SWEEP_ARCHIVE_VERSION = 220
+_FULL_REVOLUTION_ARCHIVE_VERSION = 221
+_MODEL_SWEEP_CHAIN_ARCHIVE_VERSION = 222
+_RULED_SURFACE_LOFT_ARCHIVE_VERSION = 223
+_MERIDIAN_SWEEP_ARCHIVE_VERSION = 224
+_RAIL_PREFIX_ARCHIVE_VERSION = 225
+_SURFACE_FRACTION_ARCHIVE_VERSION = 226
+_LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
 
@@ -655,6 +664,34 @@ def _uses_ground_display(manifest):
         raise ValueError('Invalid viewport ground plane, shadow or Joint Origins data version.')
     hidden = view.get('hidden_categories', ())
     return bool(flags or isinstance(hidden, list) and 'joint_origin' in hidden)
+
+
+def _legacy_solid_sweep_version(manifest):
+    from UI.model.solid_sweep_linear import (
+        ALIGN_AXIS, BALL_TOOL, BOOLEAN, CLOSED_RING, LINEAR_SOLID_SWEEP, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN,
+    )
+
+    versions = (_SOLID_SWEEP_ARCHIVE_VERSION
+                if SPHERE_PATH_CHAIN in args or (PERPENDICULAR_ENDS in args and BALL_TOOL not in args)
+                else 125 if args.get(PERPENDICULAR_ENDS) is True else 124 if args.get(CLOSED_RING) is True
+                else 123 if args.get(BALL_TOOL) is True else 122 if BOOLEAN in args else 121 if ALIGN_AXIS in args else 120
+                for args in _feature_records(manifest, LINEAR_SOLID_SWEEP))
+    return max(versions, default=0)
+
+
+def _uses_full_revolution(manifest):
+    authored = [args['full_revolution'] for args in _feature_records(manifest, 'revolve') if 'full_revolution' in args]
+    from UI.model.surface_revolution import REVOLUTION_MODE
+
+    surface_authored = any(REVOLUTION_MODE in args for args in _feature_records(manifest, 'revolve_surface'))
+    if any(value is not True for value in authored):
+        raise ValueError('Invalid Full Revolve archive data.')
+    return bool(authored or surface_authored)
+
+
+def _uses_surface_path_fraction(manifest):
+    return any(SURFACE_PATH_FRACTION in args for kind in ('sweep_surface', 'sweep_arc_surface')
+               for args in _feature_records(manifest, kind))
 
 
 def _uses_nested_assembly(manifest):
@@ -1016,7 +1053,18 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _NESTED_ASSEMBLY_ARCHIVE_VERSION if _uses_nested_assembly(manifest) else 0,
                               _MATERIAL_COLOR_ARCHIVE_VERSION
                               if has_material_base_color(_snapshot_graph_records(manifest)) else 0,
-                              _FACE_IMAGE_ARCHIVE_VERSION if has_face_image_pattern(manifest) else 0)
+                              _FACE_IMAGE_ARCHIVE_VERSION if has_face_image_pattern(manifest) else 0,
+                              _SOLID_SWEEP_ARCHIVE_VERSION if _legacy_solid_sweep_version(manifest) else 0,
+                              _FULL_REVOLUTION_ARCHIVE_VERSION if _uses_full_revolution(manifest) else 0,
+                              _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION
+                              if any(SOLID_PATH_CHAIN in args for args in _feature_records(manifest, 'sweep')) else 0,
+                              _RULED_SURFACE_LOFT_ARCHIVE_VERSION
+                              if any(_feature_records(manifest, 'ruled_surface_loft')) else 0,
+                              _MERIDIAN_SWEEP_ARCHIVE_VERSION
+                              if any('meridian_section' in args for args in _feature_records(manifest, 'sweep_arc_surface')) else 0,
+                              _RAIL_PREFIX_ARCHIVE_VERSION
+                              if any(RAIL_PREFIX in args for args in _feature_records(manifest, 'sweep')) else 0,
+                              _SURFACE_FRACTION_ARCHIVE_VERSION if _uses_surface_path_fraction(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1228,10 +1276,48 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _NESTED_ASSEMBLY_ARCHIVE_VERSION,
                                                                          _MATERIAL_COLOR_ARCHIVE_VERSION,
                                                                          _FACE_IMAGE_ARCHIVE_VERSION,
+                                                                         _SOLID_SWEEP_ARCHIVE_VERSION,
+                                                                         _FULL_REVOLUTION_ARCHIVE_VERSION,
+                                                                         _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION,
+                                                                         _RULED_SURFACE_LOFT_ARCHIVE_VERSION,
+                                                                         _MERIDIAN_SWEEP_ARCHIVE_VERSION,
+                                                                         _RAIL_PREFIX_ARCHIVE_VERSION,
+                                                                         _SURFACE_FRACTION_ARCHIVE_VERSION,
+                                                                         *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if has_face_image_pattern(manifest) != (version == _FACE_IMAGE_ARCHIVE_VERSION):
+            if (version <= _SURFACE_FRACTION_ARCHIVE_VERSION
+                    and _uses_surface_path_fraction(manifest) != (version == _SURFACE_FRACTION_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native Surface Sweep distance data version.')
+            rail_prefix = any(RAIL_PREFIX in args for args in _feature_records(manifest, 'sweep'))
+            if (version <= _RAIL_PREFIX_ARCHIVE_VERSION
+                    and rail_prefix != (version == _RAIL_PREFIX_ARCHIVE_VERSION)):
+                raise ValueError('Invalid synchronized guide rail Sweep data version.')
+            meridian = any('meridian_section' in args for args in _feature_records(manifest, 'sweep_arc_surface'))
+            if (version <= _MERIDIAN_SWEEP_ARCHIVE_VERSION
+                    and meridian != (version == _MERIDIAN_SWEEP_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native meridian Surface Sweep data version.')
+            ruled_loft = any(_feature_records(manifest, 'ruled_surface_loft'))
+            if (version <= _RULED_SURFACE_LOFT_ARCHIVE_VERSION
+                    and ruled_loft != (version == _RULED_SURFACE_LOFT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native ruled surface loft data version.')
+            model_chain = any(SOLID_PATH_CHAIN in args for args in _feature_records(manifest, 'sweep'))
+            if (version <= _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION
+                    and model_chain != (version == _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native model edge chain Sweep data version.')
+            full_revolve = _uses_full_revolution(manifest)
+            if (version <= _FULL_REVOLUTION_ARCHIVE_VERSION
+                    and full_revolve != (version == _FULL_REVOLUTION_ARCHIVE_VERSION)):
+                raise ValueError('Invalid Full Revolve data version.')
+            sweep_version = _legacy_solid_sweep_version(manifest)
+            if ((version in _LEGACY_SOLID_SWEEP_ARCHIVES and sweep_version != version)
+                    or (version == _SOLID_SWEEP_ARCHIVE_VERSION and not sweep_version)
+                    or (version < _SOLID_SWEEP_ARCHIVE_VERSION
+                        and version not in _LEGACY_SOLID_SWEEP_ARCHIVES and sweep_version)):
+                raise ValueError('Invalid native Solid Sweep data version.')
+            if (version <= _FACE_IMAGE_ARCHIVE_VERSION
+                    and has_face_image_pattern(manifest) != (version == _FACE_IMAGE_ARCHIVE_VERSION)):
                 raise ValueError('Invalid planar face image data version.')
             colored_material = has_material_base_color(_snapshot_graph_records(manifest))
             if (version <= _MATERIAL_COLOR_ARCHIVE_VERSION

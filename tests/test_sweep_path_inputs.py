@@ -1,9 +1,11 @@
 """Transactional Sweep with finite exact distance and saved native model inputs."""
 from dataclasses import replace
 import math
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 import build123d as cad
 import pyvista as pv
@@ -14,7 +16,8 @@ from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.geometry_references import make_reference
 from UI.model.legacy_conversion import encode_body
-from UI.model.plane_along_path import path_plane_references
+from UI.model.plane_along_path import path_plane_references, solid_chain_references
+from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, sweep_model_path
 from UI.model.snapshot import load_snapshot, save_snapshot
 
 
@@ -56,6 +59,38 @@ class SweepNativeInputsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 loaded.replacing(malformed)
         self.assertIn(step.id, built.with_suppression([stock.id], True).blocked)
+
+    def test_linked_native_edge_chain_has_one_saved_start_and_exact_partial_length(self):
+        graph, stock = sweep_stock()
+        face, _edge, _, longitudinal_id = sweep_inputs(graph, stock)
+        stock_body, names = graph.results[stock.id], graph.body_names[stock.id]
+        edges = list(stock_body.edges())
+        end = max((edges[longitudinal_id].start_point(), edges[longitudinal_id].end_point()), key=lambda p: p.X)
+        bend_id = next(i for i, e in enumerate(edges)
+                       if math.isclose(e.length, 6.) and any((p - end).length < 1.e-7 for p in (e.start_point(), e.end_point())))
+        refs = solid_chain_references(stock_body, stock.id, names, [bend_id, longitudinal_id])
+        native = sweep_model_path(refs, True, graph.results, graph.body_names)
+        self.assertEqual(len(native), 2)
+        self.assertAlmostEqual(sum(e.length for e in native), 18.)
+        self.assertLess((native[0].end_point() - native[1].start_point()).length, 1.e-7)
+        step = Feature.create('Edge chain sweep', 'sweep', {
+            'face_profile': face, 'solid_path': refs, SOLID_PATH_CHAIN: True, 'fraction': 'extent', 'base_id': stock.id,
+        }, stock.id)
+        built = graph.inserting(1, [step])
+        self.assertEqual(feature_dependencies(step), {stock.id})
+        self.assertAlmostEqual(built.latest_solid.solids()[-1].volume, 216.)
+        self.assertIn(step.id, built.with_suppression([stock.id], True).blocked)
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'edge-chain.fcad'
+            save_snapshot(file, built.latest_solid, [], [], feature_graph=built)
+            with ZipFile(file) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 222)
+            loaded = load_snapshot(file, include_feature_graph=True)[-1]
+        self.assertEqual(loaded.feature_step(step.id), step)
+        loaded.set_parameters({'extent': '.25'})
+        self.assertAlmostEqual(loaded.latest_solid.solids()[-1].volume, 108.)
+        with self.assertRaises(ValueError):
+            loaded.replacing(replace(step, parameters=step.parameters | {'solid_path': [refs[0], refs[0], refs[-1]]}))
 
     def test_native_face_and_edge_clicks_without_a_sketch(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -164,6 +199,36 @@ class SweepSectionLawTest(unittest.TestCase):
                 self.assertAlmostEqual(measure.Mass(), 8 * math.pi * 10 * factor, places=4)
                 with self.assertRaisesRegex(ValueError, 'one side'):
                     model.set_parameters({'guide_x': '-12', 'angle': '4'})
+
+    def test_partial_axial_station_trims_rail_at_same_ratio_as_main_path(self):
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        for mode, factor, y_radius in (('scale', (1. + 1.25 + 1.25**2) / 3., 3.75),
+                                       ('stretch', 1.125, 3.)):
+            with self.subTest(mode=mode):
+                step = self._step(guide=self.guide, rail_scaling=mode, fraction=.5, **{RAIL_PREFIX: True})
+                model = self.graph.inserting(4, [step])
+                body = model.latest_solid
+                cap = next(face for face in body.faces() if abs(face.center().Z - 5) < 1.e-6)
+                bounds = cap.bounding_box()
+                self.assertAlmostEqual(bounds.size.X, 7.5, places=4)
+                self.assertAlmostEqual(bounds.size.Y, 2 * y_radius, places=4)
+                self.assertFalse(body.is_inside((0, 0, 4.)))
+                measure = GProp_GProps()
+                BRepGProp.VolumeProperties_s(body.wrapped, measure, 1.e-10)
+                self.assertAlmostEqual(measure.Mass(), 8 * math.pi * 5 * factor, places=4)
+                with self.assertRaisesRegex(ValueError, 'full path'):
+                    model.replacing(replace(step, parameters={k:v for k,v in step.parameters.items() if k != RAIL_PREFIX}))
+                with self.assertRaisesRegex(ValueError, 'intersects the swept path'):
+                    model.set_parameters({'guide_x': '-12', 'angle': '4'})
+                with tempfile.TemporaryDirectory() as directory:
+                    file = Path(directory) / 'rail.fcad'
+                    save_snapshot(file, body, [], [], feature_graph=model)
+                    with ZipFile(file) as archive:
+                        self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 225)
+                    reopened = load_snapshot(file, include_feature_graph=True)[-1]
+                self.assertEqual(reopened.feature_step(step.id), step)
 
 
 def scoped_sweep_graph():

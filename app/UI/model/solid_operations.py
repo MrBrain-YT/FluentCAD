@@ -430,7 +430,11 @@ def combine_solid(tool, operation, current_part, affected=None):
 
 
 def build_revolution(face, origin, direction, angle, operation='new_body', current_part=None, *,
-                     second_angle=None, target=None, reverse=False, affected=None, project_axis=False):
+                     second_angle=None, target=None, reverse=False, affected=None, project_axis=False,
+                     full_revolution=False):
+    if (type(full_revolution) is not bool
+            or full_revolution and (angle != 360. or second_angle is not None or target is not None or reverse)):
+        raise ValueError('Full Revolve requires exactly 360° and cannot use a second angle or target.')
     profiles = tuple(face) if isinstance(face, (list, tuple)) else (face,)
     if not profiles or any(profile.geom_type != cad.GeomType.PLANE for profile in profiles):
         raise ValueError('Select one or more planar profiles.')

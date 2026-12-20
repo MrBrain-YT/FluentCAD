@@ -11,6 +11,28 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.solid_operations import combine_solid
 
 
+SOLID_PATH_CHAIN = 'sweep_model_chain'
+RAIL_PREFIX = 'synchronized_rail_prefix'
+MAX_MODEL_SWEEP_EDGES = 16
+
+
+def sweep_model_path(references, chain, results, names):
+    from UI.model.plane_along_path import resolve_path_chain, resolve_path_frame
+
+    if type(chain) is not bool:
+        raise ValueError('Invalid native Sweep path chain setting.')
+    expected = (3 <= len(references) <= MAX_MODEL_SWEEP_EDGES + 1 if chain else len(references) == 2)
+    if (not expected or any(not isinstance(ref, dict) for ref in references)
+            or any(ref.get('kind') != 'edge' for ref in references[:-1])
+            or references[-1].get('kind') != 'vertex'):
+        raise ValueError('Select stable model edges and one saved start vertex for Sweep.')
+    if chain:
+        edges, _ = resolve_path_chain(references, results, names)
+        return tuple(edges)
+    edge, start, _ = resolve_path_frame(references, results, names, extended=True)
+    return (edge if (edge.position_at(0.) - start).length <= 1.e-7 else edge.reversed(),)
+
+
 def sweep_curves(graph_results):
     for feature_id, sketch in graph_results.items():
         curves = projectable_sketch_curves(sketch)
@@ -40,12 +62,21 @@ def sweep_chain(path, results):
 
 
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
-                       support=None, operation='new_body', fraction=1., model_edge=None, taper=0., scaling='none', scope_indices=None):
+                       support=None, operation='new_body', fraction=1., model_edge=None, model_path=None,
+                       taper=0., scaling='none', scope_indices=None, rail_prefix=False):
     if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
         raise ValueError('Sweep Distance must be greater than zero and at most one.')
     if model_edge is not None and path:
         raise ValueError('Choose a sketch path or a model edge, not both.')
-    segments = [model_edge] if model_edge is not None else sweep_chain(path, results)
+    if model_path is not None and (model_edge is not None or path):
+        raise ValueError('Choose one sketch path, model edge or model edge chain.')
+    if model_path is not None:
+        if (not isinstance(model_path, (list, tuple)) or not 1 <= len(model_path) <= MAX_MODEL_SWEEP_EDGES
+                or any(not isinstance(edge, cad.Edge) or edge.is_closed for edge in model_path)):
+            raise ValueError('Choose one finite open model path.')
+        segments = list(model_path)
+    else:
+        segments = [model_edge] if model_edge is not None else sweep_chain(path, results)
 
     normal = profile.normal_at()
     origin = profile.center()
@@ -58,9 +89,9 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         if not starts_on_profile(segments[-1], 1):
             raise ValueError('The sweep path must start or end on the profile plane and leave it at that point.')
         segments = [edge.reversed() for edge in reversed(segments)]
-    if fraction < 1:
-        if guide:
-            raise ValueError('Use the full path with a guide rail.')
+    if type(rail_prefix) is not bool or rail_prefix and not guide:
+        raise ValueError('Synchronized Sweep trimming requires a guide rail.')
+    if fraction < 1 and not guide:
         segments = finite_path_prefix(segments, fraction)
     wire = cad.Wire(segments)
     if not wire.is_valid or len(wire.edges()) != len(segments):
@@ -83,7 +114,12 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         if set(map(tuple, guide)) & set(map(tuple, path)):
             raise ValueError('Choose a guide rail distinct from the main path.')
         rail = cad.Wire(sweep_chain(guide, results))
-        if (rail.position_at(1) - wire.position_at(0)).length < (rail.position_at(0) - wire.position_at(0)).length:
+        if fraction < 1.:
+            if not rail_prefix:
+                raise ValueError('Use the full path with a guide rail.')
+            segments, rail = _synchronized_straight_prefix(profile, segments, rail, fraction)
+            wire = cad.Wire(segments)
+        elif (rail.position_at(1) - wire.position_at(0)).length < (rail.position_at(0) - wire.position_at(0)).length:
             rail = rail.reversed()
     if taper:
         solid = _tapered_straight_sweep(profile, segments, taper)
@@ -117,6 +153,42 @@ def _straight_section(profile, segments, label):
     if abs(direction.dot(profile.normal_at())) < 1 - 1.e-8:
         raise ValueError(f'{label} requires a section perpendicular to the path.')
     return edge.position_at(0), direction, edge.length
+
+
+def _synchronized_straight_prefix(profile, segments, rail, fraction):
+    """Truncate a straight rail at the same axial station as its main path."""
+    start, direction, length = _straight_section(profile, segments, 'Synchronized guide rail trim')
+    curves = rail.edges()
+    if len(curves) != 1 or curves[0].geom_type != cad.GeomType.LINE:
+        raise ValueError('Synchronized trimming requires one straight guide rail.')
+    first, last = rail.position_at(0.), rail.position_at(1.)
+    a, b = (first - start).dot(direction), (last - start).dot(direction)
+    tolerance = max(1.e-7, 1.e-9 * max(length, (first - start).length, (last - start).length))
+    if abs(b) <= tolerance and abs(a - length) <= tolerance:
+        first, last, a, b = last, first, b, a
+    if abs(a) > tolerance or abs(b - length) > tolerance:
+        raise ValueError('The rail must meet the start and end planes of the complete path.')
+    # The guide endpoint interpolation uses the exact station projected on
+    # the main path, not its own independent arc-length fraction.
+    station = fraction * length
+    travel = (station - a) / (b - a)
+    if not 0. < travel < 1.:
+        raise ValueError('The guide cannot reach the requested sweep station.')
+    target = first + (last - first) * travel
+    # Compute the perpendicular separation independently before building
+    # any sweep. A rail that reaches the main path has no stable direction.
+    x = first - start - direction * a
+    y = last - start - direction * b
+    change = y - x
+    closest = (max(0., min(travel, -x.dot(change) / change.dot(change)))
+               if change.length > tolerance else 0.)
+    if (x + change * closest).length <= tolerance:
+        raise ValueError('The guide rail intersects the swept path before the chosen end.')
+    prefix = cad.Edge.make_line(start, start + direction * station)
+    trimmed = cad.Wire([cad.Edge.make_line(first, target)])
+    if not prefix.is_valid or not trimmed.is_valid:
+        raise ValueError('Could not retain the exact synchronized straight paths.')
+    return [prefix], trimmed
 
 
 def _tapered_straight_sweep(profile, segments, taper):

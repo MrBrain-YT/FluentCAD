@@ -44,6 +44,14 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind == 'linear_solid_sweep':
+        from UI.model.solid_sweep_linear import linear_sweep_boolean_target
+
+        target = linear_sweep_boolean_target(feature.parameters, tuple(input_names))
+        if (len(output) != len(inputs) + (target is None) or len(input_names) != len(inputs)
+                or any(not old.is_same(new) for i, (old, new) in enumerate(zip(inputs, output)) if i != target)):
+            raise ValueError('Solid Sweep did not retain every unaffected original body.')
+        return (*input_names, f'body:{feature.id}') if target is None else tuple(input_names)
     if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces', 'face_pattern'):
         from UI.model.transforms import body_index_for_face
 

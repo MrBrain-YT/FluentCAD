@@ -11,7 +11,7 @@ from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL
 from OCP.TopoDS import TopoDS
 
 from UI.model.surface_body import (SWEEP_ARC_SURFACE_KIND, SurfaceBody, _equal_straight_edges,
-                                   resolve_surface_segment, surface_sweep_path)
+                                   resolve_surface_segment, surface_path_fraction, surface_sweep_path)
 
 
 def _copied_edge(edge):
@@ -30,19 +30,33 @@ def _matched_arc(test, path, displacement, tolerance):
                for points in (observed, list(reversed(observed))))
 
 
-def sweep_arc_sketch_segment(sketch, guide, parameters):
+def sweep_arc_sketch_segment(sketch, guide, parameters, number=float):
     """An exact cylindrical strip with an axial section and a single arc as its boundary."""
-    _guide_id, key = surface_sweep_path(parameters)
+    _guide_id, key = surface_sweep_path(parameters, arc=True)
+    meridian = parameters.get('meridian_section') is True
     section = resolve_surface_segment(sketch, parameters['segment_key'])
     path = resolve_surface_segment(guide, key)
-    if section.geom_type != cad.GeomType.LINE or path.geom_type != cad.GeomType.CIRCLE:
+    if path.geom_type != cad.GeomType.CIRCLE or not meridian and section.geom_type != cad.GeomType.LINE:
         raise ValueError('Circular Surface Sweep needs one open straight section and one open circular arc.')
+    fraction = surface_path_fraction(parameters, number)
+    if fraction < 1.:
+        from UI.model.finite_curve_path import finite_path_prefix
+
+        ends = tuple(section.position_at(i) for i in (0., 1.))
+        hits = [i for i in (0., 1.) if any((path.position_at(i) - endpoint).length <= 1.e-7 for endpoint in ends)]
+        if len(hits) != 1:
+            raise ValueError('Exactly one arc endpoint must coincide with an endpoint of the section.')
+        if hits[0] == 1.:
+            path = path.reversed()
+        path, = finite_path_prefix((path,), fraction)
     circle = BRepAdaptor_Curve(path.wrapped).Circle()
     radius = circle.Radius()
     if not math.isfinite(radius) or radius <= 1.e-7 or not 1.e-5 <= path.length / radius <= math.pi + 1.e-9:
         raise ValueError('Circular Surface Sweep currently supports a nonzero arc up to 180°.')
     axis = cad.Vector(circle.Axis().Direction().Coord())
     origin = cad.Vector(circle.Location().Coord())
+    if meridian:
+        return _meridian_sweep(sketch, section, path, axis, origin, radius, path.length / radius)
     ends = tuple(section.position_at(i) for i in (0, 1))
     if (ends[1] - ends[0]).normalized().cross(axis).length > 1.e-10:
         raise ValueError('The selected straight section must be parallel to the arc axis.')
@@ -100,4 +114,56 @@ def sweep_arc_sketch_segment(sketch, guide, parameters):
     for point, radial in zip(samples, radials):
         if (face.distance_to(cad.Vertex(*point)) > 1.e-7 or face.normal_at(point).dot(radial) < 1. - 1.e-9):
             raise ValueError('Circular Sweep did not preserve the expected outward normal or trim.')
+    return SurfaceBody(face, SWEEP_ARC_SURFACE_KIND)
+
+
+def _trace(point, direction, origin, angle):
+    axis = cad.Axis(origin, direction)
+    return cad.Vertex(*point).rotate(axis, angle).center()
+
+
+def _meridian_sweep(sketch, section, path, axis, origin, radius, angle):
+    """Revolve one normal-plane open section over the exact travelled arc."""
+    from UI.model.surface_revolution import arc_meridian_mean_radius
+
+    endpoints = tuple(section.position_at(i) for i in (0., 1.))
+    hits = [i for i in (0., 1.) for point in endpoints if (path.position_at(i) - point).length <= 1.e-7]
+    if len(hits) != 1:
+        raise ValueError('Exactly one arc endpoint must coincide with an endpoint of the meridian section.')
+    if hits[0] == 1.:
+        path = path.reversed()
+    start = path.position_at(0.)
+    radial = (start - origin).normalized()
+    tangent = path.tangent_at(0.).normalized()
+    if radial.cross(tangent).dot(axis) < 0:
+        axis = -axis
+    center_axis = cad.Axis(origin, axis)
+    if abs(sketch.plane.z_dir.dot(tangent)) < 1. - 1.e-9:
+        raise ValueError('The meridian section plane must be normal to the path at its start.')
+    if section.geom_type == cad.GeomType.CIRCLE:
+        mean_radius = arc_meridian_mean_radius(section, sketch.plane, center_axis)
+    elif section.geom_type == cad.GeomType.LINE:
+        radii = [float((point - origin).dot(radial)) for point in endpoints]
+        if min(radii) <= 1.e-7:
+            raise ValueError('The meridian section must not touch or cross the circular path axis.')
+        mean_radius = math.fsum(radii) * .5
+    else:
+        raise ValueError('The meridian section needs one native open line or circular arc.')
+    degrees = math.degrees(angle)
+    face = cad.Face.revolve(_copied_edge(section), degrees, center_axis)
+    if (not face.is_valid or face.inner_wires() or len(face.edges()) != 4
+            or not math.isclose(face.area, mean_radius * section.length * angle, rel_tol=1.e-8, abs_tol=1.e-8)):
+        raise ValueError('The exact meridian sweep face or its trim could not be verified.')
+    expected = [tuple(_trace(section.position_at(t), axis, origin, phase) for t in (0., .5, 1.))
+                for phase in (0., degrees)]
+    expected += [tuple(_trace(endpoint, axis, origin, degrees * t) for t in (0., .5, 1.))
+                 for endpoint in endpoints]
+    candidates = [tuple(edge.position_at(t) for t in (0., .5, 1.)) for edge in face.edges()]
+    for sequence in expected:
+        hits = [i for i, points in enumerate(candidates)
+                if any(all((a - b).length <= 1.e-7 * max(1., radius) for a, b in zip(sequence, test, strict=True))
+                       for test in (points, points[::-1]))]
+        if len(hits) != 1:
+            raise ValueError('The native result changed an end section or a circular trace.')
+        candidates.pop(hits[0])
     return SurfaceBody(face, SWEEP_ARC_SURFACE_KIND)

@@ -251,6 +251,14 @@ def feature_dependencies(feature):
         from UI.model.boundary_fill_feature import boundary_tool_dependencies
 
         dependencies.update(boundary_tool_dependencies(args))
+    if feature.kind == 'ruled_surface_loft':
+        from UI.model.ruled_surface_loft import ruled_loft_dependencies
+
+        dependencies.update(ruled_loft_dependencies(args))
+    if feature.kind == 'linear_solid_sweep':
+        from UI.model.solid_sweep_linear import linear_solid_sweep_source
+
+        dependencies.add(linear_solid_sweep_source(args))
     if feature.kind == 'coil' and isinstance(axis := args.get('coil_axis'), dict):
         dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
@@ -992,6 +1000,18 @@ class FeatureGraph:
                                for item in features[:index]):
                         raise ValueError('Surface Extrude needs a saved planar sketch.')
                     result = extrude_sketch_segment(source, args, number)
+                elif feature.kind == 'ruled_surface_loft':
+                    from UI.model.ruled_surface_loft import build_ruled_surface_loft, ruled_loft_sections
+
+                    sections = ruled_loft_sections(args)
+                    prior = {item.id for item in features[:index] if item.kind == 'planar_sketch'}
+                    owners = {item.source for item in sections}
+                    if feature.input_id != sections[0].source or not owners <= prior:
+                        raise ValueError('Every ruled loft section must be an earlier saved planar sketch.')
+                    if owners - results.keys():
+                        blocked[feature.id] = 'A ruled loft section is suppressed or blocked.'
+                        continue
+                    result = build_ruled_surface_loft(args, results)
                 elif feature.kind == 'revolve_surface':
                     from UI.model.surface_body import revolve_sketch_segment, surface_revolution_axis_id
                     axis_id = surface_revolution_axis_id(args)
@@ -1006,7 +1026,7 @@ class FeatureGraph:
                     result = revolve_sketch_segment(source, results[axis_id], args, number)
                 elif feature.kind in ('sweep_surface', 'sweep_arc_surface'):
                     from UI.model.surface_body import surface_sweep_path, sweep_sketch_segment
-                    guide_id, _ = surface_sweep_path(args)
+                    guide_id, _ = surface_sweep_path(args, arc=feature.kind == 'sweep_arc_surface')
                     prior_kinds = {item.id: item.kind for item in features[:index]}
                     if (guide_id == feature.input_id or prior_kinds.get(feature.input_id) != 'planar_sketch'
                             or prior_kinds.get(guide_id) != 'planar_sketch'):
@@ -1016,9 +1036,9 @@ class FeatureGraph:
                         continue
                     if feature.kind == 'sweep_arc_surface':
                         from UI.model.arc_surface_sweep import sweep_arc_sketch_segment
-                        result = sweep_arc_sketch_segment(source, results[guide_id], args)
+                        result = sweep_arc_sketch_segment(source, results[guide_id], args, number)
                     else:
-                        result = sweep_sketch_segment(source, results[guide_id], args)
+                        result = sweep_sketch_segment(source, results[guide_id], args, number)
                 elif feature.kind == 'loft_surface':
                     from UI.model.surface_body import loft_sketch_segments, surface_loft_section
                     section_id, _ = surface_loft_section(args)
@@ -1705,8 +1725,20 @@ class FeatureGraph:
                             raise ValueError('The Pipe base has no solid bodies.')
                     result, extrusion_origins = rebuild_pipe(
                         args, results, results.get(base_id), body_names.get(base_id), number, body_names)
+                elif feature.kind == 'linear_solid_sweep':
+                    from UI.model.solid_sweep_linear import build_linear_solid_sweep, linear_solid_sweep_source
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Solid Sweep must use the active body state at this Timeline position.')
+                    path_id = linear_solid_sweep_source(args)
+                    if path_id == feature.id or path_id not in seen:
+                        raise ValueError('The Solid Sweep path must occur earlier in the Timeline.')
+                    if path_id not in results:
+                        blocked[feature.id] = 'The Solid Sweep path is suppressed or blocked.'
+                        continue
+                    result = build_linear_solid_sweep(source, feature.input_id, results, body_names, args, number)
                 elif feature.kind == 'sweep':
-                    from UI.model.sketch_sweep import build_sketch_sweep
+                    from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, build_sketch_sweep, sweep_model_path
                     face_profile = args.get('face_profile')
                     if face_profile is not None:
                         if (not isinstance(face_profile, dict) or face_profile.get('kind') != 'face'
@@ -1717,16 +1749,19 @@ class FeatureGraph:
                         raise ValueError('Sweep requires a planar sketch profile.')
                     path = args.get('path', [])
                     solid_path = args.get('solid_path')
+                    chain = SOLID_PATH_CHAIN in args
+                    if chain and (args[SOLID_PATH_CHAIN] is not True or solid_path is None):
+                        raise ValueError('Native Sweep model chain requires saved edges.')
                     if not isinstance(path, list) or any(not isinstance(ref, list) or len(ref) != 2
                             or not isinstance(ref[0], str) for ref in path):
                         raise ValueError('Select a chain of sketch segments.')
                     dependencies = {ref[0] for ref in path}
                     if solid_path is not None:
-                        if (path or not isinstance(solid_path, list) or len(solid_path) != 2
+                        if (path or not isinstance(solid_path, list)
+                                or not (3 <= len(solid_path) <= MAX_MODEL_SWEEP_EDGES + 1 if chain else len(solid_path) == 2)
                                 or any(not isinstance(ref, dict) or not isinstance(ref.get('feature_id'), str)
-                                       for ref in solid_path)
-                                or [ref.get('kind') for ref in solid_path] != ['edge', 'vertex']):
-                            raise ValueError('Select one stable model edge and its start vertex.')
+                                       for ref in solid_path)):
+                            raise ValueError('Select stable model edges and one saved start vertex for Sweep.')
                         dependencies.update(ref['feature_id'] for ref in solid_path)
                     guide = args.get('guide', [])
                     if not isinstance(guide, list) or any(not isinstance(ref, list) or len(ref) != 2 or
@@ -1756,13 +1791,7 @@ class FeatureGraph:
                             raise ValueError('Sweep requires a planar face.')
                     else:
                         profile = source.profiles[sketch_profile_index(source, args)]
-                    model_edge = None
-                    if solid_path is not None:
-                        from UI.model.plane_along_path import resolve_path_frame
-
-                        model_edge, start, _ = resolve_path_frame(solid_path, results, body_names, extended=True)
-                        if (model_edge.position_at(0) - start).length > 1.e-7:
-                            model_edge = model_edge.reversed()
+                    model_path = (None if solid_path is None else sweep_model_path(solid_path, chain, results, body_names))
                     support = None
                     if support_id is not None:
                         from UI.model.operation_geometry import resolve_operation_geometry
@@ -1777,9 +1806,10 @@ class FeatureGraph:
                     result = build_sketch_sweep(profile, path, results, base,
                                                orientation=args.get('orientation', 'follow'), twist=number(args.get('twist', 0)),
                                                guide=guide, support=support, operation=operation,
-                                               fraction=number(args.get('fraction', 1.)), model_edge=model_edge,
+                                               fraction=number(args.get('fraction', 1.)), model_path=model_path,
                                                taper=number(args.get('sweep_taper', 0.)),
-                                               scaling=args.get('rail_scaling', 'none'), scope_indices=indices)
+                                               scaling=args.get('rail_scaling', 'none'), scope_indices=indices,
+                                               rail_prefix=args.get(RAIL_PREFIX, False))
                     if indices is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
@@ -1940,7 +1970,8 @@ class FeatureGraph:
                             second_angle=number(args['second_angle'], 'angle') if 'second_angle' in args else None,
                             target=limit, reverse=bool(args.get('reverse', False)),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
-                            project_axis=bool(args.get('project_axis', False)))
+                            project_axis=bool(args.get('project_axis', False)),
+                            full_revolution=args.get('full_revolution', False))
                 elif feature.kind == 'form_box':
                     from UI.model.form_box import build_form_box
 

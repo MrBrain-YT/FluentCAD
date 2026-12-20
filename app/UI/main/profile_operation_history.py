@@ -126,7 +126,9 @@ class ProfileOperationHistory(ActionManager):
                 _choose(dialog.axis, args.get('sketch_axis', 'horizontal'))
             dialog.project_axis.setChecked(args.get('project_axis', False))
             dialog.angle.load_parameter(args.get('angle', 360.), variables)
-            if target := args.get('target'):
+            if args.get('full_revolution') is True:
+                _choose(dialog.direction, 'full')
+            elif target := args.get('target'):
                 _choose(dialog.direction, 'to_' + target['kind'])
                 if target['kind'] == 'plane':
                     _choose(dialog.limit_plane, target)
@@ -196,7 +198,7 @@ class ProfileOperationHistory(ActionManager):
         if self.feature.kind == 'extrude':
             edited = self.extrusion_feature(*dialog.extrusion_arguments(), **dialog.feature_options())
         else:
-            edited = self.revolution_feature(dialog.profile_selection(), dialog.current_axis(), dialog.angle.value(),
+            edited = self.revolution_feature(dialog.profile_selection(), dialog.current_axis(), dialog.effective_angle(),
                                              dialog.operation.currentData(), **dialog.feature_options())
             if self.coordinate_axis is not None and dialog.current_axis() == self.coordinate_axis:
                 edited.parameters.pop('axis_selection')

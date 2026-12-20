@@ -9,10 +9,10 @@ from UI.main.sweep_preview_inspection import SweepInspection
 from UI.model.feature_graph import Feature, FeatureGraph, sketch_profile_index
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.geometry_references import make_reference, resolve_reference
-from UI.model.plane_along_path import NATIVE_PATH_TYPES, path_plane_references, resolve_path_frame
+from UI.model.plane_along_path import NATIVE_PATH_TYPES, path_plane_references, solid_chain_references
 from UI.model.thin_tangent_chain import resolve_tangent_plan
 from UI.model.parametric_sketch import ParametricSketch
-from UI.model.sketch_sweep import sweep_curves
+from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, sweep_curves, sweep_model_path
 from UI.model.sweep_scope import BOOL_OPERATIONS, SCOPE, available_sweep_targets
 
 
@@ -35,6 +35,9 @@ class SweepDialog(QtWidgets.QDialog):
         self.guide_surface = settings.get('guide_surface')
         self.face_profile = settings.get('face_profile')
         self.solid_path = settings.get('solid_path')
+        self.solid_chain = settings.get(SOLID_PATH_CHAIN) is True
+        self.choosing_chain = False
+        self.chain_pending = set()
         self.choosing_face = False
         self.hidden_body_ids = frozenset(hidden_body_ids or ())
         self.saved_scope = settings.get(SCOPE)
@@ -84,6 +87,17 @@ class SweepDialog(QtWidgets.QDialog):
         self.edge_button.clicked.connect(self.toggle_edge)
         self.edge_button.setVisible(bool(self.stock_edges))
         layout.addWidget(self.edge_button)
+        chain_controls = QtWidgets.QHBoxLayout()
+        self.chain_button = QtWidgets.QPushButton(self.translate('Select Model Edge Chain'), self)
+        self.chain_button.setObjectName('sweep-model-edge-chain')
+        self.chain_button.clicked.connect(self.toggle_chain)
+        chain_controls.addWidget(self.chain_button, 1)
+        self.finish_chain_button = QtWidgets.QPushButton(self.translate('Use Edge Chain'), self)
+        self.finish_chain_button.setObjectName('sweep-apply-model-chain')
+        self.finish_chain_button.clicked.connect(self.finish_chain)
+        self.finish_chain_button.hide()
+        chain_controls.addWidget(self.finish_chain_button)
+        layout.addLayout(chain_controls)
         self.tangent_button = QtWidgets.QPushButton(self.translate('Extend Path Tangents'), self)
         self.tangent_button.clicked.connect(self.extend_path)
         layout.addWidget(self.tangent_button)
@@ -236,7 +250,8 @@ class SweepDialog(QtWidgets.QDialog):
         self.hidden_body_ids = hidden
         self.stock_edges = self._eligible_stock_edges()
         self.edge_button.setVisible(bool(self.stock_edges))
-        if self.choosing_edge:
+        self.chain_pending.intersection_update(self.stock_edges)
+        if self.choosing_edge or self.choosing_chain:
             self._show_path()
         if not self.choosing_profile or self.choosing_face:
             self._refresh_preview()
@@ -267,6 +282,7 @@ class SweepDialog(QtWidgets.QDialog):
             return
         self.choosing_face = True
         self.choosing_edge = self.choosing_guide = self.choosing_surface = False
+        self.choosing_chain = False
         self._clear_actors()
         self._refresh_preview()
 
@@ -274,9 +290,44 @@ class SweepDialog(QtWidgets.QDialog):
         if self.choosing_profile or not self.stock_edges:
             return
         self.choosing_edge = not self.choosing_edge
+        self.choosing_chain = False
         self.choosing_face = self.choosing_guide = self.choosing_surface = False
         self._show_path()
         self._refresh_preview()
+
+    def toggle_chain(self):
+        if self.choosing_profile or not self.stock_edges:
+            return False
+        self.choosing_chain = not self.choosing_chain
+        self.choosing_edge = self.choosing_face = self.choosing_guide = self.choosing_surface = False
+        self.chain_pending.clear()
+        if self.choosing_chain and self.solid_chain and self.solid_path:
+            try:
+                names = self.source.body_names.get(self.base_id)
+                self.chain_pending = {resolve_reference(ref, self.stock, self.base_id, body_names=names)
+                                      for ref in self.solid_path[:-1]}
+            except (ValueError, RuntimeError):
+                self.chain_pending.clear()
+        self._show_path()
+        self._refresh_preview()
+        return True
+
+    def finish_chain(self):
+        if not self.choosing_chain or len(self.chain_pending) < 2:
+            return False
+        try:
+            self.solid_path = solid_chain_references(
+                self.stock, self.base_id, self.source.body_names.get(self.base_id), self.chain_pending)
+        except (ValueError, RuntimeError) as error:
+            self.message.setText(self.translate(str(error)))
+            return False
+        self.solid_chain = True
+        self.path.clear()
+        self.choosing_chain = False
+        self.chain_pending.clear()
+        self._show_path()
+        self._refresh_preview()
+        return True
 
     def extend_path(self):
         try:
@@ -331,13 +382,15 @@ class SweepDialog(QtWidgets.QDialog):
         self._clear_actors()
         self._clear_preview()
         self.choosing_profile = True
-        self.choosing_face = self.choosing_edge = False
+        self.choosing_face = self.choosing_edge = self.choosing_chain = False
+        self.chain_pending.clear()
         self.face_profile = None
         self.choosing_guide = False
         self.choosing_surface = False
         self.profile = None
         self.guide_button.setEnabled(False)
         self.edge_button.setEnabled(False)
+        self.chain_button.setEnabled(False)
         self.tangent_button.setEnabled(False)
         self.surface_button.setEnabled(False)
         for feature_id, index, face in self.sections:
@@ -352,7 +405,8 @@ class SweepDialog(QtWidgets.QDialog):
         self.choosing_profile = False
         self.guide_button.setEnabled(True)
         self.edge_button.setEnabled(bool(self.stock_edges))
-        self.tangent_button.setEnabled(bool(self.path) and not self.choosing_edge and not self.choosing_guide)
+        self.chain_button.setEnabled(len(self.stock_edges) >= 2)
+        self.tangent_button.setEnabled(bool(self.path) and not self.choosing_edge and not self.choosing_chain and not self.choosing_guide)
         self.surface_button.setEnabled(self.base_id is not None)
         self._clear_actors()
         _, section = self._profile_section()
@@ -360,15 +414,20 @@ class SweepDialog(QtWidgets.QDialog):
             b123d_to_pro_mesh(section), color='#3498db',
             opacity=.25, pickable=False, reset_camera=False, render=False)
         self.actors[actor] = None
-        if self.choosing_edge:
+        if self.choosing_edge or self.choosing_chain:
             for index, edge in self.stock_edges.items():
-                actor = self.manager.draw_sketch_edge(edge, '#258399', 3)
+                color = '#ffb03b' if self.choosing_chain and index in self.chain_pending else '#258399'
+                actor = self.manager.draw_sketch_edge(edge, color, 3)
                 self.actors[actor] = index
         else:
             if self.solid_path:
-                edge, _, _ = resolve_path_frame(
-                    self.solid_path, self.source.results, self.source.body_names, extended=True)
-                self.actors[self.manager.draw_sketch_edge(edge, '#ffb03b', 4, pickable=False)] = None
+                try:
+                    native = sweep_model_path(self.solid_path, self.solid_chain, self.source.results, self.source.body_names)
+                    for edge in native:
+                        self.actors[self.manager.draw_sketch_edge(edge, '#ffb03b', 4, pickable=False)] = None
+                except (ValueError, RuntimeError):
+                    pass  # The graph preview reports the unresolved path.
+
             for ref, edge in self.curves.items():
                 color = '#ffb03b' if ref in self.path else '#b482e0' if ref in self.guide else '#258399'
                 actor = self.manager.draw_sketch_edge(edge, color, 3)
@@ -394,6 +453,20 @@ class SweepDialog(QtWidgets.QDialog):
             self._show_path()
             self._refresh_preview()
             return
+        if self.choosing_chain:
+            picker = self.manager._pick_actor(self.actors, tolerance=.006)
+            if picker is None or (index := self.actors.get(picker.GetActor())) is None:
+                return
+            if index in self.chain_pending:
+                self.chain_pending.remove(index)
+            elif len(self.chain_pending) >= MAX_MODEL_SWEEP_EDGES:
+                self.message.setText(self.translate('Limit the model path to 16 edges.'))
+                return
+            else:
+                self.chain_pending.add(index)
+            self._show_path()
+            self._refresh_preview()
+            return
         if self.choosing_edge:
             picker = self.manager._pick_actor(self.actors, tolerance=.006)
             if picker is None or (index := self.actors.get(picker.GetActor())) is None:
@@ -405,6 +478,7 @@ class SweepDialog(QtWidgets.QDialog):
                 self.message.setText(str(exc))
                 return
             self.path.clear()
+            self.solid_chain = False
             self.choosing_edge = False
             self._show_path()
             self._refresh_preview()
@@ -438,6 +512,7 @@ class SweepDialog(QtWidgets.QDialog):
             targets = self.guide if self.choosing_guide else self.path
             if not self.choosing_guide and self.solid_path:
                 self.solid_path = None
+                self.solid_chain = False
                 self.path = [selection]
                 self._show_path()
                 self._refresh_preview()
@@ -457,7 +532,7 @@ class SweepDialog(QtWidgets.QDialog):
 
     def toggle_guide(self):
         self.choosing_guide = not self.choosing_guide
-        self.choosing_face = self.choosing_edge = self.choosing_surface = False
+        self.choosing_face = self.choosing_edge = self.choosing_surface = self.choosing_chain = False
         self._show_path()
         if self.choosing_guide:
             self.guide_surface = None
@@ -465,13 +540,16 @@ class SweepDialog(QtWidgets.QDialog):
 
     def toggle_surface(self):
         self.choosing_surface = not self.choosing_surface
-        self.choosing_face = self.choosing_edge = self.choosing_guide = False
+        self.choosing_face = self.choosing_edge = self.choosing_guide = self.choosing_chain = False
         self._show_path()
         self._refresh_preview()
 
     def cancel_geometry_pick(self):
         if self.choosing_face:
             self.toggle_face()
+            return True
+        if self.choosing_chain:
+            self.toggle_chain()
             return True
         if self.choosing_edge:
             self.toggle_edge()
@@ -542,8 +620,14 @@ class SweepDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.scope_mode, self.operation.currentData() in BOOL_OPERATIONS)
         self.face_button.setText(self.translate('Cancel face selection' if self.choosing_face else 'Select Planar Face'))
         self.edge_button.setText(self.translate('Cancel edge selection' if self.choosing_edge else 'Select Solid Edge'))
+        self.chain_button.setText(self.translate('Cancel edge chain selection' if self.choosing_chain else 'Select Model Edge Chain'))
+        self.finish_chain_button.setVisible(self.choosing_chain)
+        self.finish_chain_button.setEnabled(self.choosing_chain and len(self.chain_pending) >= 2)
         if self.choosing_face:
             self.message.setText('Click the planar face that defines the sweep section.')
+        elif self.choosing_chain:
+            self.message.setText(self.translate('Pick connected edges on one body. Pick again to remove an edge.')
+                                 + f' ({len(self.chain_pending)})')
         elif self.choosing_edge:
             self.message.setText('Click one finite edge to use as the sweep path.')
         elif self.choosing_surface:
@@ -559,6 +643,8 @@ class SweepDialog(QtWidgets.QDialog):
                     selection = self.manager.profile_selection_parameters(self.source.results[source_id], self.profile[1])
                 if self.solid_path:
                     selection['solid_path'] = self.solid_path
+                    if self.solid_chain:
+                        selection[SOLID_PATH_CHAIN] = True
                 else:
                     selection['path'] = [list(ref) for ref in self.path]
                 fraction = self.fraction.stored_expression() or self.fraction.value()
@@ -576,6 +662,8 @@ class SweepDialog(QtWidgets.QDialog):
                     selection[SCOPE] = scope
                 if self.guide:
                     selection['guide'] = [list(ref) for ref in self.guide]
+                    if fraction != 1.:
+                        selection[RAIL_PREFIX] = True
                 if self.guide_surface:
                     selection['guide_surface'] = self.guide_surface
                 if self.base_id:
@@ -607,7 +695,7 @@ class SweepDialog(QtWidgets.QDialog):
                 self.edited_feature = feature
                 self.ok.setEnabled(True)
                 message = ('Click segments for the guide rail.' if self.choosing_guide else
-                           f'{len(self.path) or 1} path segments selected. Click OK to apply the sweep.')
+                           f'{len(self.path) or len(self.solid_path or [None, None]) - 1} path segments selected. Click OK to apply the sweep.')
                 if scope is not None:
                     message += f" Affected bodies: {len(selection[SCOPE]['bodies'])}."
                 self.message.setText(message)

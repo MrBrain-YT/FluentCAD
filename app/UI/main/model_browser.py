@@ -54,6 +54,7 @@ _SURFACE_EDIT_COMMANDS = {
     SWEEP_SURFACE_KIND: ('Edit Sweep Surface…', 'edit_sweep'),
     SWEEP_ARC_SURFACE_KIND: ('Edit Circular Surface Sweep…', 'edit_arc_sweep'),
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
+    'ruled_surface_loft': ('Edit Ruled Surface Loft…', 'edit_ruled_loft'),
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
     SOLID_TRIM_SURFACE_KIND: ('Edit Surface Trim by Solid…', 'edit_trim_by_solid'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),

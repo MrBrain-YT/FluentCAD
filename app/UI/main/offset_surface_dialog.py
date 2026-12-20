@@ -75,9 +75,61 @@ class ExtrudeSurfaceDialog(_SurfaceScalarDialog):
 
 class RevolveSurfaceDialog(_SurfaceScalarDialog):
     title = 'Revolve Surface'
-    description = ('Enter a signed angle in degrees, not zero or a full turn. '
-                   'The segment and axis must be coplanar without touching.')
+    description = ('Rotate a coplanar open line or arc around a construction axis. '
+                   'Use Full for 360° or enter a signed partial angle.')
     angular = True
+
+    def __init__(self, build_candidate, unit, source_name, initial, parent, *, preview=None, full=False, translate=None):
+        super().__init__(build_candidate, unit, source_name, initial, parent, translate=translate)
+        self.preview = preview or (lambda visual: None)
+        self.last = None
+        self.mode = QtWidgets.QComboBox()
+        self.mode.setObjectName('revolveSurfaceExtent')
+        for label, key in (('Partial', 'partial'), ('Full (360°)', 'full')):
+            self.mode.addItem(self.translate(label), key)
+        self.mode.setCurrentIndex(int(full))
+        self.layout().insertRow(1, self.translate('Extent'), self.mode)
+        self.layout().setRowVisible(self.angle, not full)
+        self.preview_button = self.buttons.addButton(self.translate('Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.preview_button.clicked.connect(lambda _checked=False: self.update_preview())
+        self.mode.currentIndexChanged.connect(lambda *_: self.invalidate())
+        self.angle.textChanged.connect(lambda *_: self.invalidate())
+
+    def invalidate(self, *_):
+        self.layout().setRowVisible(self.angle, self.mode.currentData() == 'partial')
+        self.last = self.candidate = None
+        self.message.clear()
+        self.preview(None)
+
+    def update_preview(self):
+        full = self.mode.currentData() == 'full'
+        raw = self.angle.text().strip()
+        if full:
+            raw = 360.
+        else:
+            try:
+                float(raw.replace(',', '.'))
+                raw = raw.replace(',', '.')
+            except ValueError:
+                pass
+        key = raw, full
+        if key == self.last and self.candidate is not None:
+            return True
+        try:
+            self.candidate, visual = self.build_candidate(raw, full)
+        except (ValueError, RuntimeError) as error:
+            self.candidate = None
+            self.message.setText(self.translate(str(error)))
+            self.preview(None)
+            return False
+        self.last = key
+        self.message.clear()
+        self.preview(visual)
+        return True
+
+    def accept(self):
+        if self.update_preview():
+            QtWidgets.QDialog.accept(self)
 
 
 class CylindricalOffsetDialog(_SurfaceScalarDialog):

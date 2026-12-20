@@ -1312,8 +1312,12 @@ class LayoutManager:
             return None if from_preview else lambda: open_surface_body_mirror(self, edit_id=feature.id)
         if feature.kind == BOUNDARY_PATCH_KIND:
             return None if from_preview else lambda: self.open_boundary_patch(edit_id=feature.id)
+        if feature.kind == 'ruled_surface_loft':
+            return None if from_preview else lambda: self.open_ruled_surface_loft(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
             return None if from_preview else lambda: self.open_loft_surface(edit_id=feature.id)
+        if feature.kind == 'linear_solid_sweep':
+            return None if from_preview else lambda: self.open_linear_solid_sweep(editing=feature)
         if feature.kind == SWEEP_ARC_SURFACE_KIND:
             return None if from_preview else lambda: self.open_arc_sweep_surface(edit_id=feature.id)
         if feature.kind == SWEEP_SURFACE_KIND:
@@ -2385,8 +2389,12 @@ class LayoutManager:
             return open_surface_body_mirror(self, edit_id=feature.id)
         if feature.kind == BOUNDARY_PATCH_KIND:
             return self.open_boundary_patch(edit_id=feature.id)
+        if feature.kind == 'ruled_surface_loft':
+            return self.open_ruled_surface_loft(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
             return self.open_loft_surface(edit_id=feature.id)
+        if feature.kind == 'linear_solid_sweep':
+            return self.open_linear_solid_sweep(editing=feature)
         if feature.kind == SWEEP_ARC_SURFACE_KIND:
             return self.open_arc_sweep_surface(edit_id=feature.id)
         if feature.kind == SWEEP_SURFACE_KIND:
@@ -3184,16 +3192,39 @@ class LayoutManager:
         return True
 
     def open_revolve_surface(self, *, edit_id=None):
+        from dataclasses import replace
+        from build123d import GeomType
+
+        from UI.main.panel_inputs import run_viewport_tool
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.surface_revolution import REVOLUTION_MODE
+
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose = 'Select one saved straight sketch segment, then Shift-click one visible construction axis.'
+        choose = 'Select one saved open sketch line or arc, then Shift-click a visible construction axis.'
         if graph is None:
             self.report_status(translate(choose))
             return False
         features = {item.id: item for item in graph.features}
+        current_document = getattr(getattr(self, 'documents', None), 'current', None)
+        revision = graph.to_data()
+        plotter = manager.plotter
+        preview_name = 'revolved-surface-preview'
+
+        def current():
+            return (self.action_manager is manager and manager.parametric_graph is graph and graph.to_data() == revision
+                    and getattr(getattr(self, 'documents', None), 'current', None) is current_document)
+
+        def preview(face):
+            plotter.remove_actor(preview_name, render=False)
+            if face is not None and current():
+                actor = plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#75c6ed',
+                                         opacity=.56, pickable=False, reset_camera=False, render=False)
+                actor.UseBoundsOff()
+            plotter.render()
         editing = None
         if edit_id is None:
             profiles, curves = manager.selected_sketch_operation_inputs()
@@ -3214,12 +3245,15 @@ class LayoutManager:
                 self.report_status(translate(choose))
                 return False
             try:
-                surface_revolution_segment(graph.results.get(source_id), segment_key, graph.results.get(axis_id))
+                edge, _ = surface_revolution_segment(
+                    graph.results.get(source_id), segment_key, graph.results.get(axis_id), extended=True)
             except (ValueError, RuntimeError) as exc:
                 self.report_status(translate(str(exc)))
                 return False
             params = {'segment_key': segment_key, 'axis_selection': {'kind': 'datum_axis', 'feature_id': axis_id}}
+            default_arc = edge.geom_type == GeomType.CIRCLE
             initial = 90.
+            start_full = False
         else:
             editing = features.get(edit_id)
             if editing is None or editing.kind != REVOLVE_SURFACE_KIND or edit_id not in graph.results:
@@ -3228,32 +3262,52 @@ class LayoutManager:
             params = editing.parameters.copy()
             axis_id = params['axis_selection']['feature_id']
             initial = params.pop('angle')
+            start_full = params.pop(REVOLUTION_MODE, None) == 'full'
+            try:
+                edge, _ = surface_revolution_segment(
+                    graph.results.get(source.id), params['segment_key'], graph.results.get(axis_id), extended=True)
+            except (ValueError, RuntimeError) as error:
+                self.report_status(translate(str(error)))
+                return False
+            default_arc = edge.geom_type == GeomType.CIRCLE
 
-        def candidate(angle):
+        authored = editing or Feature.create(translate('Revolve Surface'), REVOLVE_SURFACE_KIND, {}, source.id)
+
+        def candidate(angle, full):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             settings = {**params, 'angle': angle}
-            if editing is not None:
-                updated = Feature(editing.id, editing.name, REVOLVE_SURFACE_KIND, settings,
-                                  editing.input_id, editing.suppressed)
-                return graph.replacing(updated)
-            step = Feature.create(translate('Revolve Surface'), REVOLVE_SURFACE_KIND, settings, source.id)
-            return graph.inserting(len(features), [step])
+            if full or default_arc:
+                settings[REVOLUTION_MODE] = 'full' if full else 'arc'
+            step = replace(authored, parameters=settings)
+            staged = graph.replacing(step) if editing else graph.inserting(len(features), [step])
+            result = staged.results.get(step.id)
+            if result is None or staged.blocked.keys() - graph.blocked.keys():
+                raise ValueError('The revolved surface could not be rebuilt.')
+            return staged, result.face
 
         dialog = RevolveSurfaceDialog(candidate, manager.document_units,
                                       f'{source.name} / {features[axis_id].name}', initial,
-                                      self.window, translate=translate)
+                                      self.window, preview=preview, full=start_full, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if run_viewport_tool(self, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
         finally:
+            preview(None)
             dialog.deleteLater()
         self.report_status(translate('Exact revolved surface updated. The sketch and axis were not changed.'))
         return True
+
+    def open_linear_solid_sweep(self, *, editing=None):
+        from UI.main.solid_sweep_linear_dialog import open_linear_solid_sweep
+
+        return open_linear_solid_sweep(self, editing=editing)
 
     def open_sweep_surface(self, *, edit_id=None):
         return self._open_two_sketch_surface(edit_id=edit_id, loft=False)
@@ -3261,10 +3315,18 @@ class LayoutManager:
     def open_arc_sweep_surface(self, *, edit_id=None):
         return self._open_two_sketch_surface(edit_id=edit_id, loft=False, arc=True)
 
+    def open_ruled_surface_loft(self, *, edit_id=None):
+        from UI.main.ruled_surface_loft_dialog import open_ruled_surface_loft
+
+        return open_ruled_surface_loft(self, edit_id=edit_id)
+
     def open_loft_surface(self, *, edit_id=None):
         return self._open_two_sketch_surface(edit_id=edit_id, loft=True)
 
     def _open_two_sketch_surface(self, *, edit_id, loft, arc=False):
+        from UI.main.panel_inputs import run_viewport_tool
+        from UI.model.surface_body import SURFACE_PATH_FRACTION
+
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
@@ -3278,6 +3340,12 @@ class LayoutManager:
             self.report_status(translate(choose))
             return False
         features = {item.id: item for item in graph.features}
+        current_document = getattr(getattr(self, 'documents', None), 'current', None)
+        revision = graph.to_data()
+
+        def current():
+            return (self.action_manager is manager and manager.parametric_graph is graph and graph.to_data() == revision
+                    and getattr(getattr(self, 'documents', None), 'current', None) is current_document)
         profiles, curves = manager.selected_sketch_operation_inputs()
         editing = features.get(edit_id)
         if edit_id is None:
@@ -3290,7 +3358,8 @@ class LayoutManager:
             if editing is None or editing.kind != kind or edit_id not in graph.results:
                 return False
             source_id, segment_key = editing.input_id, editing.parameters['segment_key']
-            path = (surface_loft_section if loft else surface_sweep_path)(editing.parameters)
+            path = (surface_loft_section(editing.parameters) if loft
+                    else surface_sweep_path(editing.parameters, arc=arc))
             paths = [path]
             alternatives = [selected for selected in curves if selected[0] != source_id and selected != path
                             and selected[0] in features and features[selected[0]].kind == 'planar_sketch']
@@ -3303,7 +3372,9 @@ class LayoutManager:
             self.report_status(translate(choose))
             return False
 
-        def candidate(path):
+        def candidate(path, meridian=False, fraction=1.):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             if loft:
                 second_id, key = path
                 if editing is not None and tuple(path) == surface_loft_section(editing.parameters):
@@ -3315,6 +3386,10 @@ class LayoutManager:
                             'reverse_second': reverse}
             else:
                 settings = {'segment_key': segment_key, 'path': [list(path)]}
+                if arc and meridian:
+                    settings['meridian_section'] = True
+                if fraction != 1.:
+                    settings[SURFACE_PATH_FRACTION] = fraction
             if editing is not None:
                 updated = Feature(editing.id, editing.name, kind, settings,
                                   editing.input_id, editing.suppressed)
@@ -3323,27 +3398,33 @@ class LayoutManager:
             else:
                 step = Feature.create(translate(dialog_type.title), kind, settings, source_id)
                 draft = graph.inserting(len(features), [step])
-            return (draft, draft.results[step.id].face) if arc else draft
+            return draft if loft else (draft, draft.results[step.id].face)
 
         path_types = ('Current section', 'Replacement section') if loft else ('Current path', 'Replacement path')
         labels = [(f'{features[identity].name} ({translate(path_types[i])})' if editing else features[identity].name,
                    [identity, key]) for i, (identity, key) in enumerate(paths)]
         dialog_type = LoftSurfaceDialog if loft else (ArcSweepSurfaceDialog if arc else SweepSurfaceDialog)
-        preview_name = 'circular-sweep-preview'
+        preview_name = 'circular-sweep-preview' if arc else 'straight-surface-sweep-preview'
         def preview(face):
-            self.plotter.remove_actor(preview_name, render=False)
-            if face is not None:
+            manager.plotter.remove_actor(preview_name, render=False)
+            if face is not None and current():
                 from UI.model.ModelConverter import b123d_to_pro_mesh
-                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
-                                      opacity=.7, pickable=False, reset_camera=False, render=False)
-            self.plotter.render()
-        kwargs = {'preview': preview} if arc else {}
+                actor = manager.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
+                                                 opacity=.7, pickable=False, reset_camera=False, render=False)
+                actor.UseBoundsOff()
+            manager.plotter.render()
+        kwargs = {} if loft else {
+            'preview': preview, 'fraction': editing.parameters.get(SURFACE_PATH_FRACTION, 1.) if editing else 1.,
+            'variables': graph.values_for(editing.id if editing else None),
+        }
+        if arc:
+            kwargs['meridian'] = bool(editing and editing.parameters.get('meridian_section'))
         dialog = dialog_type(candidate, source.name, labels, self.window,
                              editing=editing is not None, translate=translate, **kwargs)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if run_viewport_tool(self, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
@@ -3351,10 +3432,10 @@ class LayoutManager:
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
         finally:
             dialog.deleteLater()
-            if arc:
+            if not loft:
                 preview(None)
         message = ('Exact ruled Loft updated. Both source sketches were kept.' if loft else
-                   'Exact cylindrical Sweep updated. Both source sketches were kept.' if arc else
+                   'Exact circular Sweep updated. Both source sketches were kept.' if arc else
                    'Exact swept surface updated. Both source sketches were kept.')
         self.report_status(translate(message))
         return True
@@ -6242,7 +6323,7 @@ class LayoutManager:
                         manager.commit_parametric_extrusion(*dialog.extrusion_arguments(), **dialog.feature_options())
                     elif manager.parametric_graph is not None and isinstance(dialog, RevolveDialog):
                         manager.commit_parametric_revolution(dialog.profile_selection(), dialog.current_axis(),
-                                                             dialog.angle.value(), dialog.operation.currentData(),
+                                                             dialog.effective_angle(), dialog.operation.currentData(),
                                                              **dialog.feature_options())
                     elif manager.parametric_graph is not None and isinstance(
                             dialog, (TransformDialog, SolidFeatureDialog, ChamferDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
@@ -7347,6 +7428,8 @@ class LayoutManager:
             return self.open_trim_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_boundary:'):
             return self.open_boundary_patch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_ruled_loft:'):
+            return self.open_ruled_surface_loft(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_loft:'):
             return self.open_loft_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_arc_sweep:'):
@@ -9516,6 +9599,7 @@ class LayoutManager:
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
+            ("linear_solid_sweep", "Solid Sweep…", self.open_linear_solid_sweep),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("pipe", "Pipe", self.open_pipe),
             ("coil", "Coil", self.open_coil),
