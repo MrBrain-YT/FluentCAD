@@ -136,7 +136,8 @@ def _replace_faces(body, replacements):
 
 
 def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None,
-               projection='sketch_normal', axis_selection=None, analytic_closest=False):
+               projection='sketch_normal', axis_selection=None, analytic_closest=False,
+               exact_projected=False, reverse_vector=False):
     if source is None or not hasattr(source, 'solids') or not source.solids():
         raise ValueError('Split Face requires a solid.')
     if isinstance(face_selections, dict):
@@ -149,6 +150,10 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
         raise ValueError('Select one or more splitting faces, sketches, planes or surfaces.')
     if projection not in ('sketch_normal', 'closest', 'vector') or (axis_selection is not None) != (projection == 'vector'):
         raise ValueError('Choose a supported Split Face projection.')
+    if (type(exact_projected) is not bool or type(reverse_vector) is not bool
+            or exact_projected and (analytic_closest or projection not in ('closest', 'vector'))
+            or reverse_vector and (not exact_projected or projection != 'vector')):
+        raise ValueError('Choose a supported projected-edge split and vector direction.')
     if type(analytic_closest) is not bool or analytic_closest and projection != 'closest':
         raise ValueError('Analytic closest-point rings require the Closest Point projection mode.')
     if projection != 'sketch_normal' and not any(tool.get('kind') == 'sketch' for tool in tools):
@@ -170,7 +175,10 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
     target_bodies = {owner for _, owner in targets.values()}
     results = results or {}
     vector = split_face_direction(axis_selection, source, source_id, names, results) if projection == 'vector' else None
+    if reverse_vector:
+        vector = -vector
     from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
+    from UI.model.split_face_projected_edges import projected_split_cutters, verify_projected_split
     from UI.model.split_face_round import closest_round_cutters, verify_round_split
 
     if analytic_closest and not any(face.geom_type in ROUND_SUPPORT_TYPES for face, _ in targets.values()):
@@ -183,8 +191,12 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
             splitter.AddArgument(face.wrapped)
             # Intersect all tools with the original face in one pass so crossing
             # cuts share the same vertices and are preserved in the resulting patches.
-            witnesses = ()
-            if analytic_closest and face.geom_type in ROUND_SUPPORT_TYPES:
+            witnesses = projected = ()
+            if exact_projected:
+                projected = projected_split_cutters(face, geometry, projection, vector)
+                for edge in projected:
+                    splitter.AddTool(edge.wrapped)
+            elif analytic_closest and face.geom_type in ROUND_SUPPORT_TYPES:
                 if any(edges is None for _surface, edges in geometry):
                     raise ValueError('Use only sketch circles or generators for a round Closest Point split.')
                 cutters, witnesses = closest_round_cutters(face, tuple(edge for _, edges in geometry for edge in edges))
@@ -205,6 +217,8 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
             internals = tuple(edge for edge, count in counts.items() if count > 1)
             if witnesses:
                 verify_round_split(face, patches, witnesses, internals)
+            if projected:
+                verify_projected_split(face, patches, projected, internals, splitter)
             seams.extend(internals)
             replacements[owner][face] = patches
         for owner, patches in replacements.items():

@@ -6,6 +6,33 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Split with projected edges': 'Разделить по проецируемым кривым',
+    'Reverse projection vector': 'Развернуть вектор проекции',
+    'Keep the entire curves on the selected face. Along Vector uses the first forward hit.': 'Кривые должны целиком лежать на выбранной грани. Проекция по вектору использует первое попадание.',
+
+    'Split Body with Multiple Tools': 'Разделить тело несколькими инструментами',
+    'Edit Split Body with Multiple Tools': 'Редактировать разделение тела несколькими инструментами',
+    'Choose a splitting tool': 'Выберите инструмент разделения',
+    'Add Tool': 'Добавить инструмент',
+    'Replace Tool': 'Заменить инструмент',
+    'Remove Tool': 'Убрать инструмент',
+    'Pieces to keep': 'Сохраняемые части',
+    'Split pieces to keep': 'Сохраняемые части разделённого тела',
+    'Show excluded pieces': 'Показать исключённые части',
+    'Piece {index} · {volume} mm³': 'Часть {index} · {volume} мм³',
+    'Extended': 'Продлён',
+    'Trimmed': 'Ограничен гранью',
+    'Pick face in scene': 'Выбрать грань в модели',
+    'Pick another face': 'Выбрать другую грань',
+    'Click a planar or analytic round face on another solid.': 'Щёлкните по плоской или круглой грани другого тела.',
+    'Pick a visible face on another body, not the target.': 'Выберите видимую грань другого тела, не разделяемого.',
+    'Face picked. Add or replace the splitting tool.': 'Грань выбрана. Добавьте или замените инструмент разделения.',
+    'This splitting tool is already in the list.': 'Этот инструмент разделения уже есть в списке.',
+    'Add at least two splitting tools.': 'Добавьте не менее двух инструментов разделения.',
+    'Choose which reviewed pieces to keep.': 'Отметьте части, которые нужно сохранить.',
+    'Keeping these pieces would leave a dependent operation unresolved.': 'Без исключённых частей зависимая операция не сможет перестроиться.',
+    'A split piece crosses the analytic tool. Extend it or choose a larger trimmed face.': 'Одна из частей пересекает опорную поверхность. Продлите инструмент или выберите грань большего размера.',
+
     'Edit Fillet Set Radius': 'Радиус набора скругления',
     'Fillet Set Radius': 'Радиус набора скругления',
     'The selected fillet set can no longer be identified.': 'Не удалось однозначно определить набор скругления.',

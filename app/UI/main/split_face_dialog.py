@@ -15,6 +15,7 @@ from UI.model.operation_geometry import extrusion_target, resolve_operation_geom
 from UI.model.round_surface_support import ANALYTIC_CLOSEST, ROUND_SUPPORT_TYPES
 from UI.model.split_face import split_face, split_face_selections, split_face_tools, splitting_sketch
 from UI.model.split_body_surface import split_tool_geometry
+from UI.model.split_face_projected_edges import EXACT_SPLIT_PROJECTION
 from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 from UI.model.transforms import body_index_for_face
 
@@ -85,6 +86,11 @@ class SplitFaceDialog(QtWidgets.QDialog):
         for title, key in (('Sketch Normal', 'sketch_normal'), ('Closest Point', 'closest'), ('Along Vector', 'vector')):
             self.projection.addItem(title, key)
         self.projection.setCurrentIndex(max(0, self.projection.findData((saved or {}).get('split_projection', 'sketch_normal'))))
+        self.exact_projected = QtWidgets.QCheckBox('Split with projected edges')
+        self.exact_projected.setChecked(bool((saved or {}).get(EXACT_SPLIT_PROJECTION)))
+        self.exact_projected.setToolTip('Keep the entire curves on the selected face. Along Vector uses the first forward hit.')
+        self.reverse_vector = QtWidgets.QCheckBox('Reverse projection vector')
+        self.reverse_vector.setChecked(bool((saved or {}).get('split_reverse_vector')))
         self.vector = QtWidgets.QComboBox()
         for axis in 'XYZ':
             self.vector.addItem(axis, {'kind': 'world', 'axis': axis})
@@ -123,7 +129,10 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.form = QtWidgets.QFormLayout()
         self.form.addRow('Faces to split', self.face_button)
         self.form.addRow('Tool type', self.tool_kind)
+        self.setProperty('anchorUnderCube', True)
         self.form.addRow('Projection', self.projection)
+        self.form.addRow('', self.exact_projected)
+        self.form.addRow('', self.reverse_vector)
         self.form.addRow('Direction', self.vector)
         self.form.addRow('Add from list', self.tool_choices)
         self.form.addRow(self.tool_button)
@@ -161,6 +170,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.tool_kind.currentIndexChanged.connect(self._change_tool_kind)
         self.projection.currentIndexChanged.connect(self.update_preview)
         self.vector.currentIndexChanged.connect(self.update_preview)
+        self.exact_projected.toggled.connect(self.update_preview)
+        self.reverse_vector.toggled.connect(self.update_preview)
         self.tool_choices.currentIndexChanged.connect(self._add_tool_from_list)
         self.finished.connect(self.clear_preview)
         self.update_preview()
@@ -367,10 +378,14 @@ class SplitFaceDialog(QtWidgets.QDialog):
             mode = self.projection.currentData()
             if mode != 'sketch_normal':
                 result['split_projection'] = mode
-            if mode == 'closest' and any(self.source.faces()[i].geom_type in ROUND_SUPPORT_TYPES for i in self.face_indices):
+            if mode != 'sketch_normal' and self.exact_projected.isChecked():
+                result[EXACT_SPLIT_PROJECTION] = True
+            elif mode == 'closest' and any(self.source.faces()[i].geom_type in ROUND_SUPPORT_TYPES for i in self.face_indices):
                 result[ANALYTIC_CLOSEST] = True
             if mode == 'vector':
                 result['split_axis'] = self.vector.currentData()
+                if EXACT_SPLIT_PROJECTION in result and self.reverse_vector.isChecked():
+                    result['split_reverse_vector'] = True
         return result
 
     def _clear_highlights(self):
@@ -391,6 +406,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         sketch_modes = self.tool_kind.currentData() == 'sketch' or any(tool['kind'] == 'sketch' for tool in self.selected_tools)
         self.form.setRowVisible(self.projection, sketch_modes)
         self.form.setRowVisible(self.vector, sketch_modes and self.projection.currentData() == 'vector')
+        self.form.setRowVisible(self.exact_projected, sketch_modes and self.projection.currentData() != 'sketch_normal')
+        self.form.setRowVisible(self.reverse_vector, sketch_modes and self.projection.currentData() == 'vector'
+                                and self.exact_projected.isChecked())
         show_tool_actors = picking and not picking_surfaces
         self.tool_button.setText('Finish picking' if picking else 'Pick tools in scene')
         if self.main_actor is not None:
@@ -427,7 +445,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
                                                       source_id=self.source_id, names=self.names, results=self.results,
                                                       projection=params.get('split_projection', 'sketch_normal'),
                                                       axis_selection=params.get('split_axis'),
-                                                      analytic_closest=params.get(ANALYTIC_CLOSEST, False))
+                                                      analytic_closest=params.get(ANALYTIC_CLOSEST, False),
+                                                      exact_projected=params.get(EXACT_SPLIT_PROJECTION, False),
+                                                      reverse_vector=params.get('split_reverse_vector', False))
                 if seams:
                     self.highlights.append(manager._highlight_geometry(_curve_mesh(seams), '#f3b842', width=4))
                 self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)

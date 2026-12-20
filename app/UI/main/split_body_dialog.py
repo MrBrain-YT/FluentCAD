@@ -117,7 +117,8 @@ class SplitBodyDialog(ExtrudeDialog):
 
     @staticmethod
     def can_edit(graph, step):
-        return (graph is not None and step.kind == 'split_body' and 'split_planes' not in step.parameters
+        return (graph is not None and step.kind == 'split_body'
+                and not {'split_planes', 'split_supports'} & step.parameters.keys()
                 and step.id in graph.results and step.input_id in graph.body_names and 'target' in step.parameters)
 
     def is_current(self):

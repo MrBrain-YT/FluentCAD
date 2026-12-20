@@ -677,6 +677,8 @@ _OPPOSITE_RETURNS_ARCHIVE_VERSION = 248
 _INDEPENDENT_CORNER_ARCHIVE_VERSION = 249
 _POSITIONED_BENDS_ARCHIVE_VERSION = 250
 _OFFSET_FACE_SETS_ARCHIVE_VERSION = 252
+_MIXED_SPLIT_ARCHIVE_VERSION = 253
+_PROJECTED_FACE_SPLIT_ARCHIVE_VERSION = 254
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -746,6 +748,19 @@ def _uses_trihedral_corner(manifest):
     return any(args.get('corner_type') == mode or CORNER_SPAN in args
                for kind, mode in (('fillet', SETBACK_FILLET), ('chamfer', CHAMFER_BLEND))
                for args in _feature_records(manifest, kind))
+
+
+def _uses_projected_face_split(manifest):
+    from UI.model.split_face_projected_edges import EXACT_SPLIT_PROJECTION
+
+    return any(EXACT_SPLIT_PROJECTION in args or 'split_reverse_vector' in args
+               for args in _feature_records(manifest, 'split_face'))
+
+
+def _uses_mixed_body_split(manifest):
+    from UI.model.split_body_mixed import MIXED_BODY_SPLIT
+
+    return any(MIXED_BODY_SPLIT in args for args in _feature_records(manifest, 'split_body'))
 
 
 def _uses_multi_plane_split(manifest):
@@ -1195,6 +1210,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _EXACT_FACE_OFFSET_ARCHIVE_VERSION if _uses_exact_face_offset(manifest) else 0,
                               _OFFSET_FACE_SETS_ARCHIVE_VERSION if _uses_face_offset_sets(manifest) else 0,
                               _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0,
+                              _MIXED_SPLIT_ARCHIVE_VERSION if _uses_mixed_body_split(manifest) else 0,
+                              _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION if _uses_projected_face_split(manifest) else 0,
                               _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
@@ -1581,6 +1598,8 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _INDEPENDENT_CORNER_ARCHIVE_VERSION,
                                                                          _POSITIONED_BENDS_ARCHIVE_VERSION,
                                                                          _OFFSET_FACE_SETS_ARCHIVE_VERSION,
+                                                                         _MIXED_SPLIT_ARCHIVE_VERSION,
+                                                                         _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
@@ -1648,6 +1667,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _ADVANCED_TAP_ARCHIVE_VERSION
                     and _uses_advanced_tap(manifest) != (version == _ADVANCED_TAP_ARCHIVE_VERSION)):
                 raise ValueError('Invalid advanced tap archive version.')
+            if (version <= _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION
+                    and _uses_projected_face_split(manifest) != (version == _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native projected Split Face archive version.')
+            if (version <= _MIXED_SPLIT_ARCHIVE_VERSION
+                    and _uses_mixed_body_split(manifest) != (version == _MIXED_SPLIT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native mixed Split Body archive version.')
             if (version <= _MULTI_PLANE_SPLIT_ARCHIVE_VERSION
                     and _uses_multi_plane_split(manifest) != (version == _MULTI_PLANE_SPLIT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid native multi-plane split format version.')

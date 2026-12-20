@@ -209,6 +209,10 @@ def feature_dependencies(feature):
         dependencies.add(line_sketch)
     if feature.kind == 'sheet_unfold_hole' and isinstance(sketch_id := args.get('cut_sketch'), str):
         dependencies.add(sketch_id)
+    if feature.kind == 'split_body' and 'split_supports' in args:
+        from UI.model.split_body_mixed import mixed_split_dependencies
+
+        dependencies.update(mixed_split_dependencies(args))
     if feature.kind == 'sheet_opposite_returns':
         from UI.model.sheet_opposite_returns import opposite_return_dependencies
 
@@ -2546,6 +2550,20 @@ class FeatureGraph:
                     result, extrusion_origins = partition.shape, partition.origins
                     if partition.affected_indices:
                         reviewed_touched[feature.id] = tuple(names[i] for i in partition.affected_indices)
+                elif feature.kind == 'split_body' and 'split_supports' in args:
+                    from UI.model.split_body_mixed import mixed_split_dependencies, rebuild_mixed_split
+
+                    if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('A mixed Split Body must use the active source at its Timeline position.')
+                    tool_ids = set(mixed_split_dependencies(args))
+                    if feature.id in tool_ids or tool_ids - seen:
+                        raise ValueError('A mixed splitting tool is missing or comes later in the timeline.')
+                    if tool_ids - results.keys():
+                        blocked[feature.id] = 'A mixed splitting tool is suppressed or blocked.'
+                        continue
+                    names = body_names.get(feature.input_id, ())
+                    partition, result, selected = rebuild_mixed_split(source, feature.input_id, names, args, results, number)
+                    reviewed_pattern_names = partition.body_names(names, feature.id, selected)
                 elif feature.kind == 'split_body' and 'split_planes' in args:
                     from UI.model.split_body_planes import rebuild_plane_partition, split_plane_dependencies
 
@@ -2616,11 +2634,15 @@ class FeatureGraph:
                         continue
                     if 'analytic_closest' in args and args['analytic_closest'] is not True:
                         raise ValueError('Invalid stored analytic closest-point split mode.')
+                    if any(key in args and args[key] is not True for key in ('split_projected_edges', 'split_reverse_vector')):
+                        raise ValueError('Invalid stored projected-edge Split Face settings.')
                     result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
                                            names=body_names.get(feature.input_id), results=results,
                                            projection=args.get('split_projection', 'sketch_normal'),
                                            axis_selection=args.get('split_axis'),
-                                           analytic_closest=args.get('analytic_closest', False))
+                                           analytic_closest=args.get('analytic_closest', False),
+                                           exact_projected=args.get('split_projected_edges', False),
+                                           reverse_vector=args.get('split_reverse_vector', False))
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))

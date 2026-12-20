@@ -207,9 +207,9 @@ def _solid(g, key):
         else:
             g.line((12, 8), (21, 12), color=INK)
             g.line((14, 12), (21, 7), color=INK)
-    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'offset_face_sets', 'delete_body'):
+    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'offset_face_sets', 'delete_body', 'split_body_mixed'):
         g.cube(16, 5, 10, 12)
-        if key == 'split_face':
+        if key in ('split_face', 'split_body_mixed'):
             g.line((11, 12.5), (21, 7.5), color=ACCENT, width=2.4)
         elif key == 'hole':
             g.oval(16, 10, 4, 2, color=INK, fill=SHADE)
@@ -882,7 +882,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep pipe coil loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face offset_face_sets emboss delete_body frozen_body view_menu projection'.split())
+            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face offset_face_sets split_body_mixed emboss delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline control_point_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '

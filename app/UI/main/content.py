@@ -1279,6 +1279,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_native_emboss(editing=feature)
         if feature.kind == 'face_pattern':
             return None if from_preview else lambda: self.open_face_pattern(editing=feature)
+        if feature.kind == 'split_body' and 'split_supports' in feature.parameters:
+            return None if from_preview else lambda: self.open_split_body_mixed(editing=feature)
         if feature.kind == 'split_body' and 'split_planes' in feature.parameters:
             return None if from_preview else lambda: self.open_split_body_by_planes(editing=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
@@ -2340,6 +2342,8 @@ class LayoutManager:
         if feature.kind == 'feature_pattern':
             return self.open_feature_pattern(feature=feature)
         if feature.kind == 'split_body':
+            if 'split_supports' in feature.parameters:
+                return self.open_split_body_mixed(editing=feature)
             return (self.open_split_body_by_planes(editing=feature) if 'split_planes' in feature.parameters
                     else self.edit_split_body(feature.id))
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
@@ -6152,6 +6156,21 @@ class LayoutManager:
 
         return open_multi_plane_split(self, editing=editing)
 
+    def open_split_body_mixed(self, *, editing=None):
+        from UI.main.split_body_mixed_dialog import MixedSplitBodyDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the current operation before editing faces.')
+            return None
+        try:
+            dialog = MixedSplitBodyDialog(self, editing=editing)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def open_split_face_command(self):
         return self._open_solid_split(SplitFaceDialog, 'Split Face')
 
@@ -6181,6 +6200,7 @@ class LayoutManager:
         from UI.main.entity_mirror_dialog import EntityMirrorDialog
         from UI.main.native_emboss_dialog import NativeEmbossDialog
         from UI.main.offset_face_sets_dialog import OffsetFaceSetsDialog
+        from UI.main.split_body_mixed_dialog import MixedSplitBodyDialog
         from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
@@ -6230,7 +6250,7 @@ class LayoutManager:
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
                                                         FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog,
                                                         OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog,
-                                                        NativeEmbossDialog, OffsetFaceSetsDialog))
+                                                        NativeEmbossDialog, OffsetFaceSetsDialog, MixedSplitBodyDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -6373,7 +6393,7 @@ class LayoutManager:
                             raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog)):
+                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog)):
                         if not dialog.current() or dialog.candidate is None:
                             raise ValueError('The model changed while reviewing the selected operation.')
                         if dialog.candidate is not dialog.graph:
@@ -9866,6 +9886,7 @@ class LayoutManager:
             ("split_face", "Split Face", self.open_split_face_command),
             ("split_body", "Split Body", self.open_split_body_command),
             ("split_body_planes", "Split Body by Planes", self.open_split_body_by_planes),
+            ("split_body_mixed", "Split Body with Multiple Tools", self.open_split_body_mixed),
             ("replace_face", "Replace Face", lambda: self.open_face_edit('replace_face')),
             ("delete_face_heal", "Delete Face (Heal)", lambda: self.open_face_edit('delete_face_heal')),
             ("move_planar_faces", "Move Faces", lambda: self.open_face_edit('move_planar_faces')),
