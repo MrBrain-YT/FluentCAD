@@ -77,6 +77,32 @@ class LinkedFlatDrawingModelTest(unittest.TestCase):
             self.assertEqual(loaded.to_data(), drawing.to_data())
             self.assertEqual(sheet_svg(loaded, step.id), image)
 
+    def test_portable_package_retains_the_exact_saved_development_source(self):
+        from UI.model.portable_project import export_package, review_export, review_import, unpack_package, validate_pin
+
+        graph, pattern = source_design()
+        with TemporaryDirectory() as loc:
+            parent = Path(loc).resolve()
+            source = parent / 'source plate.fcad'
+            drawing_file = parent / 'drawing.fcad'
+            save_design(source, graph)
+            original = source.read_bytes()
+            reference = read_flat_drawing_source(source)
+            step = Feature.create('Flat view', FLAT_DRAWING_KIND,
+                                  flat_drawing_arguments(reference, pattern.id, '1:2'))
+            drawing = FeatureGraph([step])
+            save_design(drawing_file, drawing)
+            review = review_export(drawing_file)
+            pin, = review.pins
+            self.assertEqual((pin.name, pin.digest), (source.name, reference.revision))
+            package = export_package(review, {pin: (source, validate_pin(source, pin))}, parent / 'Drawing.fcadpack')
+            source.unlink()
+            restored = unpack_package(review_import(package), parent)
+            self.assertEqual((restored.parent / 'Sources' / pin.digest / pin.name).read_bytes(), original)
+            _, _, _, loaded = load_snapshot(restored, include_feature_graph=True)
+            self.assertEqual(sheet_svg(loaded, step.id), sheet_svg(drawing, step.id))
+            self.assertFalse(source.exists())
+
     def test_round_relief_obround_circular_and_rectangular_holes_have_exact_vector_layers(self):
         _, step = source_design()
         pattern = FlatPattern(40., 24., 7., 13., 'negative', (1.5, 2.), True,

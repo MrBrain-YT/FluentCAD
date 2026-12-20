@@ -1,12 +1,26 @@
 """Local project access next to the Design workspace, not a document tree."""
 from pathlib import Path
+from stat import S_ISREG
+from unicodedata import normalize
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
+from UI.main.model_change_review import review_hosted_model_change
+from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
 from UI.main.workspace_controls import chrome_button
-from UI.main.project_workspaces import ExampleWorkspace, new_project_file, rename_project_file, trash_project_file
+from UI.main.project_workspaces import ExampleWorkspace, new_project_file, project_filename, rename_project_file, trash_project_file
+from UI.model.shared_project_folder import SharedProjectFolder, publish_shared_copy, review_shared_import
+
+
+_PROJECT_SEARCH_FIELDS = (('Name or path', 'path'), ('Project name only', 'name'), ('Folder only', 'folder'))
+
+
+def _project_search_text(value):
+    # Compare canonically equivalent names, but retain the original filepath
+    # for opening; normalize separators so pasted paths work on either OS.
+    return normalize('NFC', value).casefold().replace(chr(92), '/')
 
 
 class ProjectFileList(QtWidgets.QListWidget):
@@ -208,6 +222,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.workspace.setAccessibleName('Project workspace')
         self.workspace.addItem('Local Projects', 'local')
         self.workspace.addItem('Example', 'example')
+        self.workspace.addItem('Shared Folder', 'shared')
+        self.workspace.addItem('Project Folder', 'folder')
         workspace_row = QtWidgets.QHBoxLayout()
         workspace_label = QtWidgets.QLabel('Workspace')
         workspace_label.setBuddy(self.workspace)
@@ -230,6 +246,34 @@ class ProjectDataPanel(QtWidgets.QFrame):
             actions.addWidget(button)
         layout.addWidget(self.actions)
 
+        self.shared_actions = QtWidgets.QWidget()
+        shared_controls = QtWidgets.QHBoxLayout(self.shared_actions)
+        shared_controls.setContentsMargins(0, 0, 0, 0)
+        self.shared_select = QtWidgets.QPushButton('Choose Folder…')
+        self.shared_select.setObjectName('chooseSharedProjectFolder')
+        self.shared_select.clicked.connect(self.choose_shared_folder)
+        self.shared_import = QtWidgets.QPushButton('Import Copy…')
+        self.shared_import.setObjectName('importSharedProjectCopy')
+        self.shared_import.clicked.connect(self.import_shared_copy)
+        shared_controls.addWidget(self.shared_select)
+        shared_controls.addWidget(self.shared_import)
+        layout.addWidget(self.shared_actions)
+        self.shared_actions.hide()
+        self.local_folder_button = QtWidgets.QPushButton('Choose Folder…')
+        self.local_folder_button.setObjectName('chooseLocalProjectFolder')
+        self.local_folder_button.clicked.connect(self.choose_local_folder)
+        layout.addWidget(self.local_folder_button)
+        self.local_folder_button.hide()
+        self.local_path = self.settings.value('data_panel/local_folder', '', type=str) if self.settings is not None else ''
+        self.shared_path = self.settings.value('data_panel/shared_folder', '', type=str) if self.settings is not None else ''
+        self.shared_watcher = QtCore.QFileSystemWatcher(self)
+        self.shared_watcher.directoryChanged.connect(self._shared_directory_changed)
+        self.shared_refresh = QtCore.QTimer(self, singleShot=True, interval=250)
+        self.shared_refresh.timeout.connect(self.refresh)
+        self.shared_retry = QtCore.QTimer(self, interval=3500)
+        self.shared_retry.timeout.connect(self._retry_shared_folder)
+        self.shared_retry.start()
+
         self.subheading = QtWidgets.QLabel('Recent Projects')
         self.subheading.setObjectName('projectDataSubheading')
         layout.addWidget(self.subheading)
@@ -241,6 +285,18 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.search.textChanged.connect(self.refresh)
         self.search.returnPressed.connect(self.open_selected)
         layout.addWidget(self.search)
+        options = QtWidgets.QHBoxLayout()
+        self.search_field = QtWidgets.QComboBox()
+        self.search_field.setObjectName('projectDataSearchField')
+        self.search_field.setAccessibleName('Project search field')
+        for label, identity in _PROJECT_SEARCH_FIELDS:
+            self.search_field.addItem(label, identity)
+        self.search_field.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        options.addWidget(self.search_field, 1)
+        self.pinned_only = QtWidgets.QCheckBox('Pinned only')
+        self.pinned_only.setObjectName('projectDataPinnedOnly')
+        options.addWidget(self.pinned_only)
+        layout.addLayout(options)
 
         self.projects = ProjectFileList()
         self.projects.setDragEnabled(True)
@@ -267,6 +323,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         layout.addWidget(self.empty, 1)
         self.workspace.currentIndexChanged.connect(self.refresh)
+        self.search_field.currentIndexChanged.connect(self.refresh)
+        self.pinned_only.toggled.connect(self.refresh)
         self.resize_grip = QtWidgets.QFrame(self)
         self.resize_grip.setObjectName('projectDataResizeGrip')
         self.resize_grip.setCursor(QtCore.Qt.SizeHorCursor)
@@ -366,6 +424,142 @@ class ProjectDataPanel(QtWidgets.QFrame):
     def showing_examples(self):
         return self.workspace.currentData() == 'example'
 
+    def showing_shared_folder(self):
+        return self.workspace.currentData() == 'shared'
+
+    def shared_folder(self):
+        if not self.shared_path:
+            raise ValueError('Choose a shared project folder. A sync app can manage that folder separately.')
+        return SharedProjectFolder.from_path(self.shared_path)
+
+    def showing_local_folder(self):
+        return self.workspace.currentData() == 'folder'
+
+    def local_folder(self):
+        if not self.local_path:
+            raise ValueError('Choose a local project folder.')
+        return SharedProjectFolder.from_path(self.local_path)
+
+    def _watched_folder(self):
+        if self.showing_shared_folder():
+            return self.shared_path
+        if self.showing_local_folder():
+            return self.local_path
+        return ''
+
+    def _shared_directory_changed(self, path):
+        if self.isVisible() and self._watched_folder() == path:
+            self.shared_refresh.start()
+
+    def _retry_shared_folder(self):
+        path = self._watched_folder()
+        if path and self.isVisible() and path not in self.shared_watcher.directories():
+            self.refresh()
+
+    def _choose_workspace_folder(self, mode, attribute, setting, title):
+        if self.workspace.currentData() != mode or not self.can_manage():
+            return False
+        owner = self.owner
+        documents, initial = owner.documents, getattr(self, attribute)
+        active = documents.current
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        folder = QtWidgets.QFileDialog.getExistingDirectory(owner.window, tr(title), initial)
+        if not folder:
+            return False
+        if (self.workspace.currentData() != mode or owner.documents is not documents
+                or documents.current is not active or not documents.can_switch()
+                or getattr(self, attribute) != initial):
+            owner.report_status(tr('The selected project changed. Select it again.'))
+            return False
+        try:
+            reviewed = SharedProjectFolder.from_path(Path(folder).resolve(strict=True))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.warn(tr(title), tr(str(exc)))
+            return False
+        setattr(self, attribute, str(reviewed.path))
+        if self.settings is not None:
+            self.settings.setValue(setting, str(reviewed.path))
+        self.refresh()
+        return True
+
+    def choose_shared_folder(self):
+        return self._choose_workspace_folder('shared', 'shared_path', 'data_panel/shared_folder',
+                                             'Choose Shared Project Folder')
+
+    def choose_local_folder(self):
+        return self._choose_workspace_folder('folder', 'local_path', 'data_panel/local_folder',
+                                             'Choose Local Project Folder')
+
+    def is_shared_original(self, path):
+        if not self.shared_path:
+            return False
+        candidate, folder = Path(path), Path(self.shared_path)
+        return candidate.parent.resolve() == folder or candidate.resolve().parent == folder
+
+    def import_shared_copy(self):
+        if not self.showing_shared_folder() or not self.can_manage():
+            return False
+        owner = self.owner
+        documents = owner.documents
+        document = documents.current
+        baseline = owner.document_fingerprint()
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        try:
+            folder = self.shared_folder()
+            filename, _ = QtWidgets.QFileDialog.getOpenFileName(owner.window, tr('Import Project Copy'), '',
+                                                               tr('FluentCAD model (*.fcad)'))
+            if not filename:
+                return False
+            review = review_shared_import(Path(filename), folder)
+            name, ok = owner.panel_inputs.getText(owner.window, tr('Import Project Copy'), tr('Name the shared copy:'),
+                                                  text=review.source.stem)
+            if not ok:
+                return False
+            target = project_filename(name)
+
+            def current():
+                return (self.showing_shared_folder() and self.shared_path == str(folder.path)
+                        and owner.documents is documents and documents.current is document and documents.can_switch()
+                        and owner.document_fingerprint() == baseline)
+
+            if not current():
+                raise ValueError('The shared folder or selected project changed. Review the copy again.')
+            approved = review_hosted_model_change(
+                owner, identity='importSharedProjectReview', title='Import Project Copy',
+                prompt='Publish a separate copy to the chosen shared folder?',
+                explanation='The source file and existing shared projects will not be changed.',
+                action='Publish Copy',
+                details=('Source and destination:', (str(review.source), str(folder.path / target))),
+                project_review=True)
+            if approved is not True:
+                return False
+            result = publish_shared_copy(review, target, current)
+            self.refresh()
+            for row in range(self.projects.count()):
+                if self.projects.item(row).data(QtCore.Qt.UserRole) == str(result):
+                    self.projects.setCurrentRow(row)
+                    break
+            owner.report_status(tr('Copied to shared folder: {name}').format(name=result.name))
+            return True
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.warn(tr('Import Project Copy'), tr(str(exc)))
+            return False
+
+    def open_listed_project(self, path):
+        if not self.showing_shared_folder():
+            return self.owner.documents.open_file(path=path)
+        if not self.can_manage():
+            return False
+        owner = self.owner
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        try:
+            folder = self.shared_folder()
+            data = folder.open_copy(path)
+            return owner.documents.add_shared_project_copy(data, Path(path))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.warn(tr('Open Shared Project Copy'), tr(str(exc)))
+            return False
+
     def example_workspace(self):
         if self.examples is None:
             self.examples = ExampleWorkspace.from_application()
@@ -380,10 +574,36 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.projects.clear()
         pinned = documents.read_paths('pinned')
         examples = self.showing_examples()
+        shared = self.showing_shared_folder()
+        local = self.showing_local_folder()
+        can_pin = not shared and not examples
+        self.pinned_only.setVisible(can_pin)
+        restrict_pins = can_pin and self.pinned_only.isChecked()
         self.folder.setVisible(False)
-        self.subheading.setText('Example Projects' if examples else 'Recent Projects')
+        self.actions.setVisible(not shared)
+        self.shared_actions.setVisible(shared)
+        self.local_folder_button.setVisible(local)
+        self.shared_import.setEnabled(False)
+        self.subheading.setText('Shared Projects' if shared else 'Example Projects' if examples else
+                                'Project Folder' if local else 'Recent Projects')
         error = None
-        if examples:
+        old_watch = self.shared_watcher.directories()
+        if old_watch and old_watch != [self._watched_folder()]:
+            self.shared_watcher.removePaths(old_watch)
+        if shared or local:
+            try:
+                workspace = self.shared_folder() if shared else self.local_folder()
+                paths = [str(path) for path in workspace.projects()]
+                folder = str(workspace.path)
+                self.folder.setToolTip(folder)
+                self.folder.setText(self.folder.fontMetrics().elidedText(folder, QtCore.Qt.ElideMiddle, self.width() - 23))
+                self.folder.show()
+                self.shared_import.setEnabled(shared)
+                if folder not in self.shared_watcher.directories():
+                    self.shared_watcher.addPath(folder)
+            except (OSError, ValueError) as exc:
+                paths, error = (), str(exc)
+        elif examples:
             try:
                 workspace = self.example_workspace()
                 paths = [str(path) for path in workspace.projects()]
@@ -395,13 +615,18 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 paths, error = (), str(exc)
         else:
             paths = dict.fromkeys([*pinned, *documents.read_paths('recent')])
-        query = self.search.text().casefold().split()
+        query = _project_search_text(self.search.text()).split()
+        field = self.search_field.currentData()
+        pinned_paths = set(pinned)
         for path in paths:
-            if not all(word in path.casefold() for word in query):
+            if restrict_pins and path not in pinned_paths:
                 continue
             project = Path(path)
+            candidate = project.stem if field == 'name' else str(project.parent) if field == 'folder' else path
+            if query and not all(word in _project_search_text(candidate) for word in query):
+                continue
             title = ('★  ' if path in pinned else '') + project.stem
-            item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples else f'{title}\n{project.parent}')
+            item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples or shared or local else f'{title}\n{project.parent}')
             item.setData(QtCore.Qt.UserRole, path)
             item.setToolTip(path)
             self.projects.addItem(item)
@@ -412,13 +637,26 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.projects.setVisible(have_results)
         self.empty.setVisible(not have_results)
         self.empty.setText(error or ('No matching projects' if query else
-                                     'No projects in Example' if examples else 'No recent projects'))
+                                     'No projects in the shared folder' if shared else
+                                     'No projects in Example' if examples else
+                                     'No pinned projects' if restrict_pins else
+                                     'No projects in this folder' if local else 'No recent projects'))
         if have_results and self.projects.currentRow() < 0:
             self.projects.setCurrentRow(0)
         language = getattr(self.owner, 'shell_language', None)
         if language is not None:
             language.translate(self.subheading)
             language.translate(self.empty)
+            language.translate(self.pinned_only)
+            language.translate(self.local_folder_button)
+            language.translate(self.shared_select)
+            language.translate(self.shared_import)
+            for identity, label in (('local', 'Local Projects'), ('example', 'Example'),
+                                    ('shared', 'Shared Folder'), ('folder', 'Project Folder')):
+                self.workspace.setItemText(self.workspace.findData(identity), language.text(label))
+            self.search_field.setAccessibleName(language.text('Project search field'))
+            for index, (label, _) in enumerate(_PROJECT_SEARCH_FIELDS):
+                self.search_field.setItemText(index, language.text(label))
 
     def can_manage(self):
         if not self.owner.documents.can_switch():
@@ -429,6 +667,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
     def choose_directory(self):
         if self.showing_examples():
             return str(self.example_workspace().ensure())
+        if self.showing_local_folder():
+            return str(self.local_folder().path)
         return QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.StandardLocation.DocumentsLocation)
 
     def warn(self, title, error):
@@ -443,6 +683,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
             if not path:
                 return False
+            if self.is_shared_original(path):
+                raise ValueError('Choose a new filename; existing shared project copies are not replaced.')
             units = getattr(self.owner, 'default_document_units', 'mm')
             project = new_project_file(path, units=units)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -451,7 +693,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         return self.owner.documents.open_file(path=str(project))
 
     def open_project(self):
-        if not self.showing_examples():
+        if not (self.showing_examples() or self.showing_local_folder()):
             return self.owner.documents.open_file()
         if not self.can_manage():
             return False
@@ -468,24 +710,79 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self.open_item(item)
 
     def open_item(self, item):
-        self.owner.documents.open_file(path=item.data(QtCore.Qt.UserRole))
+        return self.open_listed_project(item.data(QtCore.Qt.UserRole))
 
     def for_current_project(self, action):
         item = self.projects.currentItem()
         if item is not None:
             action(item.data(QtCore.Qt.UserRole))
 
+    @staticmethod
+    def _project_stamp(source):
+        parent, item = source.parent.stat(), source.lstat()
+        if not S_ISREG(item.st_mode):
+            raise ValueError('Select a regular project file.')
+        return (parent.st_dev, parent.st_ino, item.st_dev, item.st_ino,
+                item.st_size, item.st_mtime_ns, item.st_ctime_ns)
+
+    def _project_still_selected(self, source, stamp, documents, opened):
+        try:
+            same_file = not self.is_shared_original(source) and self._project_stamp(source) == stamp
+        except (OSError, ValueError, RuntimeError):
+            same_file = False
+        if (self.owner.documents is not documents or not self.can_manage()
+                or documents.document_at_path(source) is not opened or not same_file):
+            self.owner.report_status('The selected project changed. Select it again.')
+            return False
+        return True
+
     def rename_project(self, path):
         if not self.can_manage():
             return False
-        source = Path(path)
+        try:
+            if self.is_shared_original(path):
+                tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                self.owner.report_status(tr('Shared originals cannot be renamed or moved to the trash here.'))
+                return False
+        except (OSError, RuntimeError):
+            return False
+        source = Path(path).absolute()
         documents = self.owner.documents
-        name, accepted = QtWidgets.QInputDialog.getText(self.owner.window, 'Rename Project', 'Project name:',
-                                                        text=source.stem)
-        if not accepted:
+        try:
+            stamp = self._project_stamp(source)
+            document = documents.document_at_path(source)
+        except (OSError, ValueError) as exc:
+            self.warn('Rename Project', exc)
+            return False
+        inputs = getattr(self.owner, 'panel_inputs', None)
+        if isinstance(inputs, PanelInputs):
+            tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            dialog = QtWidgets.QInputDialog(self.owner.window)
+            dialog.setObjectName('rename-local-project')
+            dialog.setProperty('anchorUnderCube', True)
+            dialog.setWindowTitle(tr('Rename Project…'))
+            dialog.setLabelText(tr('Project name:') + '\n\n' + tr(
+                'Existing local named versions stay under the old project name. Rename the project back in this folder to open them.'))
+            label = dialog.findChild(QtWidgets.QLabel)
+            if label is not None:
+                label.setTextFormat(QtCore.Qt.PlainText)
+                label.setWordWrap(True)
+            dialog.setTextValue(source.stem)
+            manager = self.owner.action_manager
+            locked = manager.interaction_locked
+            manager.interaction_locked = True
+            try:
+                accepted = run_viewport_tool(self.owner, dialog) == QtWidgets.QDialog.Accepted
+                name = dialog.textValue()
+            finally:
+                manager.interaction_locked = locked
+                dialog.deleteLater()
+        else:
+            name, accepted = QtWidgets.QInputDialog.getText(self.owner.window, 'Rename Project', 'Project name:',
+                                                            text=source.stem)
+        if not accepted or not self._project_still_selected(source, stamp, documents, document):
             return False
         try:
-            document = documents.document_at_path(source)
             target = rename_project_file(source, name)
             documents.project_renamed(source, target, document)
         except (OSError, ValueError) as exc:
@@ -500,16 +797,33 @@ class ProjectDataPanel(QtWidgets.QFrame):
     def delete_project(self, path):
         if not self.can_manage():
             return False
+        try:
+            if self.is_shared_original(path):
+                tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                self.owner.report_status(tr('Shared originals cannot be renamed or moved to the trash here.'))
+                return False
+        except (OSError, RuntimeError):
+            return False
         documents = self.owner.documents
         if documents.document_at_path(path) is not None:
             self.owner.report_status('Close the project before deleting it.')
             return False
-        source = Path(path)
-        confirmed = QtWidgets.QMessageBox.question(
-            self.owner.window, 'Delete Project', f'Move this project to the trash?\n{source}',
-            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
-            QtWidgets.QMessageBox.StandardButton.No)
-        if confirmed != QtWidgets.QMessageBox.StandardButton.Yes:
+        source = Path(path).absolute()
+        try:
+            stamp = self._project_stamp(source)
+        except (OSError, ValueError) as exc:
+            self.warn('Delete Project', exc)
+            return False
+        confirmed = review_hosted_model_change(
+            self.owner, identity='trash-local-project', title='Delete Project',
+            prompt='Move this project to the trash?', action='Move to Trash',
+            details=('Selected project:', (str(source),)), project_review=True)
+        if confirmed is None:
+            confirmed = QtWidgets.QMessageBox.question(
+                self.owner.window, 'Delete Project', f'Move this project to the trash?\n{source}',
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No) == QtWidgets.QMessageBox.StandardButton.Yes
+        if not confirmed or not self._project_still_selected(source, stamp, documents, None):
             return False
         try:
             trash_project_file(source)
@@ -520,18 +834,33 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.refresh()
         return True
 
+    def show_file_details(self, path, *, shared=False):
+        from UI.main.project_file_details_dialog import show_project_file_details
+
+        return show_project_file_details(self.owner, path, shared=shared)
+
     def menu_for(self, path):
         documents = self.owner.documents
         pinned = path in documents.read_paths('pinned')
         menu = QtWidgets.QMenu(self.projects)
+        try:
+            published = self.is_shared_original(path)
+        except (OSError, RuntimeError):
+            published = True
+        if self.showing_shared_folder() or published:
+            tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            menu.addAction(tr('Open Shared Project Copy'), lambda: self.open_listed_project(path))
+            menu.addAction(tr('Project File Details…'), lambda: self.show_file_details(path, shared=True))
+            return menu
         menu.addAction('Open Project…', lambda: documents.open_file(path=path))
         menu.addAction('Rename Project…', lambda: self.rename_project(path))
         menu.addAction('Delete Project…', lambda: self.delete_project(path))
+        menu.addAction('Project File Details…', lambda: self.show_file_details(path))
         menu.addSeparator()
         if send := getattr(self.owner, 'send_project_to_printing_workspace', None):
             menu.addAction('Send to 3D Printing', lambda: send(path))
         menu.addAction('Unpin project' if pinned else 'Pin project', lambda: documents.pin(path, not pinned))
-        if not self.showing_examples():
+        if not self.showing_examples() and not self.showing_local_folder():
             menu.addAction('Remove from recent projects', lambda: documents.remove_recent(path))
         return menu
 

@@ -1,7 +1,6 @@
 """Select individual solids and mesh tessellation settings before export."""
 
 
-from collections import Counter
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -360,25 +359,10 @@ class MeshExportDialog(QtWidgets.QDialog):
 
 def component_mesh_scope(graph, occurrence):
     """Return body indices/identities from the picked occurrence only."""
-    from UI.model.component_graph import component_occurrence_projection
+    from UI.model.component_graph import root_component_solids
 
-    part = graph.latest_solid if graph is not None else None
-    if part is None:
-        raise ValueError('Choose a component with native solid bodies to export.')
-    records, _, owners = component_occurrence_projection(graph)
-    matches = [record for record in records.values() if record.occurrence.identity == occurrence]
-    if len(matches) != 1 or matches[0].occurrence.owner_definition_id is not None:
-        raise ValueError('Choose an available root component occurrence.')
-    record = matches[0]
-    if any(other.occurrence.owner_definition_id == record.definition.identity for other in records.values()):
-        raise ValueError('Mesh export of nested component groups is not supported.')
-    names = tuple(graph.body_names.get(graph.latest_solid_id, ()))
-    counts = Counter(names)
-    members = {identity for identity, owner in owners.items() if owner == occurrence}
-    if (not members or len(names) != len(part.solids())
-            or any(not identity or counts[identity] != 1 for identity in members)):
-        raise ValueError('The selected component has missing or ambiguous solid bodies.')
-    return record.definition.name, tuple((i, identity) for i, identity in enumerate(names) if identity in members)
+    record, members = root_component_solids(graph, occurrence)
+    return record.definition.name, members
 
 
 def save_mesh_command(owner, *, component=None):

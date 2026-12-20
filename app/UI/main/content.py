@@ -6301,7 +6301,9 @@ class LayoutManager:
 
     def show_operation_panel(self, dialog):
         manager = getattr(self, 'action_manager', None)
-        self.operation_panel.setProperty('verticallyCentered', not getattr(manager, 'sketch_editing', False))
+        self.operation_panel.setProperty('verticallyCentered',
+                                         not (dialog.property('anchorUnderCube')
+                                              or getattr(manager, 'sketch_editing', False)))
         self.operation_title.setText(dialog.windowTitle())
         self.operation_title.setChecked(True)
         self.operation_title.setArrowType(QtCore.Qt.DownArrow)
@@ -6481,12 +6483,18 @@ class LayoutManager:
         return ribbon
 
     def create_manage_tab(self):
+        from UI.main.named_project_versions_dialog import open_named_versions, promote_named_version, save_named_version
         from UI.main.parts_list import show_parts_list
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'manage')
         self.ribbon_group(layout, 'parts', 'Parts List', [
             ('parts_list', 'Parts List…', lambda: show_parts_list(self)),
         ], {'parts_list'})
+        self.ribbon_group(layout, 'versions', 'Local Versions', [
+            ('named_version_open', 'Open Named Version…', lambda: open_named_versions(self)),
+            ('named_version_save', 'Save Named Version…', lambda: save_named_version(self)),
+            ('named_version_promote', 'Promote Local Version…', lambda: promote_named_version(self)),
+        ], {'named_version_open', 'named_version_save'})
         layout.addStretch(1)
         return ribbon
 
@@ -7183,6 +7191,9 @@ class LayoutManager:
             from UI.main.derive_sketch_commands import derived_sketch_command
             _, operation, identity = command.split(':', 2)
             return derived_sketch_command(self, identity, operation)
+        if verb == 'save_component_project_copy' and separator:
+            from UI.main.component_project_copy_dialog import save_component_copy_as
+            return save_component_copy_as(self, identity)
         if command == 'derive_to_new':
             from UI.main.derive_commands import derive_to_new_design
             return derive_to_new_design(self)
@@ -9781,6 +9792,8 @@ class LayoutManager:
             QtWidgets.QMessageBox.information(self.window, 'Convert model',
                 'The existing solid is now a frozen base feature. Earlier operations cannot be reconstructed; Undo restores the previous snapshot history.')
 
+        from UI.main.portable_project_dialog import export_current_package, open_project_package
+        from UI.main.named_project_versions_dialog import open_named_versions, promote_named_version, save_named_version
         from UI.main.drawing_child_dialog import open_drawing_child
         from UI.main.drawing_dimension_dialog import open_drawing_dimensions
         from UI.main.drawing_flat_pattern import new_flat_pattern_drawing, update_flat_pattern_drawing
@@ -9808,6 +9821,11 @@ class LayoutManager:
             ("drawing_review_sheet", "View Drawing Sheet…", lambda: open_drawing_sheet(self)),
             ("drawing_export_svg", "Export Drawing SVG…", lambda: export_drawing_svg(self)),
             ("open", "Open model", open_model_snapshot),
+            ("named_version_save", "Save Named Version…", lambda: save_named_version(self)),
+            ("named_version_open", "Open Named Version…", lambda: open_named_versions(self)),
+            ("named_version_promote", "Promote Local Version…", lambda: promote_named_version(self)),
+            ("open_native_package", "Open FluentCAD Package…", lambda: open_project_package(self)),
+            ("export_native_package", "Export FluentCAD Package…", lambda: export_current_package(self)),
             ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),

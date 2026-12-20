@@ -276,6 +276,30 @@ def component_occurrence_projection(graph, end=None):
     return creations, owner_by_body, occurrence_by_body
 
 
+def root_component_solids(graph, occurrence):
+    """Resolve a bounded root occurrence to unique native body indices."""
+    from collections import Counter
+
+    part = graph.latest_solid if graph is not None else None
+    if part is None:
+        raise ValueError('Choose a component with native solid bodies to export.')
+    records, _, owners = component_occurrence_projection(graph)
+    matches = [record for record in records.values() if record.occurrence.identity == occurrence]
+    if len(matches) != 1 or matches[0].occurrence.owner_definition_id is not None:
+        raise ValueError('Choose an available root component occurrence.')
+    record = matches[0]
+    if any(other.occurrence.owner_definition_id == record.definition.identity for other in records.values()):
+        raise ValueError('Export of nested component groups is not supported.')
+    names = tuple(graph.body_names.get(graph.latest_solid_id, ()))
+    counts = Counter(names)
+    members = {identity for identity, owner in owners.items() if owner == occurrence}
+    if (not members or len(names) != len(part.solids())
+            or any(not identity or counts[identity] != 1 for identity in members)):
+        raise ValueError('The selected component has missing or ambiguous solid bodies.')
+    return record, tuple((i, identity) for i, identity in enumerate(names) if identity in members)
+
+
+
 def component_projection(graph, end=None):
     creations, owners, _ = component_occurrence_projection(graph, end)
     return creations, owners

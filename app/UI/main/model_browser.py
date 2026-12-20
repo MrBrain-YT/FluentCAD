@@ -878,6 +878,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             edit = menu.addAction(self._translate('Edit Linked Position…'),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
             edit.setEnabled(editable_bodies)
+        project_copy = menu.addAction(
+            self._translate('Save Component Copy As…'),
+            lambda: self.command_requested.emit('save_component_project_copy:' + role[0]))
+        try:
+            from UI.model.component_graph import root_component_solids
+            _, members = root_component_solids(graph, role[0])
+            project_copy.setEnabled(editable_bodies and len(members) <= 32)
+        except ValueError:
+            project_copy.setEnabled(False)
         copy = menu.addAction(self._translate('Copy Component'),
                               lambda: self.command_requested.emit('copy_component:' + role[0]))
         copy.setEnabled(editable_bodies and not external and not detached)

@@ -1156,7 +1156,7 @@ def _has_face_pattern_manifest(manifest):
 
 
 @contextmanager
-def _snapshot_archive(path):
+def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
     try:
         with zipfile.ZipFile(path, 'r') as archive:
             entries = archive.infolist()
@@ -1171,6 +1171,8 @@ def _snapshot_archive(path):
                     raise ValueError('Snapshot entry is too large.')
                 return archive.read(info)
 
+            if archive.getinfo('manifest.json').file_size > manifest_limit:
+                raise ValueError('The project metadata exceeds the preview limit.')
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
