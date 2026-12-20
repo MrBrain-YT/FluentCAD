@@ -117,6 +117,16 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+    @staticmethod
+    def release_widget(widget):
+        # The mocked modal calls do not spin Qt's event loop. Finish deferred
+        # dialog deletion while the owning window and renderer are both alive.
+        for dialog in widget.findChildren(QtWidgets.QDialog, options=QtCore.Qt.FindDirectChildrenOnly):
+            QtCore.QCoreApplication.sendPostedEvents(dialog, QtCore.QEvent.DeferredDelete)
+        widget.close()
+        widget.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(widget, QtCore.QEvent.DeferredDelete)
+
     def test_legacy_material_cancel_apply_undo_and_redo(self):
         import build123d as cad
 
@@ -124,7 +134,7 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
         self.addCleanup(plotter.close)
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(self.release_widget, owner.window)
         owner.report_status = Mock()
         owner.action_manager = manager = ActionManager(plotter)
         manager.display_result(cad.Solid.make_box(8, 4, 2))
@@ -160,12 +170,12 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
         self.addCleanup(plotter.close)
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(self.release_widget, owner.window)
         owner.report_status = Mock()
         owner.panel_inputs = PanelInputs(owner)
         owner.action_manager = manager = ActionManager(plotter)
         owner.model_browser = ModelBrowser()
-        self.addCleanup(owner.model_browser.close)
+        self.addCleanup(self.release_widget, owner.model_browser)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         owner.settings = QtCore.QSettings(str(Path(folder.name) / 'settings.ini'), QtCore.QSettings.IniFormat)
@@ -217,7 +227,7 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
         manager = ActionManager(plotter)
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(self.release_widget, owner.window)
         owner.action_manager, owner.report_status = manager, Mock()
         browser = owner.model_browser = ModelBrowser(owner.window)
         manager.timeline_callback = lambda: browser.refresh(manager)
@@ -269,7 +279,7 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
         plotter.show(auto_close=False)
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(self.release_widget, owner.window)
         owner.action_manager = manager
         owner.report_status = Mock()
         owner.model_browser = browser = ModelBrowser(owner.window)
