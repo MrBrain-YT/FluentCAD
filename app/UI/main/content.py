@@ -6421,12 +6421,12 @@ class LayoutManager:
                             raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog, ReferencedMoveEditDialog, ReferencedScaleDialog)):
+                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog, ReferencedMoveEditDialog, ReferencedScaleDialog, FaceEditDialog)):
                         if not dialog.current() or dialog.candidate is None:
                             raise ValueError('The model changed while reviewing the selected operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-                    elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog, FaceEditDialog)):
+                    elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reviewing this operation.')
                         manager.install_parametric_graph(dialog.candidate, preserve_camera=True)

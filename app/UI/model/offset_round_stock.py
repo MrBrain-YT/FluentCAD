@@ -126,6 +126,11 @@ def offset_round_stock(body, assignments):
     if inner is not None:
         inward = _distance(inner_face, assignments) * math.hypot(1., inner.slope)
         inside_model = replace(inner, base_radius=inner.base_radius - inward, start=min_z, end=max_z)
+    return rebuild_round_stock(outside_model, inside_model, min_z, max_z, tol)
+
+
+def rebuild_round_stock(outside_model, inside_model, min_z, max_z, tol):
+    """Build and independently verify the requested two-ended round stock."""
     if max_z - min_z <= tol:
         raise ValueError('The two offset cap planes would cross or collapse.')
     if outside_model.kind == cad.GeomType.SPHERE and (min_z <= -outside_model.base_radius + tol

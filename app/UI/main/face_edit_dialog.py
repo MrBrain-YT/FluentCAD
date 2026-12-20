@@ -9,10 +9,12 @@ from UI.main.fillet_sets import EdgeSetList
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.coordinated_face_replacement import COORDINATED_REPLACEMENT, HEAL_THROUGH_OPENINGS
 from UI.model.face_edit_feature import FACE_EDIT_KINDS, ORIGIN_REPLACEMENTS, replacement_geometry, replacement_sets, resolve_face_targets
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference
 from UI.model.heal_face_partitions import HEAL_PARTITIONS
+from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT
 from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ANALYTIC_SPLITTING_TYPES, ROUND_SUPPORT_TYPES
@@ -26,6 +28,7 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.graph = manager.parametric_graph
         if kind not in FACE_EDIT_KINDS or self.graph is None:
             raise ValueError('Open a parametric solid before editing faces.')
+        self.baseline = self.graph.to_data()
         self.prefix = self.graph.before(editing.id) if editing else self.graph
         self.source_id = self.prefix.latest_solid_id
         self.source = self.prefix.latest_solid
@@ -36,25 +39,39 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.topology = TangentFaceGraph(self.source)
         self.replacing = kind == 'replace_face'
         self.moving = kind == 'move_planar_faces'
+        self.healing = not self.replacing and not self.moving
         self.translate = translate if callable(translate) else lambda text: text
         tr = self.translate
         title = 'Move Faces' if self.moving else 'Replace Face' if self.replacing else 'Delete Face'
         self.feature = editing or Feature.create(title, kind, {}, self.source_id)
         self.setWindowTitle(tr(f'Edit {title}' if editing else title))
         self.setMinimumWidth(300)
+        self.setProperty('anchorUnderCube', True)
 
         saved = self.feature.parameters
         self.active_set = 0
         self.face_sets = []
+        self.review_required = False
         if editing and self.replacing:
-            self.face_sets = [{'seeds': set(resolve_face_targets(row['target_faces'], self.source,
-                                                                 self.source_id, self.names)),
-                               'replacement': row['replacement'], 'extend': row['extend_replacement'],
-                               'tangent': False, 'prismatic': row.get(PRISMATIC_REPLACEMENT, False)}
-                              for row in replacement_sets(saved)]
+            coordinated = saved.get(COORDINATED_REPLACEMENT, False) is True
+            for row in replacement_sets(saved):
+                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated)
+                replacement = row['replacement']
+                if coordinated and replacement is not None:
+                    try:
+                        replacement_geometry(replacement, self.source, self.source_id, self.names,
+                                             self.prefix.results, pinned=True)
+                    except ValueError:
+                        replacement = None
+                        self.review_required = True
+                self.face_sets.append({'seeds': targets, 'replacement': replacement,
+                                       'extend': row['extend_replacement'], 'tangent': False,
+                                       'prismatic': row.get(PRISMATIC_REPLACEMENT, False)})
             self.seeds = self.face_sets[0]['seeds']
         elif editing:
-            self.seeds = set(resolve_face_targets(saved.get('target_faces'), self.source, self.source_id, self.names))
+            self.seeds = self._reopen_target_set(saved.get('target_faces'),
+                                                pinned=any(saved.get(flag) is True for flag in
+                                                           (HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS)))
         else:
             self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
             self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
@@ -82,9 +99,16 @@ class FaceEditDialog(QtWidgets.QDialog):
         hint = QtWidgets.QLabel(tr('Replace planar supports or complete cylindrical, conical and spherical walls.'
                                   if self.replacing else 'Move planar supports on a convex solid.' if self.moving
                                   else 'Selected faces are removed only if the solid can be healed.'))
+        self.hint = hint
+        self.default_hint = hint.text()
         hint.setWordWrap(True)
         hint.setProperty('role', 'muted')
         form.addRow(hint)
+        self.coordinated = QtWidgets.QCheckBox(tr('Replace Walls and Caps Together'))
+        self.coordinated.setChecked(saved.get(COORDINATED_REPLACEMENT, False) is True)
+        self.coordinated.setToolTip(tr('Rebuild round walls and parallel ends together, including cylindrical holes in a uniform extrusion.'))
+        form.addRow('', self.coordinated)
+        form.setRowVisible(self.coordinated, self.replacing)
         self.set_list = EdgeSetList('Replace Face', 'Replacement', self, entity='face')
         self.set_list.selection_changed.connect(self.select_set)
         self.set_list.added.connect(self.add_set)
@@ -132,8 +156,18 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.heal_partitions.setChecked(bool(saved.get(HEAL_PARTITIONS, False)))
         self.heal_partitions.setToolTip(tr('Merge adjacent selected regions on the same surface without changing the solid volume.'))
         form.addRow('', self.heal_partitions)
-        form.setRowVisible(self.heal_partitions, not self.replacing and not self.moving)
+        form.setRowVisible(self.heal_partitions, self.healing)
+        self.heal_openings = QtWidgets.QCheckBox(tr('Close Complete Through Openings'))
+        self.heal_openings.setChecked(saved.get(HEAL_THROUGH_OPENINGS, False) is True)
+        self.heal_openings.setToolTip(tr('Select all walls of each through opening to close. Other openings are kept.'))
+        form.addRow('', self.heal_openings)
+        form.setRowVisible(self.heal_openings, self.healing)
 
+        self.move_openings = QtWidgets.QCheckBox(tr('Move Complete Through Openings'))
+        self.move_openings.setChecked(saved.get(MOVE_THROUGH_OPENINGS, False) is True)
+        self.move_openings.setToolTip(tr('Move all walls of each picked opening together in the cap plane.'))
+        form.addRow('', self.move_openings)
+        form.setRowVisible(self.move_openings, self.moving)
         self.motion = {}
         for key, label in (('translation', 'Translate XYZ'), ('rotation', 'Rotate XYZ'), ('pivot', 'Pivot XYZ')):
             if not self.moving:
@@ -186,9 +220,31 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.tangent.toggled.connect(self.refresh)
         self.extend.toggled.connect(self.refresh)
         self.prismatic.toggled.connect(self.refresh)
-        self.heal_partitions.toggled.connect(self.refresh)
+        self.coordinated.toggled.connect(self.refresh)
+        self.heal_partitions.toggled.connect(self.healing_mode_changed)
+        self.heal_openings.toggled.connect(self.healing_mode_changed)
+        self.move_openings.toggled.connect(self.refresh)
         self.replacement.currentIndexChanged.connect(self.replacement_changed)
         self.result_preview.toggled.connect(self.refresh)
+        self.refresh()
+
+    def _reopen_target_set(self, refs, *, pinned=False):
+        try:
+            return set(resolve_face_targets(refs, self.source, self.source_id, self.names, pinned=pinned))
+        except ValueError:
+            if not pinned:
+                raise
+            # The complete saved group must be re-picked: retaining only its
+            # surviving subset could confirm a smaller edit than intended.
+            self.review_required = True
+            return set()
+
+    def healing_mode_changed(self, checked):
+        if checked:
+            sender = self.sender()
+            other = self.heal_openings if sender is self.heal_partitions else self.heal_partitions
+            with QtCore.QSignalBlocker(other):
+                other.setChecked(False)
         self.refresh()
 
     def _save_active_set(self):
@@ -278,36 +334,61 @@ class FaceEditDialog(QtWidgets.QDialog):
         choices = self.replacement.currentData()
         return self.replacement_face if choices == 'pick_face' else choices
 
-    def _target_references(self, indices):
+    def _target_references(self, indices, *, pinned=False):
         if not indices:
             raise ValueError('Select one or more solid faces in each set.')
-        return [make_reference(self.source_id, self.source, 'face', index,
+        refs = [make_reference(self.source_id, self.source, 'face', index,
                                self.names, body_frame=True) for index in indices]
+        if pinned:
+            for ref in refs:
+                if ref.get('version') != 3 or ref.get('body_frame') is not True:
+                    raise ValueError('This operation requires pinned body-local face references.')
+                ref['track_survivors'] = False
+        return refs
+
+    def _replacement_for_mode(self, record, coordinated):
+        if not coordinated or record.get('kind') != 'face':
+            return record
+        # A reviewed reference is re-pinned, not changed in the stored step or
+        # shared across draft groups. A geometry failure remains visible.
+        ref = record['reference']
+        index, = resolve_face_targets([ref], self.source, self.source_id, self.names)
+        return {'kind': 'face', 'reference': self._target_references([index], pinned=True)[0]}
 
     def parameters(self):
         if self.replacing:
             self._save_active_set()
+            coordinated = self.coordinated.isChecked()
             pairs = []
             for group in self.face_sets:
                 indices = self._group_indices(group)
-                targets = self._target_references(indices)
+                targets = self._target_references(indices, pinned=coordinated)
                 if group['replacement'] is None:
                     raise ValueError('Choose a supported replacement face, surface or plane for each set.')
-                geometry, _owner = replacement_geometry(group['replacement'], self.source, self.source_id,
-                                                        self.names, self.prefix.results)
-                record = {'target_faces': targets, 'replacement': group['replacement'],
-                          'extend_replacement': group['extend']}
-                if group['prismatic']:
-                    record[PRISMATIC_REPLACEMENT] = True
-                elif isinstance(geometry, cad.Face) and geometry.geom_type in ROUND_SUPPORT_TYPES:
-                    if (geometry.geom_type != cad.GeomType.CYLINDER or
-                            any(self.topology.faces[i].geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE)
-                                for i in indices)):
-                        record[ANALYTIC_REPLACEMENT] = True
+                selected = self._replacement_for_mode(group['replacement'], coordinated)
+                geometry, _owner = replacement_geometry(selected, self.source, self.source_id,
+                                                        self.names, self.prefix.results, pinned=coordinated)
+                record = {'target_faces': targets, 'replacement': selected, 'extend_replacement': group['extend']}
+                if not coordinated:
+                    if group['prismatic']:
+                        record[PRISMATIC_REPLACEMENT] = True
+                    elif isinstance(geometry, cad.Face) and geometry.geom_type in ROUND_SUPPORT_TYPES:
+                        if (geometry.geom_type != cad.GeomType.CYLINDER or
+                                any(self.topology.faces[i].geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE)
+                                    for i in indices)):
+                            record[ANALYTIC_REPLACEMENT] = True
                 pairs.append(record)
+            if coordinated:
+                return {'replacement_sets': pairs, COORDINATED_REPLACEMENT: True}
             return pairs[0] if len(pairs) == 1 else {'replacement_sets': pairs}
-        params = {'target_faces': self._target_references(self.indices())}
-        if not self.moving and self.heal_partitions.isChecked():
+        close_openings = self.healing and self.heal_openings.isChecked()
+        move_openings = self.moving and self.move_openings.isChecked()
+        params = {'target_faces': self._target_references(self.indices(), pinned=close_openings or move_openings)}
+        if move_openings:
+            params[MOVE_THROUGH_OPENINGS] = True
+        if close_openings:
+            params[HEAL_THROUGH_OPENINGS] = True
+        elif self.healing and self.heal_partitions.isChecked():
             params[HEAL_PARTITIONS] = True
         if self.moving:
             for key, fields in self.motion.items():
@@ -321,11 +402,21 @@ class FaceEditDialog(QtWidgets.QDialog):
             role = 'targets'
         if role is None:
             return
-        index, _ = self.manager._get_face_under_mouse(self.input_actor)
+        # In review the original is hidden rather than rendered on top of
+        # coincident result faces. A Ctrl-pick still targets the input B-rep.
+        actor = self.input_actor
+        restored_for_pick = actor is not None and not actor.GetVisibility() and self.input_visibility
+        if restored_for_pick:
+            actor.SetVisibility(True)
+        try:
+            index, _ = self.manager._get_face_under_mouse(actor)
+        finally:
+            if restored_for_pick:
+                actor.SetVisibility(False)
         if not 0 <= index < len(self.topology.faces):
             return
         face = self.topology.faces[index]
-        if self.moving and face.geom_type != cad.GeomType.PLANE:
+        if self.moving and not self.move_openings.isChecked() and face.geom_type != cad.GeomType.PLANE:
             self.message.setText(self.translate('Choose a planar face.'))
             return
         if self.replacing and face.geom_type not in ANALYTIC_SPLITTING_TYPES:
@@ -364,7 +455,17 @@ class FaceEditDialog(QtWidgets.QDialog):
         self._clear_preview()
         self.candidate = self.result_shape = None
         self.ok.setEnabled(False)
+        coordinated = self.replacing and self.coordinated.isChecked()
+        close_openings = self.healing and self.heal_openings.isChecked()
+        move_openings = self.moving and self.move_openings.isChecked()
         self.form.setRowVisible(self.replacement, self.replacing)
+        self.form.setRowVisible(self.prismatic, self.replacing and not coordinated)
+        if self.review_required:
+            self.hint.setText(tr('A saved face reference is missing. Reselect the empty sets before confirming.'))
+        else:
+            self.hint.setText(tr('Use one replacement set for each complete wall or entire cap.')
+                              if coordinated else tr('Select every side wall of each opening, without selecting its caps.')
+                              if close_openings or move_openings else self.default_hint)
         face_mode = self.replacing and self.replacement.currentData() == 'pick_face'
         self.form.setRowVisible(self.pick_face, face_mode)
         self.form.setRowVisible(self.extend, self.replacing and not (
@@ -383,35 +484,54 @@ class FaceEditDialog(QtWidgets.QDialog):
             if indices and self.input_actor is not None:
                 mesh = self.manager._face_mesh(indices, self.input_actor)
                 self.highlight_actors.append(self.manager._highlight_geometry(mesh, '#61b5ef', opacity=.4))
+            if coordinated and self.replacement_face and self.input_actor is not None:
+                index, = resolve_face_targets([self.replacement_face['reference']], self.source, self.source_id, self.names)
+                if index not in indices:
+                    mesh = self.manager._face_mesh([index], self.input_actor)
+                    self.highlight_actors.append(self.manager._highlight_geometry(mesh, '#f2a856', opacity=.5))
             feature = replace(self.feature, parameters=self.parameters(), input_id=self.source_id)
             candidate = (self.graph.replacing(feature) if self.editing is not None else
                          self.graph.inserting(len(self.graph.features), [feature]))
             if feature.id not in candidate.results:
                 raise ValueError(candidate.blocked.get(feature.id, 'Face edit did not produce a valid solid.'))
+            if coordinated or close_openings or move_openings:
+                newly_blocked = candidate.blocked.keys() - self.graph.blocked.keys()
+                if newly_blocked:
+                    raise ValueError('This face edit would block a downstream operation.')
             result = candidate.results[feature.id]
             if self.result_preview.isChecked():
                 visible = [body for body, name in zip(result.solids(), candidate.body_names[feature.id], strict=True)
                            if name not in self.hidden]
                 if not visible:
                     raise ValueError('No edited body is visible.')
+                preview_only = (coordinated or close_openings or move_openings) and self.role is None
                 if self.input_actor is not None:
-                    self.input_actor.GetProperty().SetOpacity(min(.28, self.input_opacity))
+                    if preview_only:
+                        self.input_actor.SetVisibility(False)
+                    else:
+                        self.input_actor.GetProperty().SetOpacity(min(.28, self.input_opacity))
                 self.preview_actor = self.manager.plotter.add_mesh(
                     b123d_to_pro_mesh(cad.Part(visible), .025, .16), name='face_edit_preview',
-                    color='#54b6ca', opacity=.66, pickable=False, reset_camera=False, render=False)
+                    color='#54b6ca', opacity=.91 if preview_only else .66, pickable=False, reset_camera=False, render=False)
             self.candidate, self.result_shape = candidate, result
             self.message.clear()
             self.ok.setEnabled(True)
         except (ValueError, RuntimeError) as exc:
-            self.message.setText(str(exc))
+            self.message.setText(tr(str(exc)))
         self.manager.refresh_camera_clipping()
         self.manager.plotter.render()
 
+    def current(self):
+        live = self.manager.parametric_graph
+        return live is self.graph and live.to_data() == self.baseline
+
     def accept(self):
-        if self.candidate is not None and self.manager.parametric_graph is self.graph:
-            super().accept()
-        elif self.manager.parametric_graph is not self.graph:
+        if not self.current():
             self.message.setText(self.translate('The model changed. Reopen this tool.'))
+            self.ok.setEnabled(False)
+            return
+        if self.candidate is not None:
+            super().accept()
 
     def cleanup(self, *_):
         self._closed = True

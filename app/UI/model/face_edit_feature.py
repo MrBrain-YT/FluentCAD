@@ -1,10 +1,15 @@
 """Resolve reviewed Delete Face (Heal) and Replace Face source entities."""
 import build123d as cad
 
-from UI.model.delete_face_heal import DELETE_FACE_HEAL_KIND, delete_face_heal
+from UI.model.coordinated_face_replacement import (
+    COORDINATED_REPLACEMENT, HEAL_THROUGH_OPENINGS, heal_round_opening, replace_coordinated_stock,
+)
+from UI.model.delete_face_heal import DELETE_FACE_HEAL_KIND, MAX_HEAL_FACES, delete_face_heal
 from UI.model.geometry_references import resolve_reference
 from UI.model.heal_face_partitions import HEAL_PARTITIONS, heal_face_partitions
+from UI.model.heal_prismatic_openings import heal_prismatic_openings
 from UI.model.move_planar_faces import MOVE_PLANAR_FACES_KIND, move_planar_faces
+from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS, move_prismatic_openings
 from UI.model.replace_face import MAX_REPLACE_FACES, REPLACE_FACE_KIND, replace_planar_support_sets
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT, replace_prismatic_cap
 from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ROUND_SUPPORT_TYPES
@@ -15,17 +20,25 @@ FACE_EDIT_KINDS = frozenset((DELETE_FACE_HEAL_KIND, REPLACE_FACE_KIND, MOVE_PLAN
 ORIGIN_REPLACEMENTS = {'XY': cad.Plane.XY, 'XZ': cad.Plane.XZ, 'YZ': cad.Plane.YZ}
 
 
-def resolve_face_targets(record, source, source_id, names):
+def _pinned_face(ref, source_id):
+    return (isinstance(ref, dict) and ref.get('kind') == 'face' and ref.get('feature_id') == source_id
+            and ref.get('version') == 3 and ref.get('body_frame') is True
+            and ref.get('track_survivors') is False)
+
+
+def resolve_face_targets(record, source, source_id, names, *, pinned=False):
     if (source is None or not hasattr(source, 'solids') or not isinstance(record, list) or not record
             or any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in record)):
         raise ValueError('Select one or more exact solid face references.')
+    if pinned and any(not _pinned_face(ref, source_id) for ref in record):
+        raise ValueError('This operation requires pinned body-local face references.')
     indices = [resolve_reference(ref, source, source_id, body_names=names) for ref in record]
     if len(set(indices)) != len(indices):
         raise ValueError('The same target face was selected more than once.')
     return indices
 
 
-def replacement_geometry(selection, source, source_id, names, results):
+def replacement_geometry(selection, source, source_id, names, results, *, pinned=False):
     if not isinstance(selection, dict):
         raise ValueError('Choose an eligible planar or analytic round face, surface or construction plane as the replacement.')
     kind, keys = selection.get('kind'), set(selection)
@@ -42,32 +55,43 @@ def replacement_geometry(selection, source, source_id, names, results):
     if kind == 'face' and keys == {'kind', 'reference'} and isinstance(selection['reference'], dict):
         if selection['reference'].get('kind') != 'face':
             raise ValueError('Select a referenced planar or analytic round solid face as the replacement.')
+        if pinned and not _pinned_face(selection['reference'], source_id):
+            raise ValueError('This operation requires a pinned body-local replacement face.')
         index = resolve_reference(selection['reference'], source, source_id, body_names=names)
         return source.faces()[index], body_index_for_face(source, index)
     raise ValueError('The selected replacement plane or surface is unavailable.')
 
 
 def replacement_sets(parameters):
+    coordinated = COORDINATED_REPLACEMENT in parameters
     if 'replacement_sets' in parameters:
         records = parameters['replacement_sets']
-        if set(parameters) != {'replacement_sets'} or not isinstance(records, list) or not 2 <= len(records) <= 16:
+        if coordinated:
+            if (set(parameters) != {'replacement_sets', COORDINATED_REPLACEMENT}
+                    or parameters[COORDINATED_REPLACEMENT] is not True
+                    or not isinstance(records, list) or not 1 <= len(records) <= 16):
+                raise ValueError('Choose one to sixteen reviewed coordinated replacement sets.')
+        elif set(parameters) != {'replacement_sets'} or not isinstance(records, list) or not 2 <= len(records) <= 16:
             raise ValueError('Choose between two and sixteen complete replacement sets.')
     else:
         records = [parameters]
     for record in records:
         required = {'target_faces', 'replacement', 'extend_replacement'}
-        if (not isinstance(record, dict) or set(record) - {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT} != required
-                or any(record.get(flag, True) is not True for flag in (ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT))
-                or {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT} <= set(record)):
+        modes = set() if coordinated else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT}
+        if (not isinstance(record, dict) or set(record) - modes != required
+                or any(record.get(flag, True) is not True for flag in modes)
+                or len(modes.intersection(record)) > 1):
             raise ValueError('Invalid Replace Face options.')
     return records
 
 
 def all_face_targets(kind, parameters, source, source_id, names):
     if kind != REPLACE_FACE_KIND:
-        return resolve_face_targets(parameters.get('target_faces'), source, source_id, names)
+        return resolve_face_targets(parameters.get('target_faces'), source, source_id, names,
+                                    pinned=bool({HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS}.intersection(parameters)))
     selected = [index for record in replacement_sets(parameters)
-                for index in resolve_face_targets(record['target_faces'], source, source_id, names)]
+                for index in resolve_face_targets(record['target_faces'], source, source_id, names,
+                                                  pinned=COORDINATED_REPLACEMENT in parameters)]
     if len(selected) > MAX_REPLACE_FACES:
         raise ValueError(f'Select at most {MAX_REPLACE_FACES} target faces.')
     if len(set(selected)) != len(selected):
@@ -160,6 +184,55 @@ def _replace_sets(source, parameters, source_id, names, results):
     return result
 
 
+def _coordinated_sets(source, parameters, source_id, names, results):
+    bodies, faces = tuple(source.solids()), tuple(source.faces())
+    jobs = [[] for _ in bodies]
+    for record in replacement_sets(parameters):
+        picks = resolve_face_targets(record['target_faces'], source, source_id, names, pinned=True)
+        tool, tool_owner = replacement_geometry(record['replacement'], source, source_id, names, results, pinned=True)
+        for pick in picks:
+            owner = body_index_for_face(source, pick)
+            if owner is None or owner == tool_owner:
+                raise ValueError('Pick a replacement face on a different solid, or use a plane or surface.')
+            jobs[owner].append((faces[pick], tool, record['extend_replacement']))
+    pieces = [replace_coordinated_stock(body, group) if group else body
+              for body, group in zip(bodies, jobs, strict=True)]
+    return _preserved_body_list(bodies, pieces)
+
+
+def _preserved_body_list(originals, pieces):
+    result = cad.Part(pieces)
+    solids = tuple(result.solids())
+    if (not result.is_valid or len(solids) != len(originals) or len(pieces) != len(originals)
+            or any(not piece.is_same(solid) for piece, solid in zip(pieces, solids, strict=True))):
+        raise ValueError('The face edit did not preserve the reviewed solid list and its order.')
+    return result
+
+
+def _edit_openings(source, indices, edit):
+    if not 1 <= len(indices) <= MAX_HEAL_FACES:
+        raise ValueError('Select one to ninety-six walls of complete through openings.')
+    bodies, faces = tuple(source.solids()), tuple(source.faces())
+    jobs = [[] for _ in bodies]
+    for i in indices:
+        owner = body_index_for_face(source, i)
+        if owner is None:
+            raise ValueError('Each opening wall must have one stable solid owner.')
+        jobs[owner].append(faces[i])
+    return _preserved_body_list(bodies, [edit(body, selected) if selected else body
+                                        for body, selected in zip(bodies, jobs, strict=True)])
+
+
+def _heal_openings(source, indices):
+    def heal(body, selected):
+        try:
+            return heal_round_opening(body, selected)
+        except ValueError:
+            return heal_prismatic_openings(body, selected)
+
+    return _edit_openings(source, indices, heal)
+
+
 def rebuild_face_edit(kind, parameters, source, source_id, names, results, number=float):
     indices = all_face_targets(kind, parameters, source, source_id, names)
     owners = {body_index_for_face(source, i) for i in indices}
@@ -167,6 +240,8 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
         raise ValueError('Each selected face must belong to one unambiguous solid.')
     owners = tuple(sorted(owners))
     if kind == DELETE_FACE_HEAL_KIND:
+        if set(parameters) == {'target_faces', HEAL_THROUGH_OPENINGS} and parameters[HEAL_THROUGH_OPENINGS] is True:
+            return _heal_openings(source, indices), owners
         if set(parameters) == {'target_faces', HEAL_PARTITIONS} and parameters[HEAL_PARTITIONS] is True:
             return heal_face_partitions(source, indices), owners
         if set(parameters) != {'target_faces'}:
@@ -174,11 +249,18 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
         return delete_face_heal(source, indices), owners
     if kind == MOVE_PLANAR_FACES_KIND:
         keys = ('translation', 'rotation', 'pivot')
-        if set(parameters) != {'target_faces', *keys} or any(not isinstance(parameters[key], list)
-                                                          or len(parameters[key]) != 3 for key in keys):
+        opening_mode = MOVE_THROUGH_OPENINGS in parameters
+        allowed = {MOVE_THROUGH_OPENINGS} if opening_mode else set()
+        if (set(parameters) != {'target_faces', *keys, *allowed}
+                or opening_mode and parameters[MOVE_THROUGH_OPENINGS] is not True
+                or any(not isinstance(parameters[key], list) or len(parameters[key]) != 3 for key in keys)):
             raise ValueError('Invalid Move Faces settings.')
         vectors = [tuple(number(value) for value in parameters[key]) for key in keys]
+        if opening_mode:
+            return _edit_openings(source, indices, lambda body, faces: move_prismatic_openings(body, faces, *vectors)), owners
         return move_planar_faces(source, indices, *vectors), owners
     if kind == REPLACE_FACE_KIND:
+        if COORDINATED_REPLACEMENT in parameters:
+            return _coordinated_sets(source, parameters, source_id, names, results), owners
         return _replace_sets(source, parameters, source_id, names, results), owners
     raise ValueError('Unknown face edit.')

@@ -3150,6 +3150,72 @@ _RU = {
     'Replace planar supports or complete cylindrical, conical and spherical walls.': 'Заменяет плоские опоры и полные цилиндрические, конические или сферические стенки.',
     'Use the entire analytic support instead of the trimmed surface.': 'Использовать всю опорную поверхность, а не только её обрезанный участок.',
     'Choose a planar, cylindrical, conical or spherical face.': 'Выберите плоскую, цилиндрическую, коническую или сферическую грань.',
+    'Replace Face': 'Заменить грань',
+    'Edit Replace Face': 'Редактировать замену грани',
+    'Delete Face': 'Удалить грань',
+    'Delete Face (Heal)': 'Удалить грань с восстановлением',
+    'Edit Delete Face': 'Редактировать удаление грани',
+    'Move Faces': 'Переместить грани',
+    'Edit Move Faces': 'Редактировать перемещение граней',
+    'Faces to Remove': 'Удаляемые грани',
+    'Faces to Move': 'Перемещаемые грани',
+    'Target Faces': 'Целевые грани',
+    'solid faces': 'грани тела',
+    'selected': 'выбрано',
+    '1 selected': 'Выбрана 1 грань',
+    'Choose a replacement': 'Выберите замену',
+    'Pick a Solid Face': 'Указать грань тела',
+    'Replacement': 'Замена',
+    'Solid Face': 'Грань тела',
+    'replacement face': 'замещающая грань',
+    'Extend Replacement': 'Продлить замену',
+    'Use the entire analytic support instead of the trimmed surface.':
+        'Использовать всю опорную поверхность вместо её обрезанного участка.',
+    'Replace planar supports or complete cylindrical, conical and spherical walls.':
+        'Заменяйте плоские опоры или целые цилиндрические, конические и сферические стенки.',
+    'Selected faces are removed only if the solid can be healed.':
+        'Грани удаляются, только если тело можно восстановить.',
+    'Move planar supports on a convex solid.': 'Перемещайте плоские опоры выпуклого тела.',
+    'A saved face reference is missing. Reselect the empty sets before confirming.':
+        'Сохранённая ссылка на грань потеряна. Заново заполните пустые наборы перед подтверждением.',
+    'Replace Walls and Caps Together': 'Заменять стенки и торцы вместе',
+    'Rebuild round walls and parallel ends together, including cylindrical holes in a uniform extrusion.':
+        'Перестроить круглые стенки и параллельные торцы вместе, в том числе цилиндрические отверстия в прямом выдавливании.',
+    'Use one replacement set for each complete wall or entire cap.':
+        'Для каждой целой стенки или торца добавьте отдельный набор замены.',
+    'Close Complete Through Openings': 'Закрыть сквозные отверстия',
+    'Select all walls of each through opening to close. Other openings are kept.':
+        'Выберите все стенки каждого закрываемого сквозного отверстия. Другие отверстия сохранятся.',
+    'Select every side wall of each opening, without selecting its caps.':
+        'Выберите все боковые стенки каждого отверстия, не выбирая торцы.',
+    'This face edit would block a downstream operation.': 'Это изменение заблокирует одну из следующих операций.',
+    'This operation requires pinned body-local face references.': 'Нужны однозначные ссылки на грани выбранных тел.',
+    'This operation requires a pinned body-local replacement face.': 'Нужна однозначная ссылка на замещающую грань.',
+    'The replacement cap planes would cross or collapse.': 'Замещающие торцы пересекутся или совпадут.',
+    'A coordinated cap replacement must be parallel to the selected cap.': 'Замещающая плоскость должна быть параллельна торцу.',
+    'The trimmed replacement does not cover the final cap; extend it or choose a larger face.':
+        'Замещающая грань не покрывает новый торец. Продлите её или выберите грань большего размера.',
+    'Healing through openings requires exactly two matching pierced caps.':
+        'Для закрытия сквозных отверстий нужны два одинаковых торца с отверстиями.',
+    'Select every wall of each complete through opening; blind or unrelated walls are not filled.':
+        'Выберите все стенки сквозного отверстия. Глухие отверстия и посторонние стенки не заполняются.',
+    'A replacement bore would reach an unselected opening or the outside boundary.':
+        'Замещающее отверстие коснётся другого отверстия или наружной границы.',
+    'The replacement bores would intersect or touch.': 'Замещающие отверстия пересекутся или коснутся друг друга.',
+    'The solid is not one uniform extrusion with complete through openings.':
+        'Тело не является прямым выдавливанием с целыми сквозными отверстиями.',
+    'Move Complete Through Openings': 'Перемещать сквозные отверстия',
+    'Move all walls of each picked opening together in the cap plane.':
+        'Перемещать все стенки выбранного отверстия вместе в плоскости торца.',
+    'Select all the side walls of each through opening to move.':
+        'Выберите все боковые стенки каждого перемещаемого отверстия.',
+    'Move the openings in the cap plane or rotate around its normal.':
+        'Перемещайте отверстия в плоскости торца или вращайте вокруг нормали к ней.',
+    'A moved opening would touch or leave the outside boundary.':
+        'Отверстие коснётся наружной границы или выйдет за неё.',
+    'The openings would touch or intersect.': 'Отверстия коснутся друг друга или пересекутся.',
+    'The openings would overlap or enclose each other.': 'Отверстия наложатся друг на друга.',
+    'The motion leaves the selected openings unchanged.': 'Выбранные отверстия не меняются при таком движении.',
     'Preserve Prismatic Openings': 'Сохранять отверстия в торце',
     'Move a planar cap to a parallel plane and keep its extruded walls and holes.': 'Переносит плоский торец на параллельную плоскость, сохраняя профиль стенок и отверстий.',
     'Remove Selected Seams': 'Удалить швы между выбранными гранями',

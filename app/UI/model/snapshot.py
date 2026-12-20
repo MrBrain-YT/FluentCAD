@@ -681,6 +681,7 @@ _MIXED_SPLIT_ARCHIVE_VERSION = 253
 _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION = 254
 _REFERENCED_MOVE_ARCHIVE_VERSION = 255
 _REFERENCED_SCALE_ARCHIVE_VERSION = 256
+_COORDINATED_FACE_ARCHIVE_VERSION = 257
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -793,6 +794,15 @@ def _uses_face_offset_sets(manifest):
     from UI.model.offset_face_sets import OFFSET_FACE_SETS
 
     return any(OFFSET_FACE_SETS in args for args in _feature_records(manifest, 'press_pull'))
+
+
+def _uses_coordinated_face_edits(manifest):
+    from UI.model.coordinated_face_replacement import COORDINATED_REPLACEMENT, HEAL_THROUGH_OPENINGS
+    from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS
+
+    return (any(COORDINATED_REPLACEMENT in args for args in _feature_records(manifest, 'replace_face'))
+            or any(HEAL_THROUGH_OPENINGS in args for args in _feature_records(manifest, 'delete_face_heal'))
+            or any(MOVE_THROUGH_OPENINGS in args for args in _feature_records(manifest, 'move_planar_faces')))
 
 
 def _uses_round_face_edits(manifest):
@@ -1226,6 +1236,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0,
                               _MIXED_SPLIT_ARCHIVE_VERSION if _uses_mixed_body_split(manifest) else 0,
                               _REFERENCED_SCALE_ARCHIVE_VERSION if _uses_referenced_scale(manifest) else 0,
+                              _COORDINATED_FACE_ARCHIVE_VERSION if _uses_coordinated_face_edits(manifest) else 0,
                               _REFERENCED_MOVE_ARCHIVE_VERSION if _uses_referenced_move(manifest) else 0,
                               _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION if _uses_projected_face_split(manifest) else 0,
                               _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
@@ -1618,6 +1629,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION,
                                                                          _REFERENCED_MOVE_ARCHIVE_VERSION,
                                                                          _REFERENCED_SCALE_ARCHIVE_VERSION,
+                                                                         _COORDINATED_FACE_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
@@ -1685,6 +1697,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _ADVANCED_TAP_ARCHIVE_VERSION
                     and _uses_advanced_tap(manifest) != (version == _ADVANCED_TAP_ARCHIVE_VERSION)):
                 raise ValueError('Invalid advanced tap archive version.')
+            if (version <= _COORDINATED_FACE_ARCHIVE_VERSION
+                    and _uses_coordinated_face_edits(manifest) != (version == _COORDINATED_FACE_ARCHIVE_VERSION)):
+                raise ValueError('Invalid coordinated face edit archive version.')
             if (version <= _REFERENCED_SCALE_ARCHIVE_VERSION
                     and _uses_referenced_scale(manifest) != (version == _REFERENCED_SCALE_ARCHIVE_VERSION)):
                 raise ValueError('Invalid referenced Scale archive version.')
