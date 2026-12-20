@@ -512,7 +512,7 @@ class FeatureGraph:
         prefix._features = self._features[:index]
         ids = {feature.id for feature in prefix._features}
         for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
-                     'model_dimension_values', 'drilled_threads'):
+                     'model_dimension_values', 'drilled_threads', 'fillet_patch_groups'):
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
 
@@ -565,7 +565,7 @@ class FeatureGraph:
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
         for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
-                     'model_dimension_values', 'drilled_threads'):
+                     'model_dimension_values', 'drilled_threads', 'fillet_patch_groups'):
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
 
@@ -622,7 +622,7 @@ class FeatureGraph:
         typed_scope = ChainMap(bound_quantities, quantities, values)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
-        drilled_threads = {}
+        drilled_threads, fillet_patch_groups = {}, {}
         start = 0
         active_links = []
         all_ids = {feature.id for feature in features}
@@ -668,7 +668,8 @@ class FeatureGraph:
                                        (previous.measurements, measurements),
                                        (previous.reviewed_touched, reviewed_touched),
                                        (previous.model_dimension_values, model_dimension_values),
-                                       (previous.drilled_threads, drilled_threads)):
+                                       (previous.drilled_threads, drilled_threads),
+                                       (previous.fillet_patch_groups, fillet_patch_groups)):
                     if key in source:
                         target[key] = source[key]
                 if new.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND) and key in results:
@@ -2342,8 +2343,13 @@ class FeatureGraph:
                                     radius_points(group), chord, reviewed)
 
                         groups = [fillet_group(group) for group in groups]
-                        result = (setback_edge_groups(source, groups, span) if corner == SETBACK_FILLET
-                                  else fillet_edge_groups(source, groups))
+                        if corner == SETBACK_FILLET:
+                            result = setback_edge_groups(source, groups, span)
+                        else:
+                            generated = []
+                            result = fillet_edge_groups(source, groups, generated_faces=generated)
+                            if generated:
+                                fillet_patch_groups[feature.id] = tuple(generated)
                     elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
                         indices, radius = selected_edges(args['edges']), number(args['radius'])
@@ -2691,6 +2697,14 @@ class FeatureGraph:
                                                reviewed_pattern_names, number)
                     result = embossed.shape
                     reviewed_touched[feature.id] = (embossed.target,)
+                elif feature.kind == 'press_pull' and 'offset_face_sets' in args:
+                    from UI.model.offset_face_sets import rebuild_offset_sets
+
+                    if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Independent offsets need the active solid input at this Timeline position.')
+                    names = body_names.get(feature.input_id, ())
+                    result, touched = rebuild_offset_sets(source, args, feature.input_id, names, number)
+                    reviewed_touched[feature.id] = tuple(names[i] for i in touched)
                 elif feature.kind == 'press_pull' and 'exact_face_offset' in args:
                     from UI.model.exact_face_offset import rebuild_exact_offset
 
@@ -2769,13 +2783,13 @@ class FeatureGraph:
             if feature.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND):
                 active_links.append(feature)
         return (results, blocked, body_names, link_issues, measurements, reviewed_touched,
-                model_dimension_values, drilled_threads)
+                model_dimension_values, drilled_threads, fillet_patch_groups)
 
     def rebuild(self, *, previous=None):
         features = self.features
         (self.results, self.blocked, self.body_names, self.link_issues,
          self.measurements, self.reviewed_touched, self.model_dimension_values,
-         self.drilled_threads) = self._build(features, self.parameters, previous)
+         self.drilled_threads, self.fillet_patch_groups) = self._build(features, self.parameters, previous)
         self._features = features
         return self.results
 
@@ -2783,7 +2797,7 @@ class FeatureGraph:
         features = tuple(deepcopy(features))
         parameters = self._parameters.with_expressions(parameters)
         (results, blocked, body_names, link_issues, measurements,
-         reviewed_touched, model_dimension_values, drilled_threads) = self._build(features, parameters, self)
+         reviewed_touched, model_dimension_values, drilled_threads, fillet_patch_groups) = self._build(features, parameters, self)
         self._features, self._parameters = features, parameters
         self.results, self.blocked, self.body_names = results, blocked, body_names
         self.link_issues = link_issues
@@ -2791,6 +2805,7 @@ class FeatureGraph:
         self.reviewed_touched = reviewed_touched
         self.model_dimension_values = model_dimension_values
         self.drilled_threads = drilled_threads
+        self.fillet_patch_groups = fillet_patch_groups
 
     def to_data(self):
         data = {'version': 1, 'parameters': deepcopy(dict(self._parameters)),

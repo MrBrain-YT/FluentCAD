@@ -193,3 +193,44 @@ def replace_prismatic_cap(body, cap, target, *, extend=False):
         raise ValueError('The replacement plane must be parallel to the prismatic cap.')
     distance = (plane.origin-cap.center()).dot(direction)
     return offset_prismatic_cap(body, cap, distance, coverage=target if isinstance(target, cad.Face) and not extend else None)
+
+
+def offset_prismatic_caps(body, assignments):
+    """Shift both opposed caps of one verified uniform extrusion independently."""
+    if len(assignments) != 2 or not body.is_valid or any(face.geom_type != cad.GeomType.PLANE for face, _ in assignments):
+        raise ValueError('A prismatic pair needs two opposed planar caps of a uniform extrusion.')
+    (top, high_delta), (bottom, low_delta) = assignments
+    if top.is_same(bottom) or any(sum(f.is_same(cap) for f in body.faces()) != 1 for cap in (top, bottom)):
+        raise ValueError('Both caps must belong uniquely to the input body.')
+    normal = top.normal_at().normalized()
+    height = (top.center() - bottom.center()).dot(normal)
+    tolerance = max(1.e-7, 1.e-9 * max(abs(height), abs(high_delta), abs(low_delta)))
+    new_height = height + high_delta + low_delta
+    if bottom.normal_at().dot(normal) > -1. + 1.e-9 or height <= tolerance:
+        raise ValueError('The selected caps must have opposed normals and enclose a positive volume.')
+    if new_height <= tolerance:
+        raise ValueError('The two offset cap planes would cross or collapse.')
+    if not _area_and_topology(top.moved(cad.Location(-height * normal)), bottom, tolerance):
+        raise ValueError('The two caps must have identical translated footprints and through openings.')
+    if any(not _proved_side(wall, normal) for wall in body.faces()
+           if not wall.is_same(top) and not wall.is_same(bottom)):
+        raise ValueError('The two caps must have straight side walls parallel to the extrusion direction.')
+    original = cad.Solid.extrude(bottom, height * normal)
+    if (not original.is_valid or len(original.faces()) != len(body.faces())
+            or not math.isclose(original.volume, body.volume, rel_tol=5.e-8, abs_tol=tolerance**2)
+            or not math.isclose(_solid_boolean(BRepAlgoAPI_Common, original, body).volume, body.volume,
+                                rel_tol=5.e-8, abs_tol=tolerance**2)):
+        raise ValueError('The stock contains blind, internal or nonuniform extrusion geometry.')
+    new_bottom = bottom.moved(cad.Location(-low_delta * normal))
+    result = cad.Solid.extrude(new_bottom, new_height * normal)
+    new_top = top.moved(cad.Location(high_delta * normal))
+    if (not result.is_valid or len(result.faces()) != len(body.faces())
+            or not math.isclose(result.volume, top.area * new_height, rel_tol=5.e-8, abs_tol=tolerance**2)):
+        raise ValueError('The prismatic offset did not preserve the reviewed walls and openings.')
+    for moved in (new_bottom, new_top):
+        matches = [f for f in result.faces() if f.geom_type == cad.GeomType.PLANE
+                   and f.normal_at().dot(moved.normal_at()) >= 1. - 1.e-9
+                   and _area_and_topology(moved, f, tolerance)]
+        if len(matches) != 1:
+            raise ValueError('Could not verify an offset cap and all its through openings.')
+    return result

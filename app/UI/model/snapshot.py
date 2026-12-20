@@ -676,6 +676,7 @@ _PANE_GRID_ARCHIVE_VERSION = 247
 _OPPOSITE_RETURNS_ARCHIVE_VERSION = 248
 _INDEPENDENT_CORNER_ARCHIVE_VERSION = 249
 _POSITIONED_BENDS_ARCHIVE_VERSION = 250
+_OFFSET_FACE_SETS_ARCHIVE_VERSION = 252
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -757,6 +758,12 @@ def _uses_exact_face_offset(manifest):
     from UI.model.exact_face_offset import EXACT_OFFSET_FLAG
 
     return any(EXACT_OFFSET_FLAG in args for args in _feature_records(manifest, 'press_pull'))
+
+
+def _uses_face_offset_sets(manifest):
+    from UI.model.offset_face_sets import OFFSET_FACE_SETS
+
+    return any(OFFSET_FACE_SETS in args for args in _feature_records(manifest, 'press_pull'))
 
 
 def _uses_round_face_edits(manifest):
@@ -1186,6 +1193,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _SURFACE_FRACTION_ARCHIVE_VERSION if _uses_surface_path_fraction(manifest) else 0,
                               _ROUND_FACE_EDIT_ARCHIVE_VERSION if _uses_round_face_edits(manifest) else 0,
                               _EXACT_FACE_OFFSET_ARCHIVE_VERSION if _uses_exact_face_offset(manifest) else 0,
+                              _OFFSET_FACE_SETS_ARCHIVE_VERSION if _uses_face_offset_sets(manifest) else 0,
                               _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0,
                               _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
@@ -1572,6 +1580,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _OPPOSITE_RETURNS_ARCHIVE_VERSION,
                                                                          _INDEPENDENT_CORNER_ARCHIVE_VERSION,
                                                                          _POSITIONED_BENDS_ARCHIVE_VERSION,
+                                                                         _OFFSET_FACE_SETS_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
@@ -1642,6 +1651,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _MULTI_PLANE_SPLIT_ARCHIVE_VERSION
                     and _uses_multi_plane_split(manifest) != (version == _MULTI_PLANE_SPLIT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid native multi-plane split format version.')
+            if (version <= _OFFSET_FACE_SETS_ARCHIVE_VERSION
+                    and _uses_face_offset_sets(manifest) != (version == _OFFSET_FACE_SETS_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native independent face offset version.')
             if (version <= _EXACT_FACE_OFFSET_ARCHIVE_VERSION
                     and _uses_exact_face_offset(manifest) != (version == _EXACT_FACE_OFFSET_ARCHIVE_VERSION)):
                 raise ValueError('Invalid native exact face offset format version.')

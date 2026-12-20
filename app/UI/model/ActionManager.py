@@ -452,10 +452,17 @@ class ActionManager():
             return 'profile', profiles[actor], tuple(picker.GetPickPosition())
         if body is None or actor != body:
             return None
-        data = body.GetMapper().GetInput().GetCellData().GetArray('face_id')
-        if data is None:
+        if self.section_obscures_pick is not None and self.section_obscures_pick(
+                self.plotter.renderer, self.plotter.iren.get_event_position(), picker.GetPickPosition()):
             return None
-        face = data.GetValue(picker.GetCellId())
+        mesh = body.GetMapper().GetInput()
+        cell = picker.GetCellId()
+        data = mesh.GetCellData().GetArray('face_id') if mesh is not None else None
+        if data is None or not 0 <= cell < data.GetNumberOfTuples():
+            return None
+        face = int(data.GetValue(cell))
+        if not 0 <= face < len(self.current_part.faces()):
+            return None
         edge = self._edge_on_face(face, tolerance=8.)
         return ('edge', edge, None) if edge is not None else ('face', face, None)
 

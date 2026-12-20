@@ -2470,6 +2470,8 @@ class LayoutManager:
         elif ShellDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(ShellDialog(manager, self.model_browser, self.window, editing=feature,
                                                   translate=getattr(getattr(self, 'shell_language', None), 'text', str)), 'Edit Shell')
+        elif feature.kind == 'press_pull' and 'offset_face_sets' in feature.parameters:
+            return self.open_offset_face_sets(editing=feature)
         elif SolidDetailDialog.can_edit_on_body(manager.parametric_graph, feature, 'press_pull'):
             self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window, editing=feature),
                                       'Edit Offset Face')
@@ -6111,6 +6113,21 @@ class LayoutManager:
             self.report_status(str(exc))
             return None
 
+    def open_offset_face_sets(self, *, editing=None):
+        from UI.main.offset_face_sets_dialog import OffsetFaceSetsDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the current operation before editing faces.')
+            return None
+        try:
+            dialog = OffsetFaceSetsDialog(self, self.window, editing=editing)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def _open_solid_split(self, dialog_class, title):
         manager = self.action_manager
         if not self._direct_model_allowed():
@@ -6163,6 +6180,8 @@ class LayoutManager:
         from UI.main.construction_pattern_dialog import ConstructionPatternDialog
         from UI.main.entity_mirror_dialog import EntityMirrorDialog
         from UI.main.native_emboss_dialog import NativeEmbossDialog
+        from UI.main.offset_face_sets_dialog import OffsetFaceSetsDialog
+        from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
@@ -6211,7 +6230,7 @@ class LayoutManager:
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
                                                         FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog,
                                                         OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog,
-                                                        NativeEmbossDialog))
+                                                        NativeEmbossDialog, OffsetFaceSetsDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -6352,6 +6371,11 @@ class LayoutManager:
                     elif isinstance(dialog, (AlignEditDialog, FacePatternDialog, BodyPatternDialog, OrderedFeaturePatternDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reviewing this operation.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
+                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog)):
+                        if not dialog.current() or dialog.candidate is None:
+                            raise ValueError('The model changed while reviewing the selected operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog, FaceEditDialog)):
@@ -9503,9 +9527,24 @@ class LayoutManager:
         return True
 
     def try_edit_press_pull_round(self, index):
-        from UI.model.fillet_face_edit import editable_fillet_face
+        from UI.model.fillet_face_edit import editable_fillet_face, grouped_fillet_face
 
         manager = self.action_manager
+        group = grouped_fillet_face(manager.parametric_graph, manager.current_part, index)
+        if group is not None:
+            step, selection = group
+            if selection is None:
+                tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+                self.report_status(tr('Edit this fillet in the Timeline; its face does not identify one constant-radius set.'))
+                return True
+            from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
+
+            try:
+                dialog = PressPullRadiusDialog(self, step, selection, index)
+                self.show_scene_operation(dialog, dialog.windowTitle())
+            except (ValueError, RuntimeError) as exc:
+                self.report_status(str(exc))
+            return True
         feature = editable_fillet_face(manager.parametric_graph, manager.current_part, index)
         if feature is None:
             return False
@@ -9823,6 +9862,7 @@ class LayoutManager:
             ("align", "Align", lambda: transform_model("align")),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
+            ("offset_face_sets", "Offset Face Sets", self.open_offset_face_sets),
             ("split_face", "Split Face", self.open_split_face_command),
             ("split_body", "Split Body", self.open_split_body_command),
             ("split_body_planes", "Split Body by Planes", self.open_split_body_by_planes),

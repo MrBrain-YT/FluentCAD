@@ -2,6 +2,7 @@
 import math
 import numpy as np
 import build123d as cad
+from OCP.Standard import Standard_Failure
 from UI.model.fillet_radius_law import add_point_radius_law, validated_radius_points
 from UI.model.solid_operations import build_extrusion
 
@@ -75,7 +76,7 @@ def fillet_edges(shape, indices, radius, end_radius=None):
     return fillet_edge_groups(shape, [(indices, radius, end_radius)])
 
 
-def fillet_edge_groups(shape, groups, *, strict_scope=False):
+def fillet_edge_groups(shape, groups, *, strict_scope=False, generated_faces=None):
     """Build all rounds against the same input; never remap edges on a partially rounded shape."""
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 
@@ -113,7 +114,8 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False):
     # Work on each touched solid in source order so Browser body IDs stay stable.
     if len(body.solids()) == 1:
         _, edges = _selected_edges(shape, sorted(used))
-        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet, strict_scope)
+        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet, strict_scope,
+                            generated_faces, tuple(range(len(groups))))
     pending = set(used)
     output = []
     for solid in body.solids():
@@ -123,11 +125,13 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False):
             if index is not None:
                 edges[index] = edge
                 pending.remove(index)
-        local_groups = [(local, radius, end, points, chord, reviewed)
-                        for indices, radius, end, points, chord, reviewed in groups
+        local_groups = [(group_index, (local, radius, end, points, chord, reviewed))
+                        for group_index, (indices, radius, end, points, chord, reviewed) in enumerate(groups)
                         if (local := [i for i in indices if i in edges])]
         if local_groups:
-            result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet, strict_scope)
+            indices, specs = zip(*local_groups, strict=True)
+            result = _fillet_solid(cad.Part([solid]), specs, edges, BRepFilletAPI_MakeFillet, strict_scope,
+                                   generated_faces, indices)
             output.append(result.solids()[0])
         else:
             output.append(solid)
@@ -136,11 +140,21 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False):
     return _validate(cad.Part(output))
 
 
-def _fillet_solid(body, groups, edges, make_fillet, strict_scope):
+def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_faces, group_indices):
     if not strict_scope and len(groups) == 1 and not any(groups[0][3:]) and groups[0][2] in (None, groups[0][1]):
         result = _validate(body.fillet(groups[0][1], list(edges.values())))
         if len(result.solids()) != 1:
             raise ValueError('A fillet must preserve the original solid.')
+        if generated_faces is not None:
+            # One legacy group on this body. Only candidate cylindrical
+            # patches not already shared with the stock are indexed; callers
+            # also prove the patch did not already lie on a source support.
+            prior = {}
+            for face in body.faces():
+                prior.setdefault(hash(face.wrapped), []).append(face)
+            generated_faces.extend((group_indices[0], face) for face in result.faces()
+                                   if face.geom_type == cad.GeomType.CYLINDER
+                                   and not any(face.is_same(old) for old in prior.get(hash(face.wrapped), ())))
         return result
 
     builder = make_fillet(body.wrapped)
@@ -196,6 +210,29 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope):
         if builder.IsDone():
             result = _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
             if len(result.solids()) == 1:
+                if generated_faces is not None:
+                    # OCCT's generated history, unlike a radius comparison,
+                    # distinguishes sets even when their numeric radii match.
+                    from OCP.TopAbs import TopAbs_FACE
+
+                    cylindrical = {}
+                    for face in result.faces():
+                        if face.geom_type == cad.GeomType.CYLINDER:
+                            cylindrical.setdefault(hash(face.wrapped), []).append(face)
+                    for contour, group_index in contours.items():
+                        original_index = group_indices[group_index]
+                        for member in range(1, builder.NbEdges(contour) + 1):
+                            old = builder.Edge(contour, member)
+                            try:
+                                created = builder.Generated(old)
+                            except (RuntimeError, Standard_Failure):
+                                # A missing history witness never prevents an otherwise
+                                # valid fillet. It only disables the direct face edit.
+                                continue
+                            for generated in created:
+                                if generated.ShapeType() == TopAbs_FACE:
+                                    generated_faces.extend((original_index, face)
+                                        for face in cylindrical.get(hash(generated), ()) if face.wrapped.IsSame(generated))
                 return result
     except RuntimeError as exc:
         raise ValueError('The selected edges cannot be filleted with those radii.') from exc

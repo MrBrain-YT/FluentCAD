@@ -25,20 +25,20 @@ class EdgeSetList(QtWidgets.QWidget):
     added = QtCore.Signal()
     removed = QtCore.Signal()
 
-    def __init__(self, command, dimension, parent=None, *, entity='edge'):
+    def __init__(self, command, dimension, parent=None, *, entity='edge', translate=str, row_label=None):
         super().__init__(parent)
-        self.entity = entity
+        self.entity, self.row_label = entity, row_label
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
         bar = QtWidgets.QHBoxLayout()
-        bar.addWidget(QtWidgets.QLabel('Selection Sets'), 1)
+        bar.addWidget(QtWidgets.QLabel(translate('Selection Sets')), 1)
         for mark, label, signal in (('+', 'Add selection set', self.added),
                                     ('×', 'Remove selection set', self.removed)):
             button = QtWidgets.QToolButton()
             button.setText(mark)
-            button.setAccessibleName(label)
-            button.setToolTip(label)
+            button.setAccessibleName(translate(label))
+            button.setToolTip(translate(label))
             button.clicked.connect(signal.emit)
             bar.addWidget(button)
             if mark == '+':
@@ -48,7 +48,7 @@ class EdgeSetList(QtWidgets.QWidget):
         layout.addLayout(bar)
         self.table = QtWidgets.QTreeWidget()
         self.table.setAccessibleName(f'{command} selection sets')
-        self.table.setHeaderLabels(['Selection Set', 'Type', dimension])
+        self.table.setHeaderLabels([translate('Selection Set'), translate('Type'), dimension])
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
         self.table.setAllColumnsShowFocus(True)
@@ -71,7 +71,8 @@ class EdgeSetList(QtWidgets.QWidget):
                 item = self.table.topLevelItem(index)
                 if item is None:
                     item = QtWidgets.QTreeWidgetItem(self.table)
-                selection = f'{index + 1}: {count} {self.entity}' + ('s' if count != 1 else '')
+                selection = (self.row_label(index + 1, count) if self.row_label is not None
+                             else f'{index + 1}: {count} {self.entity}' + ('s' if count != 1 else ''))
                 for col, value in enumerate((selection, mode, measure)):
                     item.setText(col, value)
                     item.setToolTip(col, value)
