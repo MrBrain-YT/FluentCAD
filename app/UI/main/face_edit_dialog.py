@@ -9,10 +9,13 @@ from UI.main.fillet_sets import EdgeSetList
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.face_edit_feature import FACE_EDIT_KINDS, ORIGIN_REPLACEMENTS, replacement_sets, resolve_face_targets
+from UI.model.face_edit_feature import FACE_EDIT_KINDS, ORIGIN_REPLACEMENTS, replacement_geometry, replacement_sets, resolve_face_targets
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference
+from UI.model.heal_face_partitions import HEAL_PARTITIONS
 from UI.model.offset_face_chain import TangentFaceGraph
+from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT
+from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ANALYTIC_SPLITTING_TYPES, ROUND_SUPPORT_TYPES
 from UI.model.surface_body import SurfaceBody
 
 
@@ -47,7 +50,7 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.face_sets = [{'seeds': set(resolve_face_targets(row['target_faces'], self.source,
                                                                  self.source_id, self.names)),
                                'replacement': row['replacement'], 'extend': row['extend_replacement'],
-                               'tangent': False}
+                               'tangent': False, 'prismatic': row.get(PRISMATIC_REPLACEMENT, False)}
                               for row in replacement_sets(saved)]
             self.seeds = self.face_sets[0]['seeds']
         elif editing:
@@ -56,7 +59,7 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
             self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
         if self.replacing and not self.face_sets:
-            self.face_sets = [{'seeds': self.seeds, 'replacement': None, 'extend': False, 'tangent': True}]
+            self.face_sets = [{'seeds': self.seeds, 'replacement': None, 'extend': False, 'tangent': True, 'prismatic': False}]
         active = self.face_sets[0] if self.replacing else {}
         self.role = 'targets' if not self.seeds else None
         self.replacement_face = None
@@ -76,7 +79,7 @@ class FaceEditDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
 
-        hint = QtWidgets.QLabel(tr('Replace planar supports on convex solids or full cylindrical walls with a coaxial wall.'
+        hint = QtWidgets.QLabel(tr('Replace planar supports or complete cylindrical, conical and spherical walls.'
                                   if self.replacing else 'Move planar supports on a convex solid.' if self.moving
                                   else 'Selected faces are removed only if the solid can be healed.'))
         hint.setWordWrap(True)
@@ -105,7 +108,7 @@ class FaceEditDialog(QtWidgets.QDialog):
                 item = self.prefix.results.get(step.id)
                 if isinstance(item, cad.Plane):
                     self.replacement.addItem(step.name, {'kind': 'plane', 'feature_id': step.id})
-                elif isinstance(item, SurfaceBody) and item.face.geom_type in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
+                elif isinstance(item, SurfaceBody) and item.face.geom_type in ANALYTIC_SPLITTING_TYPES:
                     self.replacement.addItem(step.name, {'kind': 'surface', 'feature_id': step.id})
             if isinstance(reference := active.get('replacement'), dict):
                 if reference.get('kind') == 'face':
@@ -116,10 +119,20 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.pick_face = SelectionInput(tr('replacement face'), self.toggle_replacement, self.clear_replacement)
         self.extend = QtWidgets.QCheckBox(tr('Extend Replacement'))
         self.extend.setChecked(active.get('extend', False))
-        self.extend.setToolTip(tr('Use the entire planar or cylindrical support instead of the trimmed surface.'))
+        self.extend.setToolTip(tr('Use the entire analytic support instead of the trimmed surface.'))
         form.addRow(tr('Replacement'), self.replacement)
         form.addRow(tr('Solid Face'), self.pick_face)
         form.addRow('', self.extend)
+        self.prismatic = QtWidgets.QCheckBox(tr('Preserve Prismatic Openings'))
+        self.prismatic.setChecked(active.get('prismatic', False))
+        self.prismatic.setToolTip(tr('Move a planar cap to a parallel plane and keep its extruded walls and holes.'))
+        form.addRow('', self.prismatic)
+        form.setRowVisible(self.prismatic, self.replacing)
+        self.heal_partitions = QtWidgets.QCheckBox(tr('Remove Selected Seams'))
+        self.heal_partitions.setChecked(bool(saved.get(HEAL_PARTITIONS, False)))
+        self.heal_partitions.setToolTip(tr('Merge adjacent selected regions on the same surface without changing the solid volume.'))
+        form.addRow('', self.heal_partitions)
+        form.setRowVisible(self.heal_partitions, not self.replacing and not self.moving)
 
         self.motion = {}
         for key, label in (('translation', 'Translate XYZ'), ('rotation', 'Rotate XYZ'), ('pivot', 'Pivot XYZ')):
@@ -172,6 +185,8 @@ class FaceEditDialog(QtWidgets.QDialog):
 
         self.tangent.toggled.connect(self.refresh)
         self.extend.toggled.connect(self.refresh)
+        self.prismatic.toggled.connect(self.refresh)
+        self.heal_partitions.toggled.connect(self.refresh)
         self.replacement.currentIndexChanged.connect(self.replacement_changed)
         self.result_preview.toggled.connect(self.refresh)
         self.refresh()
@@ -180,7 +195,7 @@ class FaceEditDialog(QtWidgets.QDialog):
         if self.replacing:
             active = self.face_sets[self.active_set]
             active.update(replacement=self.replacement_record(), extend=self.extend.isChecked(),
-                          tangent=self.tangent.isChecked())
+                          tangent=self.tangent.isChecked(), prismatic=self.prismatic.isChecked())
 
     def _group_indices(self, group):
         return self.topology.chain(group['seeds']) if group['tangent'] else tuple(sorted(group['seeds']))
@@ -194,11 +209,12 @@ class FaceEditDialog(QtWidgets.QDialog):
         reference = active['replacement']
         self.replacement_face = reference if reference and reference.get('kind') == 'face' else None
         with (QtCore.QSignalBlocker(self.replacement), QtCore.QSignalBlocker(self.extend),
-              QtCore.QSignalBlocker(self.tangent)):
+              QtCore.QSignalBlocker(self.tangent), QtCore.QSignalBlocker(self.prismatic)):
             self.replacement.setCurrentIndex(max(0, self.replacement.findData(
                 'pick_face' if self.replacement_face is not None else reference)))
             self.extend.setChecked(active['extend'])
             self.tangent.setChecked(active['tangent'])
+            self.prismatic.setChecked(active['prismatic'])
         self.role = 'targets' if not self.seeds else None
         self.refresh()
 
@@ -210,7 +226,7 @@ class FaceEditDialog(QtWidgets.QDialog):
             if existing >= 16:
                 self.message.setText(self.translate('Use no more than sixteen replacement sets.'))
                 return
-            self.face_sets.append({'seeds': set(), 'replacement': None, 'extend': False, 'tangent': True})
+            self.face_sets.append({'seeds': set(), 'replacement': None, 'extend': False, 'tangent': True, 'prismatic': False})
         self.select_set(existing, save=False)
 
     def remove_set(self):
@@ -273,13 +289,26 @@ class FaceEditDialog(QtWidgets.QDialog):
             self._save_active_set()
             pairs = []
             for group in self.face_sets:
-                targets = self._target_references(self._group_indices(group))
+                indices = self._group_indices(group)
+                targets = self._target_references(indices)
                 if group['replacement'] is None:
-                    raise ValueError('Choose a planar or cylindrical replacement face, surface or plane for each set.')
-                pairs.append({'target_faces': targets, 'replacement': group['replacement'],
-                              'extend_replacement': group['extend']})
+                    raise ValueError('Choose a supported replacement face, surface or plane for each set.')
+                geometry, _owner = replacement_geometry(group['replacement'], self.source, self.source_id,
+                                                        self.names, self.prefix.results)
+                record = {'target_faces': targets, 'replacement': group['replacement'],
+                          'extend_replacement': group['extend']}
+                if group['prismatic']:
+                    record[PRISMATIC_REPLACEMENT] = True
+                elif isinstance(geometry, cad.Face) and geometry.geom_type in ROUND_SUPPORT_TYPES:
+                    if (geometry.geom_type != cad.GeomType.CYLINDER or
+                            any(self.topology.faces[i].geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE)
+                                for i in indices)):
+                        record[ANALYTIC_REPLACEMENT] = True
+                pairs.append(record)
             return pairs[0] if len(pairs) == 1 else {'replacement_sets': pairs}
         params = {'target_faces': self._target_references(self.indices())}
+        if not self.moving and self.heal_partitions.isChecked():
+            params[HEAL_PARTITIONS] = True
         if self.moving:
             for key, fields in self.motion.items():
                 params[key] = [expression if (expression := field.stored_expression()) is not None else field.value()
@@ -299,8 +328,8 @@ class FaceEditDialog(QtWidgets.QDialog):
         if self.moving and face.geom_type != cad.GeomType.PLANE:
             self.message.setText(self.translate('Choose a planar face.'))
             return
-        if self.replacing and face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
-            self.message.setText(self.translate('Choose a planar or cylindrical face.'))
+        if self.replacing and face.geom_type not in ANALYTIC_SPLITTING_TYPES:
+            self.message.setText(self.translate('Choose a planar, cylindrical, conical or spherical face.'))
             return
         if role == 'replacement':
             try:

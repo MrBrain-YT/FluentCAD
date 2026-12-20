@@ -1,9 +1,12 @@
 """Finite and extended native surface tools for Split Body."""
+import math
+
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 
 from UI.model.boundary_fill import boundary_cells
 from UI.model.operation_geometry import resolve_operation_geometry
+from UI.model.round_surface_support import extend_round_split_tool
 from UI.model.split_body import split_body
 from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 
@@ -38,7 +41,10 @@ def extended_cylinder_tool(face, original):
     return face
 
 
-def split_body_with_surface(shape, index, tool, *, extend=False):
+def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False):
+    if (type(analytic_tool) is not bool or analytic_tool and
+            (not extend or not isinstance(tool, cad.Face) or tool.geom_type not in (cad.GeomType.CONE, cad.GeomType.SPHERE))):
+        raise ValueError('Analytic extension requires a conical or spherical splitting face.')
     if type(extend) is not bool:
         raise ValueError('Choose whether to extend the splitting tool.')
     bodies = list(shape.solids())
@@ -48,14 +54,20 @@ def split_body_with_surface(shape, index, tool, *, extend=False):
     if extend:
         if isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.PLANE:
             return split_body(shape, index, cad.Plane(tool))
-        if not isinstance(tool, cad.Face) or tool.geom_type != cad.GeomType.CYLINDER:
-            raise ValueError('Extend Splitting Tool supports planar or cylindrical faces.')
-        tool = extended_cylinder_tool(tool, original)
+        if analytic_tool:
+            tool = extend_round_split_tool(tool, original)
+        elif isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.CYLINDER:
+            tool = extended_cylinder_tool(tool, original)
+        else:
+            raise ValueError('Extend Splitting Tool needs a supported planar, cylindrical, conical or spherical face.')
     if not isinstance(tool, (cad.Face, cad.Shell)) or not tool.is_valid:
         raise ValueError('Select a valid native splitting face or surface.')
     cells = boundary_cells([original], sheets=[tool])
     pieces = [cell.solid for cell in cells if cell.members == (0,)]
     if len(pieces) < 2:
         raise ValueError('The finite surface does not divide the selected body into closed solids.')
+    if (any(not piece.is_valid or piece.volume <= 1.e-9 for piece in pieces)
+            or not math.isclose(sum(piece.volume for piece in pieces), original.volume, rel_tol=5.e-8, abs_tol=1.e-7)):
+        raise ValueError('The split did not preserve the reviewed original volume.')
     bodies[index:index + 1] = pieces
     return cad.Part(bodies)

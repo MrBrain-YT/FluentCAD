@@ -9,6 +9,7 @@ from UI.main.extrude_dialog import ExtrudeDialog
 from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
+from UI.model.exact_face_offset import EXACT_OFFSET_FLAG
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
 from UI.model.geometry_references import make_reference
@@ -98,6 +99,10 @@ class SolidDetailDialog(ExtrudeDialog):
             checkbox('tangent_chain', 'Tangent Chain', editing is None)
             self.controls['tangent_chain'].setToolTip('Include adjoining faces that meet smoothly.')
             number('distance', 'Distance', 1., signed, True)
+            if self.graph is not None:
+                checkbox(EXACT_OFFSET_FLAG, 'Exact supports')
+                self.controls[EXACT_OFFSET_FLAG].setToolTip(
+                    'Preserve the axis or center of complete round surfaces, or the openings in a prismatic cap.')
         if kind == 'draft':
             checkbox('parting', 'Draft both sides of a parting line')
             self.neutral = QtWidgets.QComboBox()
@@ -452,10 +457,18 @@ class SolidDetailDialog(ExtrudeDialog):
         for key, (original, initial) in self.original_values.items():
             if params[key] == initial:
                 params[key] = original
+        if self.kind == 'press_pull' and not params.get(EXACT_OFFSET_FLAG):
+            params.pop(EXACT_OFFSET_FLAG, None)
         if self.kind not in ('rib', 'web'):
             if not self.indices or self.kind in ('thread', 'emboss') and len(self.indices) != 1:
                 raise ValueError('Select the required face or faces in the scene.')
-            if self.editing is None:
+            if self.kind == 'press_pull' and params.get(EXACT_OFFSET_FLAG):
+                source_id = self.feature.input_id
+                names = self.graph.body_names.get(source_id)
+                params['faces'] = [{'kind': 'face', 'reference': make_reference(source_id, self.source, 'face',
+                                                                              index, names, body_frame=True)}
+                                   for index in self.indices]
+            elif self.editing is None:
                 params['faces'] = [self.manager.operation_geometry_selection('face', index) for index in self.indices]
             else:
                 source_id = self.editing.input_id

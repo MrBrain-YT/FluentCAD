@@ -651,8 +651,38 @@ _RULED_SURFACE_LOFT_ARCHIVE_VERSION = 223
 _MERIDIAN_SWEEP_ARCHIVE_VERSION = 224
 _RAIL_PREFIX_ARCHIVE_VERSION = 225
 _SURFACE_FRACTION_ARCHIVE_VERSION = 226
+_ROUND_FACE_EDIT_ARCHIVE_VERSION = 227
+_EXACT_FACE_OFFSET_ARCHIVE_VERSION = 228
+_MULTI_PLANE_SPLIT_ARCHIVE_VERSION = 229
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
+
+
+def _uses_multi_plane_split(manifest):
+    from UI.model.split_body_planes import MULTI_PLANE_SPLIT
+
+    return any(MULTI_PLANE_SPLIT in args for args in _feature_records(manifest, 'split_body'))
+
+
+def _uses_exact_face_offset(manifest):
+    from UI.model.exact_face_offset import EXACT_OFFSET_FLAG
+
+    return any(EXACT_OFFSET_FLAG in args for args in _feature_records(manifest, 'press_pull'))
+
+
+def _uses_round_face_edits(manifest):
+    from UI.model.heal_face_partitions import HEAL_PARTITIONS
+    from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT
+    from UI.model.round_surface_support import ANALYTIC_CLOSEST, ANALYTIC_REPLACEMENT, ANALYTIC_SPLIT_TOOL
+
+    for args in _feature_records(manifest, 'replace_face'):
+        records = args.get('replacement_sets', [args])
+        if isinstance(records, list) and any(isinstance(record, dict) and {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT} & record.keys()
+                                             for record in records):
+            return True
+    return (any(ANALYTIC_CLOSEST in args for args in _feature_records(manifest, 'split_face'))
+            or any(ANALYTIC_SPLIT_TOOL in args for args in _feature_records(manifest, 'split_body'))
+            or any(HEAL_PARTITIONS in args for args in _feature_records(manifest, 'delete_face_heal')))
 
 
 def _uses_ground_display(manifest):
@@ -1064,7 +1094,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               if any('meridian_section' in args for args in _feature_records(manifest, 'sweep_arc_surface')) else 0,
                               _RAIL_PREFIX_ARCHIVE_VERSION
                               if any(RAIL_PREFIX in args for args in _feature_records(manifest, 'sweep')) else 0,
-                              _SURFACE_FRACTION_ARCHIVE_VERSION if _uses_surface_path_fraction(manifest) else 0)
+                              _SURFACE_FRACTION_ARCHIVE_VERSION if _uses_surface_path_fraction(manifest) else 0,
+                              _ROUND_FACE_EDIT_ARCHIVE_VERSION if _uses_round_face_edits(manifest) else 0,
+                              _EXACT_FACE_OFFSET_ARCHIVE_VERSION if _uses_exact_face_offset(manifest) else 0,
+                              _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1283,10 +1316,22 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _MERIDIAN_SWEEP_ARCHIVE_VERSION,
                                                                          _RAIL_PREFIX_ARCHIVE_VERSION,
                                                                          _SURFACE_FRACTION_ARCHIVE_VERSION,
+                                                                         _ROUND_FACE_EDIT_ARCHIVE_VERSION,
+                                                                         _EXACT_FACE_OFFSET_ARCHIVE_VERSION,
+                                                                         _MULTI_PLANE_SPLIT_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _MULTI_PLANE_SPLIT_ARCHIVE_VERSION
+                    and _uses_multi_plane_split(manifest) != (version == _MULTI_PLANE_SPLIT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native multi-plane split format version.')
+            if (version <= _EXACT_FACE_OFFSET_ARCHIVE_VERSION
+                    and _uses_exact_face_offset(manifest) != (version == _EXACT_FACE_OFFSET_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native exact face offset format version.')
+            if (version <= _ROUND_FACE_EDIT_ARCHIVE_VERSION
+                    and _uses_round_face_edits(manifest) != (version == _ROUND_FACE_EDIT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native round face edit format version.')
             if (version <= _SURFACE_FRACTION_ARCHIVE_VERSION
                     and _uses_surface_path_fraction(manifest) != (version == _SURFACE_FRACTION_ARCHIVE_VERSION)):
                 raise ValueError('Invalid native Surface Sweep distance data version.')

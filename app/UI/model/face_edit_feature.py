@@ -3,8 +3,11 @@ import build123d as cad
 
 from UI.model.delete_face_heal import DELETE_FACE_HEAL_KIND, delete_face_heal
 from UI.model.geometry_references import resolve_reference
+from UI.model.heal_face_partitions import HEAL_PARTITIONS, heal_face_partitions
 from UI.model.move_planar_faces import MOVE_PLANAR_FACES_KIND, move_planar_faces
 from UI.model.replace_face import MAX_REPLACE_FACES, REPLACE_FACE_KIND, replace_planar_support_sets
+from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT, replace_prismatic_cap
+from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ROUND_SUPPORT_TYPES
 from UI.model.surface_body import SurfaceBody
 from UI.model.transforms import body_index_for_face
 
@@ -24,7 +27,7 @@ def resolve_face_targets(record, source, source_id, names):
 
 def replacement_geometry(selection, source, source_id, names, results):
     if not isinstance(selection, dict):
-        raise ValueError('Choose a planar or cylindrical face, surface or construction plane as the replacement.')
+        raise ValueError('Choose an eligible planar or analytic round face, surface or construction plane as the replacement.')
     kind, keys = selection.get('kind'), set(selection)
     if kind == 'plane' and keys == {'kind', 'origin'} and isinstance(selection['origin'], str):
         plane = ORIGIN_REPLACEMENTS.get(selection['origin'])
@@ -38,7 +41,7 @@ def replacement_geometry(selection, source, source_id, names, results):
             return item.face, None
     if kind == 'face' and keys == {'kind', 'reference'} and isinstance(selection['reference'], dict):
         if selection['reference'].get('kind') != 'face':
-            raise ValueError('Select a referenced planar or cylindrical solid face as the replacement.')
+            raise ValueError('Select a referenced planar or analytic round solid face as the replacement.')
         index = resolve_reference(selection['reference'], source, source_id, body_names=names)
         return source.faces()[index], body_index_for_face(source, index)
     raise ValueError('The selected replacement plane or surface is unavailable.')
@@ -52,7 +55,10 @@ def replacement_sets(parameters):
     else:
         records = [parameters]
     for record in records:
-        if not isinstance(record, dict) or set(record) != {'target_faces', 'replacement', 'extend_replacement'}:
+        required = {'target_faces', 'replacement', 'extend_replacement'}
+        if (not isinstance(record, dict) or set(record) - {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT} != required
+                or any(record.get(flag, True) is not True for flag in (ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT))
+                or {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT} <= set(record)):
             raise ValueError('Invalid Replace Face options.')
     return records
 
@@ -98,33 +104,56 @@ def _replace_sets(source, parameters, source_id, names, results):
         owners = {body_index_for_face(source, index) for index in picks}
         if replacement_owner in owners:
             raise ValueError('Pick a replacement face on a different solid, or use a plane or surface.')
-        paired.append((picks, replacement, record['extend_replacement']))
-    if all(not isinstance(replacement, cad.Face) or replacement.geom_type != cad.GeomType.CYLINDER
-           for _, replacement, _ in paired):
-        return replace_planar_support_sets(source, paired)
+        analytic = record.get(ANALYTIC_REPLACEMENT, False)
+        review_curved = isinstance(replacement, cad.Face) and replacement.geom_type in ROUND_SUPPORT_TYPES
+        curved_source = any(source.faces()[pick].geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE) for pick in picks)
+        if analytic != (review_curved and (replacement.geom_type != cad.GeomType.CYLINDER or curved_source)):
+            raise ValueError('The analytic replacement no longer matches the reviewed round wall and tool.')
+        prism = record.get(PRISMATIC_REPLACEMENT, False)
+        if prism and not (isinstance(replacement, cad.Plane)
+                          or isinstance(replacement, cad.Face) and replacement.geom_type == cad.GeomType.PLANE):
+            raise ValueError('Preserving prismatic walls requires a parallel planar replacement.')
+        paired.append((picks, replacement, record['extend_replacement'], analytic, prism))
+    if all(not analytic and not prism and
+           (not isinstance(replacement, cad.Face) or replacement.geom_type not in ROUND_SUPPORT_TYPES)
+           for _, replacement, _, analytic, prism in paired):
+        return replace_planar_support_sets(source, [task[:3] for task in paired])
 
     from UI.model.replace_cylindrical_face import replace_cylindrical_faces
+    from UI.model.replace_round_support import replace_round_band
 
     output = []
     faces = list(source.faces())
     for original in source.solids():
         local = list(original.faces())
         jobs = []
-        for picks, replacement, extend in paired:
+        for picks, replacement, extend, analytic, prism in paired:
             selected = [i for i, face in enumerate(local) if any(face.is_same(faces[k]) for k in picks)]
             if selected:
-                jobs.append((selected, replacement, extend))
+                jobs.append((selected, replacement, extend, analytic, prism))
         if not jobs:
             output.append(original)
-        elif any(isinstance(replacement, cad.Face) and replacement.geom_type == cad.GeomType.CYLINDER
-                 for _, replacement, _ in jobs):
+        elif any(prism for _, _, _, _, prism in jobs):
+            if len(jobs) != 1 or len(jobs[0][0]) != 1:
+                raise ValueError('Choose one prismatic cap per solid with no other replacement on that solid.')
+            selected, replacement, extend, _, _ = jobs[0]
+            if local[selected[0]].geom_type != cad.GeomType.PLANE:
+                raise ValueError('Select a planar cap to preserve prismatic walls.')
+            output.append(replace_prismatic_cap(original, local[selected[0]], replacement, extend=extend))
+        elif any(isinstance(replacement, cad.Face) and replacement.geom_type in ROUND_SUPPORT_TYPES
+                 for _, replacement, _, _, _ in jobs):
             if len(jobs) != 1:
-                raise ValueError('Replace the cylindrical support in a separate operation on this solid.')
-            selected, replacement, extend = jobs[0]
-            replacement_body = replace_cylindrical_faces(original, selected, replacement, extend=extend)
-            output.extend(replacement_body.solids())
+                raise ValueError('Replace the round support in a separate operation on this solid.')
+            selected, replacement, extend, analytic, _ = jobs[0]
+            if analytic:
+                if len(selected) != 1:
+                    raise ValueError('Select one complete round wall on each reviewed body.')
+                output.append(replace_round_band(original, local[selected[0]], replacement, extend=extend))
+            else:
+                replacement_body = replace_cylindrical_faces(original, selected, replacement, extend=extend)
+                output.extend(replacement_body.solids())
         else:
-            output.extend(replace_planar_support_sets(original, jobs).solids())
+            output.extend(replace_planar_support_sets(original, [task[:3] for task in jobs]).solids())
     result = cad.Part(output)
     if not result.is_valid or len(result.solids()) != len(source.solids()):
         raise ValueError('The replacement sets did not preserve the original solids.')
@@ -138,6 +167,8 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
         raise ValueError('Each selected face must belong to one unambiguous solid.')
     owners = tuple(sorted(owners))
     if kind == DELETE_FACE_HEAL_KIND:
+        if set(parameters) == {'target_faces', HEAL_PARTITIONS} and parameters[HEAL_PARTITIONS] is True:
+            return heal_face_partitions(source, indices), owners
         if set(parameters) != {'target_faces'}:
             raise ValueError('Invalid Delete Face options.')
         return delete_face_heal(source, indices), owners

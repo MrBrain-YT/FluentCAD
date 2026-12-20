@@ -244,6 +244,10 @@ def feature_dependencies(feature):
                             if isinstance(tool, dict) and isinstance(tool.get('feature_id'), str))
         if isinstance(axis := args.get('split_axis'), dict) and isinstance(axis.get('feature_id'), str):
             dependencies.add(axis['feature_id'])
+    if feature.kind == 'split_body' and 'split_planes' in args:
+        from UI.model.split_body_planes import split_plane_dependencies
+
+        dependencies.update(split_plane_dependencies(args))
     if feature.kind == 'split_body' and isinstance(tool := args.get('surface_tool'), dict):
         if tool.get('kind') == 'surface' and isinstance(tool.get('feature_id'), str):
             dependencies.add(tool['feature_id'])
@@ -2392,6 +2396,21 @@ class FeatureGraph:
                     result, extrusion_origins = partition.shape, partition.origins
                     if partition.affected_indices:
                         reviewed_touched[feature.id] = tuple(names[i] for i in partition.affected_indices)
+                elif feature.kind == 'split_body' and 'split_planes' in args:
+                    from UI.model.split_body_planes import rebuild_plane_partition, split_plane_dependencies
+
+                    if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Split Body by Planes must use the active source at this Timeline position.')
+                    tool_ids = set(split_plane_dependencies(args))
+                    if feature.id in tool_ids or tool_ids - seen:
+                        raise ValueError('A splitting plane is unavailable or occurs later in the timeline.')
+                    if tool_ids - results.keys():
+                        blocked[feature.id] = 'A splitting plane is suppressed or blocked.'
+                        continue
+                    names = body_names.get(feature.input_id, ())
+                    partition = rebuild_plane_partition(source, feature.input_id, names, args, results, number)
+                    result = partition.shape
+                    reviewed_pattern_names = partition.body_names(names, feature.id)
                 elif feature.kind == 'split_body' and 'surface_tool' in args:
                     from UI.model.split_body_surface import split_body_with_surface, split_tool_geometry
 
@@ -2409,7 +2428,10 @@ class FeatureGraph:
                     names = body_names.get(feature.input_id, ())
                     target = resolve_solid_body_reference(args['target'], source.solids(), names)
                     tool = split_tool_geometry(surface_tool, source, feature.input_id, names, results)
-                    result = split_body_with_surface(source, target, tool, extend=args.get('extend_tool', False))
+                    if 'analytic_tool' in args and args['analytic_tool'] is not True:
+                        raise ValueError('Invalid stored analytic splitting tool mode.')
+                    result = split_body_with_surface(source, target, tool, extend=args.get('extend_tool', False),
+                                                     analytic_tool=args.get('analytic_tool', False))
                 elif feature.kind == 'split_body':
                     from UI.model.split_body import split_body, splitting_plane
 
@@ -2442,10 +2464,13 @@ class FeatureGraph:
                     if unavailable is not None:
                         blocked[feature.id] = f'Splitting tool {unavailable} is suppressed or blocked.'
                         continue
+                    if 'analytic_closest' in args and args['analytic_closest'] is not True:
+                        raise ValueError('Invalid stored analytic closest-point split mode.')
                     result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
                                            names=body_names.get(feature.input_id), results=results,
                                            projection=args.get('split_projection', 'sketch_normal'),
-                                           axis_selection=args.get('split_axis'))
+                                           axis_selection=args.get('split_axis'),
+                                           analytic_closest=args.get('analytic_closest', False))
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))
@@ -2522,6 +2547,14 @@ class FeatureGraph:
                                                reviewed_pattern_names, number)
                     result = embossed.shape
                     reviewed_touched[feature.id] = (embossed.target,)
+                elif feature.kind == 'press_pull' and 'exact_face_offset' in args:
+                    from UI.model.exact_face_offset import rebuild_exact_offset
+
+                    if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Exact Offset Face needs the active solid input at this Timeline position.')
+                    names = body_names.get(feature.input_id, ())
+                    result, touched = rebuild_exact_offset(source, args, feature.input_id, names, number)
+                    reviewed_touched[feature.id] = tuple(names[i] for i in touched)
                 elif feature.kind in ('press_pull', 'draft', 'thread', 'emboss', 'rib', 'web'):
                     from UI.model.solid_details import rebuild_detail
                     dependencies = {ref[0] for ref in args.get('curves', ())}

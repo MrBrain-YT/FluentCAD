@@ -1277,6 +1277,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_native_emboss(editing=feature)
         if feature.kind == 'face_pattern':
             return None if from_preview else lambda: self.open_face_pattern(editing=feature)
+        if feature.kind == 'split_body' and 'split_planes' in feature.parameters:
+            return None if from_preview else lambda: self.open_split_body_by_planes(editing=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
             return None if from_preview else lambda: self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
@@ -1399,6 +1401,8 @@ class LayoutManager:
             return None if feature.suppressed else lambda: self.open_pipe(editing=feature)
         if feature.kind == 'coil':
             return None if feature.suppressed else lambda: self.open_coil(editing=feature)
+        if SplitBodyDialog.can_edit(graph, feature):
+            return None if from_preview else lambda: self.edit_split_body(feature.id)
         if SplitFaceDialog.can_edit(graph, feature):
             return lambda: self.edit_split_face(feature.id)
         if SolidDetailDialog.can_edit_thread(graph, feature):
@@ -2309,6 +2313,9 @@ class LayoutManager:
             return self.open_face_pattern(editing=feature)
         if feature.kind == 'feature_pattern':
             return self.open_feature_pattern(feature=feature)
+        if feature.kind == 'split_body':
+            return (self.open_split_body_by_planes(editing=feature) if 'split_planes' in feature.parameters
+                    else self.edit_split_body(feature.id))
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
             return self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
@@ -2623,6 +2630,18 @@ class LayoutManager:
         dialog = LoftDialog(manager, self.window, feature_id=feature_id, translate=translate,
                             hidden_body_ids=self.hidden_extrude_body_ids() or ())
         self.show_scene_operation(dialog, dialog.windowTitle())
+
+    def edit_split_body(self, feature_id):
+        manager = self.action_manager
+        if not self._direct_model_allowed() or manager.parametric_graph is None:
+            return None
+        feature = manager.parametric_graph.feature_step(feature_id)
+        if feature is None or not SplitBodyDialog.can_edit(manager.parametric_graph, feature):
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = SplitBodyDialog(manager, self.window, editing=feature, translate=translate)
+        self.show_scene_operation(dialog, dialog.windowTitle())
+        return dialog
 
     def edit_split_face(self, feature_id):
         manager = self.action_manager
@@ -6056,12 +6075,21 @@ class LayoutManager:
         if manager.current_part is None:
             self.report_status('Create a solid body first.')
             return None
-        dialog = dialog_class(manager, self.window)
+        if dialog_class is SplitBodyDialog:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            dialog = dialog_class(manager, self.window, translate=translate)
+        else:
+            dialog = dialog_class(manager, self.window)
         self.show_scene_operation(dialog, title)
         return dialog
 
     def open_split_body_command(self):
         return self._open_solid_split(SplitBodyDialog, 'Split Body')
+
+    def open_split_body_by_planes(self, *, editing=None):
+        from UI.main.split_body_planes_dialog import open_multi_plane_split
+
+        return open_multi_plane_split(self, editing=editing)
 
     def open_split_face_command(self):
         return self._open_solid_split(SplitFaceDialog, 'Split Face')
@@ -6325,6 +6353,11 @@ class LayoutManager:
                         manager.commit_parametric_revolution(dialog.profile_selection(), dialog.current_axis(),
                                                              dialog.effective_angle(), dialog.operation.currentData(),
                                                              **dialog.feature_options())
+                    elif isinstance(dialog, SplitBodyDialog) and dialog.editing is not None:
+                        if not dialog.is_current() or dialog.candidate is None:
+                            raise ValueError('The source model changed. Reopen Split Body.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif manager.parametric_graph is not None and isinstance(
                             dialog, (TransformDialog, SolidFeatureDialog, ChamferDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
                         from UI.main.parametric_operations import commit_parametric_operation
@@ -9728,6 +9761,7 @@ class LayoutManager:
             ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
             ("split_face", "Split Face", self.open_split_face_command),
             ("split_body", "Split Body", self.open_split_body_command),
+            ("split_body_planes", "Split Body by Planes", self.open_split_body_by_planes),
             ("replace_face", "Replace Face", lambda: self.open_face_edit('replace_face')),
             ("delete_face_heal", "Delete Face (Heal)", lambda: self.open_face_edit('delete_face_heal')),
             ("move_planar_faces", "Move Faces", lambda: self.open_face_edit('move_planar_faces')),

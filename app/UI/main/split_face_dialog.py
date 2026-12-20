@@ -12,6 +12,7 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import FeatureGraph, RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
+from UI.model.round_surface_support import ANALYTIC_CLOSEST, ROUND_SUPPORT_TYPES
 from UI.model.split_face import split_face, split_face_selections, split_face_tools, splitting_sketch
 from UI.model.split_body_surface import split_tool_geometry
 from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
@@ -366,6 +367,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
             mode = self.projection.currentData()
             if mode != 'sketch_normal':
                 result['split_projection'] = mode
+            if mode == 'closest' and any(self.source.faces()[i].geom_type in ROUND_SUPPORT_TYPES for i in self.face_indices):
+                result[ANALYTIC_CLOSEST] = True
             if mode == 'vector':
                 result['split_axis'] = self.vector.currentData()
         return result
@@ -423,7 +426,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 self.result_shape, seams = split_face(self.source, params['faces'], params['tools'],
                                                       source_id=self.source_id, names=self.names, results=self.results,
                                                       projection=params.get('split_projection', 'sketch_normal'),
-                                                      axis_selection=params.get('split_axis'))
+                                                      axis_selection=params.get('split_axis'),
+                                                      analytic_closest=params.get(ANALYTIC_CLOSEST, False))
                 if seams:
                     self.highlights.append(manager._highlight_geometry(_curve_mesh(seams), '#f3b842', width=4))
                 self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
