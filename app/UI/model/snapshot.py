@@ -659,6 +659,7 @@ _FLAT_SPIRAL_ARCHIVE_VERSION = 231
 _LINKED_COIL_ARCHIVE_VERSION = 232
 _TRI_CORNER_ARCHIVE_VERSION = 233
 _EXTENDED_LOFT_ARCHIVE_VERSION = 234
+_SPATIAL_PATTERN_ARCHIVE_VERSION = 235
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -682,6 +683,15 @@ def _uses_linked_coil(manifest):
     return any(COIL_PHASE in args or COIL_REFERENCE_DIAMETER in args
                or (isinstance(axis := args.get('coil_axis'), dict) and axis.get('kind') == MODEL_COIL_AXIS)
                for args in _feature_records(manifest, 'coil'))
+
+
+def _uses_spatial_component_pattern(manifest):
+    from UI.model.body_pattern import CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH
+    from UI.model.component_spatial_pattern import SPATIAL_PATTERN
+
+    return (any(SPATIAL_PATTERN in args for args in _feature_records(manifest, LINKED_KIND))
+            or any({CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH}.intersection(args)
+                   for kind in ('path_pattern', 'path_direction_pattern') for args in _feature_records(manifest, kind)))
 
 
 def _uses_extended_loft(manifest):
@@ -1147,7 +1157,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
                               _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
-                              _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0)
+                              _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0,
+                              _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1374,10 +1385,14 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _LINKED_COIL_ARCHIVE_VERSION,
                                                                          _TRI_CORNER_ARCHIVE_VERSION,
                                                                          _EXTENDED_LOFT_ARCHIVE_VERSION,
+                                                                         _SPATIAL_PATTERN_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _SPATIAL_PATTERN_ARCHIVE_VERSION
+                    and _uses_spatial_component_pattern(manifest) != (version == _SPATIAL_PATTERN_ARCHIVE_VERSION)):
+                raise ValueError('Invalid spatial component pattern archive version.')
             if (version <= _EXTENDED_LOFT_ARCHIVE_VERSION
                     and _uses_extended_loft(manifest) != (version == _EXTENDED_LOFT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid extended Loft archive version.')

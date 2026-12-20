@@ -145,9 +145,16 @@ class PathDirectionViewportTest(unittest.TestCase):
         dialog.path_picker.setCurrentIndex(2)
         dialog.path_orientation.setCurrentIndex(dialog.path_orientation.findData(PATH_DIRECTION_PATTERN_KIND))
         dialog.flush_preview()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertIn('planar_body_pattern_path', dialog.active_feature.parameters)
+        # Three positions land away from the turn; four puts a copy at
+        # 6 mm, on the exact sharp corner where no tangent frame exists.
+        dialog.count_inputs['p'][0].setValue(4)
+        dialog.flush_preview()
         self.assertIsNone(dialog.result_shape)
-        self.assertIn('one straight segment or one open circular arc', dialog.message.text())
+        self.assertIn('sharp path corner', dialog.message.text())
         self.assertNotIn('native_body_pattern_preview', self.plotter.actors)
+        dialog.count_inputs['p'][0].setValue(3)
         dialog.path_picker.setCurrentIndex(1)
         dialog.flush_preview()
         self.assertIsNotNone(dialog.result_shape, dialog.message.text())

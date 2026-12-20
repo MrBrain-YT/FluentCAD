@@ -921,8 +921,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._add_position_set_action(menu, item, graph, editable_bodies)
         self._add_rigid_position_action(menu, item, graph, editable_bodies and graph is not None)
         action.setEnabled(editable_bodies and not shared and not external and not detached and not pinned and not grounded)
+        if step is not None and step.kind == 'component_create':
+            pattern = menu.addAction(self._translate('Component Pattern…'),
+                                     lambda: self.command_requested.emit('spatial_component_pattern:' + role[0]))
+            pattern.setEnabled(editable_bodies and not child and not has_children)
         if linked:
-            edit = menu.addAction(self._translate('Edit Linked Position…'),
+            from UI.model.component_spatial_pattern import SPATIAL_PATTERN
+
+            title = 'Edit Component Pattern…' if SPATIAL_PATTERN in step.parameters else 'Edit Linked Position…'
+            edit = menu.addAction(self._translate(title),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
             edit.setEnabled(editable_bodies)
         project_copy = menu.addAction(

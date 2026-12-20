@@ -275,6 +275,7 @@ def assign_result(feature, body_names, results, seen, prefix=()):
 def component_occurrence_projection(graph, end=None):
     """Boundary projection: active records plus ownership by definition and by occurrence."""
     from UI.model.external_component import external_member_ids, external_pose
+    from UI.model.component_spatial_pattern import SPATIAL_PATTERN, reviewed_spatial_pattern_pose
     from UI.model.linked_occurrence import linked_pose_record, member_name
 
     creations, owner_by_body, occurrence_by_body = {}, {}, {}
@@ -311,8 +312,11 @@ def component_occurrence_projection(graph, end=None):
         elif feature.kind == LINKED_KIND and feature.id in graph.results:
             params = feature.parameters
             definition = creations[params['component']].definition
-            occurrence = ComponentOccurrence(params['occurrence'], definition.identity,
-                                             pose=linked_pose_record(params, graph.results))
+            if SPATIAL_PATTERN in params:
+                pose = reviewed_spatial_pattern_pose(result)
+            else:
+                pose = linked_pose_record(params, graph.results)
+            occurrence = ComponentOccurrence(params['occurrence'], definition.identity, pose=pose)
             creations[feature.id] = ComponentCreation(definition, occurrence)
             for identity in params['members']:
                 name = member_name(feature.id, identity)

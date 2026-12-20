@@ -140,7 +140,8 @@ def prepare_path_component_pattern(graph, occurrence, spec):
                                         component_path_locations(spec, graph.results), 'Path Component Pattern')
 
 
-def _prepare_associative_pattern(graph, occurrence, option, spec, placements, title):
+def _prepare_associative_pattern(graph, occurrence, option, spec, placements, title, *, suppressed_slots=()):
+    from dataclasses import replace
     from UI.model.component_path_pattern import pose_values
     from UI.model.feature_graph import Feature
 
@@ -149,7 +150,10 @@ def _prepare_associative_pattern(graph, occurrence, option, spec, placements, ti
         raise ValueError('A component pattern can add up to 128 solid bodies.')
     occupied = [entry.occurrence.pose for entry in records.values()
                 if entry.definition.identity == record.definition.identity]
-    for pose in map(pose_values, placements):
+    for index, location in enumerate(placements, 1):
+        if index in suppressed_slots:
+            continue
+        pose = pose_values(location)
         if any(same_linked_pose(pose, old) for old in occupied):
             raise ValueError('A linked occurrence already occupies a component pattern position.')
         occupied.append(pose)
@@ -159,12 +163,12 @@ def _prepare_associative_pattern(graph, occurrence, option, spec, placements, ti
         row = {'component': key, 'original': occurrence, 'occurrence': uuid4().hex,
                'members': list(members), 'offset': [0., 0., 0.], option: {**spec, 'index': index, 'group': group}}
         feature = Feature.create(f'{title} · {index}', LINKED_KIND, row, source_id)
-        additions.append(feature)
+        additions.append(replace(feature, suppressed=True) if index in suppressed_slots else feature)
         source_id = feature.id
     candidate = graph.inserting(len(graph.features), additions)
     for feature in additions:
-        if feature.id not in candidate.results:
-            raise ValueError(candidate.blocked.get(feature.id, 'Could not build the path component pattern.'))
+        if not feature.suppressed and feature.id not in candidate.results:
+            raise ValueError(candidate.blocked.get(feature.id, 'Could not build the linked component pattern.'))
     return candidate, tuple(feature.id for feature in additions)
 
 
@@ -207,28 +211,35 @@ def component_axis_group(graph, identity):
                               'a Circular Component Pattern on a construction axis')
 
 
-def _edit_associative_pattern(graph, steps, old, spec, option, locations, reference_error):
+def _edit_associative_pattern(graph, steps, old, spec, option, locations, reference_error, *, using_body_names=False, suppressed_slots=None):
     from dataclasses import replace
     from UI.model.feature_graph import feature_dependencies
 
     if spec.get('count') != old['count']:
         raise ValueError('Editing preserves the original number of linked occurrences.')
-    if spec == old:
+    original_flags = {index for index, step in enumerate(steps, 1) if step.suppressed}
+    flags = original_flags if suppressed_slots is None else _review_suppression_slots(suppressed_slots, len(steps))
+    if spec == old and original_flags == flags:
         return graph
     prefix = graph.before(steps[0].id)
-    locations(spec, prefix.results)
+    if using_body_names:
+        locations(spec, prefix.results, prefix.body_names)
+    else:
+        locations(spec, prefix.results)
     previous = {step.id for step in prefix.features}
     replacements = {}
-    for step in steps:
+    for index, step in enumerate(steps, 1):
         current = step.parameters[option]
         args = {**step.parameters, option: {**spec, 'group': current['group'], 'index': current['index']}}
-        amended = replace(step, parameters=args)
+        amended = replace(step, parameters=args, suppressed=index in flags)
         if not feature_dependencies(amended) <= previous:
             raise ValueError(reference_error)
         replacements[step.id] = amended
         previous.add(step.id)
     candidate = graph.replacing_many(replacements)
-    if any(step.id not in candidate.results and not step.suppressed for step in steps) or candidate.blocked.keys() - graph.blocked.keys():
+    deliberate = {identity for identity, step in replacements.items() if step.suppressed}
+    newly_blocked = candidate.blocked.keys() - graph.blocked.keys() - deliberate
+    if newly_blocked or any(step.id not in candidate.results and not replacements[step.id].suppressed for step in steps):
         raise ValueError('The edited pattern would leave an occurrence or later operation unresolved.')
     return candidate
 
@@ -247,3 +258,39 @@ def edit_axis_component_pattern(graph, identity, spec):
     steps, old = component_axis_group(graph, identity)
     return _edit_associative_pattern(graph, steps, old, spec, COMPONENT_AXIS_PATTERN, component_axis_locations,
                                      'Choose a construction axis earlier than the pattern.')
+
+
+def _review_suppression_slots(value, size):
+    if (not isinstance(value, (tuple, list, set, frozenset))
+            or any(type(slot) is not int or not 1 <= slot <= size for slot in value)
+            or len(set(value)) != len(value)):
+        raise ValueError('Pattern suppression requires distinct saved copy positions.')
+    if len(value) == size:
+        raise ValueError('Keep at least one linked copy active.')
+    return set(value)
+
+
+def prepare_spatial_component_pattern(graph, occurrence, spec, *, suppressed_slots=()):
+    from UI.model.component_spatial_pattern import SPATIAL_PATTERN, spatial_pattern_locations
+
+    if graph is None:
+        raise ValueError('Open a solid component before creating a pattern.')
+    poses = spatial_pattern_locations(spec, graph.results, graph.body_names)
+    flags = _review_suppression_slots(suppressed_slots, len(poses))
+    return _prepare_associative_pattern(graph, occurrence, SPATIAL_PATTERN, spec, poses, 'Component Pattern',
+                                        suppressed_slots=flags)
+
+
+def spatial_component_pattern_group(graph, identity):
+    from UI.model.component_spatial_pattern import SPATIAL_PATTERN, spatial_pattern_dependencies
+
+    return _associative_group(graph, identity, SPATIAL_PATTERN, spatial_pattern_dependencies, 'a Component Pattern')
+
+
+def edit_spatial_component_pattern(graph, identity, spec, *, suppressed_slots=None):
+    from UI.model.component_spatial_pattern import SPATIAL_PATTERN, spatial_pattern_locations
+
+    steps, old = spatial_component_pattern_group(graph, identity)
+    return _edit_associative_pattern(graph, steps, old, spec, SPATIAL_PATTERN, spatial_pattern_locations,
+                                     'Choose geometry earlier than the component pattern.', using_body_names=True,
+                                     suppressed_slots=suppressed_slots)

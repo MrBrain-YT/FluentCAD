@@ -13,6 +13,9 @@ from UI.model.transforms import MAX_PATTERN_BODIES, rectangular_options, rectang
 BODY_PATTERN_KINDS = ('rectangular_pattern', 'circular_pattern', 'path_pattern', 'path_direction_pattern')
 PATH_DIRECTION_PATTERN_KIND = BODY_PATTERN_KINDS[-1]
 BODY_PATTERN_OPTIONS = 'body_pattern_options'
+MODEL_BODY_PATH = 'model_body_pattern_path'
+CLOSED_BODY_PATH = 'closed_body_pattern_path'
+PLANAR_BODY_PATH = 'planar_body_pattern_path'
 
 
 def uses_instance_slots(feature):
@@ -41,9 +44,24 @@ def validate_options(args, kind):
     return set(disabled), distribution
 
 
+def model_body_path_dependency(args):
+    from UI.model.component_spatial_pattern import _model_path_refs
+
+    path = args[MODEL_BODY_PATH]
+    if not isinstance(path, dict) or set(path) not in ({'model'}, {'circle'}) or 'path' in args or {CLOSED_BODY_PATH, PLANAR_BODY_PATH} & args.keys():
+        raise ValueError('Choose a model path or a sketch path for the body pattern, not both.')
+    return _model_path_refs(next(iter(path.values())), single='circle' in path)
+
+
 def dependencies(kind, args):
     """IDs used as layout inputs, without treating pattern bodies as axis owners."""
     if kind in ('path_pattern', PATH_DIRECTION_PATTERN_KIND):
+        if MODEL_BODY_PATH in args:
+            return {model_body_path_dependency(args)}
+        if CLOSED_BODY_PATH in args and (args[CLOSED_BODY_PATH] is not True or PLANAR_BODY_PATH in args):
+            raise ValueError('Choose a valid closed sketch path flag.')
+        if PLANAR_BODY_PATH in args and (args[PLANAR_BODY_PATH] is not True or kind != PATH_DIRECTION_PATTERN_KIND):
+            raise ValueError('The planar path mode requires Path Direction on an open sketch.')
         path = args.get('path')
         if (not isinstance(path, list) or not path or
                 any(not isinstance(key, list) or len(key) != 2 or not isinstance(key[0], str) for key in path)):
@@ -139,14 +157,33 @@ def body_pattern_slots(kind, args, shape, source_id, names, results, number, cou
         reverse = args.get('reverse', False)
         if type(reverse) is not bool:
             raise ValueError('Invalid pattern path direction.')
-        wire = open_path(args.get('path'), results, reverse)
         options = args[BODY_PATTERN_OPTIONS]
         quantity = count(args['count'])
         symmetric = options.get('symmetric_path', False)
         start = number(options.get('path_start_percent', 0.)) / 100.
-        poses = path_instance_locations(wire, quantity, args.get('path_distribution', 'full_path'),
-                                       number(args.get('distance', 0)), follow=kind == PATH_DIRECTION_PATTERN_KIND,
-                                       start_fraction=start, symmetric=symmetric)
+        mode = args.get('path_distribution', 'full_path')
+        distance = number(args.get('distance', 0.))
+        follow = kind == PATH_DIRECTION_PATTERN_KIND
+        if {MODEL_BODY_PATH, CLOSED_BODY_PATH, PLANAR_BODY_PATH} & args.keys():
+            from UI.model.component_spatial_pattern import spatial_path_positions
+
+            if MODEL_BODY_PATH in args:
+                if model_body_path_dependency(args) != source_id:
+                    raise ValueError('The model path must belong to this body pattern input.')
+                path = args[MODEL_BODY_PATH]
+                closed = 'circle' in path
+            else:
+                dependencies(kind, args)
+                path, closed = {'sketch': args.get('path')}, args.get(CLOSED_BODY_PATH, False)
+            if closed and symmetric:
+                raise ValueError('Use a nonsymmetric distribution for a closed body pattern path.')
+            spec = {'path': path, 'count': quantity, 'distribution': mode, 'distance': distance, 'start': start,
+                    'reverse': reverse, 'follow': follow, 'symmetric': symmetric, 'closed': closed}
+            poses = spatial_path_positions(spec, results, {source_id: names})
+        else:
+            wire = open_path(args.get('path'), results, reverse)
+            poses = path_instance_locations(wire, quantity, mode, distance, follow=follow,
+                                           start_fraction=start, symmetric=symmetric)
         indices = ([slot for n in range(1, quantity // 2 + 1) for slot in (n, -n)]
                    if symmetric else range(1, quantity))
         slots = [(str(index), placement) for index, placement in zip(indices, poses, strict=True)]

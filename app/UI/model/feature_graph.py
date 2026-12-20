@@ -319,9 +319,12 @@ def feature_dependencies(feature):
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == LINKED_KIND:
+        from UI.model.component_spatial_pattern import SPATIAL_PATTERN, spatial_pattern_dependencies
         from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN, component_axis_dependency
         from UI.model.component_path_pattern import COMPONENT_PATH, component_path_dependency
 
+        if SPATIAL_PATTERN in args:
+            dependencies.update(spatial_pattern_dependencies(args[SPATIAL_PATTERN]))
         if COMPONENT_AXIS_PATTERN in args:
             dependencies.add(component_axis_dependency(args[COMPONENT_AXIS_PATTERN]))
         if COMPONENT_PATH in args:

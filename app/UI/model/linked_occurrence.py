@@ -8,6 +8,8 @@ from uuid import uuid4
 import build123d as cad
 
 from UI.model.component_graph import COMPONENT_MIRROR_KIND, EXTERNAL_KIND, LINKED_KIND, component_occurrence_projection
+from UI.model.component_spatial_pattern import (SPATIAL_PATTERN, record_spatial_pattern_pose, spatial_pattern_dependencies,
+                                                spatial_pattern_locations)
 from UI.model.component_path_pattern import (
     COMPONENT_PATH, component_path_dependency, component_path_location, component_path_settings, pose_values,
 )
@@ -32,11 +34,15 @@ def instance_arguments(feature):
 
     args = feature.parameters
     fields = {'component', 'original', 'occurrence', 'members', 'offset'}
-    if feature.input_id is None or set(args) - {'rotation', COMPONENT_PATH, COMPONENT_AXIS_PATTERN} != fields:
+    if feature.input_id is None or set(args) - {'rotation', COMPONENT_PATH, COMPONENT_AXIS_PATTERN, SPATIAL_PATTERN} != fields:
         raise ValueError('Invalid linked component data.')
     component, original, occurrence, members, offset = (
         args['component'], args['original'], args['occurrence'], args['members'], args['offset'])
     rotation = args.get('rotation')
+    if SPATIAL_PATTERN in args:
+        spatial_pattern_dependencies(args[SPATIAL_PATTERN])
+        if {'rotation', COMPONENT_PATH, COMPONENT_AXIS_PATTERN} & args.keys() or offset != [0., 0., 0.]:
+            raise ValueError('A linked spatial pattern cannot also have another saved placement.')
     if COMPONENT_AXIS_PATTERN in args:
         component_axis_settings(args[COMPONENT_AXIS_PATTERN])
         if 'rotation' in args or COMPONENT_PATH in args or offset != [0., 0., 0.]:
@@ -56,7 +62,7 @@ def instance_arguments(feature):
             any(not is_token(body, 4096) for body in members) or len(set(members)) != len(members) or
             not isinstance(offset, list) or len(offset) != 3 or
             any(type(value) not in (int, float) or not -MAX_OFFSET <= value <= MAX_OFFSET for value in offset) or
-            (rotation is None and not {COMPONENT_PATH, COMPONENT_AXIS_PATTERN} & args.keys() and not any(abs(value) > 1.e-8 for value in offset))):
+            (rotation is None and not {COMPONENT_PATH, COMPONENT_AXIS_PATTERN, SPATIAL_PATTERN} & args.keys() and not any(abs(value) > 1.e-8 for value in offset))):
         raise ValueError('Invalid linked component source or root XYZ offset.')
     return component, original, occurrence, tuple(members), offset, rotation
 
@@ -81,7 +87,10 @@ def linked_record_offset(offset, rotation=None):
     return tuple(transform.Value(i, j) for i in (1, 2, 3) for j in (1, 2, 3, 4))
 
 
-def linked_parameters_location(args, results):
+def linked_parameters_location(args, results, names=None):
+    if SPATIAL_PATTERN in args:
+        spec = args[SPATIAL_PATTERN]
+        return spatial_pattern_locations(spec, results, names or {}, indexed=True)[spec['index'] - 1]
     if COMPONENT_PATH in args:
         return component_path_location(args[COMPONENT_PATH], results)
     if COMPONENT_AXIS_PATTERN in args:
@@ -146,7 +155,8 @@ def prepare_linked_instance(graph, occurrence, offset):
 def linked_input_after_suppression(feature, prefix, results):
     """Skip only explicitly suppressed predecessors of this same associative pattern."""
     source = feature.input_id
-    option = COMPONENT_AXIS_PATTERN if COMPONENT_AXIS_PATTERN in feature.parameters else COMPONENT_PATH
+    option = next((key for key in (SPATIAL_PATTERN, COMPONENT_AXIS_PATTERN, COMPONENT_PATH)
+                   if key in feature.parameters), None)
     expected = feature.parameters.get(option)
     if not isinstance(expected, dict) or source in results:
         return source
@@ -189,7 +199,7 @@ def build_linked_instance(feature, prefix, results, body_names):
         if not any(step.id == axis and step.kind == 'datum_axis' for step in prefix):
             raise ValueError('The linked pattern must use an earlier construction axis.')
     try:
-        position = linked_parameters_location(feature.parameters, results)
+        position = linked_parameters_location(feature.parameters, results, body_names)
         pose = pose_values(position)
     except (ValueError, RuntimeError) as exc:
         return None, (), str(exc)
@@ -213,6 +223,8 @@ def build_linked_instance(feature, prefix, results, body_names):
             raise ValueError('Could not place an exact linked body at this offset.')
         copies.append(copy)
     result = cad.Part([*before, *copies])
+    if SPATIAL_PATTERN in feature.parameters:
+        record_spatial_pattern_pose(result, pose)
     arranged = tuple(result.solids())
     fresh = tuple(member_name(feature.id, identity) for identity in expected)
     if (len(set(fresh)) != len(fresh) or set(fresh).intersection(names) or
@@ -271,6 +283,8 @@ def edit_linked_offset(graph, step_id, offset):
     saved = graph.feature_step(step_id)
     if saved is None or saved.kind != LINKED_KIND or step_id not in graph.results:
         raise ValueError('Choose an active linked occurrence.')
+    if SPATIAL_PATTERN in saved.parameters:
+        raise ValueError('Edit the component pattern instead of moving a single linked occurrence.')
     if COMPONENT_AXIS_PATTERN in saved.parameters:
         raise ValueError('Edit the construction axis to move this circular component pattern.')
     if COMPONENT_PATH in saved.parameters:

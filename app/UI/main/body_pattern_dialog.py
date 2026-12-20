@@ -12,8 +12,11 @@ from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, body_pattern_slots, body_rotation_axis, build_body_pattern)
+from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH, body_pattern_slots,
+                                   body_rotation_axis, build_body_pattern)
 from UI.model.body_visibility import resolve_body_targets, solid_body_reference
+from UI.model.component_spatial_pattern import native_pattern_wire, spatial_path_reference
+from UI.model.plane_along_path import NATIVE_PATH_TYPES
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference, resolve_reference
@@ -172,9 +175,29 @@ class BodyPatternDialog(QtWidgets.QDialog):
                 self.number('center_' + key, 'Center ' + key.upper(), center)
             self.circular_direction.currentIndexChanged.connect(self.change_circular_distribution)
         else:
-            self.paths = tuple(eligible_sketch_paths(self.prefix.features, self.prefix.results))
-            self.path_picker = self.combo('Sketch path', [('Choose a sketch path', None),
-                *((label, refs) for label, refs, _wire in self.paths)], saved.get('path'))
+            self.paths = tuple(eligible_sketch_paths(self.prefix.features, self.prefix.results,
+                                                       include_closed_circles=True))
+            self.model_path_edges = set()
+            self.saved_model_path = saved.get(MODEL_BODY_PATH)
+            preselected = getattr(manager, 'selected_edge_indices', ()) if editing is None else ()
+            self.model_path_edges.update(i for i in preselected if type(i) is int and 0 <= i < len(self.edges)
+                                         and self._allows_model_path_edge(self.edges[i]))
+            if self.saved_model_path:
+                try:
+                    refs = next(iter(self.saved_model_path.values()))
+                    self.model_path_edges.update(resolve_reference(ref, self.source, self.source_id, body_names=self.names)
+                                                  for ref in refs[:-1])
+                except (ValueError, StopIteration):
+                    self.model_path_edges.clear()
+            initial = ('model' if self.saved_model_path or self.model_path_edges else
+                       {'circle_sketch': saved['path']} if saved.get(CLOSED_BODY_PATH) is True else saved.get('path'))
+            self.path_picker = self.combo('Pattern path', [('Choose a pattern path', None),
+                *((label, {'circle_sketch': refs} if wire.is_closed else refs) for label, refs, wire in self.paths),
+                ('Model edges', 'model')], initial)
+            self.path_picker.setObjectName('bodyPatternPathSource')
+            self.pick_model_path = SelectionInput(tr('model path edges'), lambda: self.toggle_pick('model_path'),
+                                                  self.clear_model_path)
+            self.form.addRow(self.pick_model_path)
             self.path_length = QtWidgets.QLabel()
             self.form.addRow(tr('Path length'), self.path_length)
             self.make_count('p', 'count', 'Total count', 3, 2)
@@ -198,7 +221,7 @@ class BodyPatternDialog(QtWidgets.QDialog):
             self.form.addRow(self.reverse_path)
             self.path_orientation = self.combo('Orientation',
                 (('Identical', 'path_pattern'), ('Path Direction', PATH_DIRECTION_PATTERN_KIND)), self.feature.kind)
-            self.path_orientation.setToolTip(tr('Path Direction follows the tangent of one straight segment or circular arc.'))
+            self.path_orientation.setToolTip(tr('Path Direction follows the tangent at each reviewed station.'))
 
         self.canvas_slots = QtWidgets.QCheckBox(tr('Show instance markers'))
         self.canvas_slots.setToolTip(tr('Click a green or grey instance marker to include or suppress it.'))
@@ -430,13 +453,27 @@ class BodyPatternDialog(QtWidgets.QDialog):
             mode = self.path_distribution.currentData()
             path = self.path_picker.currentData()
             if path is None:
-                raise ValueError('Choose a named sketch containing one continuous open path.')
-            args.update(path=path, count=self.read_count('p'), reverse=self.reverse_path.isChecked(),
+                raise ValueError('Choose a sketch path or select model edges for the body pattern.')
+            if path == 'model':
+                path = (self.saved_model_path or spatial_path_reference(self.source, self.source_id, self.names,
+                                                                       sorted(self.model_path_edges)))
+                args[MODEL_BODY_PATH] = path
+            elif isinstance(path, dict):
+                args['path'] = path['circle_sketch']
+                args[CLOSED_BODY_PATH] = True
+            else:
+                args['path'] = path
+                if kind == PATH_DIRECTION_PATTERN_KIND:
+                    wire = next((wire for _, refs, wire in self.paths if refs == path), None)
+                    if wire is not None and (len(wire.edges()) != 1
+                                             or wire.edges()[0].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE)):
+                        args[PLANAR_BODY_PATH] = True
+            args.update(count=self.read_count('p'), reverse=self.reverse_path.isChecked(),
                         path_distribution=mode, distance=self.saved.get('distance', 0.) if mode == 'full_path'
                         else self.read_number('distance'))
             if (start := self.read_number('path_start')) != 0.:
                 options['path_start_percent'] = start
-            if self.symmetric_path.isChecked():
+            if self.symmetric_path.isChecked() and not self._path_shape_is_closed():
                 options['symmetric_path'] = True
         return kind, args
 
@@ -491,13 +528,38 @@ class BodyPatternDialog(QtWidgets.QDialog):
             return None
         return distances[0][1] if distances else None
 
+    @staticmethod
+    def _allows_model_path_edge(edge):
+        return edge.geom_type in NATIVE_PATH_TYPES and (not edge.is_closed or edge.geom_type == cad.GeomType.CIRCLE)
+
+    def _path_shape_is_closed(self):
+        choice = self.path_picker.currentData()
+        if choice != 'model':
+            return isinstance(choice, dict)
+        if self.saved_model_path:
+            return 'circle' in self.saved_model_path
+        return len(self.model_path_edges) == 1 and self.edges[next(iter(self.model_path_edges))].is_closed
+
+    def clear_model_path(self):
+        self.model_path_edges.clear()
+        self.saved_model_path = None
+        self.pick_role = 'model_path'
+        self.queue_refresh()
+
+    def _mark_model_path_edges(self):
+        if self.pick_role != 'model_path':
+            return
+        for index in sorted(self.model_path_edges):
+            edge = self.edges[index]
+            self.overlay.append(self.manager.draw_sketch_edge(edge, '#e6ab54', 4, pickable=False))
+
     def pick_path_start_at_cursor(self):
         if self.path_wire is None:
             return False
         x, y = self.manager.plotter.iren.get_event_position()
         fraction = path_fraction_at_cursor(self.path_wire, self.manager.plotter.renderer, (x, y))
         if fraction is None:
-            self.message.setText(self.translate('Click closer to the visible sketch path.'))
+            self.message.setText(self.translate('Click closer to the visible path.'))
             return False
         self.inputs['path_start'].setValue(round(fraction * 100., 2))
         return True
@@ -527,6 +589,17 @@ class BodyPatternDialog(QtWidgets.QDialog):
             item.setCheckState(QtCore.Qt.Unchecked if item.checkState() == QtCore.Qt.Checked else QtCore.Qt.Checked)
             return
         local = self.faces[face].edges()
+        if role == 'model_path':
+            candidates = [i for i, edge in enumerate(self.edges) if self._allows_model_path_edge(edge)
+                          and any(edge.is_same(candidate) for candidate in local)]
+            index = self.manager._nearest_edge(self.edges, candidates)
+            if index is None:
+                self.message.setText(self.translate('Click closer to a supported model path edge.'))
+                return
+            self.model_path_edges.symmetric_difference_update({index})
+            self.saved_model_path = None
+            self.queue_refresh()
+            return
         types = (cad.GeomType.LINE, cad.GeomType.CIRCLE) if role == 'c' else (cad.GeomType.LINE,)
         candidates = [i for i, edge in enumerate(self.edges) if edge.geom_type in types
                       and any(edge.is_same(candidate) for candidate in local)]
@@ -576,7 +649,16 @@ class BodyPatternDialog(QtWidgets.QDialog):
         else:
             self.form.setRowVisible(self.inputs['distance'], self.path_distribution.currentData() != 'full_path')
             self.path_length.setText('')
-            has_path = self.path_picker.currentData() is not None
+            model = self.path_picker.currentData() == 'model'
+            if not model and self.pick_role == 'model_path':
+                self.pick_role = None
+            self.form.setRowVisible(self.pick_model_path, model)
+            self.pick_model_path.set_selection(self.translate('{count} model edges selected').format(count=len(self.model_path_edges)),
+                                               bool(self.saved_model_path or self.model_path_edges),
+                                               picking=self.pick_role == 'model_path')
+            has_path = self.path_picker.currentData() is not None and (
+                not model or bool(self.saved_model_path or self.model_path_edges))
+            self.symmetric_path.setEnabled(not self._path_shape_is_closed())
             self.pick_start.setEnabled(has_path)
             self.pick_start.setText(self.translate('Click the path…' if self.pick_role == 'path_start'
                                                    else 'Pick Start Point on Path'))
@@ -635,7 +717,13 @@ class BodyPatternDialog(QtWidgets.QDialog):
                 self.overlay.append(self.manager._highlight_geometry(pv.PolyData(np.asarray(positions)), color, size=13))
 
     def _mark_path(self, args):
-        wire = self.path_wire = open_path(args['path'], self.prefix.results, args['reverse'])
+        if MODEL_BODY_PATH in args:
+            wire = native_pattern_wire(args[MODEL_BODY_PATH], args['reverse'], self.prefix.results,
+                                              {self.source_id: self.names})[0]
+        else:
+            wire = open_path(args['path'], self.prefix.results, args['reverse'],
+                             closed_circle=args.get(CLOSED_BODY_PATH, False))
+        self.path_wire = wire
         distance = self.inputs['distance']
         self.path_length.setText(f'{wire.length / distance.length_scale:.8g}{distance.suffix()}')
         points = np.asarray([tuple(wire.position_at(t)) for t in np.linspace(0., 1., 97)])
@@ -659,6 +747,7 @@ class BodyPatternDialog(QtWidgets.QDialog):
         self.ok.setEnabled(False)
         indices = self.selected_indices()
         self._sync_fields(indices)
+        self._mark_model_path_edges()
         layout_available = False
         try:
             kind, args = self.parameters(indices)
@@ -691,7 +780,7 @@ class BodyPatternDialog(QtWidgets.QDialog):
             active = len(slots) - len(active_disabled)
             self.message.setText(self.translate('{count} enabled instances · {bodies} new bodies').format(
                 count=active, bodies=active * len(indices)))
-            self.ok.setEnabled(self.pick_role not in (*self.axis_buttons, 'path_start'))
+            self.ok.setEnabled(self.pick_role not in (*self.axis_buttons, 'path_start', 'model_path'))
         except (ValueError, KeyError, RuntimeError) as exc:
             if not layout_available:
                 self._show_slots(())

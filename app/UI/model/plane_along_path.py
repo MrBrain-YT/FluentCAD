@@ -379,9 +379,16 @@ def _solid_chain_frame(edges, location):
     if normal.dot(facing) < 0.:
         normal = -normal
     frame = cad.Plane(origin, x_dir=direction, z_dir=normal)
+    from OCP.Geom import Geom_TrimmedCurve
+    from OCP.GeomConvert import GeomConvert
+
+    # Inspect the exact, trimmed curve control net. BREP bounding-box
+    # tolerances and viewport triangulation must not change path eligibility.
     for edge in edges:
-        bounds = frame.to_local_coords(edge).bounding_box()
-        if max(abs(bounds.min.Z), abs(bounds.max.Z)) > 1.e-6:
+        curve, first, last = native_curve(edge)
+        spline = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
+        if any(abs((cad.Vector(spline.Pole(i).Coord()) - origin).dot(normal)) > 1.e-6
+               for i in range(1, spline.NbPoles() + 1)):
             raise ValueError('Select solid edges lying in one plane for this path chain.')
     return frame
 

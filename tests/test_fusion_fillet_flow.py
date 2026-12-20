@@ -2199,7 +2199,7 @@ class FusionModifyFlowTest(unittest.TestCase):
             'path_component_pattern': {'circular': False, 'along_path': True},
         }
         keys = ['rectangular_pattern', 'circular_pattern', 'path_pattern', 'face_pattern',
-                'feature_pattern', 'construction_pattern', *component_commands]
+                'feature_pattern', 'construction_pattern', 'spatial_component_pattern', *component_commands]
         actions = {action.property('toolKey'): action for action in family.actions()}
         self.assertEqual([action.property('toolKey') for action in family.actions()], keys)
         for key in keys:
@@ -3384,7 +3384,8 @@ class FusionModifyFlowTest(unittest.TestCase):
         owner.command_actions['path_pattern'].trigger()
         dialog = owner.active_operation_dialog
         self.assertEqual(dialog.windowTitle(), 'Pattern on Path')
-        self.assertEqual(dialog.path_picker.count(), 2)
+        self.assertEqual(dialog.path_picker.count(), 3)
+        self.assertEqual(dialog.path_picker.itemData(2), 'model')
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         dialog.path_picker.setCurrentIndex(1)
         dialog.flush_preview()

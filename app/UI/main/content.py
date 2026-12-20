@@ -830,6 +830,8 @@ class LayoutManager:
             return
         inputs = getattr(self, 'panel_inputs', None)
         if (prompt := getattr(inputs, 'active_dialog', None)) is not None:
+            if prompt.property('cancelPickBeforeClose') and prompt.cancel_geometry_pick():
+                return
             prompt.reject()
             return
         printing = getattr(self, 'printing_workspace', None)
@@ -7348,6 +7350,8 @@ class LayoutManager:
         if command in ('paste_linked_component', 'paste_new_component'):
             from UI.main.linked_component_commands import paste_component, paste_new_component
             return (paste_component if command == 'paste_linked_component' else paste_new_component)(self)
+        if verb == 'spatial_component_pattern' and separator:
+            return self.open_spatial_component_pattern(occurrence=identity)
         if command.startswith('edit_linked_position:'):
             occurrence = command.removeprefix('edit_linked_position:')
             graph = self.action_manager.parametric_graph
@@ -9387,12 +9391,20 @@ class LayoutManager:
 
         return open_component_pattern(self, circular=circular, along_path=along_path)
 
+    def open_spatial_component_pattern(self, *, occurrence=None, edit_id=None):
+        from UI.main.spatial_component_pattern_dialog import open_spatial_component_pattern
+
+        return open_spatial_component_pattern(self, occurrence=occurrence, edit_id=edit_id)
+
     def edit_component_pattern_or_position(self, feature):
         from UI.main.component_pattern_dialog import edit_component_pattern_axis, edit_component_pattern_path
         from UI.main.linked_component_commands import edit_linked_position
         from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN
         from UI.model.component_path_pattern import COMPONENT_PATH
+        from UI.model.component_spatial_pattern import SPATIAL_PATTERN
 
+        if SPATIAL_PATTERN in feature.parameters:
+            return self.open_spatial_component_pattern(edit_id=feature.id)
         if COMPONENT_AXIS_PATTERN in feature.parameters:
             return edit_component_pattern_axis(self, feature.id)
         if COMPONENT_PATH in feature.parameters:
@@ -9615,6 +9627,7 @@ class LayoutManager:
             ("face_pattern", "Pattern Selected Faces", self.open_face_pattern),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("construction_pattern", "Construction Pattern", self.open_construction_pattern),
+            ("spatial_component_pattern", "Component Pattern…", self.open_spatial_component_pattern),
             ("rectangular_component_pattern", "Rectangular Component Pattern", self.open_component_pattern),
             ("circular_component_pattern", "Circular Component Pattern",
              lambda: self.open_component_pattern(circular=True)),
