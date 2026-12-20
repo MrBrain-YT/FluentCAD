@@ -178,13 +178,20 @@ class DrawingTableAndFlatPdfViewportTest(unittest.TestCase):
             with (patch.object(QtWidgets.QFileDialog,'exec',return_value=QtWidgets.QDialog.Accepted),
                   patch.object(QtWidgets.QFileDialog,'selectedFiles',return_value=[str(path)])):
                 self.assertTrue(self._invoke(owner,lambda:export_drawing_pdf(owner),review))
+            # Parse the written bytes without retaining a Windows file lock.
+            device=QtCore.QBuffer()
+            device.setData(QtCore.QByteArray(path.read_bytes()))
+            self.assertTrue(device.open(QtCore.QIODevice.OpenModeFlag.ReadOnly))
             pdf=QPdfDocument()
-            self.assertEqual(pdf.load(str(path)),QPdfDocument.Error.None_)
             try:
+                pdf.load(device)
+                self.assertEqual(pdf.error(),QPdfDocument.Error.None_)
+                self.assertEqual(pdf.status(),QPdfDocument.Status.Ready)
                 self.assertEqual(pdf.pageCount(),1)
                 self.assertAlmostEqual(pdf.pagePointSize(0).width()*25.4/72.,297.,delta=.32)
             finally:
                 pdf.close()
+                device.close()
         self.assertIs(owner.action_manager.parametric_graph,pinned)
 
 

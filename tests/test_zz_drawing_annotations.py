@@ -382,11 +382,19 @@ class DrawingVectorPdfTest(unittest.TestCase):
         with TemporaryDirectory() as work:
             path=Path(work)/'sheet.pdf'
             write_reviewed_drawing_pdf(path,self.source(),lambda:None)
-            self.assertTrue(path.read_bytes().startswith(b'%PDF-'))
-            self.assertNotIn(b'/Subtype /Image',path.read_bytes())
+            data=path.read_bytes()
+            self.assertTrue(data.startswith(b'%PDF-'))
+            self.assertNotIn(b'/Subtype /Image',data)
+            # Qt PDF may defer closing its private QFile on Windows. The
+            # export is already on disk; let the parser read its exact bytes.
+            device=QtCore.QBuffer()
+            device.setData(QtCore.QByteArray(data))
+            self.assertTrue(device.open(QtCore.QIODevice.OpenModeFlag.ReadOnly))
             reader=QPdfDocument()
-            self.assertEqual(reader.load(str(path)),QPdfDocument.Error.None_)
             try:
+                reader.load(device)
+                self.assertEqual(reader.error(),QPdfDocument.Error.None_)
+                self.assertEqual(reader.status(),QPdfDocument.Status.Ready)
                 self.assertEqual(reader.pageCount(),1)
                 size=reader.pagePointSize(0)
                 self.assertAlmostEqual(size.width()/72.*25.4,297.,delta=.32)
@@ -402,6 +410,7 @@ class DrawingVectorPdfTest(unittest.TestCase):
                 self.assertGreater(painted,150)
             finally:
                 reader.close()
+                device.close()
 
     def test_pdf_atomically_rejects_replaced_target_or_non_a4_input(self):
         with TemporaryDirectory() as work:
