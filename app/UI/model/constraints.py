@@ -47,6 +47,27 @@ class SolveResult:
     movable_radii: frozenset = frozenset()
     ellipse_axes: dict = field(default_factory=dict)
 
+    point_directions: dict = field(default_factory=dict)
+
+
+def _local_point_directions(indices, row_space):
+    """Project two local coordinate directions into the solver nullspace."""
+    result = {}
+    for name,i in indices.items():
+        local = row_space[:,i:i+2]
+        projected = np.eye(2) - local.T @ local
+        values, axes = np.linalg.eigh(projected)
+        free = np.flatnonzero(values > 1.e-6)
+        if len(free) == 2:
+            result[name] = ((1.,0.),(0.,1.))
+        elif len(free) == 1:
+            vector = axes[:,free[0]]
+            pivot = int(np.argmax(np.abs(vector)))
+            if vector[pivot] < 0:
+                vector = -vector
+            result[name] = ((float(vector[0]),float(vector[1])),)
+    return result
+
 
 def arc_center_radius(start, end, middle):
     """Circumcenter of a three-point arc; reject collinear or coincident points."""
@@ -1042,7 +1063,8 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
     initial_residual = residual(x0)
     if not len(initial_residual):
         return SolveResult(dict(zip(point_names, [p.copy() for p in coords])), dict(radii), len(x0),
-                           'underconstrained', 0., False, frozenset(point_names), movable_radii=frozenset(radius_names))
+                           'underconstrained', 0., False, frozenset(point_names), movable_radii=frozenset(radius_names),
+                           point_directions={name: ((1., 0.), (0., 1.)) for name in point_names})
     start = x0
     if np.max(np.abs(initial_residual)) > tolerance and any(
             c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in TANGENT_DIMENSIONS or c.kind in ('distance', 'center_distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
@@ -1118,4 +1140,5 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
         conflicts = tuple(active[index] for magnitude, index in sorted(errors, reverse=True)[:3] if magnitude > tolerance)
     movable_radii = frozenset(name for name, index in rmap.items() if fixed_weights[index] < 1 - 1e-6)
     return SolveResult(solved_points, solved_radii, dof, status, error, len(initial_residual) > rank,
-                       movable, conflicts, movable_radii)
+                       movable, conflicts, movable_radii,
+                       point_directions=_local_point_directions(pmap,directions[independent]) if solved else {})

@@ -681,7 +681,7 @@ class LayoutManager:
     def report_status(self, message):
         self.update_tool_state()
         self.window.statusBar().showMessage(message)
-        if (panel := getattr(self, 'sketch_modifier_panel', None)) is not None:
+        if (panel := getattr(self, 'sketch_modifier_panel', None)) is not None and not panel.property('ownsReviewStatus'):
             panel.set_message(message)
 
     def update_tool_state(self):
@@ -6502,7 +6502,8 @@ class LayoutManager:
 
     def show_sketch_modifier_panel(self, panel):
         panel.session = self.action_manager.sketch_modifier
-        panel.set_message(self.window.statusBar().currentMessage())
+        if not panel.property('ownsReviewStatus'):
+            panel.set_message(self.window.statusBar().currentMessage())
         self.sketch_modifier_panel = panel
         self.show_operation_panel(panel)
         self.operation_panel.host_buttons(panel)
@@ -11142,6 +11143,56 @@ class LayoutManager:
         labels = [f'{i}. {feature.name}' for i, feature in enumerate(sources, 1)]
         choice, ok = self.panel_inputs.getItem(self.window, title, label, labels, 0, False)
         return sources[labels.index(choice)].id if ok else None
+
+    def start_sketch_freedom_inspection(self):
+        from UI.main.sketch_freedom_panel import SketchFreedomPanel
+        from UI.model.sketch_freedom_inspector import SketchFreedomSession
+
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if (not manager.sketch_editing or not manager.scene_selection_enabled()
+                or manager.sketch_modifier is not None or manager.active_tool is not None):
+            self.report_status(translate('Finish the active sketch tool before inspecting freedom.'))
+            return False
+        try:
+            manager._prepare_named_sketch()
+            session = SketchFreedomSession(manager)
+            manager.sketch_modifier = session
+            panel = SketchFreedomPanel(session, self.stop_sketch_modifier, translate)
+            self.show_sketch_modifier_panel(panel)
+            return True
+        except (ValueError, RuntimeError) as exc:
+            if isinstance(manager.sketch_modifier, SketchFreedomSession):
+                manager.sketch_modifier.close()
+                manager.sketch_modifier = None
+            self.report_status(translate(str(exc)))
+            return False
+
+    def start_sketch_relation_review(self, *, datum=False):
+        from UI.main.sketch_relation_review_panel import SketchRelationReviewPanel
+        from UI.model.sketch_relation_review import SketchRelationReviewSession
+
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if (not manager.sketch_editing or not manager.scene_selection_enabled()
+                or manager.sketch_modifier is not None or manager.active_tool is not None):
+            self.report_status(translate('Finish the active sketch tool before automatic review.'))
+            return False
+        try:
+            manager._prepare_named_sketch()
+            session = SketchRelationReviewSession(manager, translate)
+            manager.sketch_modifier = session
+            panel = SketchRelationReviewPanel(session, self.stop_sketch_modifier, translate)
+            if datum:
+                panel.scope.setCurrentIndex(panel.scope.findData('datum'))
+            self.show_sketch_modifier_panel(panel)
+            return True
+        except (ValueError, RuntimeError) as exc:
+            if isinstance(manager.sketch_modifier, SketchRelationReviewSession):
+                manager.sketch_modifier.close()
+                manager.sketch_modifier = None
+            self.report_status(translate(str(exc)))
+            return False
 
     def start_sketch_autoconstrain(self):
         from UI.main.sketch_tool_settings import SketchModifierPanel

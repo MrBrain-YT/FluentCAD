@@ -182,14 +182,19 @@ class SketchPalette(QtWidgets.QFrame):
         find_free.clicked.connect(lambda: self.manager.find_underconstrained_sketch_geometry())
         form.addWidget(find_free, alignment=QtCore.Qt.AlignLeft)
 
+        freedom = QtWidgets.QPushButton('Inspect Sketch Freedom…')
+        freedom.setToolTip('Show local directions of free points and circles without changing the sketch')
+        freedom.clicked.connect(lambda: owner.start_sketch_freedom_inspection())
+        form.addWidget(freedom, alignment=QtCore.Qt.AlignLeft)
+
         auto = QtWidgets.QPushButton('AutoConstrain…')
-        auto.setToolTip('Review horizontal and vertical suggestions for selected straight segments')
-        auto.clicked.connect(lambda: owner.start_sketch_autoconstrain())
+        auto.setToolTip('Review possible geometry constraints and driving dimensions for the selection')
+        auto.clicked.connect(lambda: owner.start_sketch_relation_review())
         form.addWidget(auto, alignment=QtCore.Qt.AlignLeft)
 
         datum = QtWidgets.QPushButton('AutoConstrain From Datum…')
         datum.setToolTip('Review driving dimensions from one selected point to the other selected points')
-        datum.clicked.connect(lambda: owner.start_sketch_autoconstrain_from_datum())
+        datum.clicked.connect(lambda: owner.start_sketch_relation_review(datum=True))
         form.addWidget(datum, alignment=QtCore.Qt.AlignLeft)
 
         self.grid_title = QtWidgets.QToolButton()
