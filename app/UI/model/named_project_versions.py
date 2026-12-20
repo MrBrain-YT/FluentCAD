@@ -13,9 +13,21 @@ _CHANGED = 'The reviewed file changed or is no longer a regular local file.'
 
 
 def _identity(info):
-    """Stamp both the file and its contents' observable revision."""
+    """Stamp comparable file identity and observable revision metadata."""
+    # On Windows CPython 3.12 lstat() exposes creation time as ctime, while
+    # fstat() can expose the NTFS change time. Compare the explicit birth time
+    # where available. Keep POSIX ctime and the descriptor-only check below.
+    stable_time = getattr(info, 'st_birthtime_ns', info.st_ctime_ns)
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-            info.st_ctime_ns, stat.S_IFMT(info.st_mode), info.st_nlink)
+            stable_time, stat.S_IFMT(info.st_mode), info.st_nlink)
+
+
+def _descriptor_stamp(stream):
+    info = os.fstat(stream.fileno())
+    attrs = getattr(info, 'st_file_attributes', 0)
+    if attrs & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+        raise ValueError(_CHANGED)
+    return _identity(info), info.st_ctime_ns, attrs
 
 
 @contextmanager
@@ -45,10 +57,11 @@ def _reviewed_file(path, expected=None):
         os.close(fd)
         raise
     with stream:
-        if _identity(os.fstat(stream.fileno())) != stamp or current() != stamp:
+        descriptor = _descriptor_stamp(stream)
+        if descriptor[0] != stamp or current() != stamp:
             raise ValueError(_CHANGED)
         yield stream
-        if _identity(os.fstat(stream.fileno())) != stamp or current() != stamp:
+        if _descriptor_stamp(stream) != descriptor or current() != stamp:
             raise ValueError(_CHANGED)
 
 
