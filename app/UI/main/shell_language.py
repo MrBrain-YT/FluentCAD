@@ -1269,6 +1269,40 @@ _RU = {
     'Loft Component': 'Компонент лофта', 'Match Corners': 'Сопоставить углы',
     'Choose a corner': 'Выберите угол', 'Select a matching corner in each section.':
         'Выберите соответствующий угол в каждом сечении.',
+    'Close ordered sections around a circular centerline without end caps.':
+        'Замкнуть сечения вдоль круговой оси без торцевых крышек.',
+    'Ellipses with rotated axes': 'Эллипсы с повёрнутыми осями',
+    'Rotating ellipses require their own Closed Loft section type.':
+        'Для эллипсов с разным поворотом выберите соответствующий тип замкнутого лофта.',
+    'Each elliptical bore must be a concentric scaled copy of its outer rim.':
+        'Каждое отверстие должно быть концентрической уменьшенной копией внешнего эллипса.',
+    'Ring sections': 'Сечения кольца', 'Circular or elliptical': 'Круглые или эллиптические',
+    'Align rectangular sides with the radial and axial directions.':
+        'Выровняйте стороны прямоугольников по радиальному и осевому направлениям.',
+    'All Point Tangent sections must share one perpendicular axis.':
+        'Все сечения должны быть перпендикулярны общей оси.',
+    'Each Point Tangent tip must lie on the common section axis.':
+        'Каждая конечная точка должна находиться на общей оси сечений.',
+    'Place each tip beyond its adjacent section, not between sections.':
+        'Разместите каждую конечную точку за её крайним сечением, а не между сечениями.',
+    'Elliptical Point Tangent sections must have the same aspect ratio.':
+        'Используйте эллипсы с одинаковым отношением полуосей.',
+    'Align the major axes of all elliptical Point Tangent sections.':
+        'Большие оси всех эллипсов должны быть параллельны.',
+    'Rectangular ring sections require Closed Loft.': 'Для прямоугольного кольца включите замкнутый лофт.',
+    'Selected Loft guides': 'Выбранные направляющие лофта', 'Remove Guide': 'Убрать направляющую',
+    'Model edge {number}': 'Ребро модели {number}', 'Model chain ({count} edges)': 'Цепочка рёбер ({count})',
+    'Sketch curve {name}': 'Кривая эскиза {name}', 'Sketch chain ({count} curves)': 'Цепочка кривых ({count})',
+    'Rails': 'Направляющие', 'Centerline': 'Осевая линия',
+    'Guide type': 'Тип направляющей', 'Select Guides': 'Выбрать направляющие',
+    'Sketch curves': 'Кривые эскизов', 'Model edges': 'Рёбра модели',
+    'Click one open model edge for the centerline.': 'Выберите открытое ребро для осевой линии.',
+    'Click model edges crossing every section rim. Click again to remove a guide.':
+        'Выберите рёбра, пересекающие контур каждого сечения. Повторный щелчок снимает выбор.',
+    'Choose one model centerline or a sketch centerline, not both.':
+        'Выберите одну осевую линию: ребро модели или кривую эскиза.',
+    'There are no tangent model edges connected to the selected guide.':
+        'У выбранного ребра нет касательного продолжения.',
     'Extend selected rail by tangency': 'Продлить выбранную направляющую по касательной',
     ' Affected bodies: {count}.': ' Затрагиваемых тел: {count}.',
 

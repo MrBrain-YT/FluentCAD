@@ -104,3 +104,59 @@ def centerline_with_ends(sections, path, ends):
             raise ValueError('The support face boundary must coincide with the end section.')
     stations = _section_parameters(sections, path, 0., 1.)
     return guided_loft(sections, list(_rails(sections, path, stations, ends)), ends)
+
+
+def validate_model_centerline(sections, edge):
+    """Orient an exact model guide by its unique crossings of the ordered caps.
+
+    A bounded edge may not be extended to reach an omitted section. Contacts
+    with intermediate planes outside the profile, oscillations across a plane,
+    and tangent contacts are rejected instead of asking the sweep kernel to
+    pick an arbitrary station.
+    """
+    from OCP.Geom import Geom_Plane, Geom_TrimmedCurve
+    from OCP.GeomAPI import GeomAPI_IntCS
+    from OCP.gp import gp_Pln
+
+    from UI.model.curve_spans import curve_fraction_at_point, native_curve
+
+    curve, first, last = native_curve(edge)
+    trimmed = Geom_TrimmedCurve(curve, first, last)
+    positions = []
+    tol = TOLERANCE
+    ends = edge.position_at(0.), edge.position_at(1.)
+    for face in sections:
+        normal, origin = face.normal_at(), face.center()
+        plane = Geom_Plane(gp_Pln(origin.to_pnt(), normal.to_dir()))
+        solver = GeomAPI_IntCS(trimmed, plane)
+        if not solver.IsDone() or solver.NbSegments():
+            raise ValueError('The model centerline must cross each section plane once.')
+        points = [cad.Vector(solver.Point(i).Coord()) for i in range(1, solver.NbPoints() + 1)]
+        pin = [point for point in ends if abs((point - origin).dot(normal)) <= tol]
+        hits = []
+        for point in [*pin, *points]:
+            if (not any((point - known).length <= tol for known in hits)
+                    and cad.Vertex(*point).distance_to(edge) <= tol):
+                hits.append(point)
+        if len(hits) != 1:
+            raise ValueError('The model centerline must cross each section plane once.')
+        point, = hits
+        # The centerline may lie inside a hole but must be in the outer contour.
+        outer = cad.Face(face.outer_wire())
+        if outer.distance_to(cad.Vertex(*point)) > tol:
+            raise ValueError('The model centerline must cross inside every outer section contour.')
+        if any(border.distance_to(cad.Vertex(*point)) <= tol for border in outer.edges()):
+            raise ValueError('A centerline must pass through the interior, not a section rim.')
+        fraction = curve_fraction_at_point(edge, point, require_unique=True)
+        tangent = edge.tangent_at(point)
+        if abs(tangent.dot(normal)) < 1.e-7:
+            raise ValueError('The model centerline must cross, not touch, every section plane.')
+        positions.append(fraction)
+    param_tol = min(1.e-6, tol / max(edge.length, tol))
+    reverse = positions[0] > positions[-1]
+    oriented = [1. - t if reverse else t for t in positions]
+    if abs(oriented[0]) > param_tol or abs(oriented[-1] - 1.) > param_tol:
+        raise ValueError('The model centerline must start and end on the first and last sections.')
+    if any(b - a <= param_tol for a, b in zip(oriented, oriented[1:])):
+        raise ValueError('The model centerline must cross the sections in their listed order.')
+    return edge.reversed() if reverse else edge

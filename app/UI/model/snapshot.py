@@ -658,6 +658,7 @@ _ADVANCED_TAP_ARCHIVE_VERSION = 230
 _FLAT_SPIRAL_ARCHIVE_VERSION = 231
 _LINKED_COIL_ARCHIVE_VERSION = 232
 _TRI_CORNER_ARCHIVE_VERSION = 233
+_EXTENDED_LOFT_ARCHIVE_VERSION = 234
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -681,6 +682,17 @@ def _uses_linked_coil(manifest):
     return any(COIL_PHASE in args or COIL_REFERENCE_DIAMETER in args
                or (isinstance(axis := args.get('coil_axis'), dict) and axis.get('kind') == MODEL_COIL_AXIS)
                for args in _feature_records(manifest, 'coil'))
+
+
+def _uses_extended_loft(manifest):
+    from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
+    from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
+    from UI.model.axial_point_loft import AXIAL_POINT_TIPS
+    from UI.model.closed_rectangular_loft import RECTANGULAR_RING
+    from UI.model.loft_model_guides import MODEL_GUIDES
+
+    keys = {MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING, AXIAL_POINT_TIPS, RECTANGLE_DIRECTION}
+    return any(keys.intersection(args) for args in _feature_records(manifest, 'loft'))
 
 
 def _uses_trihedral_corner(manifest):
@@ -1134,7 +1146,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
-                              _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0)
+                              _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
+                              _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1360,10 +1373,14 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _FLAT_SPIRAL_ARCHIVE_VERSION,
                                                                          _LINKED_COIL_ARCHIVE_VERSION,
                                                                          _TRI_CORNER_ARCHIVE_VERSION,
+                                                                         _EXTENDED_LOFT_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _EXTENDED_LOFT_ARCHIVE_VERSION
+                    and _uses_extended_loft(manifest) != (version == _EXTENDED_LOFT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid extended Loft archive version.')
             if (version <= _TRI_CORNER_ARCHIVE_VERSION
                     and _uses_trihedral_corner(manifest) != (version == _TRI_CORNER_ARCHIVE_VERSION)):
                 raise ValueError('Invalid Setback or Blend corner archive version.')

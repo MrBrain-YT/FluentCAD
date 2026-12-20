@@ -12,12 +12,18 @@ from UI.main.loft_section_markers import LoftSectionMarkers
 from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.axial_point_loft import AXIAL_POINT_TIPS
+from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
+from UI.model.closed_rectangular_loft import RECTANGULAR_RING
+from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.loft_end_conditions import resolve_loft_support
 from UI.model.loft_corner_mapping import corner_options
 from UI.model.loft_guide_chains import loft_guide_chain_specs, reviewed_loft_guide_chain
 from UI.model.loft_patch_continuity import support_meets_section
+from UI.model.loft_model_guides import (MAX_MODEL_RAILS, MODEL_GUIDES, grow_model_guide, is_model_guide_edge,
+                                      model_guide_reference, resolve_model_guide_shapes)
 from UI.model.loft_point_tips import loft_tip_position
 from UI.model.loft_section_sources import loft_face_selection, loft_native_rims, loft_section_source, resolve_loft_section
 from UI.model.loft_rims import hole_keys_for_curve, section_rims
@@ -76,6 +82,13 @@ class LoftDialog(QtWidgets.QDialog):
         self.adding_profile = False
         self.guides = []
         self.guide_chains = []
+        self.model_guides = []
+        self.model_guide_keys = []
+        self.model_guide_actors = {}
+        self.model_guides_loaded = False
+        self.model_guide_source = next((feature.id for feature in reversed(self.source_features)
+                                        if hasattr(shape := self.source_results.get(feature.id), 'solids')
+                                        and shape.solids()), None)
         self.hole_matches = {}
         self.pending_hole = None
         self.hole_actors = {}
@@ -175,8 +188,8 @@ class LoftDialog(QtWidgets.QDialog):
         layout.addWidget(self.corner_choices)
         settings = QtWidgets.QFormLayout()
         self.guide_mode = QtWidgets.QComboBox()
-        self.guide_mode.addItem('Rails', 'rails')
-        self.guide_mode.addItem('Centerline', 'centerline')
+        self.guide_mode.addItem(self.translate('Rails'), 'rails')
+        self.guide_mode.addItem(self.translate('Centerline'), 'centerline')
         self.operation = QtWidgets.QComboBox()
         self.operation.addItem('New body', 'new_body')
         if self.base_id and self.component_occurrence is None:
@@ -190,10 +203,20 @@ class LoftDialog(QtWidgets.QDialog):
             self.operation.setCurrentIndex(self.operation.findData(params.get('operation', 'new_body')))
         self.closed = QtWidgets.QCheckBox(self.translate('Closed'), self)
         self.closed.setObjectName('loft-closed')
-        self.closed.setToolTip(self.translate('Close circular or elliptical sections around a ring without end caps.'))
+        self.closed.setToolTip(self.translate('Close ordered sections around a circular centerline without end caps.'))
         if self.edited_feature is not None:
             self.closed.setChecked(self.edited_feature.parameters.get('closed', False))
         settings.addRow(self.closed)
+        self.ring_sections = QtWidgets.QComboBox(self)
+        self.ring_sections.setObjectName('loft-closed-section-type')
+        self.ring_sections.addItem(self.translate('Circular or elliptical'), 'round')
+        self.ring_sections.addItem(self.translate('Rectangular'), 'rectangle')
+        self.ring_sections.addItem(self.translate('Ellipses with rotated axes'), 'rotating_ellipse')
+        ring_key = ('rectangle' if saved.get(RECTANGULAR_RING, False) else
+                    'rotating_ellipse' if saved.get(ROTATING_ELLIPSE_RING, False) else 'round')
+        self.ring_sections.setCurrentIndex(self.ring_sections.findData(ring_key))
+        self.ring_sections.setToolTip(self.translate('Align rectangular sides with the radial and axial directions.'))
+        settings.addRow(self.translate('Ring sections'), self.ring_sections)
         self.tangent_edges = QtWidgets.QComboBox(self)
         self.tangent_edges.setObjectName('loft-tangent-edges')
         for label, key in [('Default', None), ('Merge', 'merge'), ('Keep', 'keep')]:
@@ -202,7 +225,7 @@ class LoftDialog(QtWidgets.QDialog):
             current = self.edited_feature.parameters.get('loft_tangent_edges')
             self.tangent_edges.setCurrentIndex(max(0, self.tangent_edges.findData(current)))
         settings.addRow(self.translate('Tangent Edges'), self.tangent_edges)
-        settings.addRow('Guide type', self.guide_mode)
+        settings.addRow(self.translate('Guide type'), self.guide_mode)
         settings.addRow(self.translate('Operation'), self.operation)
         self.scope_mode = QtWidgets.QComboBox(self)
         self.scope_mode.setObjectName('loft-objects-to-cut')
@@ -225,11 +248,34 @@ class LoftDialog(QtWidgets.QDialog):
         self.guide_mode.currentIndexChanged.connect(self._refresh_preview)
         self.operation.currentIndexChanged.connect(self._refresh_preview)
         self.closed.toggled.connect(self._refresh_preview)
+        self.ring_sections.currentIndexChanged.connect(self._refresh_preview)
         self.tangent_edges.currentIndexChanged.connect(self._refresh_preview)
-        self.choose_guides = QtWidgets.QCheckBox('Select Guides', self)
+        self.choose_guides = QtWidgets.QCheckBox(self.translate('Select Guides'), self)
         self.choose_guides.setToolTip('Click open guide curves in the scene. Click again to remove a guide.')
         self.choose_guides.toggled.connect(self._toggle_guides)
         layout.addWidget(self.choose_guides)
+        self.guide_source = QtWidgets.QComboBox(self)
+        self.guide_source.setObjectName('loft-guide-source')
+        self.guide_source.addItem(self.translate('Sketch curves'), 'sketch')
+        if self.model_guide_source is not None or self.model_guides:
+            self.guide_source.addItem(self.translate('Model edges'), 'model')
+        self.guide_source.setCurrentIndex(1 if self.model_guides else 0)
+        self.guide_source.currentIndexChanged.connect(self._change_guide_source)
+        layout.addWidget(self.guide_source)
+        self.guide_review = QtWidgets.QWidget(self)
+        self.guide_review.setObjectName('loft-guide-review')
+        review_row = QtWidgets.QHBoxLayout(self.guide_review)
+        review_row.setContentsMargins(0, 0, 0, 0)
+        self.guide_selection = QtWidgets.QComboBox(self.guide_review)
+        self.guide_selection.setObjectName('loft-selected-guides')
+        self.guide_selection.setAccessibleName(self.translate('Selected Loft guides'))
+        self.guide_selection.currentIndexChanged.connect(self._review_guide_selection)
+        self.remove_guide = QtWidgets.QPushButton(self.translate('Remove Guide'), self.guide_review)
+        self.remove_guide.setObjectName('loft-remove-guide')
+        self.remove_guide.clicked.connect(self._remove_reviewed_guide)
+        review_row.addWidget(self.guide_selection, 1)
+        review_row.addWidget(self.remove_guide)
+        layout.addWidget(self.guide_review)
         self.grow_guide = QtWidgets.QPushButton(self.translate('Extend selected rail by tangency'), self)
         self.grow_guide.setObjectName('loft-extend-tangent-rail')
         self.grow_guide.clicked.connect(self._grow_guide_chain)
@@ -644,7 +690,7 @@ class LoftDialog(QtWidgets.QDialog):
         if self.sections:
             self.order.setCurrentRow(0)
         self._sync_corner_picker()
-        if self.guides or self.guide_chains:
+        if self.guides or self.guide_chains or self.model_guides:
             self._show_guides(False)
         plotter.reset_camera_clipping_range()
         self._refresh_preview()
@@ -691,6 +737,8 @@ class LoftDialog(QtWidgets.QDialog):
         if 'loft_corner_refs' in params:
             self.corner_refs = dict(zip(self.sections, params['loft_corner_refs'], strict=True))
         self.guide_chains = params.get('loft_guide_chains', [])
+        self.model_guides = params.get(MODEL_GUIDES, [])
+        self._sync_model_guide_keys()
         pairs = list(zip(self.sections, self.sections[1:]))
         for level, left, right in params.get('hole_matches', []):
             self.hole_matches.setdefault(pairs[level], []).append((left, right))
@@ -796,13 +844,15 @@ class LoftDialog(QtWidgets.QDialog):
         self._remove_preview()
         self._clear_rim_highlight()
         self._clear_hole_actors()
-        for actor in (*self.actors, *self.guide_actors):
+        for actor in (*self.actors, *self.guide_actors, *self.model_guide_actors):
             self.manager.plotter.remove_actor(actor, render=False)
         if self.source_actor is not None:
             self.manager.plotter.remove_actor(self.source_actor, render=False)
             self.source_actor = None
         self.actors.clear()
         self.guide_actors.clear()
+        self.model_guide_actors.clear()
+        self.model_guides_loaded = False
         for actor in self.hidden:
             actor.SetVisibility(True)
         self.hidden.clear()
@@ -852,7 +902,8 @@ class LoftDialog(QtWidgets.QDialog):
         guides_mode = self.choose_guides.isChecked()
         if not guides_mode and not self.adding_profile and self.preview_analysis.pick_face():
             return
-        actors = (self.guide_actors if guides_mode else {
+        guide_actors = self.model_guide_actors if self.guide_source.currentData() == 'model' else self.guide_actors
+        actors = ({actor: key for actor, key in guide_actors.items() if actor.GetVisibility()} if guides_mode else {
             actor: key for actor, key in self.actors.items()
             if (key in self.native_sections) == self.face_sections_active and actor.GetVisibility()
             and (key not in self.native_sections or key in self.sections
@@ -866,6 +917,9 @@ class LoftDialog(QtWidgets.QDialog):
         if selection is None:
             return
         if guides_mode:
+            if self.guide_source.currentData() == 'model':
+                self._toggle_model_guide(selection)
+                return
             group = next((chain for chain in self.guide_chains
                           if any(tuple(item[:2]) == selection for item in chain)), None)
             if group is not None:
@@ -909,11 +963,127 @@ class LoftDialog(QtWidgets.QDialog):
         self.manager.plotter.reset_camera_clipping_range()
         self._refresh_preview()
 
-    def _grow_guide_chain(self):
-        if not self.guides or self.guide_mode.currentData() != 'rails':
+    def _change_guide_source(self):
+        self._show_guides(self.choose_guides.isChecked())
+        self.manager.plotter.reset_camera_clipping_range()
+        self._refresh_preview()
+
+    def _sync_model_guide_keys(self):
+        shapes = (resolve_model_guide_shapes(self.model_guides, self.source_results, self.source_graph.body_names)
+                  if self.model_guides else [])
+        self.model_guide_keys = [[(source, i) for i in indices] for source, indices, _ in shapes]
+
+    def _set_model_guides(self, groups):
+        old = self.model_guides
+        self.model_guides = groups
+        try:
+            self._sync_model_guide_keys()
+        except (ValueError, RuntimeError):
+            self.model_guides = old
+            raise
+        self._load_model_guide_actors()
+        self._show_guides(True)
+        self._refresh_preview()
+
+    def _toggle_model_guide(self, key):
+        groups = list(self.model_guides)
+        try:
+            index = next((i for i, group in enumerate(self.model_guide_keys) if key in group), None)
+            if index is not None:
+                del groups[index]
+            else:
+                if len(groups) >= MAX_MODEL_RAILS:
+                    raise ValueError('Limit model Loft guides to 24 rails.')
+                source, edge = key
+                groups.append([model_guide_reference(source, self.source_results[source],
+                                                    self.source_graph.body_names.get(source), edge)])
+            self._set_model_guides(groups)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(self.translate(str(exc)))
+
+    def _selected_guide_key(self):
+        data = self.guide_selection.currentData()
+        return tuple(data) if data is not None else (None, None)
+
+    def _review_guide_selection(self):
+        # Changing which reviewed rail is highlighted has no model effect.
+        self._show_guides(self.choose_guides.isChecked(), rebuild_review=False)
+        self._update_guide_buttons()
+        self.manager.plotter.render()
+
+    def _sync_guide_review(self, model):
+        old = self.guide_selection.currentData()
+        with QtCore.QSignalBlocker(self.guide_selection):
+            self.guide_selection.clear()
+            if model:
+                for i, group in enumerate(self.model_guide_keys):
+                    source, edge = group[0]
+                    if len(group) == 1:
+                        label = self.translate('Model edge {number}').format(number=edge + 1)
+                    else:
+                        label = self.translate('Model chain ({count} edges)').format(count=len(group))
+                    name = next((item.name for item in self.source_features if item.id == source), source)
+                    self.guide_selection.addItem(f'{name} · {label}', ('model', i))
+            else:
+                for i, (source, token) in enumerate(self.guides):
+                    name = next((item.name for item in self.source_features if item.id == source), source)
+                    label = self.translate('Sketch curve {name}').format(name=token)
+                    self.guide_selection.addItem(f'{name} · {label}', ('sketch', i))
+                for i, chain in enumerate(self.guide_chains):
+                    label = self.translate('Sketch chain ({count} curves)').format(count=len(chain))
+                    self.guide_selection.addItem(label, ('sketch_chain', i))
+            index = self.guide_selection.findData(old) if old else -1
+            if index < 0:
+                index = self.guide_selection.count() - 1
+            self.guide_selection.setCurrentIndex(index)
+
+    def _update_guide_buttons(self):
+        picking = self.choose_guides.isChecked()
+        model = self.guide_source.currentData() == 'model'
+        kind, index = self._selected_guide_key()
+        self.guide_review.setVisible(picking and kind is not None)
+        self.remove_guide.setEnabled(kind is not None)
+        if model:
+            can_extend = kind == 'model' and len(self.model_guides[index]) == 1
+        else:
+            can_extend = kind == 'sketch' and self.guide_mode.currentData() == 'rails'
+        self.grow_guide.setVisible(picking and (model or self.guide_mode.currentData() == 'rails'))
+        self.grow_guide.setEnabled(can_extend)
+
+    def _remove_reviewed_guide(self):
+        kind, index = self._selected_guide_key()
+        if kind == 'model':
+            self._set_model_guides(self.model_guides[:index] + self.model_guides[index + 1:])
+            return
+        if kind == 'sketch':
+            self.guides.pop(index)
+        elif kind == 'sketch_chain':
+            self.guide_chains = self.guide_chains[:index] + self.guide_chains[index + 1:]
+        else:
+            return
+        self._show_guides(True)
+        self._refresh_preview()
+
+    def _grow_model_guide(self, index):
+        if len(self.model_guides[index]) != 1:
             return
         try:
-            chain = reviewed_loft_guide_chain(self.guides[-1], self.source_results)
+            reserved = {key for i, group in enumerate(self.model_guide_keys) if i != index for key in group}
+            group = grow_model_guide(self.model_guides[index][0], self.source_results,
+                                     self.source_graph.body_names, reserved)
+            self._set_model_guides([*self.model_guides[:index], group, *self.model_guides[index + 1:]])
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(self.translate(str(exc)))
+
+    def _grow_guide_chain(self):
+        kind, index = self._selected_guide_key()
+        if kind == 'model':
+            self._grow_model_guide(index)
+            return
+        if kind != 'sketch' or self.guide_mode.currentData() != 'rails':
+            return
+        try:
+            chain = reviewed_loft_guide_chain(self.guides[index], self.source_results)
             grouped = loft_guide_chain_specs([*self.guide_chains, chain])
         except (ValueError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
@@ -923,18 +1093,65 @@ class LoftDialog(QtWidgets.QDialog):
         self._show_guides(True)
         self._refresh_preview()
 
-    def _show_guides(self, active):
-        if not self.guide_actors:
+    def _load_model_guide_actors(self):
+        self.model_guides_loaded = True
+        selected = {key for group in self.model_guide_keys for key in group}
+        existing = set(self.model_guide_actors.values())
+        sources = {identity for identity, _ in selected}
+        if self.model_guide_source is not None:
+            sources.add(self.model_guide_source)
+        for source in sorted(sources):
+            shape = self.source_results[source]
+            names = self.source_graph.body_names.get(source, ())
+            hidden = {hash(edge.wrapped) for index, body in enumerate(shape.solids())
+                      if index < len(names) and names[index] in self.hidden_body_ids for edge in body.edges()}
+            count = 0
+            for index, edge in enumerate(shape.edges()):
+                key = source, index
+                if not is_model_guide_edge(edge):
+                    continue
+                if key not in selected and (source != self.model_guide_source or hash(edge.wrapped) in hidden
+                                            or count >= 256):
+                    continue
+                if source == self.model_guide_source:
+                    count += 1
+                if key not in existing:
+                    actor = self.manager.draw_sketch_edge(edge, '#258399', 3)
+                    self.model_guide_actors[actor] = key
+
+    def _show_guides(self, active, *, rebuild_review=True):
+        model = self.guide_source.currentData() == 'model'
+        if not self.model_guides_loaded and (self.model_guides or active and model):
+            self._load_model_guide_actors()
+        if rebuild_review:
+            self._sync_guide_review(model)
+        kind, index = self._selected_guide_key()
+        focused = set(self.model_guide_keys[index]) if kind == 'model' else set()
+        model_selected = {key for group in self.model_guide_keys for key in group}
+        merged = {key for group in self.model_guide_keys if len(group) > 1 for key in group}
+        for actor, key in self.model_guide_actors.items():
+            color = (.74, .41, .96) if key in merged else ((1., .69, .23) if key in model_selected else (.15, .51, .60))
+            actor.GetProperty().SetColor(*color)
+            actor.GetProperty().SetLineWidth(5. if active and key in focused else 3.)
+            actor.SetVisibility(active and model or key in model_selected)
+        if not self.guide_actors and (self.guides or self.guide_chains or active and not model):
             for reference, edge in sweep_curves(self.source_results):
                 if not edge.is_closed:
                     actor = self.manager.draw_sketch_edge(edge, '#258399', 3)
                     self.guide_actors[actor] = reference
         grouped = {tuple(part[:2]) for chain in self.guide_chains for part in chain}
+        if kind == 'sketch':
+            focused = {self.guides[index]}
+        elif kind == 'sketch_chain':
+            focused = {tuple(part[:2]) for part in self.guide_chains[index]}
+        else:
+            focused = set()
         for actor, reference in self.guide_actors.items():
             chosen = reference in self.guides or reference in grouped
             color = (.74, .41, .96) if reference in grouped else ((1., .69, .23) if chosen else (.15, .51, .60))
             actor.GetProperty().SetColor(*color)
-            actor.SetVisibility(active or chosen)
+            actor.GetProperty().SetLineWidth(5. if active and reference in focused else 3.)
+            actor.SetVisibility(active and not model or chosen)
 
     def _section_rims(self, section):
         if section not in self.section_rim_cache:
@@ -1279,7 +1496,8 @@ class LoftDialog(QtWidgets.QDialog):
                      if key not in ('sections', 'guides', 'guide_mode', 'operation', 'hole_matches', 'ends',
                                     'rim_ends', 'closed', 'loft_tangent_edges', 'loft_point_tips',
                                     'loft_takeoff', 'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains',
-                                    'loft_corner_refs')}
+                                    'loft_corner_refs', MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING,
+                                    AXIAL_POINT_TIPS, RECTANGLE_DIRECTION)}
             feature = replace(self.edited_feature, parameters={**saved, **params})
         prefix = [*self.source_features, feature]
         preview = FeatureGraph(prefix, self.graph.parameters, previous=self.source_graph)
@@ -1316,14 +1534,19 @@ class LoftDialog(QtWidgets.QDialog):
         self.candidate = self.result_shape = None
         self.ok.setEnabled(False)
         selected_operation = self.operation.currentData()
-        active_rails = self.choose_guides.isChecked() and self.guide_mode.currentData() == 'rails'
-        self.grow_guide.setVisible(active_rails)
-        self.grow_guide.setEnabled(bool(self.guides))
+        picking = self.choose_guides.isChecked()
+        model = self.guide_source.currentData() == 'model'
+        self.guide_source.setVisible(picking)
+        self._update_guide_buttons()
+        self.settings_form.setRowVisible(self.ring_sections, self.closed.isChecked())
         self.settings_form.setRowVisible(self.scope_mode, selected_operation in BOOL_OPERATIONS)
         self.settings_form.setRowVisible(self.component_name, selected_operation == 'new_component')
         pick_hint = ('Click a connected centerline chain.' if self.guide_mode.currentData() == 'centerline'
                      else 'Click open curves that meet each section boundary.')
-        hint = (pick_hint if self.choose_guides.isChecked()
+        if model:
+            pick_hint = ('Click one open model edge for the centerline.' if self.guide_mode.currentData() == 'centerline'
+                         else 'Click model edges crossing every section rim. Click again to remove a guide.')
+        hint = (self.translate(pick_hint) if picking
                 else 'Click at least two closed profiles in the scene.')
         point_tips = self._tip_parameters()
         takeoff, weights = self._direction_parameters()
@@ -1339,18 +1562,34 @@ class LoftDialog(QtWidgets.QDialog):
                     params['loft_body_scope'] = scope
                 if self.closed.isChecked():
                     params['closed'] = True
+                    if self.ring_sections.currentData() == 'rectangle':
+                        params[RECTANGULAR_RING] = True
+                    elif self.ring_sections.currentData() == 'rotating_ellipse':
+                        params[ROTATING_ELLIPSE_RING] = True
                 if point_tips:
                     params['loft_point_tips'] = point_tips
+                    if any(item['mode'] == 'point_tangent' for item in point_tips.values()):
+                        first_wire = self._section_face(self.sections[0]).outer_wire().edges()
+                        elliptical = len(first_wire) == 1 and first_wire[0].geom_type == cad.GeomType.ELLIPSE
+                        if (len(sections) > 1 or len(point_tips) > 1 or elliptical
+                                or self.edited_feature is not None
+                                and self.edited_feature.parameters.get(AXIAL_POINT_TIPS, False)):
+                            params[AXIAL_POINT_TIPS] = True
                 if takeoff:
                     params['loft_takeoff'] = takeoff
+                    boundary = self._section_face(self.sections[0]).outer_wire().edges()
+                    if len(boundary) == 4 and all(edge.geom_type == cad.GeomType.LINE for edge in boundary):
+                        params[RECTANGLE_DIRECTION] = True
                 if weights:
                     params['loft_tangency_weights'] = weights
                 if (edges := self.tangent_edges.currentData()) is not None:
                     params['loft_tangent_edges'] = edges
                 if self.guides:
                     params['guides'] = [list(ref) for ref in self.guides]
-                elif params['guide_mode'] == 'centerline':
+                elif params['guide_mode'] == 'centerline' and not self.model_guides:
                     raise ValueError('Select a connected centerline chain.')
+                if self.model_guides:
+                    params[MODEL_GUIDES] = self.model_guides
                 if self.guide_chains:
                     params['loft_guide_chains'] = self.guide_chains
                 if self.match_corners.isChecked():

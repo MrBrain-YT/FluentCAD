@@ -267,6 +267,10 @@ def feature_dependencies(feature):
         dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
         dependencies.update(entry.get('feature_id') for entry in tips.values() if isinstance(entry, dict))
+    if feature.kind == 'loft' and 'loft_model_guides' in args:
+        from UI.model.loft_model_guides import model_guide_dependencies
+
+        dependencies.update(model_guide_dependencies(args['loft_model_guides']))
     if feature.kind == 'loft' and isinstance(chains := args.get('loft_guide_chains'), list):
         dependencies.update(segment[0] for chain in chains if isinstance(chain, list)
                             for segment in chain if isinstance(segment, list) and segment and isinstance(segment[0], str))
@@ -1550,10 +1554,15 @@ class FeatureGraph:
                         from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
                         result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
                 elif feature.kind == 'loft':
+                    from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
+                    from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
+                    from UI.model.axial_point_loft import AXIAL_POINT_TIPS
+                    from UI.model.closed_rectangular_loft import RECTANGULAR_RING
                     from UI.model.loft_end_conditions import loft_direction_options, resolve_loft_support
                     from UI.model.loft_rims import resolve_hole_matches, section_rims
                     from UI.model.loft_point_tips import loft_tip_dependencies, resolve_loft_tips
                     from UI.model.loft_guide_chains import build_loft_guide_chains, loft_guide_chain_specs
+                    from UI.model.loft_model_guides import MODEL_GUIDES, build_model_guides, model_guide_dependencies
                     from UI.model.sketch_loft import build_sketch_loft
                     from UI.model.sketch_sweep import sweep_chain, sweep_curves
                     tip_args = args.get('loft_point_tips', {})
@@ -1581,6 +1590,11 @@ class FeatureGraph:
                         raise ValueError('Use tangent guide groups with Rails, not Centerline.')
                     if guide_mode not in ('rails', 'centerline'):
                         raise ValueError('Select a Loft guide mode.')
+                    model_groups = args.get(MODEL_GUIDES)
+                    if MODEL_GUIDES in args:
+                        dependencies.update(model_guide_dependencies(model_groups))
+                        if guide_mode == 'centerline' and (guide_refs or len(model_groups) != 1):
+                            raise ValueError('Choose one model centerline or a sketch centerline, not both.')
                     dependencies.update(sketch_id for sketch_id, _ in [*guide_keys, *chain_keys])
                     end_refs = args.get('ends', {})
                     rim_refs = args.get('rim_ends', {})
@@ -1674,7 +1688,14 @@ class FeatureGraph:
                             raise ValueError(f'A supported contour of the {name} Loft section is missing or ambiguous.')
                         rim_ends[side] = {rims[key][0]: resolve_condition(rims[key][1], condition)
                                           for key, condition in refs.items()}
-                    centerline = sweep_chain(guide_refs, results) if guide_refs and guide_mode == 'centerline' else ()
+                    model_guides = build_model_guides(model_groups, results, body_names) if model_groups else []
+                    native_centerline = bool(model_guides) and guide_mode == 'centerline'
+                    if native_centerline:
+                        from UI.model.loft_centerline import validate_model_centerline
+
+                        centerline = [validate_model_centerline(profiles, model_guides[0])]
+                    else:
+                        centerline = sweep_chain(guide_refs, results) if guide_refs and guide_mode == 'centerline' else ()
                     takeoff, tangency_weights = loft_direction_options(
                         args.get('loft_takeoff', {}), args.get('loft_tangency_weights', {}), number)
                     from UI.model.sweep_scope import sweep_scope_indices
@@ -1686,10 +1707,14 @@ class FeatureGraph:
                                if 'loft_body_scope' in args else None)
                     groups = build_loft_guide_chains(guide_chains, results) if guide_chains else []
                     result = build_sketch_loft(profiles, base,
-                        guides=[] if centerline else [*(available[key] for key in guide_keys), *groups], ends=ends,
+                        guides=[] if centerline else [*(available[key] for key in guide_keys), *groups, *model_guides],
+                        ends=ends, ordered_centerline=native_centerline,
                         rim_ends=rim_ends, hole_matches=hole_matches, centerline=centerline,
-                        operation=operation, closed=args.get('closed', False),
+                        operation=operation, closed=args.get('closed', False), closed_rectangle=args.get(RECTANGULAR_RING, False),
+                        closed_rotating_ellipse=args.get(ROTATING_ELLIPSE_RING, False),
                         tangent_edges=args.get('loft_tangent_edges'), point_tips=resolve_loft_tips(tip_args, results, number),
+                        axial_point_tangent=args.get(AXIAL_POINT_TIPS, False),
+                        rectangle_direction=args.get(RECTANGLE_DIRECTION, False),
                         takeoff=takeoff, tangency_weights=tangency_weights, scope_indices=indices, matched_corners=matched)
                     if indices is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)

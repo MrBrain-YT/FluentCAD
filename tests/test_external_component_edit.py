@@ -176,6 +176,18 @@ def install_viewport_review_host(owner):
     owner.window.show()
 
 
+def close_external_review_fixture(window, scene):
+    # The hosted and modal review paths detach dialogs before deleting them
+    # later. Drain that real Qt cleanup before finalizing VTK or starting a
+    # different fixture's nested event loop on the shared QApplication.
+    try:
+        window.close()
+        window.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    finally:
+        scene.close()
+
+
 class NativeExternalEditTest(TestCase):
     @classmethod
     def setUpClass(cls):
@@ -199,10 +211,9 @@ class NativeExternalEditTest(TestCase):
                                                        (0., 30., 0.), (0., 0., 0.))
         self.occurrence = self.graph.feature_step(self.key).parameters['occurrence']
         scene = pv.Plotter(off_screen=True)
-        self.addCleanup(scene.close)
         self.owner = owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(close_external_review_fixture, owner.window, scene)
         owner.panel_inputs = Mock(active_dialog=None)
         owner.report_status = Mock()
         owner.documents = Mock(current=Mock(path=None))

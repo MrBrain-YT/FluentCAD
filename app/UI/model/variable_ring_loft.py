@@ -92,9 +92,9 @@ def _patch_faces(center, major, axis, radial_vectors, radii, tolerance):
             yield maker.Face()
 
 
-def _ring_solid(center, major, axis, directions, radii, tolerance):
+def sew_periodic_solid(faces, tolerance):
     sew = BRepBuilderAPI_Sewing(tolerance)
-    for face in _patch_faces(center, major, axis, directions, radii, tolerance):
+    for face in faces:
         sew.Add(face)
     sew.Perform()
     shell = sew.SewedShape()
@@ -116,7 +116,23 @@ def _ring_solid(center, major, axis, directions, radii, tolerance):
     return output
 
 
-def _integrated_volume(major, radii, gaps):
+def hollow_periodic_solid(outer, inner):
+    outer_shell, = outer.shells()
+    inner_shell, = inner.shells()
+    native = BRepBuilderAPI_MakeSolid(outer_shell.wrapped, TopoDS.Shell_s(inner_shell.wrapped.Reversed()))
+    if not native.IsDone():
+        raise ValueError('The periodic Loft bore could not be installed.')
+    result = native.Solid()
+    if not BRepLib.OrientClosedSolid_s(result):
+        raise ValueError('The periodic Loft shells could not be oriented.')
+    return cad.Solid(result)
+
+
+def _ring_solid(center, major, axis, directions, radii, tolerance):
+    return sew_periodic_solid(_patch_faces(center, major, axis, directions, radii, tolerance), tolerance)
+
+
+def ring_integrated_volume(major, radii, gaps, section_factor):
     total = 0.
     for i, angle in enumerate(gaps):
         a, b = radii[i], radii[(i + 1) % len(radii)]
@@ -134,7 +150,7 @@ def _integrated_volume(major, radii, gaps):
             return radial * axial * (x * dy - y * dx) / (x * x + y * y)
 
         total += quad(integrand, 0., 1., epsabs=1.e-10, epsrel=1.e-10)[0]
-    return total * math.pi * major
+    return total * section_factor * major
 
 
 def variable_ring_loft(center, major, axis_x, axis_y, angles, outer, inner=None):
@@ -146,11 +162,11 @@ def variable_ring_loft(center, major, axis_x, axis_y, angles, outer, inner=None)
     tolerance = max(1., major) * 1.e-8
     try:
         solid = _ring_solid(center, major, axis, directions, outer, tolerance)
-        expected = _integrated_volume(major, outer, gaps)
+        expected = ring_integrated_volume(major, outer, gaps, math.pi)
         if inner is not None:
             inside = _ring_solid(center, major, axis, directions, inner, tolerance)
             solid = solid.cut(inside)
-            expected -= _integrated_volume(major, inner, gaps)
+            expected -= ring_integrated_volume(major, inner, gaps, math.pi)
     except (ValueError, RuntimeError) as exc:
         raise ValueError(f'Could not construct the variable closed ring. {exc}') from exc
     if not hasattr(solid, 'solids') or len(solid.solids()) != 1 or not solid.is_valid:

@@ -22,9 +22,9 @@ def _loft_solid(profiles, guides, ends, *, clean=True):
     return cad.loft(profiles, clean=clean)
 
 
-def _centerline_builder(segments, profiles):
+def _centerline_builder(segments, profiles, *, ordered=False):
     start, end = segments[0].position_at(0), segments[-1].position_at(1)
-    if (start - profiles[0].center()).length > (end - profiles[0].center()).length:
+    if not ordered and (start - profiles[0].center()).length > (end - profiles[0].center()).length:
         segments = [edge.reversed() for edge in reversed(segments)]
     path = cad.Wire(segments)
     if any(abs((path.position_at(position) - profile.center()).dot(profile.normal_at())) > 1e-6
@@ -79,7 +79,17 @@ def _loft_result(solid, operation, base, tangent_edges, scope_indices):
 
 def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=None, hole_matches=None,
                       centerline=(), operation='new_body', closed=False, tangent_edges=None, point_tips=None,
-                      takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None):
+                      takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None, ordered_centerline=False, closed_rectangle=False, closed_rotating_ellipse=False,
+                      axial_point_tangent=False, rectangle_direction=False):
+    if type(rectangle_direction) is not bool or rectangle_direction and not takeoff:
+        raise ValueError('Choose a Takeoff Angle for Rectangular Direction.')
+    if type(axial_point_tangent) is not bool or axial_point_tangent and not point_tips:
+        raise ValueError('Choose at least one Point Tangent end for an axial point Loft.')
+    if type(closed_rectangle) is not bool or closed_rectangle and not closed:
+        raise ValueError('Rectangular ring sections require Closed Loft.')
+    if (type(closed_rotating_ellipse) is not bool
+            or closed_rotating_ellipse and (not closed or closed_rectangle)):
+        raise ValueError('Rotating ellipses require their own Closed Loft section type.')
     if type(closed) is not bool:
         raise ValueError('Choose a valid Closed Loft setting.')
     if tangent_edges not in (None, 'merge', 'keep'):
@@ -95,21 +105,42 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
         from UI.model.closed_ring_loft import closed_ring_loft
 
         if guides or ends or rim_ends or hole_matches or centerline or point_tips or takeoff or tangency_weights:
-            raise ValueError('Closed ring Loft requires independent circular sections without guides or end conditions.')
-        solid = closed_ring_loft(profiles)
+            raise ValueError('Closed ring Loft requires independent sections without guides or end conditions.')
+        if closed_rectangle:
+            from UI.model.closed_rectangular_loft import closed_rectangular_loft
+
+            solid = closed_rectangular_loft(profiles)
+        elif closed_rotating_ellipse:
+            from UI.model.closed_rotating_ellipse_loft import closed_rotating_ellipse_loft
+
+            solid = closed_rotating_ellipse_loft(profiles)
+        else:
+            solid = closed_ring_loft(profiles)
         return _loft_result(solid, operation, base, tangent_edges, scope_indices)
     if point_tips:
         from UI.model.loft_point_tips import build_loft_with_point_tips
 
         if guides or ends or rim_ends or hole_matches or centerline or takeoff or tangency_weights:
             raise ValueError('Loft point ends do not use guides, hole matching or face continuity.')
-        solid = build_loft_with_point_tips(profiles, point_tips, clean=tangent_edges is None)
+        if axial_point_tangent:
+            from UI.model.axial_point_loft import axial_point_tangent_loft
+
+            solid = axial_point_tangent_loft(profiles, point_tips)
+        else:
+            solid = build_loft_with_point_tips(profiles, point_tips, clean=tangent_edges is None)
         if len(solid.solids()) != 1 or not solid.is_valid or not math.isfinite(solid.volume) or solid.volume <= 1.e-9:
             raise ValueError('The selected Loft point ends do not produce one valid solid.')
         return _loft_result(solid, operation, base, tangent_edges, scope_indices)
     rim_ends = rim_ends or {}
     hole_matches = hole_matches or {}
     try:
+        if rectangle_direction:
+            from UI.model.rectangular_loft_direction import rectangular_direction_loft
+
+            if guides or centerline or ends or rim_ends or tangency_weights or hole_matches:
+                raise ValueError('Rectangular Direction uses no guides or face continuity.')
+            solid = rectangular_direction_loft(profiles, takeoff)
+            return _loft_result(solid, operation, base, tangent_edges, scope_indices)
         if takeoff or tangency_weights:
             from UI.model.loft_end_conditions import constrained_loft
 
@@ -126,7 +157,7 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
                 raise ValueError('Weighted Loft ends did not form one valid solid.')
             return _loft_result(solid, operation, base, tangent_edges, scope_indices)
         if centerline:
-            build = _centerline_builder(centerline, profiles)
+            build = _centerline_builder(centerline, profiles, ordered=ordered_centerline)
         else:
             def build(sections, rails, conditions):
                 return _loft_solid(sections, rails, conditions, clean=tangent_edges is None)
