@@ -672,6 +672,9 @@ _MULTI_SHELL_ARCHIVE_VERSION = 244
 _GRID_PLANE_ARCHIVE_VERSION = 245
 _NAMED_DISPLAY_ARCHIVE_VERSION = 246
 _PANE_GRID_ARCHIVE_VERSION = 247
+_OPPOSITE_RETURNS_ARCHIVE_VERSION = 248
+_INDEPENDENT_CORNER_ARCHIVE_VERSION = 249
+_POSITIONED_BENDS_ARCHIVE_VERSION = 250
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1200,7 +1203,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _MULTI_SHELL_ARCHIVE_VERSION if _uses_multi_shell(manifest) else 0,
                               _GRID_PLANE_ARCHIVE_VERSION if _uses_grid_plane(manifest) else 0,
                               _NAMED_DISPLAY_ARCHIVE_VERSION if _uses_named_display(manifest) else 0,
-                              _PANE_GRID_ARCHIVE_VERSION if _uses_pane_grids(manifest) else 0)
+                              _PANE_GRID_ARCHIVE_VERSION if _uses_pane_grids(manifest) else 0,
+                              _OPPOSITE_RETURNS_ARCHIVE_VERSION if _uses_opposite_returns(manifest) else 0,
+                              _INDEPENDENT_CORNER_ARCHIVE_VERSION if _uses_independent_corner(manifest) else 0,
+                              _POSITIONED_BENDS_ARCHIVE_VERSION if _uses_positioned_bends(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1305,6 +1311,24 @@ def _uses_parallel_sheet(manifest):
             or any('selected_bends' in args for args in _feature_records(manifest, UNFOLD_KIND))
             or any({PUNCH_LEG, PUNCH_OFFSET, CUT_SKETCH, CUT_PROFILES, CROSS_BEND_CUT} & args.keys()
                    for args in _feature_records(manifest, UNFOLD_HOLE_KIND)))
+
+
+def _uses_positioned_bends(manifest):
+    from UI.model.sheet_parallel_bends import BEND_POSITIONS, PARALLEL_BEND_KIND
+
+    return any(BEND_POSITIONS in args for args in _feature_records(manifest, PARALLEL_BEND_KIND))
+
+
+def _uses_independent_corner(manifest):
+    from UI.model.sheet_corner_relief import CORNER_BEND_SETTINGS, SHEET_CORNER_RELIEF_KIND
+
+    return any(CORNER_BEND_SETTINGS in args for args in _feature_records(manifest, SHEET_CORNER_RELIEF_KIND))
+
+
+def _uses_opposite_returns(manifest):
+    from UI.model.sheet_parallel_bends import OPPOSITE_RETURN_KIND
+
+    return any(True for _ in _feature_records(manifest, OPPOSITE_RETURN_KIND))
 
 
 def _uses_pane_grids(manifest):
@@ -1544,10 +1568,22 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _GRID_PLANE_ARCHIVE_VERSION,
                                                                          _NAMED_DISPLAY_ARCHIVE_VERSION,
                                                                          _PANE_GRID_ARCHIVE_VERSION,
+                                                                         _OPPOSITE_RETURNS_ARCHIVE_VERSION,
+                                                                         _INDEPENDENT_CORNER_ARCHIVE_VERSION,
+                                                                         _POSITIONED_BENDS_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _POSITIONED_BENDS_ARCHIVE_VERSION
+                    and _uses_positioned_bends(manifest) != (version == _POSITIONED_BENDS_ARCHIVE_VERSION)):
+                raise ValueError('Invalid positioned parallel bends archive version.')
+            if (version <= _INDEPENDENT_CORNER_ARCHIVE_VERSION
+                    and _uses_independent_corner(manifest) != (version == _INDEPENDENT_CORNER_ARCHIVE_VERSION)):
+                raise ValueError('Invalid independent corner bends archive version.')
+            if (version <= _OPPOSITE_RETURNS_ARCHIVE_VERSION
+                    and _uses_opposite_returns(manifest) != (version == _OPPOSITE_RETURNS_ARCHIVE_VERSION)):
+                raise ValueError('Invalid opposite edge returns archive version.')
             if (version <= _PANE_GRID_ARCHIVE_VERSION
                     and _uses_pane_grids(manifest) != (version == _PANE_GRID_ARCHIVE_VERSION)):
                 raise ValueError('Invalid per-view layout grid archive version.')

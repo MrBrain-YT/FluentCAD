@@ -9,7 +9,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.sheet_edge_flange import EDGE_FLANGE_KIND
 from UI.model.sheet_line_bend import LINE_BEND_KIND
-from UI.model.sheet_parallel_bends import PARALLEL_BEND_KIND, StripSpec
+from UI.model.sheet_parallel_bends import STRIP_SHEET_KINDS, StripSpec
 from UI.model.sheet_corner_relief import SHEET_CORNER_RELIEF_KIND
 from UI.model.sheet_unfold import REFOLD_KIND
 from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pattern_dxf, flat_pattern_input,
@@ -309,7 +309,7 @@ def open_flat_pattern(owner, *, edit_id=None):
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
     feature = next((item for item in reversed(graph.features) if item.id == graph.latest_solid_id), None) if graph else None
     if (getattr(manager, 'active_component_occurrence', None) is not None
-            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, PARALLEL_BEND_KIND, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
+            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, *STRIP_SHEET_KINDS, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
         owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
         return False
     existing = next((item for item in reversed(graph.features)

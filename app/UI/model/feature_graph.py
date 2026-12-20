@@ -209,6 +209,10 @@ def feature_dependencies(feature):
         dependencies.add(line_sketch)
     if feature.kind == 'sheet_unfold_hole' and isinstance(sketch_id := args.get('cut_sketch'), str):
         dependencies.add(sketch_id)
+    if feature.kind == 'sheet_opposite_returns':
+        from UI.model.sheet_opposite_returns import opposite_return_dependencies
+
+        dependencies.update(opposite_return_dependencies(args))
     if feature.kind == 'sheet_parallel_bends':
         from UI.model.sheet_parallel_bends import parallel_bend_dependencies
         dependencies.update(parallel_bend_dependencies(args))
@@ -1180,6 +1184,34 @@ class FeatureGraph:
                     except BendLineReferenceError as error:
                         blocked[feature.id] = str(error)
                         continue
+                elif feature.kind == 'sheet_opposite_returns':
+                    from UI.model.sheet_opposite_returns import (build_opposite_returns, describe_opposite_returns,
+                                                               opposite_return_dependencies)
+
+                    prefix = features[:index]
+                    sheet = next((item for item in prefix if item.id == feature.input_id
+                                  and item.kind == 'sheet_base_flange'), None)
+                    if sheet is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Opposite edge returns need the active flat Base Flange.')
+                    references = opposite_return_dependencies(args)
+                    available = {item.id for item in prefix if item.kind == 'datum_plane'}
+                    if not references <= available:
+                        raise ValueError('Choose an earlier construction plane for the flange end.')
+                    if sheet.input_id not in results or not references <= results.keys():
+                        blocked[feature.id] = 'The Base Flange sketch or flange end plane is suppressed or blocked.'
+                        continue
+                    base_scope = resolve_parameters(parameters)
+                    for item in prefix:
+                        if item.id == sheet.id:
+                            break
+                        base_scope.update(measurements.get(item.id, {}))
+
+                    def base_number(value):
+                        return evaluate_expression(value, base_scope) if isinstance(value, str) else float(value)
+
+                    spec = describe_opposite_returns(results[sheet.input_id], sheet.parameters, args,
+                                                     number, base_number, results)
+                    result = build_opposite_returns(source, spec)
                 elif feature.kind == 'sheet_parallel_bends':
                     from UI.model.sheet_parallel_bends import (build_parallel_bends, describe_parallel_bends,
                                                                parallel_bend_dependencies)

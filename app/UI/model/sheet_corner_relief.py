@@ -16,17 +16,26 @@ SHEET_CORNER_RELIEF_KIND = 'sheet_corner_relief'
 CORNER_RELIEF_PROFILE = 'relief_profile'
 CORNER_BASE_CUTOUTS = 'base_cutouts'
 CORNER_Y_LENGTH = 'length_y'
+CORNER_BEND_SETTINGS = 'bend_settings'
 CORNER_RELIEF_CORNERS = ('x-min/y-min', 'x-min/y-max', 'x-max/y-min', 'x-max/y-max')
 _KEYS = frozenset(('corner', 'direction', 'radius', 'length', 'setback'))
 
 
-def corner_relief_parameters(corner, direction, radius, length, setback, *, relief_profile=None, base_cutouts=False, length_y=None):
+def corner_relief_parameters(corner, direction, radius, length, setback, *, relief_profile=None, base_cutouts=False,
+                             length_y=None, bend_settings=None):
     if corner not in CORNER_RELIEF_CORNERS or direction not in ('positive', 'negative'):
         raise ValueError('Choose a corner and a direction for the two bends.')
     for value in (radius, length, setback, *((length_y,) if length_y is not None else ())):
         if not (type(value) in (float, int) and math.isfinite(value)
                 or type(value) is str and value.strip() and len(value) <= 256):
             raise ValueError('Enter a value or expression for each Corner Relief dimension.')
+    if bend_settings is not None:
+        if (not isinstance(bend_settings, dict) or set(bend_settings) != {'radius_y', 'angle_x', 'angle_y', 'direction_y'}
+                or bend_settings['direction_y'] not in ('positive', 'negative')
+                or any(not (type(value) in (float, int) and math.isfinite(value)
+                           or type(value) is str and value.strip() and len(value) <= 256)
+                       for key, value in bend_settings.items() if key != 'direction_y')):
+            raise ValueError('Enter an independent radius, angle and direction for the corner bends.')
     if relief_profile not in (None, 'round', 'triangle'):
         raise ValueError('Choose a square, round or triangular corner cutout.')
     if type(base_cutouts) is not bool:
@@ -38,6 +47,8 @@ def corner_relief_parameters(corner, direction, radius, length, setback, *, reli
         values[CORNER_BASE_CUTOUTS] = True
     if length_y is not None:
         values[CORNER_Y_LENGTH] = length_y
+    if bend_settings is not None:
+        values[CORNER_BEND_SETTINGS] = dict(bend_settings)
     return values
 
 
@@ -59,6 +70,13 @@ class CornerReliefLayout:
     rectangles: tuple = ()
     triangular_cutout: bool = False
     length_y: float | None = None
+    bends: tuple = ()
+
+    @property
+    def forming_bends(self):
+        if self.bends:
+            return self.bends
+        return ((self.radius, 90., self.bend_sign), (self.radius, 90., self.bend_sign))
 
     @property
     def y_leg(self):
@@ -97,10 +115,11 @@ def _check_cutout_clearance(center, outward, setback, profile, holes, polygons):
 
 
 def corner_relief_layout(sketch, base_args, args, number, base_number):
-    if (set(args) - {CORNER_RELIEF_PROFILE, CORNER_BASE_CUTOUTS, CORNER_Y_LENGTH} != _KEYS
+    if (set(args) - {CORNER_RELIEF_PROFILE, CORNER_BASE_CUTOUTS, CORNER_Y_LENGTH, CORNER_BEND_SETTINGS} != _KEYS
             or CORNER_RELIEF_PROFILE in args and args[CORNER_RELIEF_PROFILE] not in ('round', 'triangle')
             or CORNER_BASE_CUTOUTS in args and args[CORNER_BASE_CUTOUTS] is not True
-            or CORNER_Y_LENGTH in args and args[CORNER_Y_LENGTH] is None):
+            or CORNER_Y_LENGTH in args and args[CORNER_Y_LENGTH] is None
+            or CORNER_BEND_SETTINGS in args and args[CORNER_BEND_SETTINGS] is None):
         raise ValueError('Invalid Corner Relief settings.')
     settings = corner_relief_parameters(**args)
     radius, length, setback = (number(settings[k]) for k in ('radius', 'length', 'setback'))
@@ -123,10 +142,17 @@ def corner_relief_layout(sketch, base_args, args, number, base_number):
     _check_cutout_clearance((x - x0, y - y0), (sign_x, sign_y), setback, relief_profile, holes, polygons)
     low = {'normal': 0., 'reverse': -thickness, 'center': -.5 * thickness}[rule['orientation']]
     vertical = 1. if settings['direction'] == 'positive' else -1.
+    bends = ()
+    if (independent := settings.get(CORNER_BEND_SETTINGS)) is not None:
+        radius_y, angle_x, angle_y = (number(independent[key]) for key in ('radius_y', 'angle_x', 'angle_y'))
+        if not (1.e-5 <= radius_y <= 1.e5 and 1. <= angle_x <= 90. and 1. <= angle_y <= 90.):
+            raise ValueError('Use positive radii and corner bend angles from 1 to 90°.')
+        bends = ((radius, angle_x, vertical),
+                 (radius_y, angle_y, 1. if independent['direction_y'] == 'positive' else -1.))
     return CornerReliefLayout((x, y), (sign_x, sign_y), (x1 - x0, y1 - y0),
                               low if vertical > 0 else low + thickness,
                               vertical, thickness, radius, length, setback, relief_profile == 'round', holes, rectangles,
-                              relief_profile == 'triangle', length_y)
+                              relief_profile == 'triangle', length_y, bends)
 
 
 def build_sheet_corner_relief(sketch, base_args, base, args, number, base_number):
@@ -138,7 +164,7 @@ def build_sheet_corner_relief(sketch, base_args, base, args, number, base_number
     frame = sketch.plane
     x, y = layout.corner
     sx, sy = layout.outward
-    t, s, r, length = layout.thickness, layout.setback, layout.radius, layout.length
+    t, s, length = layout.thickness, layout.setback, layout.length
     dz = layout.bend_sign
     z = layout.outer_stock_z
     n = frame.z_dir * dz
@@ -162,8 +188,11 @@ def build_sheet_corner_relief(sketch, base_args, base, args, number, base_number
     def along_x(across, rise):
         return frame.from_local_coords((x + sx * across, y, z + dz * rise))
 
+    _, _, dy = layout.forming_bends[1]
+    z_y = z if dy == dz else z + dz * t
+
     def along_y(across, rise):
-        return frame.from_local_coords((x, y + sy * across, z + dz * rise))
+        return frame.from_local_coords((x, y + sy * across, z_y + dy * rise))
 
     # From the shared corner travel away along each stock edge by the same
     # setback. Neither the annular sectors nor the tangent legs reach the
@@ -173,11 +202,16 @@ def build_sheet_corner_relief(sketch, base_args, base, args, number, base_number
                 (along_y, -sx * frame.x_dir, x_width - s, layout.y_leg))
     current = notched.solids()[0]
     expected = expected_stock
-    for point, span, width, leg in supports:
-        added = bend_return_solid(point, span, s, width, r, t, math.pi / 2., leg)
+    prior_added = None
+    for (point, span, width, leg), (radius, angle, _) in zip(supports, layout.forming_bends, strict=True):
+        theta = math.radians(angle)
+        added = bend_return_solid(point, span, s, width, radius, t, theta, leg)
         if any(added.distance_to(other) <= 1.e-7 for other in solids[:-1]):
             raise ValueError('A Corner Relief flange touches another body.')
-        expected += t * width * (leg + (r + t / 2.) * math.pi / 2.)
+        if prior_added is not None and added.distance_to(prior_added) <= 1.e-7:
+            raise ValueError('The corner flange returns touch or overlap.')
+        prior_added = added
+        expected += t * width * (leg + (radius + t / 2.) * theta)
         joined = current.fuse(added)
         if (not hasattr(joined, 'solids') or len(joined.solids()) != 1 or not joined.is_valid
                 or not math.isclose(joined.volume, expected, rel_tol=2.e-7, abs_tol=1.e-9)):

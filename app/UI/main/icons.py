@@ -901,7 +901,7 @@ def _draw(g, key):
         g.polygon((5, 9), (24, 6), (28, 22), (9, 25), fill='#bccfdd')
         g.line((13, 8), (17, 24), color='#5c84aa', width=1.6)
         g.line((18, 7), (22, 23), color='#5c84aa', width=1.6)
-    elif key == 'sheet_parallel_bends':
+    elif key in ('sheet_parallel_bends', 'sheet_position_bends', 'sheet_opposite_returns'):
         g.polygon((4, 9), (12, 5), (18, 8), (10, 12), fill='#bccfdd')
         g.polygon((4, 9), (10, 12), (18, 19), (12, 16), fill='#8fbce0')
         g.polygon((12, 16), (18, 19), (28, 14), (22, 11), fill='#bccfdd')

@@ -10,7 +10,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.sheet_cross_bend_cut import CROSS_BEND_CUT, capture_cross_bend_cut, resolve_cross_bend_cut
 from UI.model.sheet_line_bend import LINE_BEND_KIND
-from UI.model.sheet_parallel_bends import (PARALLEL_BEND_KIND, bend_for_face, capture_strip_punch, parallel_spec_from_history,
+from UI.model.sheet_parallel_bends import (MIN_LEG, STRIP_SHEET_KINDS, bend_for_face, capture_strip_punch, parallel_spec_from_history,
                                            resolve_strip_punch, stationary_panel_for_face, strip_fold_frame)
 from UI.model.sheet_sketch_punch import CUT_SKETCH, fully_unfolded
 from UI.model.sheet_unfold import REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND
@@ -37,7 +37,7 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
     initial = editing.parameters if editing is not None else {}
     source_id = editing.input_id if editing is not None else graph.latest_solid_id
     source = graph.feature_step(source_id)
-    valid_source = (('sheet_edge_flange', LINE_BEND_KIND, PARALLEL_BEND_KIND) if kind == UNFOLD_KIND else (UNFOLD_KIND, UNFOLD_HOLE_KIND))
+    valid_source = (('sheet_edge_flange', LINE_BEND_KIND, *STRIP_SHEET_KINDS) if kind == UNFOLD_KIND else (UNFOLD_KIND, UNFOLD_HOLE_KIND))
     if source is None or source.kind not in valid_source:
         owner.report_status(tr('Unfold needs a supported Edge Flange or sketch-line bend.' if kind == UNFOLD_KIND
                                else 'Open a sheet with Unfold first.'))
@@ -75,7 +75,7 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
         while seed is not None and seed.kind == UNFOLD_HOLE_KIND:
             seed = graph.feature_step(seed.input_id)
         folded = graph.feature_step(seed.input_id) if seed is not None and seed.kind == UNFOLD_KIND else None
-        if folded is not None and folded.kind == PARALLEL_BEND_KIND:
+        if folded is not None and folded.kind in STRIP_SHEET_KINDS:
             try:
                 base = graph.feature_step(folded.input_id)
                 frame = strip_fold_frame(parallel_spec_from_history(base, folded, graph.results, graph.values_for),
@@ -99,15 +99,16 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
         k = add_number('K-factor', initial.get('k', rule.get('k_factor', .5)), 0., 1.)
         stationary = QtWidgets.QComboBox()
         stationary.setObjectName('sheetUnfoldStationary')
-        if source.kind == PARALLEL_BEND_KIND:
+        if source.kind in STRIP_SHEET_KINDS:
             try:
                 spec = parallel_spec_from_history(base, source, graph.results, graph.values_for)
             except ValueError as exc:
                 owner.report_status(tr(str(exc)))
                 dialog.deleteLater()
                 return False
-            for index in range(spec.bend_count + 1):
-                stationary.addItem(tr('Panel {number}').format(number=index + 1), index)
+            for index, length in enumerate(spec.legs):
+                if length > MIN_LEG:
+                    stationary.addItem(tr('Panel {number}').format(number=index + 1), index)
             preferred = spec.stationary
             picked_panels, picked_bends = set(), set()
             if not editing:

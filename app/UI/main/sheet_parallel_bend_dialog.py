@@ -8,7 +8,7 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature
 from UI.model.sheet_line_bend import line_bend_station
-from UI.model.sheet_parallel_bends import MAX_PARALLEL_BENDS, PARALLEL_BEND_KIND, parallel_stock_bounds
+from UI.model.sheet_parallel_bends import BEND_POSITIONS, MAX_PARALLEL_BENDS, PARALLEL_BEND_KIND, parallel_stock_bounds
 
 
 @dataclass(frozen=True)
@@ -214,7 +214,7 @@ class ParallelBendDialog(QtWidgets.QDialog):
             self.accept()
 
 
-def open_parallel_bend(owner, *, edit_id=None):
+def open_parallel_bend(owner, *, edit_id=None, distance=False):
     if not owner._direct_model_allowed():
         return False
     manager = owner.action_manager
@@ -225,6 +225,7 @@ def open_parallel_bend(owner, *, edit_id=None):
     editing = graph.feature_step(edit_id) if edit_id else None
     if edit_id and (editing is None or editing.kind != PARALLEL_BEND_KIND or editing.suppressed):
         return False
+    distance = BEND_POSITIONS in editing.parameters if editing else distance
     prefix = graph.before(editing.id) if editing else graph
     base = prefix.feature_step(editing.input_id if editing else prefix.latest_solid_id)
     try:
@@ -232,8 +233,8 @@ def open_parallel_bend(owner, *, edit_id=None):
             raise ValueError('Parallel bends need the active flat Base Flange.')
         sheet = prefix.results[base.input_id]
         _, bounds = parallel_stock_bounds(sheet, base.parameters)
-        choices = bend_choices(prefix, base, sheet, bounds, tr)
-        if not editing and max((sum(row.axis == axis for row in choices) for axis in (0, 1))) < 2:
+        choices = () if distance else bend_choices(prefix, base, sheet, bounds, tr)
+        if not distance and not editing and max((sum(row.axis == axis for row in choices) for axis in (0, 1))) < 2:
             raise ValueError('Save at least two parallel full-width lines in separate sketches before bending.')
     except (ValueError, KeyError) as exc:
         owner.report_status(tr(str(exc)))
@@ -283,8 +284,14 @@ def open_parallel_bend(owner, *, edit_id=None):
             plotter.render()
         return draft
 
-    dialog = ParallelBendDialog(choices, editing.parameters if editing else {}, unit,
-                                base.parameters['rule'].get('bend_radius', 1.), build, clear, owner.window, tr=tr)
+    draft_args = editing.parameters if editing else {}
+    radius = base.parameters['rule'].get('bend_radius', 1.)
+    if distance:
+        from UI.main.sheet_position_bend_dialog import PositionBendDialog
+
+        dialog = PositionBendDialog(bounds, draft_args, unit, radius, build, clear, owner.window, tr=tr)
+    else:
+        dialog = ParallelBendDialog(choices, draft_args, unit, radius, build, clear, owner.window, tr=tr)
     try:
         accepted = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
         if (not accepted or dialog.candidate is None or not current() or manager.document_units != unit

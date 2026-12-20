@@ -278,13 +278,13 @@ def rebuild_unfold_operation(feature, prior, results, values_for):
     else:
         options = feature.parameters
         edge = step
-    from UI.model.sheet_parallel_bends import (PARALLEL_BEND_KIND, parallel_spec_from_history, strip_fold_frame,
+    from UI.model.sheet_parallel_bends import (STRIP_SHEET_KINDS, parallel_spec_from_history, strip_fold_frame,
                                               unfold_parallel_sheet)
 
     base = steps.get(edge.input_id) if edge is not None else None
     if base is None or edge.id not in results or base.id not in results:
         raise ValueError('The original folded sheet is not available.')
-    if edge.kind == PARALLEL_BEND_KIND:
+    if edge.kind in STRIP_SHEET_KINDS:
         spec = parallel_spec_from_history(base, edge, results, values_for)
         check_parallel_punch_budget(spec, (*cuts, feature.parameters) if feature.kind == UNFOLD_HOLE_KIND else cuts)
         frame = strip_fold_frame(spec, options)

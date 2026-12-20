@@ -10,7 +10,8 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature, RebuildError
 from UI.model.sheet_corner_relief import (
-    CORNER_RELIEF_CORNERS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH, SHEET_CORNER_RELIEF_KIND, corner_relief_parameters,
+    CORNER_BEND_SETTINGS, CORNER_RELIEF_CORNERS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH,
+    SHEET_CORNER_RELIEF_KIND, corner_relief_parameters,
 )
 from UI.model.sheet_edge_flange import has_base_cutouts
 
@@ -40,9 +41,10 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     target_id = prefix.body_names[base.id][-1]
     dialog = QtWidgets.QDialog(owner.window)
     dialog.setObjectName('sheetCornerRelief')
+    dialog.setProperty('anchorUnderCube', True)
     dialog.setWindowTitle(tr('Corner Relief'))
     layout = QtWidgets.QFormLayout(dialog)
-    instructions = QtWidgets.QLabel(tr('Choose the cutout and two 90° flange lengths on a flat rectangular sheet. Use Flat Pattern for the cutting outline and bend guides.'))
+    instructions = QtWidgets.QLabel(tr('Choose a corner cutout and two returns on a flat rectangular sheet. Use Flat Pattern for the cutting outline and both bend guides.'))
     instructions.setWordWrap(True)
     layout.addRow(instructions)
     corner = QtWidgets.QComboBox()
@@ -84,6 +86,40 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     layout.insertRow(layout.rowCount() - 2, independent)
     fields[CORNER_Y_LENGTH][0].setEnabled(independent.isChecked())
     independent.toggled.connect(fields[CORNER_Y_LENGTH][0].setEnabled)
+
+    bend_data = args.get(CORNER_BEND_SETTINGS, {})
+    change_bends = QtWidgets.QCheckBox(tr('Set each corner bend separately'))
+    change_bends.setObjectName('sheetCornerReliefDifferentBends')
+    change_bends.setChecked(CORNER_BEND_SETTINGS in args)
+    layout.addRow(change_bends)
+    second_direction = QtWidgets.QComboBox()
+    second_direction.setObjectName('sheetCornerReliefDirectionY')
+    for key in ('positive', 'negative'):
+        second_direction.addItem(tr(key.title()), key)
+    second_direction.setCurrentIndex(second_direction.findData(
+        bend_data.get('direction_y', args.get('direction', 'positive'))))
+    layout.addRow(tr('Bend direction at Y edge'), second_direction)
+    bend_fields = {}
+    for key, label, default in (('radius_y', 'Inside bend radius at Y edge',
+                                args.get('radius', base.parameters['rule'].get('bend_radius', 1.))),
+                               ('angle_x', 'Bend angle at X edge', 90.), ('angle_y', 'Bend angle at Y edge', 90.)):
+        raw = bend_data.get(key, default)
+        shown = str(raw) if isinstance(raw, str) else f'{float(raw) / (scale if key == "radius_y" else 1.):.12g}'
+        edit = QtWidgets.QLineEdit(shown)
+        edit.setObjectName('sheetCornerRelief' + key.title())
+        edit.setMaxLength(256)
+        layout.addRow(f"{tr(label)} ({unit if key == 'radius_y' else '°'})", edit)
+        bend_fields[key] = edit, raw, shown
+
+    def show_bend_fields(visible):
+        layout.labelForField(fields['radius'][0]).setText(
+            f"{tr('Inside bend radius at X edge' if visible else 'Inside bend radius')} ({unit})")
+        for field in (second_direction, *(entry[0] for entry in bend_fields.values())):
+            layout.setRowVisible(field, visible)
+            field.setEnabled(visible)
+
+    change_bends.toggled.connect(show_bend_fields)
+    show_bend_fields(change_bends.isChecked())
 
     def update_shape_label():
         key = {'round': 'Round cutout radius', 'triangle': 'Triangular cutout setback'}.get(
@@ -140,6 +176,20 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
                     continue
                 text = edit.text().strip()
                 values[key] = raw if text == shown else length_expression(text.replace(',', '.'), unit)
+            if change_bends.isChecked():
+                bends = {'direction_y': second_direction.currentData()}
+                for key, (edit, raw, shown) in bend_fields.items():
+                    text = edit.text().strip().replace(',', '.')
+                    if text == shown:
+                        bends[key] = raw
+                    elif key == 'radius_y':
+                        bends[key] = length_expression(text, unit)
+                    else:
+                        try:
+                            bends[key] = float(text)
+                        except ValueError:
+                            bends[key] = text
+                values[CORNER_BEND_SETTINGS] = bends
             params = corner_relief_parameters(corner.currentData(), direction.currentData(),
                                               relief_profile=shape.currentData(),
                                               base_cutouts=has_base_cutouts(prefix.results[base.input_id],
@@ -178,9 +228,10 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
             return False
 
     independent.toggled.connect(invalidate)
-    for combo in (corner, direction, shape):
+    change_bends.toggled.connect(invalidate)
+    for combo in (corner, direction, shape, second_direction):
         combo.currentIndexChanged.connect(invalidate)
-    for edit, _, _ in fields.values():
+    for edit, _, _ in (*fields.values(), *bend_fields.values()):
         edit.textChanged.connect(invalidate)
     preview_button.clicked.connect(lambda: build(True))
     buttons.accepted.connect(lambda: dialog.accept() if build(False) else None)

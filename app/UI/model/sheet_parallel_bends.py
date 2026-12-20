@@ -16,6 +16,9 @@ from UI.model.surface_body import patch_planar_profile
 from UI.model.transforms import apply_to_body
 
 PARALLEL_BEND_KIND = 'sheet_parallel_bends'
+OPPOSITE_RETURN_KIND = 'sheet_opposite_returns'
+STRIP_SHEET_KINDS = (PARALLEL_BEND_KIND, OPPOSITE_RETURN_KIND)
+BEND_POSITIONS = 'positions'
 MAX_PARALLEL_BENDS = 6
 MIN_PARALLEL_BENDS = 2
 MIN_LEG = 1.e-5
@@ -52,6 +55,22 @@ def parallel_bend_arguments(args):
             raise ValueError('Each parallel bend must use a distinct sketch line.')
         keys.add(identity)
     return args['lines'], args['stationary']
+
+
+def positioned_bend_arguments(args):
+    required = {BEND_POSITIONS, 'axis', 'origin_side', 'stationary'}
+    if (not isinstance(args, dict) or set(args) != required or type(args['axis']) is not int or
+            args['axis'] not in (0, 1) or args['origin_side'] not in ('min', 'max')
+            or not isinstance(args[BEND_POSITIONS], list)
+            or not MIN_PARALLEL_BENDS <= len(args[BEND_POSITIONS]) <= MAX_PARALLEL_BENDS
+            or type(args['stationary']) is not int or not 0 <= args['stationary'] <= len(args[BEND_POSITIONS])):
+        raise ValueError('Enter two to six full-width bends measured from one stock edge.')
+    for row in args[BEND_POSITIONS]:
+        if (not isinstance(row, dict) or set(row) != {'distance', 'radius', 'angle', 'direction'}
+                or row['direction'] not in ('positive', 'negative')
+                or any(not _dimension(row[key]) for key in ('distance', 'radius', 'angle'))):
+            raise ValueError('Enter a distance, radius, angle and direction for each bend.')
+    return args[BEND_POSITIONS], args['axis'], args['origin_side'], args['stationary']
 
 
 def parallel_bend_dependencies(args):
@@ -205,9 +224,23 @@ def parallel_stock_bounds(sheet, base_args):
 
 
 def describe_parallel_bends(sheet, base_args, args, sketches, number, base_number):
-    lines, stationary = parallel_bend_arguments(args)
     profile, bounds = parallel_stock_bounds(sheet, base_args)
-    axis, stations = _line_witness(sheet, bounds, lines, sketches)
+    if BEND_POSITIONS in args:
+        lines, axis, origin_side, stationary = positioned_bend_arguments(args)
+        low, high = bounds[2*axis:2*axis+2]
+        distances = tuple(number(row['distance']) for row in lines)
+        if (any(not MIN_LEG < d < high - low - MIN_LEG for d in distances)
+                or any(a >= b for a, b in zip(distances, distances[1:]))):
+            raise BendLineReferenceError('Enter increasing bend distances strictly inside the sheet.')
+        if origin_side == 'min':
+            stations = tuple(low + d for d in distances)
+        else:
+            stations = tuple(high - d for d in reversed(distances))
+            lines = tuple(reversed(lines))
+            stationary = len(lines) - stationary
+    else:
+        lines, stationary = parallel_bend_arguments(args)
+        axis, stations = _line_witness(sheet, bounds, lines, sketches)
     thickness = base_number(base_args['rule']['thickness'])
     if not 1.e-5 <= thickness <= 1000.:
         raise ValueError('Use a positive sheet thickness within the supported range.')
@@ -250,6 +283,11 @@ def parallel_spec_from_history(base, bend, results, values_for):
         scope = values_for(feature.id)
         return lambda value: evaluate_expression(value, scope) if isinstance(value, str) else float(value)
 
+    if bend.kind == OPPOSITE_RETURN_KIND:
+        from UI.model.sheet_opposite_returns import describe_opposite_returns
+
+        return describe_opposite_returns(results[base.input_id], base.parameters, bend.parameters,
+                                         number(bend), number(base), results)
     return describe_parallel_bends(results[base.input_id], base.parameters, bend.parameters, results,
                                    number(bend), number(base))
 
@@ -345,7 +383,10 @@ def _aggregate(source, spec, segments, location):
     if not source_parts:
         raise ValueError('The source sheet is not a solid.')
     travel = spec.span * spec.width
-    parts = tuple(cad.Solid.extrude(segment.exact_section(spec.thickness), travel) for segment in segments)
+    # A rolled edge ends on the bend with no straight return. Keep
+    # zero-length terminal stations for stable indexing, but never BREP them.
+    parts = tuple(cad.Solid.extrude(segment.exact_section(spec.thickness), travel)
+                  for segment in segments if segment.length > 1.e-10)
     # Adjacent pieces share their forming edge; all other parts must be separate.
     _require_disjoint(parts, 'The bends make nonadjacent panels touch or overlap.', skip=1)
     folded = parts[0].fuse(*parts[1:])
@@ -362,13 +403,18 @@ def _aggregate(source, spec, segments, location):
     return apply_to_body(source, len(source_parts) - 1, lambda _body: placed)
 
 
-def build_parallel_bends(source, spec):
+def build_folded_strip(source, spec):
     segments = strip_segments(spec, frozenset(), .5)
     location = _stationary_fold_location(spec, segments)
     result = _aggregate(source, spec, segments, location)
     if spec.base_punches:
         frame = StripFoldFrame(spec, spec.develop(.5), segments, segments, location, location)
         result = _restore_base_punches(result, frame, refold=True)
+    return result
+
+
+def build_parallel_bends(source, spec):
+    result = build_folded_strip(source, spec)
     if not isclose(result.volume, source.volume, rel_tol=2.e-7, abs_tol=1.e-8):
         raise ValueError('Parallel bending did not preserve the sheet volume.')
     return result
@@ -408,6 +454,8 @@ class StripFoldFrame:
 
 def strip_fold_frame(spec, options):
     k, stationary, selected = parallel_unfold_arguments(options, spec.bend_count)
+    if spec.legs[stationary] <= MIN_LEG:
+        raise ValueError('A rolled edge has no straight panel to keep stationary.')
     folded = strip_segments(spec, frozenset(), .5)
     opened = strip_segments(spec, selected, k)
     folded_location = _stationary_fold_location(spec, folded)
@@ -440,6 +488,8 @@ def stationary_panel_for_face(spec, face):
     matches = []
     tol = max(1.e-7, 1.e-10 * max(spec.width, max(spec.legs)))
     for index, leg in enumerate(segments[::2]):
+        if leg.length <= MIN_LEG:
+            continue
         u, v, n = leg.start.tangent, spec.span, leg.start.normal
         if abs(abs(normal.dot(n)) - 1.) > 1.e-8 or not corners:
             continue

@@ -186,6 +186,7 @@ class CornerFlatPattern:
     holes: tuple = ()
     rectangles: tuple = ()
     slots: tuple = ()
+    allowances: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -200,15 +201,15 @@ class CornerFlatPatternInput:
     def develop(self, k):
         flat_pattern_parameters(k, True, False)
         layout = self.layout
-        thickness, radius = layout.thickness, layout.radius
-        allowance = math.pi / 2. * (radius + k * thickness)
-        extension_x = allowance + layout.length
-        extension_y = allowance + layout.y_leg
+        thickness = layout.thickness
+        bends = layout.forming_bends
+        allowance_x, allowance_y = (math.radians(angle) * (radius + k * thickness) for radius, angle, _ in bends)
+        extension_x = allowance_x + layout.length
+        extension_y = allowance_y + layout.y_leg
         x, y = layout.stock
         sx, sy = layout.outward
         s = layout.setback
         length, width = x + extension_x, y + extension_y
-        direction = 'positive' if layout.bend_sign > 0 else 'negative'
 
         def point(u, v):
             # Reflect the entire development, not separately positioned bend
@@ -236,8 +237,10 @@ class CornerFlatPatternInput:
         def y_guide(at):
             return point(0., y + at), point(x - s, y + at)
 
-        guides = tuple(BendGuide(direction, station(0.), station(allowance / 2.), station(allowance))
-                       for station in (x_guide, y_guide))
+        guides = tuple(BendGuide('positive' if sign > 0 else 'negative',
+                                 station(0.), station(allowance / 2.), station(allowance))
+                       for station, allowance, (_, _, sign) in zip(
+                           (x_guide, y_guide), (allowance_x, allowance_y), bends, strict=True))
         # Stock holes are already in the original sketch orientation. The
         # whole unbent stock translates when a flange extends left or down.
         dx, dy = extension_x if sx < 0 else 0., extension_y if sy < 0 else 0.
@@ -246,7 +249,12 @@ class CornerFlatPatternInput:
         area = x * y - layout.cutout_area + extension_x * (y - s) + extension_y * (x - s)
         area -= sum(math.pi * r * r for _, _, r in holes)
         area -= sum(w * h for _, _, w, h, _ in rectangles)
-        return CornerFlatPattern(length, width, area, allowance, contour, guides, outline_arcs, holes, rectangles)
+        # Preserve the legacy shared per-bend readout for symmetric
+        # archives. With independently authored bends show the total while
+        # retaining each precise allowance for export.
+        allowances = (allowance_x, allowance_y) if layout.bends else ()
+        return CornerFlatPattern(length, width, area, sum(allowances) if allowances else allowance_x,
+                                 contour, guides, outline_arcs, holes, rectangles, allowances=allowances)
 
 
 def flat_pattern_input(graph, feature_id):
@@ -275,7 +283,7 @@ def line_bend_flat_source(base, bend, results, values_for):
 
 def pattern_input_from_history(features, results, feature_id, values_for):
     from UI.model.sheet_line_bend import LINE_BEND_KIND
-    from UI.model.sheet_parallel_bends import PARALLEL_BEND_KIND, parallel_spec_from_history, strip_fold_frame
+    from UI.model.sheet_parallel_bends import STRIP_SHEET_KINDS, parallel_spec_from_history, strip_fold_frame
     from UI.model.sheet_unfold import (REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND,
                                       check_parallel_punch_budget, flat_cut_station, parallel_step_punches, sheet_source_frame)
 
@@ -295,7 +303,7 @@ def pattern_input_from_history(features, results, feature_id, values_for):
             raise ValueError('The unfolded source of the Refold step is unavailable.')
         unfold = current
         edge = by_id.get(unfold.input_id)
-    supported = (EDGE_FLANGE_KIND, LINE_BEND_KIND, PARALLEL_BEND_KIND)
+    supported = (EDGE_FLANGE_KIND, LINE_BEND_KIND, *STRIP_SHEET_KINDS)
     if not unfold:
         supported += (SHEET_CORNER_RELIEF_KIND,)
     if edge is None or edge.kind not in supported or edge.id not in results:
@@ -304,7 +312,7 @@ def pattern_input_from_history(features, results, feature_id, values_for):
     if base is None or base.kind != BASE_FLANGE_KIND or base.id not in results or base.input_id not in results:
         raise ValueError('Flat Pattern needs a valid Base Flange.')
 
-    if edge.kind == PARALLEL_BEND_KIND:
+    if edge.kind in STRIP_SHEET_KINDS:
         spec = parallel_spec_from_history(base, edge, results, values_for)
         if not cuts:
             return spec
@@ -540,10 +548,12 @@ def export_bend_table_csv(spec, k, path, *, before_write=None):
                     zip(pattern.bend_guides, spec.bends, pattern.allowances, strict=True), 1)]
     elif isinstance(spec, CornerFlatPatternInput):
         columns = MULTI_BEND_TABLE_COLUMNS
-        common = (90., spec.layout.radius, spec.layout.thickness, options['k'], pattern.allowance)
-        rows = [(index, directions[guide.direction], *common, *(coord for segment in
-                 (guide.start, guide.center, guide.end) for point in segment for coord in point))
-                for index, guide in enumerate(pattern.bend_guides, 1)]
+        allowances = pattern.allowances or (pattern.allowance, pattern.allowance)
+        rows = [(index, directions[guide.direction], angle, radius, spec.layout.thickness, options['k'],
+                 allowance, *(coord for segment in (guide.start, guide.center, guide.end)
+                              for point in segment for coord in point))
+                for index, (guide, (radius, angle, _), allowance) in enumerate(
+                    zip(pattern.bend_guides, spec.layout.forming_bends, allowances, strict=True), 1)]
     else:
         columns = BEND_TABLE_COLUMNS
         direction = directions.get(spec.direction)
