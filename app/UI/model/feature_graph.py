@@ -219,6 +219,9 @@ def feature_dependencies(feature):
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
+        dependencies.update(target['feature_id'] for link in args['links'] if isinstance(link, dict)
+                            and isinstance(target := link.get('target_sketch'), dict)
+                            and isinstance(target.get('feature_id'), str))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
     if feature.kind == 'patch_rectangular_bezier_rail' and isinstance(rail := args.get('rail_source'), str):
@@ -656,8 +659,7 @@ class FeatureGraph:
                         and not same_derived_geometry(new, old)
                         and not same_derived_sketch_geometry(new, old)):
                     break
-                if new.kind == 'planar_sketch' and new_ids and any(
-                        link['source_id'] in new_ids for link in new.parameters.get('links', [])):
+                if new.kind == 'planar_sketch' and new_ids.intersection(feature_dependencies(new)):
                     break
                 key = new.id
                 seen.add(key)
@@ -1552,9 +1554,13 @@ class FeatureGraph:
                 elif feature.kind == 'planar_sketch':
                     if not isinstance(source, cad.Plane):
                         raise ValueError('Sketch requires a datum plane.')
+                    from UI.model.project_to_surface import (
+                        SurfaceProjectionReferenceLost, rebuild_surface_projection, surface_projection_target_id,
+                    )
+
                     links = validate_sketch_links(args.get('links', []))
                     dependencies = {link['source_id'] for link in links}
-                    dependencies.update(link['target_face']['feature_id'] for link in links
+                    dependencies.update(surface_projection_target_id(link) for link in links
                                         if link['operation'] == 'project_surface')
                     dependencies.update(link['pose_source'] for link in links if link['kind'] == 'component_origin')
                     if feature.id in dependencies or (dependencies & all_ids) - seen:
@@ -1572,10 +1578,7 @@ class FeatureGraph:
                     for link in links:
                         source_id = link['source_id']
                         if link['operation'] == 'project_surface':
-                            from UI.model.project_to_surface import (
-                                SurfaceProjectionReferenceLost, rebuild_surface_projection,
-                            )
-                            target_id = link['target_face']['feature_id']
+                            target_id = surface_projection_target_id(link)
                             try:
                                 geometry = rebuild_surface_projection(
                                     link, results.get(source_id), results.get(target_id), body_names.get(target_id))

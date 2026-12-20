@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph, sketch_profile_index
+from UI.model.project_to_surface import SKETCH_PAIR, same_surface_projection, surface_projection_target_id
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import restore_sketch_geometry
 from UI.model.sketch_face_relink import rectangular_face_relink_available
@@ -72,7 +73,7 @@ def lost_projections(graph, sketch_id):
         surface_projection = link['operation'] == 'project_surface'
         parent_ids = [link['source_id']]
         if surface_projection:
-            parent_ids.append(link['target_face']['feature_id'])
+            parent_ids.append(surface_projection_target_id(link))
         if any(parent_id in features and (features[parent_id].suppressed or parent_id in graph.blocked)
                for parent_id in parent_ids):
             continue
@@ -81,8 +82,11 @@ def lost_projections(graph, sketch_id):
         relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
                   or not surface_projection and link['kind'] == 'face'
                   and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
-        rows.append(LostProjection(identifier, link['kind'], source.name if source else 'Missing source',
-                                   issues[identifier], relink,
+        name = source.name if source else 'Missing source'
+        if surface_projection and link['direction_mode'] == SKETCH_PAIR:
+            other = features.get(parent_ids[1])
+            name += ' / ' + (other.name if other else 'Missing source')
+        rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink,
                                    _can_freeze(fallback, linked_edges, surface_projection=surface_projection),
                                    surface_projection))
     return tuple(rows)
@@ -160,8 +164,8 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
     if row.surface_projection:
         if any(replacement.get(key) != original.get(key) for key in ('direction_mode', 'vector')):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
-        fields += ('direction_mode', 'vector', 'target_face')
-    if any(item['id'] != identifier and all(item.get(key) == replacement.get(key) for key in fields)
+    if any(item['id'] != identifier and (same_surface_projection(item, replacement) if row.surface_projection
+                                          else all(item.get(key) == replacement.get(key) for key in fields))
            for item in params['links']):
         raise ValueError('That replacement is already projected into the sketch.')
     if original['kind'] == 'face':

@@ -1,0 +1,254 @@
+"""Finite spatial curves made from named sketch geometry, without polylines."""
+import math
+
+import build123d as cad
+from OCP.BRep import BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
+from OCP.Geom import Geom_TrimmedCurve
+from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+from OCP.GeomConvert import GeomConvert
+
+from UI.model.curve_spans import make_curve_edge, native_curve
+
+
+PLANAR_CURVE_KINDS = (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+SOURCE_KINDS = (cad.GeomType.LINE, *PLANAR_CURVE_KINDS)
+CURTAIN_KINDS = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE,
+                 cad.GeomType.TORUS)
+_MIN_LENGTH = 1.e-6
+_MAX_SPAN = 100_000.
+_MAX_TOLERANCE = 2.e-6
+_MAX_POLES = 160
+_MAX_BOUNDARIES = 96
+
+
+def _station_range(shape, frame):
+    local = frame.to_local_coords(shape)
+    box = local.bounding_box(optimal=True)
+    lo, hi = box.min.Z, box.max.Z
+    if not all(math.isfinite(x) and abs(x) <= _MAX_SPAN for x in (*box.min, *box.max)):
+        raise ValueError('The geometry exceeds the bounded sketch surface operation range.')
+    return lo, hi
+
+
+def _native_control_curve(edge):
+    curve, first, last = native_curve(edge)
+    if edge.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE):
+        result = curve.Copy()
+    else:
+        # Rational conics convert exactly; their new knots are not angles.
+        result = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
+        first, last = result.FirstParameter(), result.LastParameter()
+    if result.NbPoles() > _MAX_POLES:
+        raise ValueError('Select a curve with no more than 160 control points.')
+    return result, first, last
+
+
+def _source_frame(edge, normal):
+    if (edge.geom_type not in SOURCE_KINDS or not edge.is_valid
+            or not math.isfinite(edge.length) or not _MIN_LENGTH < edge.length <= _MAX_SPAN):
+        raise ValueError('Select one valid named line, conic or spline.')
+    frame = cad.Plane(origin=edge.position_at(0.), z_dir=normal)
+    lo, hi = _station_range(edge, frame)
+    if max(abs(lo), abs(hi)) > _MAX_TOLERANCE:
+        raise ValueError('The selected source curve must lie on its sketch plane.')
+    if edge.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE):
+        if native_curve(edge)[0].NbPoles() > _MAX_POLES:
+            raise ValueError('Select a curve with no more than 160 control points.')
+    return frame
+
+
+def _check_face(face):
+    if not face.is_valid:
+        raise ValueError('Select a valid target face.')
+    if len(face.edges()) > _MAX_BOUNDARIES:
+        raise ValueError('Select a target face with no more than 96 boundary edges.')
+
+
+def _require_valid_edge(edge):
+    if (edge.geom_type not in SOURCE_KINDS or not edge.is_valid or not math.isfinite(edge.length)
+            or edge.length <= _MIN_LENGTH or BRep_Tool.Tolerance_s(edge.wrapped) > _MAX_TOLERANCE):
+        raise ValueError('Could not construct a nondegenerate native curve within the geometry tolerance.')
+
+
+def _oriented_piece(piece, reference, projection=None):
+    """Match the direction at an interior station, not the order of boolean edges."""
+    p = piece.position_at(.43)
+    tangent = piece.tangent_at(.43)
+    if projection is not None:
+        p, tangent = projection(p, tangent)
+    curve, low, high = native_curve(reference)
+    closest = GeomAPI_ProjectPointOnCurve(p.to_pnt(), curve, low, high)
+    if not closest.NbPoints() or closest.LowerDistance() > _MAX_TOLERANCE:
+        raise ValueError('Could not match the section to the finite source curve.')
+    station = closest.LowerDistanceParameter()
+    eps = 1.e-8 * (high - low)
+    for i in range(1, closest.NbPoints() + 1):
+        separation = abs(closest.Parameter(i) - station)
+        if reference.is_closed:
+            separation = min(separation, abs(high - low - separation))
+        if separation > eps and closest.Distance(i) <= _MAX_TOLERANCE:
+            raise ValueError('The section meets more than one station of the source curve.')
+    ref = cad.Vector(curve.DN(station, 1).Coord())
+    if not reference.is_forward:
+        ref = -ref
+    if (tangent.length <= 1.e-9 or ref.length <= 1.e-9
+            or abs(ref.dot(tangent)) <= tangent.length * ref.length * 1.e-6):
+        raise ValueError('The section direction is ambiguous at the source curve.')
+    return piece if ref.dot(tangent) > 0 else piece.reversed()
+
+
+def _bounds_of_cut(face, frame):
+    lo, hi = _station_range(face, frame)
+    margin = max(1., (hi - lo) * .01)
+    return lo - margin, hi + margin
+
+
+def project_curve_to_plane(edge, source_normal, face, direction, *, forward=False, clip=False):
+    """Apply one affine map to an entire edge, preserving its rational geometry."""
+    if face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Choose a planar target face.')
+    _check_face(face)
+    source = _source_frame(edge, source_normal)
+    normal = face.normal_at().normalized()
+    target = cad.Plane(origin=face.center(), z_dir=normal)
+    lo, hi = _station_range(edge, target)
+    _station_range(face, target)
+    ray = cad.Vector(direction).normalized()
+    denominator = ray.dot(normal)
+    if abs(denominator) < 1.e-6:
+        raise ValueError('The projection direction is parallel or nearly parallel to the target face.')
+    if edge.geom_type != cad.GeomType.LINE and abs(ray.dot(source.z_dir)) < 1.e-6:
+        raise ValueError('The projection direction collapses the source plane.')
+    if forward and ((denominator > 0. and hi > _MAX_TOLERANCE)
+                    or (denominator < 0. and lo < -_MAX_TOLERANCE)):
+        raise ValueError('Part of the source curve is behind the allowed projection direction.')
+
+    def mapped(point):
+        return point - ray * ((point - target.origin).dot(normal) / denominator)
+
+    if edge.geom_type == cad.GeomType.LINE:
+        a, b = [mapped(edge.position_at(t)) for t in (0., 1.)]
+        if (b - a).length <= _MIN_LENGTH:
+            raise ValueError('The projected line collapses to a point.')
+        result = cad.Edge.make_line(a, b)
+    elif abs(abs(source.z_dir.dot(normal)) - 1.) <= 1.e-14 and source.z_dir.cross(normal).length <= 1.e-10:
+        start = edge.position_at(0.)
+        result = edge.moved(cad.Pos(*tuple(mapped(start) - start)))
+    else:
+        curve, first, last = _native_control_curve(edge)
+        # Affine images of a rational curve use the mapped poles with
+        # unchanged weights, knot vector, multiplicities and trim interval.
+        for i in range(1, curve.NbPoles() + 1):
+            pole = mapped(cad.Vector(curve.Pole(i).Coord()))
+            if any(not math.isfinite(v) or abs(v) > _MAX_SPAN for v in target.to_local_coords(pole)):
+                raise ValueError('The projected curve exceeds the bounded planar range.')
+            curve.SetPole(i, pole.to_pnt())
+        result = make_curve_edge(curve, first, last)
+        if not edge.is_forward:
+            result = result.reversed()
+    _require_valid_edge(result)
+    if (result.is_closed != edge.is_closed
+            or any((result.position_at(t) - mapped(edge.position_at(t))).length > _MAX_TOLERANCE
+                   for t in (0., 1.))):
+        raise ValueError('The projection did not preserve the source endpoints and closure.')
+    common = BRepAlgoAPI_Common(result.wrapped, face.wrapped)
+    if not common.IsDone() or common.Shape().IsNull():
+        raise ValueError('Could not verify the projection on the trimmed planar face.')
+    pieces = cad.Compound(common.Shape()).edges()
+    if clip:
+        if len(pieces) != 1:
+            raise ValueError('Intersection Curve requires exactly one connected curve on the trimmed face.')
+        piece = pieces[0]
+        _require_valid_edge(piece)
+        if piece.is_closed != result.is_closed or not math.isclose(piece.length, result.length, rel_tol=1.e-9,
+                                                                   abs_tol=_MAX_TOLERANCE):
+            return _oriented_piece(piece, result)
+        return result
+    if (len(pieces) != 1 or pieces[0].is_closed != result.is_closed
+            or not math.isclose(pieces[0].length, result.length, rel_tol=1.e-9, abs_tol=_MAX_TOLERANCE)):
+        raise ValueError('The projection must stay entirely on the trimmed face, outside holes.')
+    return result
+
+
+def intersect_sketch_curtain(edge, source_normal, target):
+    """Intersect the source's bounded normal extrusion with one trimmed face."""
+    if target.geom_type not in CURTAIN_KINDS:
+        raise ValueError('Choose a trimmed planar, cylindrical, conical, spherical or toroidal face.')
+    if target.geom_type == cad.GeomType.PLANE:
+        return project_curve_to_plane(edge, source_normal, target, source_normal, clip=True)
+    _check_face(target)
+    frame = _source_frame(edge, source_normal)
+    curtain = _curtain(edge, frame, *_bounds_of_cut(target, frame))
+    return _orient_section(_section_edge(curtain, target), edge, frame)
+
+
+def _curtain(edge, frame, lo, hi):
+    if max(abs(lo), abs(hi)) > _MAX_SPAN or hi - lo <= _MIN_LENGTH:
+        raise ValueError('The sketch curtain exceeds the bounded operation range.')
+    shift = frame.z_dir * lo
+    curtain = cad.Face.extrude(edge.moved(cad.Pos(*tuple(shift))), frame.z_dir * (hi - lo))
+    if not curtain.is_valid:
+        raise ValueError('The source curve does not form a valid finite extrusion.')
+    return curtain
+
+
+def _section_edge(first, second):
+    if (first.is_planar and second.is_planar
+            and first.normal_at().cross(second.normal_at()).length <= 1.e-9):
+        raise ValueError('Coincident or parallel curtain planes do not define a unique crossing curve.')
+    section = BRepAlgoAPI_Section(first.wrapped, second.wrapped, False)
+    section.Approximation(True)
+    section.ComputePCurveOn1(True)
+    section.ComputePCurveOn2(True)
+    section.Build()
+    if not section.IsDone() or section.Shape().IsNull():
+        raise ValueError('Could not intersect the two finite trimmed surfaces.')
+    shape = cad.Compound(section.Shape())
+    pieces = shape.edges()
+    if len(pieces) != 1:
+        raise ValueError('Intersection Curve requires exactly one native edge; split branches and seams are not supported.')
+    result = pieces[0]
+    _require_valid_edge(result)
+    if any(vertex.distance_to(result) > _MAX_TOLERANCE for vertex in shape.vertices()):
+        raise ValueError('The section includes disconnected tangent points.')
+    for station in (0., .125, .25, .375, .5, .625, .75, .875, 1.):
+        point = result.position_at(station)
+        witness = cad.Vertex(*tuple(point))
+        if max(witness.distance_to(first), witness.distance_to(second)) > _MAX_TOLERANCE:
+            raise ValueError('The section failed verification on both trimmed surfaces.')
+        if 0. < station < 1. and first.normal_at(point).cross(second.normal_at(point)).length <= 1.e-6:
+            raise ValueError('Tangent surfaces do not define a unique crossing curve.')
+    return result
+
+
+def _orient_section(result, edge, frame):
+    def source_projection(p, tangent):
+        n = frame.z_dir
+        return p - n * (p - frame.origin).dot(n), tangent - n * tangent.dot(n)
+
+    return _oriented_piece(result, edge, source_projection)
+
+
+def intersect_two_sketch_curves(edge, source_normal, other, other_normal):
+    """Intersection of the two finite normal sweeps of curves on different sketches."""
+    a, b = _source_frame(edge, source_normal), _source_frame(other, other_normal)
+    cosine = a.z_dir.dot(b.z_dir)
+    determinant = 1. - cosine ** 2
+    if determinant < 1.e-4:
+        raise ValueError('The two source sketch planes must be nonparallel.')
+
+    def limited_curtain(source, frame, target, other_frame):
+        # If p = source + t*n = target + s*m, the unit dual direction
+        # removes s. Bound the exact station difference with bounding boxes
+        # in that direction, not a fixed arbitrary extrusion length.
+        dual = (frame.z_dir - cosine * other_frame.z_dir) / determinant
+        common = cad.Plane(origin=frame.origin, z_dir=dual)
+        x0, x1 = _station_range(source, common)
+        y0, y1 = _station_range(target, common)
+        scale = dual.length
+        return _curtain(source, frame, scale * (y0 - x1) - 1., scale * (y1 - x0) + 1.)
+
+    first = limited_curtain(edge, a, other, b)
+    second = limited_curtain(other, b, edge, a)
+    return _orient_section(_section_edge(first, second), edge, a)

@@ -4,8 +4,10 @@ from copy import deepcopy
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.project_to_surface import (
-    CIRCULAR_CLOSEST_MODES, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, LINEAR_CLOSEST_MODES,
-    make_surface_projection, named_surface_projection_curves, named_surface_projection_lines,
+    ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
+    LINEAR_CLOSEST_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES,
+    make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
+    named_surface_projection_lines, same_surface_projection,
 )
 
 
@@ -13,14 +15,16 @@ class SketchSurfaceProjectionSession:
     command = 'project_surface'
     max_target_faces = 12
 
-    def __init__(self, manager, source_id, target_id, settings, *, repair_id=None):
+    def __init__(self, manager, source_id, target_id, settings, *, repair_id=None, sketch_pair=False, translate=str):
         self.manager = manager
+        self.translate = translate
         self.source_id, self.target_id = source_id, target_id
         self.settings = settings
+        self.sketch_pair = sketch_pair
         graph = manager.history_edit_graph
         self.repair_id = repair_id
+        self.edit_context = (graph, manager.history_edit_id)
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
-        intersection = settings()[0] == 'intersection'
         self.original_mode = None
         if repair_id is not None:
             feature = next((item for item in graph.features if item.id == manager.history_edit_id), None)
@@ -28,21 +32,30 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
-        named = (named_surface_projection_lines if intersection or self.original_mode in (
-            'normal', 'vector', *LINEAR_CLOSEST_MODES) else named_surface_projection_curves)
-        self.source_hint = ('Select a straight segment of the source sketch.' if intersection
+        straight_only = self.original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
+                                               *VECTOR_ROUND_MODES)
+        named = named_surface_projection_lines if straight_only else named_surface_projection_curves
+        self.source_hint = ('Select a straight segment of the source sketch.' if straight_only
                             else 'Select a named curve from the source sketch.')
         self.lines = dict(named(graph.results[source_id]))
         if self.original_mode in CIRCULAR_CLOSEST_MODES:
             self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name == 'CIRCLE'}
-        if self.original_mode in ('normal_curve', 'vector_curve'):
+        if self.original_mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
             self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name != 'LINE'}
         if not self.lines:
             raise ValueError('Choose an earlier sketch containing supported named curves.')
         self.target_shape = graph.results[target_id]
-        self.target_mesh = b123d_to_pro_mesh(self.target_shape)
-        self.target_actor = manager.plotter.add_mesh(self.target_mesh, color='#778a9b', opacity=.35,
-                                                     pickable=True, reset_camera=False, render=False)
+        self.target_actors = {}
+        self.target_actor = self.target_mesh = None
+        if sketch_pair:
+            targets = named_surface_projection_curves(self.target_shape)
+            if not targets:
+                raise ValueError('Choose a second earlier sketch containing supported named curves.')
+            self.target_actors = {manager.draw_sketch_edge(edge, '#7761a0', 3): key for key, edge in targets}
+        else:
+            self.target_mesh = b123d_to_pro_mesh(self.target_shape)
+            self.target_actor = manager.plotter.add_mesh(self.target_mesh, color='#778a9b', opacity=.35,
+                                                         pickable=True, reset_camera=False, render=False)
         self.actors = {manager.draw_sketch_edge(edge, '#436d83', 3): key for key, edge in self.lines.items()}
         self.source = self.face = self.preview_key = self.preview_link = None
         self.multiple_faces = False
@@ -50,8 +63,11 @@ class SketchSurfaceProjectionSession:
         self.preview_links = ()
         self.preview = []
         manager.refresh_camera_clipping()
-        manager.status_callback(self.source_hint)
+        self.status('Select a curve from the first sketch (blue).' if sketch_pair else self.source_hint)
         manager.plotter.render()
+
+    def status(self, message):
+        self.manager.status_callback(self.translate(message))
 
     def clear_preview(self, render=True):
         for actor in self.preview:
@@ -65,7 +81,8 @@ class SketchSurfaceProjectionSession:
 
     def close(self):
         self.clear_preview(render=False)
-        for actor in (*self.actors, self.target_actor):
+        target = self.target_actors if self.sketch_pair else (self.target_actor,)
+        for actor in (*self.actors, *target):
             self.manager.plotter.remove_actor(actor, render=False)
         self.manager.plotter.render()
 
@@ -79,13 +96,25 @@ class SketchSurfaceProjectionSession:
             return int(self.target_mesh.cell_data['face_id'][picker.GetCellId()])
         return None
 
+    def _picked_target(self):
+        if not self.sketch_pair:
+            return self._picked_face()
+        picker = self.manager._pick_actor(self.target_actors, tolerance=.008)
+        return self.target_actors.get(picker.GetActor()) if picker is not None else None
+
     def _build_link(self, face, graph, mode, vector):
+        if self.sketch_pair:
+            return make_sketch_curve_intersection(
+                self.source_id, graph.results[self.source_id], self.source,
+                self.target_id, graph.results[self.target_id], face, link_id=self.repair_id)
         link, geometry = make_surface_projection(
             self.source_id, graph.results[self.source_id], self.source,
             self.target_id, graph.results[self.target_id], face, graph.body_names.get(self.target_id), vector,
-            closest=mode == 'closest', intersection=mode == 'intersection', link_id=self.repair_id,
+            closest=mode == 'closest', intersection=mode in ('intersection', 'intersection_curtain'), link_id=self.repair_id,
+            use_curtain=mode == 'intersection_curtain', preserve_skew=self.original_mode in SKEW_CURVE_MODES,
             preserve_trim=self.original_mode == CLOSEST_CYLINDER_TRIM,
-            preserve_sector_arc=self.original_mode == CLOSEST_CYLINDER_SECTOR_ARC)
+            preserve_sector_arc=self.original_mode == CLOSEST_CYLINDER_SECTOR_ARC,
+            preserve_spatial=self.original_mode == CLOSEST_SPATIAL_CYLINDER)
         if self.original_mode is not None and link['direction_mode'] != self.original_mode:
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         return link, geometry
@@ -94,9 +123,8 @@ class SketchSurfaceProjectionSession:
         manager = self.manager
         graph = manager.history_edit_graph
         mode, vector = self.settings()
-        kind = ('cylindrical, spherical or conical' if mode == 'closest'
-                else 'planar, cylindrical, spherical or conical' if mode == 'intersection' else 'planar')
-        apply_label = 'Apply Intersection' if mode == 'intersection' else 'Apply Projection'
+        intersection = self.sketch_pair or mode in ('intersection', 'intersection_curtain')
+        apply_label = 'Apply Intersection' if intersection else 'Apply Projection'
         key = id(graph), self.source, faces, mode, vector, self.multiple_faces, self.face, tuple(self.faces)
         if key == self.preview_key:
             return
@@ -111,17 +139,22 @@ class SketchSurfaceProjectionSession:
                 self.preview.extend(manager.draw_sketch_edge(edge, '#d77a22', 5, pickable=False)
                                     for _, geometry in pairs for _, edge in geometry.edges)
                 if self.multiple_faces and self.faces:
-                    manager.status_callback('Click more faces to add them, or click a selected face to remove it.')
+                    self.status('Click more faces to add them, or click a selected face to remove it.')
                 else:
-                    manager.status_callback(f'Click the {kind} face to select it.' if self.face is None
-                                            else f'Preview is on the trimmed face. Click {apply_label}.')
+                    if self.sketch_pair:
+                        self.status('Click the second sketch curve to select it.' if self.face is None
+                                                else 'Spatial intersection preview ready. Click Apply Intersection.')
+                    else:
+                        self.status('Click the previewed face to select it.' if self.face is None
+                                                else f'Preview is on the trimmed face. Click {apply_label}.')
             except (ValueError, RuntimeError) as exc:
                 had_preview = had_preview or bool(self.preview)
                 self.clear_preview(render=False)
                 self.preview_key = key
-                manager.status_callback(str(exc))
+                self.status(str(exc))
         elif self.source is not None:
-            manager.status_callback(f'Point to the target {kind} face to preview the entire projected curve.')
+            self.status('Point to the second sketch curve (violet).' if self.sketch_pair
+                                    else 'Point to a supported face to preview the curve.')
         if self.preview or had_preview:
             manager.plotter.render()
 
@@ -139,7 +172,7 @@ class SketchSurfaceProjectionSession:
                 self.manager.plotter.render()
         else:
             selected = tuple(self.faces) if self.multiple_faces else (() if self.face is None else (self.face,))
-            face = self._picked_face() if not selected else None
+            face = self._picked_target() if not selected else None
             self._preview_faces(selected or (() if face is None else (face,)))
 
     refresh_preview = hover
@@ -149,14 +182,15 @@ class SketchSurfaceProjectionSession:
             self.source = self._picked_source()
             if self.source is not None:
                 self.clear_preview()
-                self.manager.status_callback('Now select a face on the target solid.')
+                self.status('Select a curve from the second sketch (violet).' if self.sketch_pair
+                                             else 'Now select a face on the target solid.')
             return False
-        if (face := self._picked_face()) is not None:
+        if (face := self._picked_target()) is not None:
             if self.multiple_faces and face in self.faces:
                 self.faces.remove(face)
             elif self.multiple_faces:
                 if len(self.faces) >= self.max_target_faces:
-                    self.manager.status_callback('Select at most 12 target faces per projection.')
+                    self.status('Select at most 12 target faces per projection.')
                     return False
                 self.faces.append(face)
             else:
@@ -165,7 +199,7 @@ class SketchSurfaceProjectionSession:
         return False
 
     def set_multiple_faces(self, enabled):
-        if self.repair_id is not None:
+        if self.repair_id is not None or self.sketch_pair:
             return
         self.multiple_faces = bool(enabled)
         if self.multiple_faces:
@@ -180,12 +214,17 @@ class SketchSurfaceProjectionSession:
         self.source = self.face = None
         self.faces.clear()
         self.clear_preview()
-        self.manager.status_callback(self.source_hint)
+        self.status('Select a curve from the first sketch (blue).' if self.sketch_pair
+                                     else self.source_hint)
 
     def confirm(self):
         faces = tuple(self.faces) if self.multiple_faces else (() if self.face is None else (self.face,))
         if not faces or self.source is None:
-            self.manager.status_callback('Select a source segment and a target face before applying.')
+            self.status('Select one curve in each sketch before applying.' if self.sketch_pair
+                                         else 'Select a source curve and a target face before applying.')
+            return False
+        if self.sketch_pair and self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id):
+            self.status('The sketch changed. Reopen Intersection Curve from Sketches.')
             return False
         self._preview_faces(faces)
         if len(self.preview_links) != len(faces):
@@ -202,16 +241,15 @@ class SketchSurfaceProjectionSession:
                 replacement, geometry = self._build_link(faces[0], graph, mode, vector)
                 candidate = relink_lost_projection(graph, sketch_id, self.repair_id, replacement, geometry)
             except (ValueError, RuntimeError) as exc:
-                manager.status_callback(str(exc))
+                self.status(str(exc))
                 return False
-            self._install(candidate, 'Surface projection relinked.')
+            self._install(candidate, 'Spatial intersection relinked.' if self.sketch_pair else 'Surface projection relinked.')
             return True
         params = deepcopy(next(feature.parameters for feature in graph.features if feature.id == sketch_id))
         links = params.setdefault('links', [])
-        fields = ('operation', 'source_id', 'curve', 'target_face', 'direction_mode', 'vector')
-        if any(all(link.get(key) == proposed.get(key) for key in fields)
-               for link in links for proposed in self.preview_links):
-            manager.status_callback('This segment is already projected to that face in this direction.')
+        if any(same_surface_projection(link, proposed) for link in links for proposed in self.preview_links):
+            self.status('These curves already have an intersection in this sketch.' if self.sketch_pair
+                        else 'This segment is already projected to that face in this direction.')
             return False
         links.extend(self.preview_links)
         try:
@@ -222,9 +260,10 @@ class SketchSurfaceProjectionSession:
                            for key, issues in candidate.link_issues.items())):
                 raise ValueError('Projection would leave a dependent feature or projected link unresolved.')
         except (ValueError, RuntimeError) as exc:
-            manager.status_callback(str(exc))
+            self.status(str(exc))
             return False
-        self._install(candidate, 'Surface projection added. Continue selecting or click Done.')
+        self._install(candidate, 'Spatial intersection added. Continue selecting or click Done.' if self.sketch_pair
+                      else 'Surface projection added. Continue selecting or click Done.')
         return True
 
     def _install(self, candidate, message):
@@ -234,6 +273,7 @@ class SketchSurfaceProjectionSession:
         self.clear_preview(render=False)
         manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
+        self.edit_context = (candidate, manager.history_edit_id)
         manager.history_selection = None
         manager.render_history_sketch()
-        manager.status_callback(message)
+        self.status(message)

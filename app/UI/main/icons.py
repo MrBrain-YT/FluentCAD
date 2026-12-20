@@ -889,7 +889,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern construction_pattern entity_mirror construction_mirror material_mirror'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
-           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair animate_model assembly_pose_preset'.split())
+           'intersect intersect_face intersect_edge intersection_curve intersection_sketch_pair relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair animate_model assembly_pose_preset'.split())
 
 
 def _draw(g, key):

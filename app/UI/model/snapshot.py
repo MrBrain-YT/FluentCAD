@@ -25,7 +25,7 @@ from UI.model.sketch_corners import has_v40_sketch_corner_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
-from UI.model.project_to_surface import CIRCULAR_CLOSEST_MODES, PARALLEL_CURVE_MODES
+from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, CIRCULAR_CLOSEST_MODES, PARALLEL_CURVE_MODES
 from UI.model.project_to_surface import has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
@@ -521,6 +521,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (175, ('closest_cone',)),
     (186, ('closest_trim_cylinder',)),
     (192, ('closest_sector_arc_cylinder',)),
+    (251, ADVANCED_SURFACE_SKETCH_MODES),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 

@@ -2233,18 +2233,22 @@ class ActionManager():
         self.status_callback('Component origin projected onto the sketch plane.')
         return True
 
-    def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None):
+    def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None, sketch_pair=False,
+                                       translate=str):
         from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
-        if (not any(item.id == source_id for item in self.sketch_link_sources('sketch_curve'))
-                or not any(item.id == target_id for item in self.sketch_link_sources('face'))):
-            raise ValueError('Choose a source sketch and target solid earlier in the Timeline.')
+        target_kind = 'sketch_curve' if sketch_pair else 'face'
+        if (source_id == target_id or not any(item.id == source_id for item in self.sketch_link_sources('sketch_curve'))
+                or not any(item.id == target_id for item in self.sketch_link_sources(target_kind))):
+            raise ValueError('Choose two different sketches earlier in the Timeline.' if sketch_pair
+                             else 'Choose a source sketch and target solid earlier in the Timeline.')
         if self.history_edit_id is None:
             self.promote_current_sketch(allow_empty=True)
         else:
             self.flush_history_tools()
-        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings, repair_id=repair_id)
+        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings,
+                                                                repair_id=repair_id, sketch_pair=sketch_pair, translate=translate)
 
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None, *, repair_lost=False):
         from UI.model.sketch_link_session import SketchLinkSession

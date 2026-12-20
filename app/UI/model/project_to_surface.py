@@ -13,10 +13,27 @@ from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_projection_curves import sketch_curve_name
+from UI.model.sketch_cylinder_closest import CLOSEST_SPATIAL_CYLINDER, closest_projection_of_oblique_segment
+from UI.model.sketch_round_vector import (
+    VECTOR_CYLINDER_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES, complete_sphere as _complete_sphere,
+    project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere,
+)
+from UI.model.sketch_surface_intersections import (
+    CURTAIN_KINDS, PLANAR_CURVE_KINDS, intersect_sketch_curtain, intersect_two_sketch_curves, project_curve_to_plane,
+)
 
 PROJECT_SURFACE = 'project_surface'
 PARALLEL_CURVE_MODES = ('normal_curve', 'vector_curve')
-INTERSECTION_MODES = ('intersection', 'intersection_cylinder', 'intersection_sphere', 'intersection_cone')
+ANALYTIC_INTERSECTION_MODES = ('intersection', 'intersection_cylinder', 'intersection_sphere', 'intersection_cone')
+_CURTAIN_TARGET_MODES = {kind: 'curtain_' + kind.name.lower() for kind in CURTAIN_KINDS}
+CURTAIN_MODES = tuple(_CURTAIN_TARGET_MODES.values())
+SKETCH_PAIR = 'curtain_sketch'
+INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, SKETCH_PAIR)
+SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
+PLANAR_CLOSEST = 'closest_planar'
+VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES)
+ADVANCED_SURFACE_SKETCH_MODES = (*CURTAIN_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST, SKETCH_PAIR,
+                                 *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
 _INTERSECTION_TARGET_MODES = {cad.GeomType.PLANE: 'intersection', cad.GeomType.CYLINDER: 'intersection_cylinder',
                               cad.GeomType.SPHERE: 'intersection_sphere', cad.GeomType.CONE: 'intersection_cone'}
 _CIRCULAR_CLOSEST_TARGET_MODES = {
@@ -32,8 +49,8 @@ _LINEAR_CLOSEST_TARGET_MODES = {
 }
 CLOSEST_CYLINDER_TRIM = 'closest_trim_cylinder'
 CLOSEST_CYLINDER_SECTOR_ARC = 'closest_sector_arc_cylinder'
-LINEAR_CLOSEST_MODES = (*_LINEAR_CLOSEST_TARGET_MODES.values(), CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC)
-PLANAR_CURVE_KINDS = (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+LINEAR_CLOSEST_MODES = (*_LINEAR_CLOSEST_TARGET_MODES.values(), CLOSEST_CYLINDER_TRIM,
+                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER)
 
 
 def named_surface_projection_lines(sketch):
@@ -438,22 +455,6 @@ def closest_projection_arc_on_sector(edge, face):
     return arc
 
 
-def _complete_sphere(face):
-    if face.geom_type != cad.GeomType.SPHERE or face.inner_wires() or not face.is_valid:
-        raise ValueError('Choose a complete spherical face, not a sector or cap.')
-    support = BRepAdaptor_Surface(face.wrapped, True)
-    sphere = support.Sphere()
-    radius = sphere.Radius()
-    start, stop = support.FirstVParameter(), support.LastVParameter()
-    if (not math.isfinite(radius) or not 1.e-6 < radius <= 1.e8
-            or not math.isclose(support.LastUParameter() - support.FirstUParameter(), 2. * math.pi, abs_tol=1.e-9)
-            or not math.isclose(start, -math.pi / 2., abs_tol=1.e-9)
-            or not math.isclose(stop, math.pi / 2., abs_tol=1.e-9)
-            or not math.isclose(face.area, 4. * math.pi * radius ** 2, rel_tol=1.e-9)):
-        raise ValueError('Choose a complete spherical face, not a sector or cap.')
-    return np.asarray(sphere.Location().Coord()), radius
-
-
 def intersection_curve_on_spherical_face(edge, source_normal, face):
     """Intersect the source normal strip with a sphere: one full circle or contiguous arc."""
     if edge.geom_type != cad.GeomType.LINE:
@@ -650,15 +651,28 @@ def closest_projection_of_circle(edge, face):
 
 
 def validate_surface_projection(link):
+    mode = link.get('direction_mode')
+    if mode == SKETCH_PAIR:
+        target = link.get('target_sketch')
+        if (not isinstance(target, dict) or set(target) != {'feature_id', 'curve'}
+                or not isinstance(target['feature_id'], str) or not target['feature_id']
+                or target['feature_id'] == link.get('source_id')
+                or any(not isinstance(key, str) or not 1 <= len(key) <= 1024
+                       for key in (link.get('curve'), target['curve']))
+                or 'target_face' in link or 'vector' in link):
+            raise ValueError('Intersection Curve requires named curves from two different earlier sketches.')
+        return
+    if 'target_sketch' in link:
+        raise ValueError('A surface projection cannot also reference a second sketch.')
     target = link.get('target_face')
     if (not isinstance(target, dict) or target.get('kind') != 'face' or not isinstance(target.get('feature_id'), str)
             or not target['feature_id'] or target.get('version') != 3 or target.get('body_frame') is not True
             or target.get('track_survivors') is not False or not isinstance(link.get('curve'), str)):
         raise ValueError('Project to Surface requires a stable named curve and body-local face.')
-    mode = link.get('direction_mode')
-    if mode in ('vector', 'vector_curve'):
+    if mode in VECTOR_MODES:
         _direction(link.get('vector'))
-    elif mode not in ('normal', 'normal_curve', *LINEAR_CLOSEST_MODES, *INTERSECTION_MODES, *CIRCULAR_CLOSEST_MODES) or 'vector' in link:
+    elif (mode not in ('normal', 'normal_curve', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
+                      *CIRCULAR_CLOSEST_MODES, *ADVANCED_SURFACE_SKETCH_MODES) or 'vector' in link):
         raise ValueError('Invalid sketch surface projection mode or vector.')
 
 
@@ -666,15 +680,48 @@ class SurfaceProjectionReferenceLost(ValueError):
     """A source identity disappeared, distinct from an invalid new projection."""
 
 
+def surface_projection_target_id(link):
+    field = 'target_sketch' if link['direction_mode'] == SKETCH_PAIR else 'target_face'
+    return link[field]['feature_id']
+
+
+def same_surface_projection(first, second):
+    if first.get('operation') != PROJECT_SURFACE or second.get('operation') != PROJECT_SURFACE:
+        return False
+    if first['direction_mode'] == second['direction_mode'] == SKETCH_PAIR:
+        def sources(link):
+            target = link['target_sketch']
+            return {(link['source_id'], link['curve']), (target['feature_id'], target['curve'])}
+
+        return sources(first) == sources(second)
+    fields = ('source_id', 'curve', 'target_face', 'direction_mode', 'vector')
+    return all(first.get(key) == second.get(key) for key in fields)
+
+
+def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sketch, other_key, *, link_id=None):
+    link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'sketch_curve',
+            'source_id': source_id, 'curve': key, 'target_sketch': {'feature_id': target_id, 'curve': other_key},
+            'direction_mode': SKETCH_PAIR}
+    return link, rebuild_surface_projection(link, sketch, other_sketch, None)
+
+
 def rebuild_surface_projection(link, sketch, target_shape, target_names):
     from UI.model.sketch_links import LinkedSketchGeometry
     validate_surface_projection(link)
     mode = link['direction_mode']
-    named = (named_surface_projection_curves if mode in (*PARALLEL_CURVE_MODES, *CIRCULAR_CLOSEST_MODES)
+    named = (named_surface_projection_curves
+             if mode in (*PARALLEL_CURVE_MODES, *CIRCULAR_CLOSEST_MODES, *SKEW_CURVE_MODES, *CURTAIN_MODES,
+                         SKETCH_PAIR, PLANAR_CLOSEST)
              else named_surface_projection_lines)
     source = dict(named(sketch)).get(link['curve'])
     if source is None:
         raise SurfaceProjectionReferenceLost('The selected named sketch curve is missing or ambiguous.')
+    if mode == SKETCH_PAIR:
+        other = dict(named_surface_projection_curves(target_shape)).get(link['target_sketch']['curve'])
+        if other is None:
+            raise SurfaceProjectionReferenceLost('The second named sketch curve is missing or ambiguous.')
+        edge = intersect_two_sketch_curves(source, tuple(sketch.plane.z_dir), other, tuple(target_shape.plane.z_dir))
+        return LinkedSketchGeometry(((f"{link['id']}:section", edge),), (), spatial=True)
     target = link['target_face']
     if target_shape is None or not target_shape.solids():
         raise SurfaceProjectionReferenceLost('The target solid face of Project to Surface is unavailable.')
@@ -686,6 +733,28 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names):
     face = list(target_shape.faces())[face_index]
     if mode in PARALLEL_CURVE_MODES:
         result = exact_curve_projection_on_parallel_face(source, tuple(sketch.plane.z_dir), face, link.get('vector'))
+    elif mode in SKEW_CURVE_MODES:
+        if source.geom_type not in PLANAR_CURVE_KINDS or face.geom_type != cad.GeomType.PLANE:
+            raise ValueError('Choose a named curved sketch edge and a planar target face.')
+        vector = _direction(link['vector']) if mode in VECTOR_MODES else face.normal_at()
+        result = project_curve_to_plane(source, tuple(sketch.plane.z_dir), face, tuple(vector),
+                                        forward=mode in VECTOR_MODES)
+    elif mode in VECTOR_CYLINDER_MODES:
+        if face.geom_type != cad.GeomType.CYLINDER:
+            raise ValueError('Cylindrical Along Vector requires a cylindrical face.')
+        result, _ = project_line_along_vector_to_cylinder(
+            source, face, _direction(link['vector']), expected_mode=mode)
+    elif mode in VECTOR_SPHERE_MODES:
+        result, _ = project_line_along_vector_to_sphere(
+            source, face, _direction(link['vector']), expected_mode=mode)
+    elif mode == PLANAR_CLOSEST:
+        if face.geom_type != cad.GeomType.PLANE:
+            raise ValueError('Planar Closest Point requires a planar face.')
+        result = project_curve_to_plane(source, tuple(sketch.plane.z_dir), face, face.normal_at())
+    elif mode in CURTAIN_MODES:
+        if _CURTAIN_TARGET_MODES.get(face.geom_type) != mode:
+            raise ValueError('The selected intersection support changed type.')
+        result = intersect_sketch_curtain(source, tuple(sketch.plane.z_dir), face)
     elif mode in CIRCULAR_CLOSEST_MODES:
         if _CIRCULAR_CLOSEST_TARGET_MODES.get(face.geom_type) != mode:
             raise ValueError('The selected circular projection support changed type.')
@@ -704,48 +773,75 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names):
         result = closest_projection_on_trimmed_cylinder(source, face)
     elif mode == CLOSEST_CYLINDER_SECTOR_ARC:
         result = closest_projection_arc_on_sector(source, face)
+    elif mode == CLOSEST_SPATIAL_CYLINDER:
+        result = closest_projection_of_oblique_segment(source, face)
     elif mode == 'closest_sphere':
         result = closest_projection_on_sphere(source, face)
     elif mode == 'closest_cone':
         result = closest_projection_on_cone(source, face)
     else:
         result = exact_projection_on_planar_face(source, face, link.get('vector'))
-    suffix = ('curve' if mode in PARALLEL_CURVE_MODES else 'section' if mode in INTERSECTION_MODES[1:]
+    suffix = ('curve' if mode in (*PARALLEL_CURVE_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST)
+              else 'section' if mode in (*INTERSECTION_MODES[1:], *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
               else 'arc' if result.geom_type == cad.GeomType.CIRCLE else 'line')
     return LinkedSketchGeometry(((f"{link['id']}:{suffix}", result),), (), spatial=True)
 
 
 def make_surface_projection(source_id, sketch, key, target_id, target_shape, face_index, target_names, vector=None,
-                            *, closest=False, intersection=False, link_id=None, preserve_trim=False, preserve_sector_arc=False):
-    if closest and intersection:
+                            *, closest=False, intersection=False, link_id=None, preserve_trim=False,
+                            preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False):
+    if (closest and intersection or use_curtain and not intersection
+            or preserve_skew and (closest or intersection) or (closest or intersection) and vector is not None):
         raise ValueError('Choose one projection mode.')
-    accepted = set(_CIRCULAR_CLOSEST_TARGET_MODES) if closest else {cad.GeomType.PLANE}
+    accepted = {cad.GeomType.PLANE}
+    if closest:
+        accepted.update(_CIRCULAR_CLOSEST_TARGET_MODES)
+    if vector is not None:
+        accepted.update((cad.GeomType.CYLINDER, cad.GeomType.SPHERE))
     if intersection:
-        accepted.update(_INTERSECTION_TARGET_MODES)
+        accepted.update(_CURTAIN_TARGET_MODES)
     if not 0 <= face_index < len(target_shape.faces()) or target_shape.faces()[face_index].geom_type not in accepted:
-        raise ValueError('Select a cylindrical, spherical or conical solid face for Closest Point.' if closest
-                         else 'Select a planar, cylindrical, spherical or conical solid face for Intersection Curve.' if intersection
-                         else 'Select an actual planar solid face.')
-    target_kind = target_shape.faces()[face_index].geom_type
+        raise ValueError('Select a planar, cylindrical, spherical or conical solid face for Closest Point.' if closest
+                         else 'Select a planar, cylindrical, spherical, conical or toroidal solid face for Intersection Curve.'
+                         if intersection else 'Along Vector supports planes, regular cylindrical sides and complete spheres.'
+                         if vector is not None else 'Select an actual planar solid face.')
+    face = target_shape.faces()[face_index]
+    target_kind = face.geom_type
     source = dict(named_surface_projection_curves(sketch)).get(key)
     if source is None:
         raise ValueError('The selected named sketch curve is missing or ambiguous.')
     curved = source.geom_type != cad.GeomType.LINE
-    if curved and (intersection or closest and source.geom_type != cad.GeomType.CIRCLE):
-        raise ValueError('Choose a straight segment or use Closest Point with a coaxial circle or circular arc.')
-    if (preserve_trim or preserve_sector_arc) and (not closest or curved or target_kind != cad.GeomType.CYLINDER):
+    if closest and curved and target_kind != cad.GeomType.PLANE and source.geom_type != cad.GeomType.CIRCLE:
+        raise ValueError('On this curved face, Closest Point requires a line, coaxial circle or circular arc.')
+    if ((preserve_trim or preserve_sector_arc or preserve_spatial)
+            and (not closest or curved or target_kind != cad.GeomType.CYLINDER)):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
+    if preserve_skew and not curved:
+        raise ValueError('Relink requires another curved sketch edge.')
+    if intersection:
+        mode = (_CURTAIN_TARGET_MODES[target_kind] if curved or use_curtain
+                or target_kind not in _INTERSECTION_TARGET_MODES else _INTERSECTION_TARGET_MODES[target_kind])
+    elif closest:
+        mode = (PLANAR_CLOSEST if target_kind == cad.GeomType.PLANE
+                else _CIRCULAR_CLOSEST_TARGET_MODES[target_kind] if curved
+                else CLOSEST_SPATIAL_CYLINDER if preserve_spatial
+                else CLOSEST_CYLINDER_SECTOR_ARC if preserve_sector_arc
+                else CLOSEST_CYLINDER_TRIM if preserve_trim
+                else _LINEAR_CLOSEST_TARGET_MODES[target_kind])
+    elif target_kind in (cad.GeomType.CYLINDER, cad.GeomType.SPHERE):
+        projector = (project_line_along_vector_to_cylinder if target_kind == cad.GeomType.CYLINDER
+                     else project_line_along_vector_to_sphere)
+        _, mode = projector(source, face, _direction(vector))
+    elif curved:
+        skew = preserve_skew or sketch.plane.z_dir.cross(face.normal_at()).length > 1.e-10
+        mode = SKEW_CURVE_MODES[vector is not None] if skew else PARALLEL_CURVE_MODES[vector is not None]
+    else:
+        mode = 'normal' if vector is None else 'vector'
     reference = make_reference(target_id, target_shape, 'face', face_index, target_names, body_frame=True)
     reference['track_survivors'] = False
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'sketch_curve', 'source_id': source_id,
             'curve': key, 'target_face': reference,
-            'direction_mode': (_INTERSECTION_TARGET_MODES[target_kind] if intersection
-                               else _CIRCULAR_CLOSEST_TARGET_MODES[target_kind] if closest and curved
-                               else CLOSEST_CYLINDER_SECTOR_ARC if preserve_sector_arc
-                               else CLOSEST_CYLINDER_TRIM if preserve_trim
-                               else _LINEAR_CLOSEST_TARGET_MODES[target_kind] if closest
-                               else ('normal_curve' if vector is None else 'vector_curve') if curved
-                               else 'normal' if vector is None else 'vector')}
+            'direction_mode': mode}
     if vector is not None:
         link['vector'] = list(vector)
     validate_surface_projection(link)
@@ -769,13 +865,15 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                 cylinder, _, full, _, _ = cylindrical_rectangle(target_shape.faces()[face_index])
             except ValueError:
                 raise trim_error from None
-            if full:
-                raise
             chord = source.position_at(1.) - source.position_at(0.)
-            height_delta = chord.dot(cad.Vector(cylinder.Axis().Direction().Coord()))
-            if abs(height_delta) > 1.e-8 or chord.length <= 1.e-8:
-                raise
-            link['direction_mode'] = CLOSEST_CYLINDER_SECTOR_ARC
+            axis = cad.Vector(cylinder.Axis().Direction().Coord())
+            height_delta = chord.dot(axis)
+            if abs(height_delta) > 1.e-8 and (chord - axis * height_delta).length > 1.e-8:
+                link['direction_mode'] = CLOSEST_SPATIAL_CYLINDER
+            elif not full and chord.length > 1.e-8 and abs(height_delta) <= 1.e-8:
+                link['direction_mode'] = CLOSEST_CYLINDER_SECTOR_ARC
+            else:
+                raise trim_error
             geometry = rebuild_surface_projection(link, sketch, target_shape, target_names)
     return link, geometry
 
