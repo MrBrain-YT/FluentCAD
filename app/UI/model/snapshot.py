@@ -623,10 +623,14 @@ def _legacy_drawing_archive_version(manifest):
                 parents.add(parent)
     return 82
 
-_DRAWING_ARCHIVE_VERSIONS = (144, 157, 159, 164, 166, 216)
+_DRAWING_ANNOTATIONS_ARCHIVE_VERSION = 258
+_DRAWING_ARCHIVE_VERSIONS = (144, 157, 159, 164, 166, 216, _DRAWING_ANNOTATIONS_ARCHIVE_VERSION)
 
 
 def _drawing_archive_version(manifest):
+    if (has_component_manifest(manifest, ('drawing_annotations',))
+            or any(args.get('axis') == 'oblique' for args in _feature_records(manifest, 'drawing_section_view'))):
+        return _DRAWING_ANNOTATIONS_ARCHIVE_VERSION
     if has_component_manifest(manifest, ('drawing_flat_pattern',)):
         return 216
     for key, version in (('center_marks', 166), ('arc', 164), ('circular', 159)):

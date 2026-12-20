@@ -7,9 +7,10 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.drawing_base_view_dialog import DrawingSheetPreview
 from UI.main.external_component_commands import _document_context, _translate
+from UI.model.drawing_annotations import annotations_at_sheet
 from UI.model.drawing_base_view import DRAWING_BASE_VIEW_KIND
 from UI.model.drawing_dimensions import (DRAWING_DIMENSIONS_KIND, MAX_PAPER_OFFSET,
-                                         check_overall_dimension_clearance, default_arc_leader,
+                                         default_arc_leader,
                                          drawing_dimension_arcs, drawing_dimension_circles)
 from UI.model.feature_graph import Feature
 
@@ -34,8 +35,9 @@ def sheet_dimensions(graph, base_id):
 def validate_drawing_sheet(graph, base_id):
     from UI.model.drawing_svg import drawing_sheet_rows
 
+    _, annotations = annotations_at_sheet(graph, base_id)
     return drawing_sheet_rows(graph.results[base_id], sheet_children(graph, base_id),
-                              dimensions=sheet_dimensions(graph, base_id))
+                              dimensions=sheet_dimensions(graph, base_id), annotations=annotations)
 
 
 def open_drawing_dimensions(owner):
@@ -204,7 +206,7 @@ def open_drawing_dimensions(owner):
             if step.id not in proposed.results:
                 raise ValueError(proposed.blocked.get(step.id, 'Could not build the overall dimensions.'))
             dimensions = proposed.results[step.id]
-            check_overall_dimension_clearance(dimensions, sheet_children(proposed, identity))
+            validate_drawing_sheet(proposed, identity)
             display(proposed, identity, dimensions)
             labels = {'top': 'Overall width', 'bottom': 'Overall width',
                       'left': 'Overall height', 'right': 'Overall height',

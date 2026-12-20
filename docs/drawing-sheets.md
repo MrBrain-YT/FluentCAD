@@ -26,8 +26,10 @@ computed from the saved model, not from its viewport tessellation.
 
 The sheet uses landscape A4, standard fixed scales, and third-angle adjacent
 views. Output supports exact straight, circular and elliptical projected
-edges. Arbitrary spline SVG export, multipage drawings, general GD&T,
-arbitrary tolerances and title-block templates are not part of this update.
+edges. General rational spline SVG export, multipage drawings, GD&T,
+and arbitrary title-block templates are outside the base drawing workflow.
+See [drawing annotations and vector PDF](drawing-annotations.md) for
+reviewed dimensions, simple deviations and the fixed title block.
 
 ## From a saved sheet-metal flat pattern
 

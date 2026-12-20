@@ -5,6 +5,7 @@ from PySide6.QtSvgWidgets import QSvgWidget
 from UI.main.drawing_dimension_dialog import DRAWING_CHILD_VIEWS
 from UI.main.drawing_flat_pattern import active_flat_drawing
 from UI.main.external_component_commands import _document_context, _translate
+from UI.model.drawing_annotations import annotations_at_sheet
 from UI.model.drawing_base_view import DRAWING_BASE_VIEW_KIND
 from UI.model.drawing_dimensions import DRAWING_DIMENSIONS_KIND
 from UI.model.drawing_flat_pattern import flat_drawing_svg
@@ -24,14 +25,15 @@ def sheet_svg(graph, identity):
         raise ValueError('Resolve the blocked dependent views before reviewing the drawing.')
     children = tuple(graph.results[item.id] for item in dependents if item.kind in DRAWING_CHILD_VIEWS)
     dimensions = [graph.results[item.id] for item in dependents if item.kind == DRAWING_DIMENSIONS_KIND]
-    return drawing_svg(base, children, dimensions=dimensions[0] if dimensions else None)
+    _, annotations = annotations_at_sheet(graph, identity)
+    return drawing_svg(base, children, dimensions=dimensions[0] if dimensions else None, annotations=annotations)
 
 
 class DrawingSheetDialog(QtWidgets.QDialog):
-    def __init__(self, owner, entries, render, tr):
+    def __init__(self, owner, entries, render, tr, *, review_export=False):
         super().__init__(owner.window)
         self.setObjectName('reviewDrawingSheet')
-        self.setWindowTitle(tr('View Drawing Sheet'))
+        self.setWindowTitle(tr('Export Drawing PDF' if review_export else 'View Drawing Sheet'))
         self.render_sheet, self.tr = render, tr
         self.sheet = QtWidgets.QComboBox()
         for identity, caption in entries:
@@ -49,8 +51,10 @@ class DrawingSheetDialog(QtWidgets.QDialog):
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setTextFormat(QtCore.Qt.PlainText)
-        close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+                                          if review_export else QtWidgets.QDialogButtonBox.Close)
         close.rejected.connect(self.reject)
+        close.accepted.connect(lambda: self.accept() if self.paper.renderer().isValid() else None)
         form = QtWidgets.QFormLayout(self)
         form.addRow(tr('Sheet'), self.sheet)
         form.addRow(tr('Zoom'), self.zoom)

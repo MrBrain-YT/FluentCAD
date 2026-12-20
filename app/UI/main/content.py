@@ -1368,6 +1368,10 @@ class LayoutManager:
             return None if from_preview else lambda: open_screw_boss(self, editing=feature)
         if feature.kind in ('sheet_unfold', 'sheet_unfold_hole'):
             return None if from_preview else lambda: self.edit_sheet_development(feature)
+        if feature.kind == 'drawing_annotations':
+            from UI.main.drawing_annotation_editor import open_drawing_annotations
+
+            return None if from_preview else lambda: open_drawing_annotations(self, edit_id=feature.id)
         if feature.kind == 'drawing_base_view':
             from UI.main.drawing_from_design import edit_base_drawing_view
 
@@ -2298,6 +2302,10 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'drawing_annotations':
+            from UI.main.drawing_annotation_editor import open_drawing_annotations
+
+            return open_drawing_annotations(self, edit_id=feature.id)
         editor = {'form_plane': self.open_form_plane, 'form_box': self.open_form_box,
                   'form_bridge': self.open_form_bridge, 'bezier_surface': self.open_bezier_surface,
                   'patch_rectangular_bezier_rail': self.open_rail_patch}.get(feature.kind)
@@ -10095,11 +10103,13 @@ class LayoutManager:
         from UI.main.portable_project_dialog import export_current_package, open_project_package
         from UI.main.named_project_versions_dialog import open_named_versions, promote_named_version, save_named_version
         from UI.main.drawing_child_dialog import open_drawing_child
+        from UI.main.drawing_annotation_editor import open_drawing_annotations
         from UI.main.drawing_dimension_dialog import open_drawing_dimensions
         from UI.main.drawing_flat_pattern import new_flat_pattern_drawing, update_flat_pattern_drawing
+        from UI.main.drawing_table_csv_dialog import export_drawing_table_csv
         from UI.main.drawing_sheet_dialog import open_drawing_sheet
         from UI.main.drawing_from_design import (add_projected_drawing_view, drawing_from_design,
-                                                  export_drawing_svg, update_drawing_source, update_drawing_views)
+                                                  export_drawing_pdf, export_drawing_svg, update_drawing_source, update_drawing_views)
         self.add_menu_commands(self.file_menu, [
             ("parametric_new", "New parametric model", self.new_parametric_model),
             ("parametric_add", "Add parametric feature", self.add_graph_feature),
@@ -10116,10 +10126,13 @@ class LayoutManager:
             ("drawing_section_view", "Section Drawing View…", lambda: open_drawing_child(self, section=True)),
             ("drawing_detail_view", "Detail Drawing View…", lambda: open_drawing_child(self, section=False)),
             ("drawing_overall_dimensions", "Drawing Dimensions…", lambda: open_drawing_dimensions(self)),
+            ("drawing_annotations", "Drawing Annotations…", lambda: open_drawing_annotations(self)),
             ("drawing_update", "Update Drawing", lambda: update_drawing_views(self)),
             ("drawing_update_source", "Update Drawing Source…", lambda: update_drawing_source(self)),
             ("drawing_review_sheet", "View Drawing Sheet…", lambda: open_drawing_sheet(self)),
             ("drawing_export_svg", "Export Drawing SVG…", lambda: export_drawing_svg(self)),
+            ("drawing_export_pdf", "Export Drawing PDF…", lambda: export_drawing_pdf(self)),
+            ("drawing_export_circular_csv", "Export Circular Tables CSV…", lambda: export_drawing_table_csv(self)),
             ("open", "Open model", open_model_snapshot),
             ("named_version_save", "Save Named Version…", lambda: save_named_version(self)),
             ("named_version_open", "Open Named Version…", lambda: open_named_versions(self)),

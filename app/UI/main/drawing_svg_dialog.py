@@ -3,6 +3,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.drawing_base_view_dialog import DrawingSheetPreview
 from UI.main.drawing_dimension_dialog import DRAWING_CHILD_VIEWS
+from UI.model.drawing_annotations import DRAWING_ANNOTATIONS_KIND, annotations_at_sheet
 from UI.model.drawing_dimensions import DRAWING_DIMENSIONS_KIND
 from UI.model.drawing_projected_view import DRAWING_PROJECTED_VIEW_KIND, PLACEMENT_LABELS
 from UI.model.drawing_section_view import AssociatedSectionView
@@ -11,10 +12,10 @@ from UI.model.drawing_svg import drawing_svg
 
 
 class DrawingSvgDialog(QtWidgets.QDialog):
-    def __init__(self, owner, graph, bases, check, translate):
+    def __init__(self, owner, graph, bases, check, translate, *, output='svg'):
         super().__init__(owner.window)
-        self.setObjectName('drawingSvgDialog')
-        self.setWindowTitle(translate('Export Drawing SVG'))
+        self.setObjectName('drawingSvgDialog' if output == 'svg' else 'drawingPdfDialog')
+        self.setWindowTitle(translate('Export Drawing SVG' if output == 'svg' else 'Export Drawing PDF'))
         self.graph, self.check, self.text = graph, check, translate
         self.reviewed = None
         self.base = QtWidgets.QComboBox()
@@ -23,6 +24,8 @@ class DrawingSvgDialog(QtWidgets.QDialog):
         self.children = QtWidgets.QListWidget()
         self.children.setMaximumHeight(105)
         self.sheet = DrawingSheetPreview()
+        self.annotations = QtWidgets.QCheckBox(translate('Include reviewed drawing annotations'))
+        self.annotations.setChecked(True)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setTextFormat(QtCore.Qt.PlainText)
@@ -32,10 +35,12 @@ class DrawingSvgDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(self)
         form.addRow(translate('Base drawing view'), self.base)
         form.addRow(translate('Dependent views'), self.children)
+        form.addRow(self.annotations)
         for widget in (self.sheet, self.message, self.preview_button, buttons):
             form.addRow(widget)
         self.base.currentIndexChanged.connect(self._select_base)
         self.children.itemChanged.connect(self._clear)
+        self.annotations.toggled.connect(self._clear)
         self.preview_button.clicked.connect(self._preview)
         buttons.accepted.connect(lambda: self.accept() if self.reviewed else None)
         buttons.rejected.connect(self.reject)
@@ -57,6 +62,8 @@ class DrawingSvgDialog(QtWidgets.QDialog):
                 item.setData(QtCore.Qt.UserRole, step.id)
                 item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
                 item.setCheckState(QtCore.Qt.Checked)
+        self.annotations.setVisible(any(step.kind == DRAWING_ANNOTATIONS_KIND and step.input_id == identity
+                                        and not step.suppressed for step in self.graph.features))
         self._clear()
 
     def _clear(self, *_):
@@ -77,23 +84,29 @@ class DrawingSvgDialog(QtWidgets.QDialog):
                               and f.input_id == identity and not f.suppressed]
             if len(dimensions_ids) > 1 or any(f not in self.graph.results for f in dimensions_ids):
                 raise ValueError('Resolve the overall dimensions before exporting the drawing.')
-            keys = (identity, *ids, *dimensions_ids)
+            annotation_step, annotations = (annotations_at_sheet(self.graph, identity)
+                                             if self.annotations.isChecked() else (None, None))
+            keys = (identity, *ids, *dimensions_ids, *((annotation_step.id,) if annotation_step else ()))
             witnesses = tuple(self.graph.results.get(key) for key in keys)
             parent = witnesses[0]
             children = witnesses[1:1+len(ids)]
-            dimensions = witnesses[-1] if dimensions_ids else None
-            data = drawing_svg(parent, children, dimensions=dimensions)
+            dimensions = self.graph.results[dimensions_ids[0]] if dimensions_ids else None
+            data = drawing_svg(parent, children, dimensions=dimensions, annotations=annotations)
             lines, circles, labels = [], [], []
             for view in children:
                 if isinstance(view, AssociatedSectionView):
                     ox, oy = view.offset
-                    lines.append(view.cut_line)
+                    lines.extend((view.cut_line,*view.arrows))
                     lines.extend(((p[0] + ox, p[1] + oy), (q[0] + ox, q[1] + oy)) for p, q in view.hatch)
                 elif isinstance(view, DetailDrawingView):
                     circles.extend((view.parent_circle, view.child_circle))
             if dimensions:
                 lines.extend(line for item in (*dimensions.items, *dimensions.center_marks) for line in item.lines)
                 labels.extend((item.caption, item.label_at) for item in dimensions.items)
+            if annotations is not None:
+                lines.extend(line for item in annotations.items for line in item.lines)
+                lines.extend(line for item in annotations.items for arc in item.arcs for line in arc.preview_lines())
+                labels.extend((value.caption, value.at) for item in annotations.items for value in (*item.texts, *item.ticks))
             self.sheet.set_views((parent, (0., 0.)), *((view.child, view.offset) for view in children))
             self.sheet.set_annotations(lines=lines, circles=circles, labels=labels)
             self.reviewed = (data, tuple(zip(keys, witnesses, strict=True)))

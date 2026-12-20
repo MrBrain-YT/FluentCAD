@@ -198,6 +198,10 @@ def feature_dependencies(feature):
     if feature.kind == 'trim_surface_with_solid' and isinstance(tool := args.get('tool'), dict):
         if isinstance(signature := tool.get('feature_id'), str):
             dependencies.add(signature)
+    if feature.kind == 'drawing_annotations':
+        from UI.model.drawing_annotations import annotation_dependencies
+
+        dependencies.update(annotation_dependencies(args, strict=False))
     if feature.kind == 'surface_body_mirror':
         from UI.model.surface_body_mirror import surface_mirror_dependencies
         dependencies.update(surface_mirror_dependencies(args))
@@ -1306,6 +1310,30 @@ class FeatureGraph:
                     from UI.model.drawing_base_view import rebuild_drawing_base_view
 
                     result = rebuild_drawing_base_view(source, body_names.get(feature.input_id, ()), args)
+                elif feature.kind == 'drawing_annotations':
+                    from UI.model.drawing_annotations import (
+                        CHILD_VIEW_KINDS, annotation_dependencies, check_annotations_clearance, rebuild_drawing_annotations,
+                    )
+
+                    base = next((step for step in features[:index] if step.id == feature.input_id
+                                 and step.kind == 'drawing_base_view'), None)
+                    extra = annotation_dependencies(args)
+                    if base is None or any(identity not in seen for identity in extra):
+                        raise ValueError('Drawing annotations must refer to earlier views on the same sheet.')
+                    if any(identity not in results for identity in extra):
+                        blocked[feature.id] = 'An annotated drawing view is suppressed or blocked.'
+                        continue
+                    if any(step.input_id == base.id and step.kind == feature.kind and not step.suppressed
+                           for step in features[:index]):
+                        raise ValueError('This sheet already has a set of drawing annotations.')
+                    children = {step.id: results[step.id] for step in features[:index]
+                                if step.input_id == base.id and step.kind in CHILD_VIEW_KINDS and step.id in results}
+                    if not set(extra).issubset(children):
+                        raise ValueError('Choose an active dependent view of this same drawing sheet.')
+                    legacy = next((results[step.id] for step in features[:index] if step.input_id == base.id
+                                   and step.kind == 'drawing_overall_dimensions' and step.id in results), None)
+                    result = rebuild_drawing_annotations(source, args, children)
+                    check_annotations_clearance(result, source, children.values(), legacy)
                 elif feature.kind == 'drawing_overall_dimensions':
                     from UI.model.drawing_dimensions import rebuild_overall_dimensions
 

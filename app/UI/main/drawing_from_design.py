@@ -320,6 +320,14 @@ def add_projected_drawing_view(owner, *, edit_id=None):
 
 
 def export_drawing_svg(owner):
+    return _export_reviewed_sheet(owner,'svg')
+
+
+def export_drawing_pdf(owner):
+    return _export_reviewed_sheet(owner,'pdf')
+
+
+def _export_reviewed_sheet(owner, output):
     from UI.main.drawing_svg_dialog import DrawingSvgDialog
 
     tr = _translate(owner)
@@ -343,10 +351,25 @@ def export_drawing_svg(owner):
         from UI.main.drawing_flat_pattern import active_flat_drawing, export_flat_pattern_drawing
 
         if flat := active_flat_drawing(graph):
-            return export_flat_pattern_drawing(owner, graph, flat, check)
+            if output == 'svg':
+                return export_flat_pattern_drawing(owner, graph, flat, check)
+            from UI.model.drawing_flat_pattern import flat_drawing_svg
+            from UI.main.drawing_sheet_dialog import DrawingSheetDialog
+
+            data = flat_drawing_svg(graph.results[flat.id])
+            panel = DrawingSheetDialog(owner, [(flat.id, flat.name)], lambda key: data, tr, review_export=True)
+            try:
+                if owner.exec_viewport_tool(panel) != QtWidgets.QDialog.Accepted or not panel.paper.renderer().isValid():
+                    return False
+            finally:
+                panel.deleteLater()
+            witnesses = ((flat.id, graph.results[flat.id]),)
+            check()
+            return save_reviewed_drawing_pdf(owner, data, check)
         if not bases:
             raise ValueError('Create a base drawing view first.')
-        panel = DrawingSvgDialog(owner, graph, bases, check, tr)
+        panel = (DrawingSvgDialog(owner, graph, bases, check, tr) if output == 'svg'
+                 else DrawingSvgDialog(owner, graph, bases, check, tr, output='pdf'))
         try:
             if owner.exec_viewport_tool(panel) != QtWidgets.QDialog.Accepted or panel.reviewed is None:
                 return False
@@ -354,21 +377,33 @@ def export_drawing_svg(owner):
         finally:
             panel.deleteLater()
         check()
-        return save_reviewed_drawing_svg(owner, data, check)
+        return (save_reviewed_drawing_svg(owner, data, check) if output == 'svg'
+                else save_reviewed_drawing_pdf(owner, data, check))
     except (OSError, RuntimeError, ValueError) as exc:
         owner.report_status(tr(str(exc)))
         return False
 
 
 def save_reviewed_drawing_svg(owner, data, check):
-    from UI.main.export_overwrite_review import review_export_targets
     from UI.model.drawing_svg import write_drawing_svg
+    return _save_reviewed_drawing(owner, data, check, 'svg', write_drawing_svg)
+
+
+def save_reviewed_drawing_pdf(owner, data, check):
+    from UI.main.drawing_pdf_export import write_reviewed_drawing_pdf
+    return _save_reviewed_drawing(owner, data, check, 'pdf', write_reviewed_drawing_pdf)
+
+
+def _save_reviewed_drawing(owner, data, check, output, writer):
+    from UI.main.export_overwrite_review import review_export_targets
 
     tr = _translate(owner)
-    title = tr('Export Drawing SVG')
-    dialog = QtWidgets.QFileDialog(owner.window, title, 'Drawing.svg', tr('SVG drawing (*.svg)'))
+    title = tr('Export Drawing SVG' if output == 'svg' else 'Export Drawing PDF')
+    file_filter = tr('SVG drawing (*.svg)' if output == 'svg' else 'PDF drawing (*.pdf)')
+    suffix = '.' + output
+    dialog = QtWidgets.QFileDialog(owner.window, title, 'Drawing' + suffix, file_filter)
     dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
-    dialog.setDefaultSuffix('svg')
+    dialog.setDefaultSuffix(output)
     dialog.setOption(QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
     try:
         paths = dialog.selectedFiles() if dialog.exec() == QtWidgets.QDialog.Accepted else ()
@@ -379,11 +414,12 @@ def save_reviewed_drawing_svg(owner, data, check):
     check()
     target = Path(paths[0]).absolute()
     if not target.suffix:
-        target = target.with_suffix('.svg')
-    if target.suffix.casefold() != '.svg':
-        raise ValueError('Choose a .svg drawing filename.')
-    unchanged = review_export_targets(owner, (target,), identity='drawingSvgOverwrite', title=title,
-                                      prompt='Replace the existing drawing SVG?', translate=tr)
+        target = target.with_suffix(suffix)
+    if target.suffix.casefold() != suffix:
+        raise ValueError('Choose a .svg drawing filename.' if output == 'svg' else 'Choose a .pdf drawing filename.')
+    unchanged = review_export_targets(owner, (target,), identity='drawingSvgOverwrite' if output == 'svg' else 'drawingPdfOverwrite',
+                                      title=title, prompt='Replace the existing drawing SVG?' if output == 'svg'
+                                      else 'Replace the existing drawing PDF?', translate=tr)
     if unchanged is None:
         return False
 
@@ -391,7 +427,7 @@ def save_reviewed_drawing_svg(owner, data, check):
         check()
         unchanged()
 
-    write_drawing_svg(target, data, guard)
+    writer(target, data, guard)
     owner.report_status(tr('Drawing exported: {name}').format(name=target.name))
     return True
 

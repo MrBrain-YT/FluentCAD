@@ -7,9 +7,11 @@ from xml.etree import ElementTree as ET
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 
+from UI.model.drawing_annotations import check_annotations_clearance
 from UI.model.drawing_base_view import DrawingBaseView, PAPER_HEIGHT, PAPER_MARGIN, PAPER_WIDTH, SCALES, view_bounds
 from UI.model.drawing_detail_view import DetailDrawingView
 from UI.model.drawing_dimensions import (DrawingOverallDimensions, FONT_HEIGHT, check_overall_dimension_clearance)
+from UI.model.drawing_polynomial_edges import POLYNOMIAL_KINDS, polynomial_drawing_pieces
 from UI.model.drawing_projected_view import DrawingProjectedView
 from UI.model.drawing_section_view import AssociatedSectionView
 
@@ -39,6 +41,17 @@ def _edge(layer, edge, view):
         if math.dist(p, q) > 1.e-8:
             ET.SubElement(layer, 'path', d=f'M {_point(p)} L {_point(q)}')
         return
+    if edge.geom_type in POLYNOMIAL_KINDS:
+        spans=polynomial_drawing_pieces(edge)
+        path=[f'M {_point(convert(cad.Vector(*spans[0][0])))}']
+        for part in spans:
+            shape=[convert(cad.Vector(*pole)) for pole in part[1:]]
+            opcode=('L','Q','C')[len(shape)-1]
+            path.append(opcode+' '+' '.join(_point(pole) for pole in shape))
+        if edge.is_closed:
+            path.append('Z')
+        ET.SubElement(layer,'path',d=' '.join(path))
+        return
     curve = BRepAdaptor_Curve(edge.wrapped)
     if edge.geom_type == cad.GeomType.CIRCLE:
         shape = curve.Circle()
@@ -50,7 +63,7 @@ def _edge(layer, edge, view):
         axis = shape.XAxis().Direction()
         angle = math.degrees(math.atan2(axis.Y(), axis.X()))
     else:
-        raise ValueError('This vector export supports straight, circular and elliptical drawing edges.')
+        raise ValueError('Vector export supports straight, conic or bounded exact polynomial drawing edges.')
     center = convert(cad.Vector(shape.Location().Coord()))
     if edge.is_closed:
         if edge.geom_type == cad.GeomType.CIRCLE:
@@ -68,7 +81,7 @@ def _edge(layer, edge, view):
                   d=f'M {_point(p)} A {_num(rx)} {_num(ry)} {_num(angle)} {large} {int(orientation > 0)} {_point(q)}')
 
 
-def drawing_sheet_rows(base, children, *, dimensions=None):
+def drawing_sheet_rows(base, children, *, dimensions=None, annotations=None):
     if not isinstance(base, DrawingBaseView):
         raise ValueError('Choose a base drawing view.')
     children = tuple(children)
@@ -102,11 +115,34 @@ def drawing_sheet_rows(base, children, *, dimensions=None):
         if not isinstance(dimensions, DrawingOverallDimensions) or dimensions.parent is not base:
             raise ValueError('Choose current overall dimensions linked to this base view.')
         check_overall_dimension_clearance(dimensions, children)
+    if annotations is not None:
+        check_annotations_clearance(annotations, base, children, dimensions)
     return rows
 
 
-def drawing_svg(base, children, *, dimensions=None):
-    rows = drawing_sheet_rows(base, children, dimensions=dimensions)
+def _annotation_svg(sheet, annotations):
+    group = ET.SubElement(sheet, 'g', id='reviewed-annotations', **{'stroke-width': '.24'})
+    for item in annotations.items:
+        layer = ET.SubElement(group, 'g', id=f'annotation-{item.identity}', **{'data-mode':item.mode})
+        if item.values_mm:
+            layer.set('data-model-deg' if item.mode=='angle' else 'data-model-mm', _point(item.values_mm))
+        for a,b in item.lines:
+            ET.SubElement(layer,'path',d=f'M {_point(a)} L {_point(b)}')
+        for arc in item.arcs:
+            start,end=arc.point(arc.start),arc.point(arc.start+arc.sweep)
+            radius=_num(arc.radius)
+            ET.SubElement(layer,'path',d=f'M {_point(start)} A {radius} {radius} 0 '
+                          f'{int(abs(arc.sweep)>math.pi)} {int(arc.sweep>0.)} {_point(end)}')
+        for label in (*item.texts,*item.ticks):
+            text = ET.SubElement(layer,'text',x='0',y='0',transform=f'translate({_point(label.at)}) scale(1 -1)',
+                                 **{'text-anchor':label.alignment,'dominant-baseline':'central',
+                                    'font-family':'Arial','font-size':_num(label.height),
+                                    'fill':'#20252d','stroke':'none'})
+            text.text = label.caption
+
+
+def drawing_svg(base, children, *, dimensions=None, annotations=None):
+    rows = drawing_sheet_rows(base, children, dimensions=dimensions, annotations=annotations)
     root = ET.Element('svg', xmlns=NS['s'], width='297mm', height='210mm', viewBox='0 0 297 210')
     sheet = ET.SubElement(root, 'g', transform='translate(148.5 105) scale(1 -1)', fill='none',
                           stroke='#20252d', **{'stroke-width': '.35', 'stroke-linecap': 'round'})
@@ -128,6 +164,10 @@ def drawing_svg(base, children, *, dimensions=None):
             p, q = child.cut_line
             ET.SubElement(sheet, 'path', id='section-line', d=f'M {_point(p)} L {_point(q)}',
                           **{'stroke-dasharray': '3 1'})
+            if child.arrows:
+                guide=ET.SubElement(sheet,'g',id='section-direction-arrows')
+                for first,last in child.arrows:
+                    ET.SubElement(guide,'path',d=f'M {_point(first)} L {_point(last)}')
         if isinstance(child, DetailDrawingView):
             for mark, (x, y, r) in (('detail-source', child.parent_circle), ('detail-rim', child.child_circle)):
                 ET.SubElement(sheet, 'circle', id=mark, cx=_num(x), cy=_num(y), r=_num(r),
@@ -151,6 +191,8 @@ def drawing_svg(base, children, *, dimensions=None):
                 layer = ET.SubElement(center_group, 'g', id=f'center-mark-{index}')
                 for p, q in mark.lines:
                     ET.SubElement(layer, 'path', d=f'M {_point(p)} L {_point(q)}')
+    if annotations is not None:
+        _annotation_svg(sheet, annotations)
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
