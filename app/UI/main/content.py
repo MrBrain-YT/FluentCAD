@@ -7559,6 +7559,8 @@ class LayoutManager:
             self.command_actions['projection'].trigger()
         elif command == 'new_named_view':
             self.view_controls.save_view()
+        elif command == 'named_view_with_display':
+            self.view_controls.save_view(with_display=True)
         elif command == 'manage_named_views':
             self.view_controls.manage_views()
         elif command.startswith('rename_view:'):

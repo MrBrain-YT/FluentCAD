@@ -39,6 +39,39 @@ def validate_camera(data):
     return result
 
 
+def validate_named_view_state(value):
+    keys = {'display', 'grid', 'layout_grid', 'hybrid'}
+    if not isinstance(value, dict) or set(value) not in (keys, keys | {'viewports'}):
+        raise ValueError('Invalid named view display settings.')
+    if (not isinstance(value['display'], str) or value['display'] not in DISPLAY_MODES
+            or type(value['grid']) is not bool or type(value['hybrid']) is not bool
+            or not isinstance(value['layout_grid'], dict)):
+        raise ValueError('Invalid named view display settings.')
+    result = {'display': value['display'], 'grid': value['grid'],
+              'layout_grid': validate_layout_grid(value['layout_grid']), 'hybrid': value['hybrid']}
+    if 'viewports' in value:
+        from UI.model.viewport_layout import validate_viewport_settings
+
+        layout = validate_viewport_settings(value['viewports'])
+        if not layout:
+            raise ValueError('Invalid named view viewport layout.')
+        result['viewports'] = layout
+    return result
+
+
+def validate_named_view(value):
+    if isinstance(value, dict) and 'camera' in value:
+        if set(value) != {'camera', 'view_state'}:
+            raise ValueError('Invalid named view record.')
+        camera = validate_camera(value['camera'])
+        state = validate_named_view_state(value['view_state'])
+        if layout := state.get('viewports'):
+            # Updating a saved camera keeps the other three pane poses.
+            layout['poses'][layout['active']] = validate_camera(camera)
+        return {'camera': camera, 'view_state': state}
+    return validate_camera(value)
+
+
 def validate_document_view(value):
     if value is None:
         return {}
@@ -63,7 +96,7 @@ def validate_document_view(value):
     if (not isinstance(named, dict) or len(named) > 100 or
             any(not isinstance(name, str) or not name.strip() or len(name) > 80 for name in named)):
         raise ValueError('Invalid named views.')
-    result['named'] = {name: validate_camera(pose) for name, pose in named.items()}
+    result['named'] = {name: validate_named_view(pose) for name, pose in named.items()}
     display = value.get('display', 'shaded')
     if display not in DISPLAY_MODES:
         raise ValueError('Invalid viewport display style.')

@@ -5,14 +5,18 @@ from UI.model.named_views import NamedViewDraft
 
 
 class NamedViewsDialog(QtWidgets.QDialog):
-    def __init__(self, owner, views, camera):
+    def __init__(self, owner, views, camera, *, view_state=None, current=lambda: True):
         super().__init__(owner.window)
         self.owner = owner
         self.camera = camera
         self.before = camera.snapshot()
+        self.before_display = view_state
+        self.current = current
+        self.translate = getattr(getattr(owner, 'shell_language', None), 'text', str)
         self.draft = NamedViewDraft(views)
         self.previews = False
-        self.setWindowTitle('Manage Named Views')
+        self.setWindowTitle(self.translate('Manage Named Views'))
+        self.setProperty('anchorUnderCube', True)
         self.resize(460, 310)
         layout = QtWidgets.QVBoxLayout(self)
         self.query = QtWidgets.QLineEdit()
@@ -36,6 +40,11 @@ class NamedViewsDialog(QtWidgets.QDialog):
             buttons.addWidget(button, index // 3, index % 3)
             self.controls[label] = button
         self.controls['Update from Current View'].setToolTip('Use the camera position from before this dialog opened.')
+        self.controls['Preview'].setToolTip(self.translate('Preview the camera without switching display settings.'))
+        self.with_display = QtWidgets.QCheckBox(self.translate('Save visual style and grid'))
+        self.with_display.setObjectName('namedViewCaptureDisplay')
+        self.with_display.setVisible(self.before_display is not None)
+        layout.addWidget(self.with_display)
         self.notice = QtWidgets.QLabel()
         self.notice.setWordWrap(True)
         self.notice.setTextFormat(QtCore.Qt.PlainText)
@@ -55,7 +64,11 @@ class NamedViewsDialog(QtWidgets.QDialog):
 
     def reload(self, current=None):
         self.views.clear()
-        self.views.addItems(self.draft.names)
+        for name in self.draft.names:
+            item = QtWidgets.QListWidgetItem(name)
+            if self.draft.view_state(name) is not None:
+                item.setToolTip(self.translate('Restores the camera, visual style and document grid.'))
+            self.views.addItem(item)
         self.filter()
         if current is not None:
             matches = self.views.findItems(current, QtCore.Qt.MatchExactly)
@@ -91,7 +104,7 @@ class NamedViewsDialog(QtWidgets.QDialog):
 
     def prompt(self, title, initial, apply):
         name, accepted = self.owner.panel_inputs.getText(self, title, 'View name', text=initial)
-        if not accepted:
+        if not accepted or not self.current():
             return
         try:
             name = apply(name)
@@ -102,7 +115,8 @@ class NamedViewsDialog(QtWidgets.QDialog):
         self.reload(name)
 
     def add(self):
-        self.prompt('New Named View', '', lambda name: self.draft.add(name, self.before))
+        view_state = self.before_display if self.with_display.isChecked() else None
+        self.prompt('New Named View', '', lambda name: self.draft.add(name, self.before, view_state=view_state))
 
     def rename(self):
         if len(selected := self.selection()) == 1:
@@ -115,8 +129,12 @@ class NamedViewsDialog(QtWidgets.QDialog):
             self.prompt('Duplicate view', '', lambda name: self.draft.duplicate(source, name))
 
     def update(self):
-        if len(selected := self.selection()) == 1:
-            self.draft.update(selected[0], self.before)
+        if len(selected := self.selection()) == 1 and self.current():
+            if self.with_display.isChecked() and self.before_display is not None:
+                self.draft.update(selected[0], self.before, view_state=self.before_display)
+                self.reload(selected[0])
+            else:
+                self.draft.update(selected[0], self.before)
             self.notice.setText('Updated from the camera before this dialog opened.')
 
     def remove(self):
@@ -125,10 +143,10 @@ class NamedViewsDialog(QtWidgets.QDialog):
         self.reload()
 
     def preview(self):
-        if len(selected := self.selection()) == 1:
+        if self.current() and len(selected := self.selection()) == 1:
             self.previews = True
             self.camera.restore(self.draft.pose(selected[0]))
 
     def restore_camera(self, _result):
-        if self.previews:
+        if self.previews and self.current():
             self.camera.restore(self.before)

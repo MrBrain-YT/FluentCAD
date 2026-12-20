@@ -669,6 +669,9 @@ _JOINT_CONTACT_POLICY_ARCHIVE_VERSION = 241
 _CYLINDER_CONTACT_ARCHIVE_VERSION = 242
 _ROUND_DRAFT_ARCHIVE_VERSION = 243
 _MULTI_SHELL_ARCHIVE_VERSION = 244
+_GRID_PLANE_ARCHIVE_VERSION = 245
+_NAMED_DISPLAY_ARCHIVE_VERSION = 246
+_PANE_GRID_ARCHIVE_VERSION = 247
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -1194,7 +1197,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _JOINT_CONTACT_POLICY_ARCHIVE_VERSION if _uses_joint_contact_policy(manifest) else 0,
                               _CYLINDER_CONTACT_ARCHIVE_VERSION if _uses_cylinder_contact(manifest) else 0,
                               _ROUND_DRAFT_ARCHIVE_VERSION if _uses_round_draft(manifest) else 0,
-                              _MULTI_SHELL_ARCHIVE_VERSION if _uses_multi_shell(manifest) else 0)
+                              _MULTI_SHELL_ARCHIVE_VERSION if _uses_multi_shell(manifest) else 0,
+                              _GRID_PLANE_ARCHIVE_VERSION if _uses_grid_plane(manifest) else 0,
+                              _NAMED_DISPLAY_ARCHIVE_VERSION if _uses_named_display(manifest) else 0,
+                              _PANE_GRID_ARCHIVE_VERSION if _uses_pane_grids(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1299,6 +1305,36 @@ def _uses_parallel_sheet(manifest):
             or any('selected_bends' in args for args in _feature_records(manifest, UNFOLD_KIND))
             or any({PUNCH_LEG, PUNCH_OFFSET, CUT_SKETCH, CUT_PROFILES, CROSS_BEND_CUT} & args.keys()
                    for args in _feature_records(manifest, UNFOLD_HOLE_KIND)))
+
+
+def _uses_pane_grids(manifest):
+    view = manifest.get('view')
+    if not isinstance(view, dict):
+        return False
+
+    def has_grids(layout):
+        return isinstance(layout, dict) and 'pane_grids' in layout
+
+    if has_grids(view.get('viewports')):
+        return True
+    named = view.get('named')
+    return isinstance(named, dict) and any(isinstance(pose, dict)
+        and isinstance(state := pose.get('view_state'), dict) and has_grids(state.get('viewports'))
+        for pose in named.values())
+
+
+def _uses_named_display(manifest):
+    view = manifest.get('view')
+    return (isinstance(view, dict) and isinstance(named := view.get('named'), dict)
+            and any(isinstance(pose, dict) and 'view_state' in pose for pose in named.values()))
+
+
+def _uses_grid_plane(manifest):
+    from UI.model.layout_grid_plane import PLANE_FIELD
+
+    view = manifest.get('view')
+    return (isinstance(view, dict) and isinstance(grid := view.get('layout_grid'), dict)
+            and PLANE_FIELD in grid)
 
 
 def _uses_multi_shell(manifest):
@@ -1505,10 +1541,22 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _CYLINDER_CONTACT_ARCHIVE_VERSION,
                                                                          _ROUND_DRAFT_ARCHIVE_VERSION,
                                                                          _MULTI_SHELL_ARCHIVE_VERSION,
+                                                                         _GRID_PLANE_ARCHIVE_VERSION,
+                                                                         _NAMED_DISPLAY_ARCHIVE_VERSION,
+                                                                         _PANE_GRID_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _PANE_GRID_ARCHIVE_VERSION
+                    and _uses_pane_grids(manifest) != (version == _PANE_GRID_ARCHIVE_VERSION)):
+                raise ValueError('Invalid per-view layout grid archive version.')
+            if (version <= _NAMED_DISPLAY_ARCHIVE_VERSION
+                    and _uses_named_display(manifest) != (version == _NAMED_DISPLAY_ARCHIVE_VERSION)):
+                raise ValueError('Invalid named view display archive version.')
+            if (version <= _GRID_PLANE_ARCHIVE_VERSION
+                    and _uses_grid_plane(manifest) != (version == _GRID_PLANE_ARCHIVE_VERSION)):
+                raise ValueError('Invalid layout grid plane archive version.')
             if (version <= _MULTI_SHELL_ARCHIVE_VERSION
                     and _uses_multi_shell(manifest) != (version == _MULTI_SHELL_ARCHIVE_VERSION)):
                 raise ValueError('Invalid multiple-body shell archive version.')

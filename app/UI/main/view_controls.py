@@ -12,7 +12,7 @@ from UI.main.hybrid_projection import HybridProjection
 from UI.main.hidden_edge_dialog import HiddenEdgeDialog
 from UI.main.icons import tool_icon
 from UI.main.layout_grid import (LayoutGridDialog, LayoutGridOverlay, SecondaryLayoutGrid,
-                                 SnapIncrementDialog, layout_grid_plan)
+                                 SnapIncrementDialog, grid_reference_planes, layout_grid_plan)
 from UI.main.move_increment_dialog import MoveIncrementDialog
 from UI.main.named_views_dialog import NamedViewsDialog
 from UI.main.navigation_cube import CUBE_SIZES
@@ -73,6 +73,9 @@ class ViewControls:
         self.edge_style_preview = None
         self.grid = False
         self.layout_grid = validate_layout_grid(None)
+        self.grid_preview = None
+        self.grid_preview_pane = None
+        self.grid_preview_visible = True
         self.sketch_snap_mm = None
         self.grid_lock_mm = None
         self.grid_overlay = LayoutGridOverlay(owner, self)
@@ -242,6 +245,13 @@ class ViewControls:
         self.active_camera_menu = self.viewport_menu.addMenu('Active View: Camera')
         self.active_camera_menu.addActions(self.projection_menu.actions())
         self.active_camera_menu.aboutToShow.connect(self.sync_projection)
+        self.active_grid_menu = self.viewport_menu.addMenu('Active View: Layout Grid')
+        self.pane_grid_action = self.active_grid_menu.addAction('Show Grid in This View')
+        self.pane_grid_action.setCheckable(True)
+        self.pane_grid_action.triggered.connect(self.set_pane_grid_visible)
+        self.active_grid_menu.addAction('Grid Settings for This View…', lambda: self.edit_grid_settings(local=True))
+        self.reset_pane_grid_action = self.active_grid_menu.addAction('Use Document Grid', self.reset_pane_grid)
+        self.active_grid_menu.aboutToShow.connect(self.sync_pane_grid_menu)
         self.active_style_menu.aboutToShow.connect(self.sync_visual_style)
         self.copy_viewport_style_action = self.viewport_menu.addAction('Apply Style to All Views',
                                                                        self.copy_active_style)
@@ -311,6 +321,8 @@ class ViewControls:
         self.copy_viewport_style_action.setEnabled(bool(allowed and layout == 'quad'))
         self.active_style_menu.menuAction().setVisible(layout == 'quad')
         self.active_camera_menu.menuAction().setVisible(layout == 'quad')
+        self.active_grid_menu.menuAction().setVisible(layout == 'quad')
+        self.active_grid_menu.setEnabled(allowed and layout == 'quad')
         self.active_style_menu.setEnabled(allowed)
         self.active_camera_menu.setEnabled(allowed)
 
@@ -398,10 +410,13 @@ class ViewControls:
             self.secondary_origins.pop(renderer).close()
 
     def _sync_secondary_grid(self, renderer):
-        if self.grid or renderer in self.secondary_grids:
+        scene = self.viewport_scene
+        slot = next((key for key, pane in scene.secondary.items() if pane.renderer == renderer), None) if scene else None
+        visible, _ = self.grid_configuration(slot)
+        if visible or renderer in self.secondary_grids:
             if renderer not in self.secondary_grids:
                 self.secondary_grids[renderer] = SecondaryLayoutGrid(renderer)
-            self.secondary_grids[renderer].refresh(self, self.owner.action_manager)
+            self.secondary_grids[renderer].refresh(self, self.owner.action_manager, pane=slot)
 
     def _render_secondary_styles(self, high_contrast):
         scene = self.viewport_scene
@@ -448,8 +463,10 @@ class ViewControls:
                 # last visible spacing rather than the sketch camera.
                 plan = self.grid_overlay.last
             else:
-                plan = layout_grid_plan(owner.plotter.renderer, self, owner.action_manager, include_hidden=True)
-            step = plan.step if plan is not None else self.layout_grid['major_mm'] / self.layout_grid['subdivisions']
+                plan = layout_grid_plan(owner.plotter.renderer, self, owner.action_manager, include_hidden=True,
+                                        pane=self._active_display_pane())
+            _, grid = self.grid_configuration(self._active_display_pane(), preview=False)
+            step = plan.step if plan is not None else grid['major_mm'] / grid['subdivisions']
             try:
                 self.grid_lock_mm = validate_snap_increment(step)
             except ValueError as exc:
@@ -758,6 +775,46 @@ class ViewControls:
         self.environment.set_theme(bottom, top)
         self.refresh_display()
 
+    def grid_configuration(self, pane=None, *, preview=True):
+        local = self.viewport_display.grid(pane) if pane is not None else None
+        if preview and self.grid_preview is not None:
+            slot = self.grid_preview_pane
+            if (slot is not None and slot == pane) or (slot is None and local is None):
+                return self.grid_preview_visible, self.grid_preview
+        if local is not None:
+            return local['visible'], local['settings']
+        return self.grid, self.layout_grid
+
+    def sync_pane_grid_menu(self):
+        slot = self._active_display_pane()
+        visible, _ = self.grid_configuration(slot, preview=False)
+        self.pane_grid_action.setChecked(visible)
+        self.reset_pane_grid_action.setEnabled(slot is not None and self.viewport_display.grid(slot) is not None
+                                               and self._camera_commands_allowed())
+
+    def _refresh_grid_document(self):
+        self.refresh_grid()
+        self.owner.plotter.render()
+        if (tabs := getattr(self.owner, 'documents', None)) is not None:
+            tabs.refresh()
+
+    def set_pane_grid_visible(self, visible):
+        slot = self._active_display_pane()
+        if slot is None or not self._camera_commands_allowed():
+            self.sync_pane_grid_menu()
+            return False
+        _, settings = self.grid_configuration(slot, preview=False)
+        self.viewport_display.set_grid(slot, bool(visible), settings)
+        self._refresh_grid_document()
+        return True
+
+    def reset_pane_grid(self):
+        slot = self._active_display_pane()
+        if slot is None or not self._camera_commands_allowed() or not self.viewport_display.clear_grid(slot):
+            return False
+        self._refresh_grid_document()
+        return True
+
     def set_grid(self, visible):
         self.grid = visible
         self.refresh_grid()
@@ -765,18 +822,68 @@ class ViewControls:
 
     def refresh_grid(self):
         self.grid_overlay.refresh()
+        if self.viewport_scene is not None:
+            for pane in self.viewport_scene.secondary.values():
+                self._sync_secondary_grid(pane.renderer)
 
-    def edit_grid_settings(self):
+    def edit_grid_settings(self, *, local=False):
         if not self._camera_commands_allowed():
             return False
-        owner = self.owner
-        dialog = LayoutGridDialog(self.layout_grid, owner.action_manager.document_units, owner.window)
-        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+        slot = self._active_display_pane() if local else None
+        if local and slot is None:
             return False
-        self.layout_grid = dialog.settings()
-        self.grid_overlay.refresh_and_render()
-        if hasattr(owner, 'documents'):
-            owner.documents.refresh()
+        owner = self.owner
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        tabs = getattr(owner, 'documents', None)
+        document = getattr(tabs, 'current', None)
+        visible, settings = self.grid_configuration(slot, preview=False)
+        previous = deepcopy(settings)
+        unit = manager.document_units
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        dialog = LayoutGridDialog(previous, unit, owner.window, planes=grid_reference_planes(graph), translate=tr,
+                                  visible=visible if local else None)
+
+        def current():
+            return (owner.action_manager is manager and manager.parametric_graph is graph and
+                    manager.document_units == unit and getattr(owner, 'documents', None) is tabs and
+                    getattr(tabs, 'current', None) is document and
+                    (not local or self._active_display_pane() == slot) and
+                    self.grid_configuration(slot, preview=False) == (visible, previous))
+
+        def preview(value):
+            if current():
+                self.grid_preview = value
+                self.grid_preview_pane = slot
+                self.grid_preview_visible = dialog.visibility.isChecked() if local else True
+                self.refresh_grid()
+                owner.plotter.render()
+
+        dialog.preview_requested.connect(preview)
+        try:
+            dialog.send_preview()
+            accepted = owner.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
+            value = dialog.settings() if accepted else None
+            requested_visibility = dialog.visibility.isChecked() if local else visible
+        finally:
+            self.grid_preview = None
+            self.grid_preview_pane = None
+            self.grid_preview_visible = True
+            dialog.deleteLater()
+            self.refresh_grid()
+            owner.plotter.render()
+        if not accepted:
+            return False
+        if not current() or not self._camera_commands_allowed():
+            owner.report_status(tr('The document changed. Reopen Grid Settings.'))
+            return False
+        if (requested_visibility, value) == (visible, previous):
+            return True
+        if local:
+            self.viewport_display.set_grid(slot, requested_visibility, value)
+        else:
+            self.layout_grid = value
+        self._refresh_grid_document()
         return True
 
     def default_sketch_increment(self):
@@ -917,12 +1024,17 @@ class ViewControls:
         menu.clear()
         allowed = self._camera_commands_allowed()
         menu.addAction('New Named View…', self.save_view).setEnabled(allowed)
+        rich = menu.addAction('Save View with Display…', lambda: self.save_view(with_display=True))
+        rich.setObjectName('saveNamedDisplayView')
+        rich.setEnabled(allowed)
         menu.addAction('Manage Named Views…', self.manage_views).setEnabled(allowed)
         if self.named:
             menu.addSeparator()
         for name in self.named:
             action = menu.addAction(name.replace('&', '&&'))
             action.setEnabled(allowed)
+            if 'view_state' in self.named[name]:
+                action.setToolTip('Restores the camera, visual style and document grid.')
             action.triggered.connect(lambda _checked=False, name=name: self.apply_view(name))
 
     def _commit_named(self, draft):
@@ -931,23 +1043,55 @@ class ViewControls:
         if hasattr(self.owner, 'documents'):
             self.owner.documents.refresh()
 
-    def save_view(self):
+    def named_view_display_snapshot(self):
+        result = {'display': self.display, 'grid': self.grid, 'layout_grid': deepcopy(self.layout_grid),
+                  'hybrid': self.hybrid_projection.enabled}
+        if self.viewport_scene is not None and (views := self.viewport_scene.snapshot()):
+            result['viewports'] = {**views, **self.viewport_display.snapshot()}
+        return result
+
+    def _named_view_context(self):
+        owner = self.owner
+        manager = owner.action_manager
+        graph = getattr(manager, 'parametric_graph', None)
+        tabs = getattr(owner, 'documents', None)
+        document = getattr(tabs, 'current', None)
+        named = self.named
+        pane = self._active_display_pane()
+
+        def current():
+            return (owner.action_manager is manager and getattr(manager, 'parametric_graph', None) is graph
+                    and getattr(owner, 'documents', None) is tabs and getattr(tabs, 'current', None) is document
+                    and self.named is named and self._active_display_pane() == pane)
+
+        return current
+
+    def save_view(self, *, with_display=False):
         owner = self.owner
         if not self._camera_commands_allowed():
             return False
-        name, ok = owner.panel_inputs.getText(owner.window, 'New Named View', 'View name')
+        current = self._named_view_context()
+        camera = self.camera.snapshot()
+        state = self.named_view_display_snapshot() if with_display else None
+        name, ok = owner.panel_inputs.getText(owner.window, 'Save View with Display' if with_display else 'New Named View',
+                                             'View name')
         if not ok:
+            return False
+        if not current() or not self._camera_commands_allowed():
             return False
         draft = NamedViewDraft(self.named)
         try:
             if existing := draft.matching_name(name):
                 answer = QtWidgets.QMessageBox.question(owner.window, 'Replace view', f'Replace {existing}?',
                     QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
-                if answer != QtWidgets.QMessageBox.Yes:
+                if answer != QtWidgets.QMessageBox.Yes or not current():
                     return False
-                draft.update(existing, self.camera.snapshot())
+                if with_display:
+                    draft.update(existing, camera, view_state=state)
+                else:
+                    draft.update(existing, camera)
             else:
-                draft.add(name, self.camera.snapshot())
+                draft.add(name, camera, view_state=state)
         except ValueError as exc:
             owner.report_status(str(exc))
             return False
@@ -955,10 +1099,39 @@ class ViewControls:
         return True
 
     def apply_view(self, name):
-        if name in self.named and self._camera_commands_allowed():
-            self.camera.restore(self.named[name], animated=True)
+        if name not in self.named or not self._camera_commands_allowed():
+            return False
+        entry = self.named[name]
+        state = entry.get('view_state')
+        if state is None:
+            self.camera.restore(entry, animated=True)
             return True
-        return False
+        layout = state.get('viewports')
+        if layout is not None and self.viewport_scene is None:
+            tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            self.owner.report_status(tr('Four-view layout is not available in this viewport.'))
+            return False
+        self.grid_preview = None
+        self.grid_preview_pane = None
+        self.grid_preview_visible = True
+        self.layout_grid = deepcopy(state['layout_grid'])
+        self.grid = state['grid']
+        with QtCore.QSignalBlocker(self.grid_action):
+            self.grid_action.setChecked(self.grid)
+        self.display = state['display']
+        self.hybrid_projection.set_enabled(state['hybrid'], update=False)
+        if layout is not None:
+            self.viewport_display.restore(layout, self.display, self.hybrid_projection.enabled)
+            self.viewport_scene.restore(layout)
+        else:
+            self._remember_active_display()
+            self.sync_display_actions()
+            self.camera.restore(entry['camera'], animated=True)
+            self.refresh_display()
+            self.sync_projection()
+        if (tabs := getattr(self.owner, 'documents', None)) is not None:
+            tabs.refresh()
+        return True
 
     def rename_view(self, old):
         if old not in self.named or not self._camera_commands_allowed():
@@ -999,16 +1172,21 @@ class ViewControls:
     def manage_views(self):
         if not self._camera_commands_allowed():
             return False
-        dialog = NamedViewsDialog(self.owner, self.named, self.camera)
-        if self.owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
-            return False
-        self._commit_named(dialog.draft)
-        return True
+        current = self._named_view_context()
+        dialog = NamedViewsDialog(self.owner, self.named, self.camera,
+                                  view_state=self.named_view_display_snapshot(), current=current)
+        try:
+            if self.owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted or not current():
+                return False
+            self._commit_named(dialog.draft)
+            return True
+        finally:
+            dialog.deleteLater()
 
     def snapshot(self):
-        result = {'camera': self.camera.snapshot(), 'home': self.camera.home_pose, 'named': self.named.copy(),
+        result = {'camera': self.camera.snapshot(), 'home': self.camera.home_pose, 'named': deepcopy(self.named),
                 'display': self.display, 'expanded': self.owner.model_browser.expanded_groups(), 'grid': self.grid,
-                'layout_grid': self.layout_grid.copy(),
+                'layout_grid': deepcopy(self.layout_grid),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
         if front := self._current_front():
@@ -1069,6 +1247,9 @@ class ViewControls:
         self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []), bind_legacy=True)
         self.owner.model_browser.set_face_appearances(settings.get('face_appearances', []))
         self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
+        self.grid_preview = None
+        self.grid_preview_pane = None
+        self.grid_preview_visible = True
         self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
         self.grid_lock_mm = settings.get('grid_lock_mm')
         self.apply_sketch_increment(settings.get('sketch_snap_mm'))

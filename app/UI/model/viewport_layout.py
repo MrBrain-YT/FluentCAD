@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 
 from UI.model.document_view import validate_camera
+from UI.model.layout_grid import validate_layout_grid
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, to_world
 from UI.model.view_projection import project_camera
 
@@ -79,12 +80,28 @@ def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angl
     return result
 
 
+def validate_pane_grids(settings):
+    keys = tuple(pane.key for pane in _QUAD)
+    if not isinstance(settings, dict) or set(settings) - set(keys):
+        raise ValueError('Invalid grid overrides for multiple views.')
+    result = {}
+    for key in keys:
+        if key not in settings:
+            continue
+        row = settings[key]
+        if (not isinstance(row, dict) or set(row) != {'visible', 'settings'} or
+                type(row['visible']) is not bool or not isinstance(row['settings'], dict)):
+            raise ValueError('Invalid grid overrides for multiple views.')
+        result[key] = {'visible': row['visible'], 'settings': validate_layout_grid(row['settings'])}
+    return result
+
+
 def validate_viewport_settings(settings):
     if settings is None or settings == {}:
         return {}
     required = {'layout', 'active', 'poses'}
     if (not isinstance(settings, dict) or required - set(settings)
-            or set(settings) - (required | {'synchronized', 'styles', 'hybrid'})
+            or set(settings) - (required | {'synchronized', 'styles', 'hybrid', 'pane_grids'})
             or settings['layout'] != 'quad'):
         raise ValueError('Invalid multi-viewport settings.')
     keys = [pane.key for pane in _QUAD]
@@ -105,4 +122,6 @@ def validate_viewport_settings(settings):
             value['styles'] = styles
         if 'hybrid' in settings:
             value['hybrid'] = hybrid
+    if 'pane_grids' in settings and (grids := validate_pane_grids(settings['pane_grids'])):
+        value['pane_grids'] = grids
     return value

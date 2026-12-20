@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import math
 
+from UI.model.layout_grid_plane import GridFrame, PLANE_FIELD, validate_grid_plane
+
 
 DEFAULT_LAYOUT_GRID = {'mode': 'adaptive', 'major_mm': 10., 'subdivisions': 5}
 MAJOR_MIN = 1.e-4
@@ -23,14 +25,18 @@ def validate_snap_increment(value):
 def validate_layout_grid(value):
     if value is None:
         return DEFAULT_LAYOUT_GRID.copy()
-    if not isinstance(value, dict) or set(value) != DEFAULT_LAYOUT_GRID.keys():
+    if not isinstance(value, dict) or set(value) not in (DEFAULT_LAYOUT_GRID.keys(),
+                                                          {*DEFAULT_LAYOUT_GRID, PLANE_FIELD}):
         raise ValueError('Invalid layout grid settings.')
     mode, major, minor = value['mode'], value['major_mm'], value['subdivisions']
     if (mode not in ('adaptive', 'fixed') or type(major) not in (int, float)
             or not math.isfinite(major) or not MAJOR_MIN <= major <= MAJOR_MAX
             or type(minor) is not int or not 1 <= minor <= 20):
         raise ValueError('Choose a valid grid mode, spacing and 1 to 20 subdivisions.')
-    return {'mode': mode, 'major_mm': float(major), 'subdivisions': minor}
+    result = {'mode': mode, 'major_mm': float(major), 'subdivisions': minor}
+    if PLANE_FIELD in value:
+        result[PLANE_FIELD] = validate_grid_plane(value[PLANE_FIELD])
+    return result
 
 
 def _nice_spacing(target):
@@ -50,20 +56,22 @@ class GridPlan:
     right: int
     bottom: int
     top: int
+    frame: GridFrame | None = None
 
     def segments(self):
         step = self.step
         xmin, xmax, ymin, ymax = (value * step for value in (self.left, self.right, self.bottom, self.top))
+        point = self.frame.point if self.frame is not None else lambda x, y: (x, y, 0.)
         for index in range(self.left, self.right + 1):
             x = index * step
-            yield (x, ymin, 0.), (x, ymax, 0.), index % self.major_every == 0
+            yield point(x, ymin), point(x, ymax), index % self.major_every == 0
         for index in range(self.bottom, self.top + 1):
             y = index * step
-            yield (xmin, y, 0.), (xmax, y, 0.), index % self.major_every == 0
+            yield point(xmin, y), point(xmax, y), index % self.major_every == 0
 
 
-def plan_grid(value, center, half_size, pixel_height, *, unit_scale=1.):
-    """Cover the focal-plane bounds, aligned to world XY, with a bounded line count."""
+def plan_grid(value, center, half_size, pixel_height, *, unit_scale=1., frame=None):
+    """Cover legacy world XY bounds or a reviewed grid frame with bounded line count."""
     grid = validate_layout_grid(value)
     limits = (*center, *half_size, pixel_height, unit_scale)
     if not all(math.isfinite(x) for x in limits) or min(*half_size, pixel_height, unit_scale) <= 0:
@@ -96,4 +104,4 @@ def plan_grid(value, center, half_size, pixel_height, *, unit_scale=1.):
     right = (math.ceil((cx + 1.3 * half_width) / band) + 1) * minor
     bottom = (math.floor((cy - 1.3 * half_height) / band) - 1) * minor
     top = (math.ceil((cy + 1.3 * half_height) / band) + 1) * minor
-    return GridPlan(step, minor, left, right, bottom, top)
+    return GridPlan(step, minor, left, right, bottom, top, frame)

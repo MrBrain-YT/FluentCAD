@@ -1121,7 +1121,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return None
         command = item.data(0, QtCore.Qt.UserRole + 1)
         if item is self.groups['Named Views']:
-            actions = [('New Named View…', 'new_named_view'), ('Manage Named Views…', 'manage_named_views')]
+            actions = [('New Named View…', 'new_named_view'), ('Save View with Display…', 'named_view_with_display'),
+                       ('Manage Named Views…', 'manage_named_views')]
         elif isinstance(command, str) and command.startswith('view:'):
             name = command.removeprefix('view:')
             actions = [('Activate View', command), ('Rename…', 'rename_view:' + name),

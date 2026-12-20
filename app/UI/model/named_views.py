@@ -1,7 +1,10 @@
 """Transactional edits to the document's saved camera views."""
 from copy import deepcopy
 
-from UI.model.document_view import validate_camera
+from UI.model.document_view import validate_named_view
+
+
+KEEP_VIEW_STATE = object()
 
 
 class NamedViewDraft:
@@ -18,7 +21,17 @@ class NamedViewDraft:
         return deepcopy(self._views)
 
     def pose(self, name):
-        return deepcopy(self._views[name])
+        value = self._views[name]
+        return deepcopy(value.get('camera', value))
+
+    def view_state(self, name):
+        return deepcopy(self._views[name].get('view_state'))
+
+    @staticmethod
+    def _record(pose, view_state):
+        if view_state is None:
+            return validate_named_view(pose)
+        return validate_named_view({'camera': pose, 'view_state': view_state})
 
     def matching_name(self, name, *, except_name=None):
         folded = name.strip().casefold()
@@ -35,11 +48,11 @@ class NamedViewDraft:
             raise ValueError('A named view with that name already exists.')
         return name
 
-    def add(self, name, pose):
+    def add(self, name, pose, *, view_state=None):
         if len(self._views) >= self.LIMIT:
             raise ValueError('A project can contain 100 saved views.')
         name = self._checked_name(name)
-        self._views[name] = validate_camera(pose)
+        self._views[name] = self._record(pose, view_state)
         return name
 
     def rename(self, old, updated):
@@ -51,10 +64,12 @@ class NamedViewDraft:
         self._views = {name if key == old else key: pose for key, pose in self._views.items()}
         return name
 
-    def update(self, name, pose):
+    def update(self, name, pose, *, view_state=KEEP_VIEW_STATE):
         if name not in self._views:
             raise ValueError('That named view no longer exists.')
-        self._views[name] = validate_camera(pose)
+        if view_state is KEEP_VIEW_STATE:
+            view_state = self.view_state(name)
+        self._views[name] = self._record(pose, view_state)
 
     def remove(self, names):
         names = set(names)
@@ -64,4 +79,4 @@ class NamedViewDraft:
             self._views.pop(name)
 
     def duplicate(self, source, name):
-        return self.add(name, self.pose(source))
+        return self.add(name, self.pose(source), view_state=self.view_state(source))
