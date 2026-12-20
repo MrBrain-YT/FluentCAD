@@ -184,9 +184,11 @@ class NativeExternalEditTest(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.source = Path(tmp.name) / 'Local.fcad'
-        self.version = Path(tmp.name) / 'Chosen version.fcad'
-        self.replacement = Path(tmp.name) / 'Replacement.fcad'
+        # Use the same canonical directory as the reviewed file picker on Windows.
+        folder = Path(tmp.name).resolve(strict=True)
+        self.source = folder / 'Local.fcad'
+        self.version = folder / 'Chosen version.fcad'
+        self.replacement = folder / 'Replacement.fcad'
         original = box('Source box', (2, 4, 6))
         save(self.source, FeatureGraph([original]))
         save(self.version, FeatureGraph([replace(original, parameters={**original.parameters,
