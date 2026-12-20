@@ -657,6 +657,7 @@ _MULTI_PLANE_SPLIT_ARCHIVE_VERSION = 229
 _ADVANCED_TAP_ARCHIVE_VERSION = 230
 _FLAT_SPIRAL_ARCHIVE_VERSION = 231
 _LINKED_COIL_ARCHIVE_VERSION = 232
+_TRI_CORNER_ARCHIVE_VERSION = 233
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
@@ -680,6 +681,14 @@ def _uses_linked_coil(manifest):
     return any(COIL_PHASE in args or COIL_REFERENCE_DIAMETER in args
                or (isinstance(axis := args.get('coil_axis'), dict) and axis.get('kind') == MODEL_COIL_AXIS)
                for args in _feature_records(manifest, 'coil'))
+
+
+def _uses_trihedral_corner(manifest):
+    from UI.model.trihedral_corner import CHAMFER_BLEND, CORNER_SPAN, SETBACK_FILLET
+
+    return any(args.get('corner_type') == mode or CORNER_SPAN in args
+               for kind, mode in (('fillet', SETBACK_FILLET), ('chamfer', CHAMFER_BLEND))
+               for args in _feature_records(manifest, kind))
 
 
 def _uses_multi_plane_split(manifest):
@@ -1124,7 +1133,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0,
                               _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
-                              _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0)
+                              _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
+                              _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1349,10 +1359,14 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _ADVANCED_TAP_ARCHIVE_VERSION,
                                                                          _FLAT_SPIRAL_ARCHIVE_VERSION,
                                                                          _LINKED_COIL_ARCHIVE_VERSION,
+                                                                         _TRI_CORNER_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _TRI_CORNER_ARCHIVE_VERSION
+                    and _uses_trihedral_corner(manifest) != (version == _TRI_CORNER_ARCHIVE_VERSION)):
+                raise ValueError('Invalid Setback or Blend corner archive version.')
             if (version <= _LINKED_COIL_ARCHIVE_VERSION
                     and _uses_linked_coil(manifest) != (version == _LINKED_COIL_ARCHIVE_VERSION)):
                 raise ValueError('Invalid linked Coil archive version.')

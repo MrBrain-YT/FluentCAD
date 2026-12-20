@@ -47,16 +47,20 @@ def chamfer_reference_face(shape, edge_index, preferred=None, *, candidates=None
     return sides[0] if sides else None
 
 
-def chamfer_groups(shape, groups, *, corner='default'):
+def chamfer_groups(shape, groups, *, corner='default', setback=None):
     body = _body(shape)
     edges, faces = list(shape.edges()), list(shape.faces())
     groups = tuple(groups)
     used = set()
-    if corner not in ('default', 'miter'):
+    if corner not in ('default', 'miter', 'blend'):
         raise ValueError('Unknown chamfer corner type.')
+    if setback is not None and corner != 'blend':
+        raise ValueError('A custom setback distance needs the Blend corner option.')
     sides = chamfer_reference_faces(shape) if corner == 'miter' or any(spec.mode != 'equal' for spec in groups) else {}
     if not groups:
         raise ValueError('Add at least one chamfer selection set.')
+    if corner == 'blend' and any(spec.mode != 'equal' for spec in groups):
+        raise ValueError('Blend corner currently requires equal-distance chamfers.')
     for spec in groups:
         _positive(spec.distance, 'Distance')
         if not spec.picks:
@@ -81,6 +85,10 @@ def chamfer_groups(shape, groups, *, corner='default'):
         from UI.model.miter_chamfer import miter_chamfer
 
         return miter_chamfer(shape, groups, sides)
+    if corner == 'blend':
+        from UI.model.trihedral_corner import chamfer_blend_groups
+
+        return chamfer_blend_groups(shape, groups, setback)
 
     remaining = {edges[i]: i for i in used}
     output = []

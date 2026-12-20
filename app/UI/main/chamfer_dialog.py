@@ -74,12 +74,13 @@ class ChamferDialog(ExtrudeDialog):
         self.tangent.setToolTip('Include the full native tangent contour for equal-distance chamfers.')
         self.tangent.toggled.connect(self.update_preview)
         self.form.addRow('', self.tangent)
-        self.corner_type = QtWidgets.QComboBox()
-        self.corner_type.addItem('Chamfer', 'default')
-        self.corner_type.addItem('Miter', 'miter')
-        self.corner_type.setToolTip('Miter intersects the bevel planes directly on supported perpendicular edges.')
-        self.corner_type.currentIndexChanged.connect(self.update_preview)
-        self.form.addRow('Corner Type', self.corner_type)
+        from UI.main.corner_transition_controls import CornerTransitionControls
+
+        graph = manager.parametric_graph
+        self.corner_transition = CornerTransitionControls(self, self.form, bevel=True,
+                variables=graph.values_for() if graph is not None else {}, unit=manager.document_units)
+        self.corner_type = self.corner_transition.mode
+        self.corner_transition.changed.connect(self.update_preview)
         self.distance = self.number(1., 0., 1000000.)
         self.second = self.number(1., 0., 1000000.)
         self.angle = self.number(45., 0., 90.)
@@ -127,6 +128,7 @@ class ChamferDialog(ExtrudeDialog):
         return sorted(self._expanded_picks(self.groups[self.active]))
 
     def set_document_units(self, unit):
+        self.corner_transition.set_document_units(unit)
         for field in (self.distance, self.second):
             field.set_length_unit(unit)
         self._show_rows()
@@ -260,10 +262,10 @@ class ChamferDialog(ExtrudeDialog):
 
     def build_shape(self):
         source, specs = self.manager.current_part, self.specs()
-        corner = self.corner_type.currentData()
-        key = specs, corner
+        corner, span = self.corner_transition.kind, self.corner_transition.setback()
+        key = specs, corner, span
         if self.cache is None or self.cache[0] is not source or self.cache[1] != key:
-            self.cache = source, key, chamfer_groups(source, specs, corner=corner)
+            self.cache = source, key, chamfer_groups(source, specs, corner=corner, setback=span)
         return self.cache[2]
 
     def preview_mesh(self, shape):

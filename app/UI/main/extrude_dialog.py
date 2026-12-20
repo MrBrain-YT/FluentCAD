@@ -3045,6 +3045,12 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.fillet_continuity.addItem('Curvature (G2)', 'g2')
                 self.fillet_continuity.currentIndexChanged.connect(self.update_preview)
                 form.addRow('Continuity', self.fillet_continuity)
+                from UI.main.corner_transition_controls import CornerTransitionControls
+
+                variables = manager.parametric_graph.values_for() if manager.parametric_graph is not None else {}
+                self.corner_transition = CornerTransitionControls(
+                    self, form, variables=variables, unit=manager.document_units)
+                self.corner_transition.changed.connect(self.request_preview)
                 self.fillet_weight = QtWidgets.QDoubleSpinBox()
                 self.fillet_weight.setRange(.25, 2.)
                 self.fillet_weight.setSingleStep(.05)
@@ -3276,6 +3282,7 @@ class SolidFeatureDialog(ExtrudeDialog):
     def set_document_units(self, unit):
         super().set_document_units(unit)
         if self.kind == 'fillet_selected':
+            self.corner_transition.set_document_units(unit)
             self.controls['rule_radius'].set_length_unit(unit)
             self.radius_points.radius.set_length_unit(unit)
             self._show_fillet_sets()
@@ -4013,6 +4020,19 @@ class SolidFeatureDialog(ExtrudeDialog):
                 result, use_cap = preview_full_round_sets(shape, groups)
                 self._full_round_cache = shape, groups, result, use_cap
                 return result
+            if self.corner_transition.active and not (self.uses_rule_fillet() or self.uses_full_round()):
+                from UI.model.trihedral_corner import setback_edge_groups
+
+                groups = tuple(self.fillet_values())
+                if self._using_profile_fillet() or any(group.asymmetric or group.curvature for group in self.fillet_sets):
+                    raise ValueError('Setback corner currently requires constant radii.')
+                key = groups, self.corner_transition.setback()
+                cached = getattr(self, '_setback_shape_cache', None)
+                if cached is not None and cached[0] is shape and cached[1] == key:
+                    return cached[2]
+                result = setback_edge_groups(shape, *key)
+                self._setback_shape_cache = shape, key, result
+                return result
             strict_rule = self.uses_rule_fillet() and (self.rule_fillet.edge_type != 'both' or self.rule_fillet.uses_operations)
             if not self.uses_rule_fillet() and self._using_profile_fillet():
                 from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
@@ -4240,6 +4260,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             rule = self.uses_rule_fillet()
             full_round = self.uses_full_round()
             face_mode = rule or full_round
+            self.corner_transition.sync(available=not face_mode)
             self.rule_fillet.update_fields(rule)
             self.full_round.update_fields(full_round)
             self.fillet_set_list.setVisible(not face_mode)

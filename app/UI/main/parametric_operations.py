@@ -16,6 +16,7 @@ def commit_parametric_operation(manager, dialog):
     scope = getattr(dialog, 'scope', None)
     selected_body = scope is not None and scope.currentData() == 'selected' and len(list(shape.solids())) > 1
     kind, c = dialog.kind, dialog.controls
+    corner = getattr(dialog, 'corner_transition', None)
     value = lambda key: c[key].value()
     point = lambda prefix: [value(prefix + axis) for axis in 'XYZ']
     if kind == 'move':
@@ -86,7 +87,8 @@ def commit_parametric_operation(manager, dialog):
         kind = 'fillet'
         groups = []
         for indices, radius, end, *points in dialog.fillet_values():
-            group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
+            group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names,
+                                               body_frame=bool(corner and corner.active)) for i in indices],
                      'radius': radius}
             if len(points) > 1 and points[1]:
                 group['chord_length'] = group.pop('radius')
@@ -100,6 +102,8 @@ def commit_parametric_operation(manager, dialog):
             groups.append(group)
         params = (groups[0] if len(groups) == 1 and {'end_radius', 'chord_length'}.isdisjoint(groups[0])
                   else {'edge_groups': groups})
+        if corner is not None:
+            params.update(corner.parameters())
     elif kind == 'chamfer_selected':
         kind = 'chamfer'
         groups = []
@@ -112,13 +116,16 @@ def commit_parametric_operation(manager, dialog):
             elif spec.mode == 'angle':
                 group['angle'] = spec.angle
             for edge, face in spec.picks:
-                pick = {'edge': make_reference(source.id, shape, 'edge', edge, body_names)}
+                pick = {'edge': make_reference(source.id, shape, 'edge', edge, body_names,
+                                               body_frame=bool(corner and corner.active))}
                 if spec.mode != 'equal':
                     pick['side'] = make_reference(source.id, shape, 'face', face, body_names)
                 group['picks'].append(pick)
             groups.append(group)
         params = {'edge_groups': groups}
-        if getattr(dialog, 'corner_type', None) is not None and dialog.corner_type.currentData() == 'miter':
+        if corner is not None:
+            params.update(corner.parameters())
+        elif getattr(dialog, 'corner_type', None) is not None and dialog.corner_type.currentData() == 'miter':
             params['corner_type'] = 'miter'
     elif kind in ('fillet', 'chamfer'):
         params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names)

@@ -5,6 +5,7 @@ from dataclasses import replace
 from PySide6 import QtCore, QtWidgets
 import build123d as cad
 
+from UI.main.corner_transition_controls import CornerTransitionControls
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.expressions import evaluate_expression
@@ -14,6 +15,7 @@ from UI.model.hole_operation import HOLE_BODY_SCOPE
 from UI.model.tapped_hole import TAP_SPAN
 from UI.model.taper_pipe_threads import NPT_THREADS, taper_pipe_thread
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.trihedral_corner import CORNER_SPAN
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available
 
 
@@ -60,6 +62,14 @@ class FeatureEditor(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         layout.addLayout(form)
         self.custom_tap_span = None
+        self.corner_transition = None
+        if ((feature.kind == 'chamfer' and 'edge_groups' in feature.parameters)
+                or (feature.kind == 'fillet' and {'edges','edge_groups'} & feature.parameters.keys())):
+            self.corner_transition = CornerTransitionControls(self, form, bevel=feature.kind == 'chamfer',
+                    saved=feature.parameters, variables=self.prefix.values_for(), unit=self.manager.document_units)
+            self.corner_transition.changed.connect(self.schedule)
+            # Keep the existing public Timeline field key for the style.
+            self.fields[('corner_type',)] = self.corner_transition.mode, feature.parameters.get('corner_type', 'default')
         if feature.kind == 'hole' and feature.parameters.get('designation'):
             from UI.model.thread_library import THREAD_LIBRARIES
 
@@ -82,6 +92,8 @@ class FeatureEditor(QtWidgets.QDialog):
                 self.add_field(form, (TAP_SPAN, 'start'), 'Thread Start Offset', span['start'])
                 self.add_field(form, (TAP_SPAN, 'length'), 'Thread Length', span['length'])
         for key, value in feature.parameters.items():
+            if self.corner_transition is not None and key in ('corner_type', CORNER_SPAN):
+                continue
             if key in ('type', 'base_id', 'reviewed_edges', 'full_round_cap') or (
                     feature.kind == 'hole' and key in ('drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN)):
                 continue
@@ -139,11 +151,6 @@ class FeatureEditor(QtWidgets.QDialog):
                     field.setItemText(field.findData(key), title)
             elif feature.kind == 'chamfer' and key == 'edge_groups':
                 self.add_chamfer_groups(form, value)
-                path = ('corner_type',)
-                self.add_field(form, path, 'Corner Type', feature.parameters.get('corner_type', 'default'),
-                               choices=('default', 'miter'))
-                field = self.fields[path][0]
-                field.setItemText(field.findData('default'), 'Chamfer')
             elif feature.kind == 'chamfer' and key == 'corner_type':
                 continue
             elif key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
@@ -320,11 +327,17 @@ class FeatureEditor(QtWidgets.QDialog):
             parameters.pop('tip_angle', None)
         span_active = (self.custom_tap_span is not None and not self.custom_tap_span.isHidden()
                        and self.custom_tap_span.isChecked())
+        if self.corner_transition is not None:
+            parameters.pop('corner_type', None)
+            parameters.pop(CORNER_SPAN, None)
+            parameters.update(self.corner_transition.parameters())
         if span_active:
             parameters.setdefault(TAP_SPAN, {})
         else:
             parameters.pop(TAP_SPAN, None)
         for path, (field, original) in self.fields.items():
+            if self.corner_transition is not None and path == ('corner_type',):
+                continue
             if path[0] == TAP_SPAN and not span_active:
                 continue
             if path in (('drill_point',), ('tip_angle',)) and not angled:

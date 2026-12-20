@@ -1364,6 +1364,22 @@ _RU = {
     'Set thread length': 'Задать длину резьбы', 'Left hand thread': 'Левая резьба',
     'Entry diameter / default length': 'Диаметр на входе / длина по умолчанию',
 
+    'Corner Type': 'Тип угла', 'Rolling Ball': 'Катящийся шар', 'Setback Corner': 'Угловой переход с отступом',
+    'Blend': 'Плавный переход', 'Miter': 'Острый стык',
+    'Set corner setback distance': 'Задать отступ углового перехода',
+    'Corner Setback Distance': 'Отступ углового перехода',
+    'Select three edges per corner, at one vertex or two opposite vertices.':
+        'Выберите по три ребра у одной вершины или двух противоположных.',
+    'Select three edges per rectangular corner. Use constant radius sets.':
+        'Выберите по три ребра каждого прямоугольного угла. Задайте постоянные радиусы.',
+    'On one body, select one corner or two opposite corners with nonoverlapping setbacks.':
+        'На одном теле выберите один угол или два противоположных с непересекающимися отступами.',
+    'A blended corner needs three perpendicular edges at one vertex of a rectangular solid.':
+        'Для плавного перехода нужны три перпендикулярных ребра в одной вершине прямоугольного тела.',
+    'Could not build a closed tangent corner. Try a larger setback or more similar edge sizes.':
+        'Не удалось построить замкнутый касательный переход. Увеличьте отступ или сблизьте размеры рёбер.',
+    'Setback corner currently requires constant radii.': 'Для углового перехода нужны постоянные радиусы.',
+    'Blend corner currently requires equal-distance chamfers.': 'Для плавного угла нужны равноудалённые фаски.',
     'Fillet': 'Скругление', 'Chamfer': 'Фаска', 'Hole': 'Отверстие', 'Thread': 'Резьба', 'Shell': 'Оболочка',
     'Draft': 'Уклон', 'Combine': 'Объединить', 'Press Pull': 'Нажать / вытянуть', 'Offset Face': 'Смещение грани',
     'Trim': 'Обрезать', 'Extend': 'Удлинить', 'Offset': 'Смещение', 'Mirror': 'Отразить',

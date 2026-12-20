@@ -2149,6 +2149,17 @@ class FeatureGraph:
                              'rule_fillet', 'edge_groups', 'edges'}
                     if len(modes.intersection(args)) != 1:
                         raise ValueError('Choose exactly one edge treatment selection format.')
+                    from UI.model.trihedral_corner import CHAMFER_BLEND, CORNER_SPAN, SETBACK_FILLET, setback_edge_groups
+
+                    corner = args.get('corner_type', 'default')
+                    span = number(args[CORNER_SPAN]) if CORNER_SPAN in args else None
+                    if feature.kind == 'fillet':
+                        if (corner not in ('default', SETBACK_FILLET) or span is not None and corner != SETBACK_FILLET
+                                or corner == SETBACK_FILLET and not {'edges', 'edge_groups'}.intersection(args)):
+                            raise ValueError('Setback corner requires regular constant-radius Fillet selection sets.')
+                    elif ((corner == CHAMFER_BLEND and 'edge_groups' not in args)
+                          or (span is not None and corner != CHAMFER_BLEND)):
+                        raise ValueError('Blend corner requires chamfer selection sets.')
                     def selected_edges(refs):
                         if not isinstance(refs, list) or not refs or any(
                                 not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs):
@@ -2219,14 +2230,18 @@ class FeatureGraph:
                                     number(group['end_radius']) if group.get('end_radius') is not None else None,
                                     radius_points(group), chord, reviewed)
 
-                        result = fillet_edge_groups(source, [fillet_group(group) for group in groups])
+                        groups = [fillet_group(group) for group in groups]
+                        result = (setback_edge_groups(source, groups, span) if corner == SETBACK_FILLET
+                                  else fillet_edge_groups(source, groups))
                     elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
                         indices, radius = selected_edges(args['edges']), number(args['radius'])
                         reviewed = args.get('reviewed_edges', False)
                         if type(reviewed) is not bool:
                             raise ValueError('Invalid reviewed fillet edge selection.')
-                        if reviewed:
+                        if corner == SETBACK_FILLET:
+                            result = setback_edge_groups(source, [(indices, radius, end)], span)
+                        elif reviewed:
                             result = fillet_edge_groups(source, [(indices, radius, end, (), False, True)])
                         else:
                             result = fillet_edges(source, indices, radius, end)
@@ -2252,7 +2267,7 @@ class FeatureGraph:
                                                   number(group.get('second_distance', 1)), number(group.get('angle', 45)),
                                                   bool(group.get('flip', False)), reviewed)
                         result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']),
-                                                corner=args.get('corner_type', 'default'))
+                                                corner=corner, setback=span)
                     else:
                         result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
                 elif feature.kind == 'shell' and 'target' in args:
