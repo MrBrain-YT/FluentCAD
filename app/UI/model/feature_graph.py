@@ -845,6 +845,11 @@ class FeatureGraph:
                     from UI.model.conical_surface_offset import rebuild_conical_offset
                     result = rebuild_conical_offset(source, feature.input_id, args,
                                                      body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'offset_spherical_surface':
+                    from UI.model.round_surface_thicken import rebuild_spherical_offset
+
+                    result = rebuild_spherical_offset(source, feature.input_id, args,
+                                                       body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'offset_cylindrical_surface':
                     from UI.model.cylindrical_surface_offset import rebuild_cylindrical_offset
                     result = rebuild_cylindrical_offset(source, feature.input_id, args,
@@ -1390,7 +1395,8 @@ class FeatureGraph:
                                args.get('mode'), stitch_closed_rectangular_solid)
                     sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
-                elif feature.kind in ('thicken_surface', 'thicken_cylindrical_surface', 'thicken_cylindrical_surface_symmetric',
+                elif feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_cylindrical_surface',
+                                      'thicken_cylindrical_surface_symmetric',
                                       'thicken_cylindrical_surface_cut'):
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target
@@ -1409,8 +1415,13 @@ class FeatureGraph:
                     if cylindrical and not cylindrical_cut and set(args) != required:
                         raise ValueError('Symmetric Cylindrical Thicken supports only New Body.' if symmetric_cylinder
                                          else 'Cylindrical Thicken supports only one-sided New Body.')
-                    target = (cylindrical_thicken_cut_target(args, sector=sector) if cylindrical_cut
-                              else None if cylindrical else thicken_cut_target(args))
+                    if feature.kind == 'thicken_round_surface':
+                        from UI.model.round_surface_thicken import round_thicken_cut_target
+
+                        target = round_thicken_cut_target(args)
+                    else:
+                        target = (cylindrical_thicken_cut_target(args, sector=sector) if cylindrical_cut
+                                  else None if cylindrical else thicken_cut_target(args))
                     base_id = args['base_id']
                     if base_id is not None:
                         if not isinstance(base_id, str) or base_id == feature.id or base_id not in seen:
@@ -1423,6 +1434,12 @@ class FeatureGraph:
                     if cylindrical:
                         tool = cylindrical_thicken(source, number(args['thickness']), symmetric=symmetric_cylinder,
                                                    sector=sector)
+                    elif feature.kind == 'thicken_round_surface':
+                        from UI.model.round_surface_thicken import round_thicken, round_thicken_feature_source
+
+                        surface = round_thicken_feature_source(source, feature.input_id,
+                                                               body_names.get(feature.input_id, ()), args)
+                        tool = round_thicken(surface, number(args['thickness']), symmetric=args['symmetric'])
                     else:
                         tool = planar_thicken(source, number(args['thickness']), args['symmetric'])
                     base = results.get(base_id)
@@ -2999,7 +3016,8 @@ class FeatureGraph:
             output_names = self.body_names.get(feature.id, ())
             if output_names.count(name) == 1:
                 parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'stitch_closed_solid', 'thicken_cylindrical_surface',
-                                                                   'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut')
+                                                                   'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut',
+                                                                   'thicken_round_surface')
                              else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())
                 output = self.results[feature.id].solids()[output_names.index(name)]

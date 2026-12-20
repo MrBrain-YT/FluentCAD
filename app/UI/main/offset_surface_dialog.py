@@ -217,7 +217,18 @@ class ConicalOffsetDialog(CylindricalOffsetDialog):
                    'boundaries stay exact. The source surface or solid is kept.')
 
 
+class SphericalOffsetDialog(CylindricalOffsetDialog):
+    title = 'Offset Spherical Surface'
+    description = ('Follow the selected face normal and retain the exact spherical boundaries. '
+                   'Zero creates a separate copy of the complete trimmed face.')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setProperty('anchorUnderCube', True)
+
+
 class CylindricalThickenDialog(CylindricalOffsetDialog):
+    allow_symmetric_cut = False
     title = 'Thicken Cylindrical Surface'
     distance_label = 'Thickness'
     description = ('One Side follows the normal with a signed thickness. Symmetric uses half the positive '
@@ -255,9 +266,9 @@ class CylindricalThickenDialog(CylindricalOffsetDialog):
 
     def _update_cut_mode(self):
         cutting = self.operation.currentData() == 'cut'
-        if cutting:
+        if cutting and not self.allow_symmetric_cut:
             self.direction.setCurrentIndex(0)
-        self.direction.setEnabled(not cutting)
+        self.direction.setEnabled(not cutting or self.allow_symmetric_cut)
         self.target.setEnabled(cutting)
         self.invalidate_preview()
 
@@ -267,6 +278,17 @@ class CylindricalThickenDialog(CylindricalOffsetDialog):
         if cut and target is None:
             raise ValueError('Choose one solid target for Thicken Cut.')
         return self.build_thicken(thickness, self.direction.currentData(), target)
+
+class RoundThickenDialog(CylindricalThickenDialog):
+    title = 'Thicken Round Surface'
+    description = ('Create a solid of exact normal thickness from a supported conical or spherical surface. '
+                   'Cut previews only the selected target and keeps the original surface.')
+    allow_symmetric_cut = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setProperty('anchorUnderCube', True)
+
 
 class CylindricalExtendDialog(CylindricalOffsetDialog):
     edge_placeholder = 'Select a circular rim'

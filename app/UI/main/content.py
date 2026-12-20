@@ -70,7 +70,7 @@ from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDi
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.extend_opposite_dialog import ExtendOppositeDialog
-from UI.main.offset_surface_dialog import (ConicalExtendDialog, ConicalOffsetDialog, SphericalExtendDialog, CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
+from UI.main.offset_surface_dialog import (ConicalExtendDialog, ConicalOffsetDialog, RoundThickenDialog, SphericalOffsetDialog, SphericalExtendDialog, CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -128,7 +128,7 @@ from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, 
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
-                                   THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
+                                   ROUND_THICKEN_KIND, SPHERE_OFFSET_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, interior_patch_two_ids, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
@@ -1332,13 +1332,15 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == SPHERE_OFFSET_KIND:
+            return None if from_preview else lambda: self.open_spherical_offset(edit_id=feature.id)
         if feature.kind == CONE_OFFSET_KIND:
             return None if from_preview else lambda: self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
-        if feature.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
@@ -2465,6 +2467,8 @@ class LayoutManager:
             return self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == SPHERE_OFFSET_KIND:
+            return self.open_spherical_offset(edit_id=feature.id)
         if feature.kind == CONE_OFFSET_KIND:
             return self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
@@ -2483,7 +2487,7 @@ class LayoutManager:
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
             return self.open_point_along_path(editing=feature)
-        if feature.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature,
@@ -3617,19 +3621,30 @@ class LayoutManager:
         return True
 
     def open_cylindrical_offset(self, *, surface_id=None, edit_id=None):
-        return self._open_analytic_side_offset(surface_id, edit_id, conical=False)
+        return self._open_analytic_side_offset(surface_id, edit_id, support='cylinder')
 
     def open_conical_offset(self, *, surface_id=None, edit_id=None):
-        return self._open_analytic_side_offset(surface_id, edit_id, conical=True)
+        return self._open_analytic_side_offset(surface_id, edit_id, support='cone')
 
-    def _open_analytic_side_offset(self, surface_id, edit_id, *, conical):
+    def open_spherical_offset(self, *, surface_id=None, edit_id=None):
+        return self._open_analytic_side_offset(surface_id, edit_id, support='sphere')
+
+    def _open_analytic_side_offset(self, surface_id, edit_id, *, support):
         from UI.model.conical_surface_offset import conical_sector, conical_solid_reference
+        from UI.model.round_surface_thicken import spherical_offset_source, spherical_solid_reference
 
-        kind = CONE_OFFSET_KIND if conical else CYLINDER_OFFSET_KIND
-        dialog_type = ConicalOffsetDialog if conical else CylindricalOffsetDialog
-        inspect_side = conical_sector if conical else cylindrical_rectangle
-        prepare_reference = conical_solid_reference if conical else cylindrical_solid_reference
-        pick_message = 'Select one conical side of the solid.' if conical else 'Select one cylindrical side of the solid.'
+        choices = {
+            'cylinder': (CYLINDER_OFFSET_KIND, CylindricalOffsetDialog, cylindrical_rectangle,
+                         cylindrical_solid_reference, 'Select one cylindrical side of the solid.',
+                         'cylindrical-offset-preview', 'Exact cylindrical offset updated. The source was kept.'),
+            'cone': (CONE_OFFSET_KIND, ConicalOffsetDialog, conical_sector, conical_solid_reference,
+                     'Select one conical side of the solid.', 'conical-offset-preview',
+                     'Exact conical offset updated. The source was kept.'),
+            'sphere': (SPHERE_OFFSET_KIND, SphericalOffsetDialog, spherical_offset_source, spherical_solid_reference,
+                       'Select one spherical face of the solid.', 'spherical-offset-preview',
+                       'Exact spherical offset updated. The source was kept.'),
+        }
+        kind, dialog_type, inspect_side, prepare_reference, pick_message, preview_name, status = choices[support]
         if not self._direct_model_allowed():
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -3680,7 +3695,6 @@ class LayoutManager:
                 raise ValueError(graph_candidate.blocked.get(step.id, 'The offset surface could not be rebuilt.'))
             return graph_candidate, result.face
 
-        preview_name = 'conical-offset-preview' if conical else 'cylindrical-offset-preview'
         def preview(face):
             self.plotter.remove_actor(preview_name, render=False)
             if face is not None:
@@ -3704,9 +3718,13 @@ class LayoutManager:
         finally:
             dialog.deleteLater()
             preview(None)
-        self.report_status(translate('Exact conical offset updated. The source was kept.' if conical else
-                                     'Exact cylindrical offset updated. The source was kept.'))
+        self.report_status(translate(status))
         return True
+
+    def open_offset_review(self, *, surface_ids=()):
+        from UI.main.surface_offset_review_dialog import open_offset_review
+
+        return open_offset_review(self, surface_ids=surface_ids)
 
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
@@ -4931,6 +4949,11 @@ class LayoutManager:
         self.report_status(translate('Untrim created a separate surface. The original was not changed.'))
         return True
 
+    def open_thicken_review(self, *, surface_ids):
+        from UI.main.surface_thicken_review_dialog import open_thicken_review
+
+        return open_thicken_review(self, surface_ids=surface_ids)
+
     def open_thicken_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -4943,19 +4966,43 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS)), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
+        from build123d import GeomType
+        from UI.model.round_surface_thicken import (round_thicken_feature_source,
+                                                    round_thicken_solid_reference)
+
+        direct = editing.parameters if editing is not None else {}
+        if editing is None and surface_id is None:
+            try:
+                surface_id, ref = round_thicken_solid_reference(graph, manager.selected_face_id)
+                direct = {'face': ref}
+            except (ValueError, RuntimeError) as exc:
+                self.report_status(translate(str(exc)))
+                return False
         source = next((item for item in features if item.id == surface_id), None)
-        if source is None or not isinstance(graph.results.get(surface_id), SurfaceBody):
+        if source is None:
+            return False
+        if 'face' in direct:
+            try:
+                surface = round_thicken_feature_source(graph.results.get(surface_id), surface_id,
+                                                       graph.body_names.get(surface_id, ()), direct)
+            except (ValueError, RuntimeError) as exc:
+                self.report_status(translate(str(exc)))
+                return False
+            return self._open_radial_thicken(graph, source, editing, translate, round_support=True,
+                                             direct_face=(direct['face'], surface))
+        if not isinstance(graph.results.get(surface_id), SurfaceBody):
             self.report_status(translate('Thicken requires a planar surface body.'))
             return False
-        from build123d import GeomType
 
-        if (editing is not None and editing.kind in CYLINDRICAL_THICKEN_KINDS
-                or editing is None and graph.results[surface_id].face.geom_type == GeomType.CYLINDER):
-            return self._open_cylindrical_thicken(graph, source, editing, translate)
+        geometry = graph.results[surface_id].face.geom_type
+        round_support = (editing.kind == ROUND_THICKEN_KIND if editing else geometry in (GeomType.CONE, GeomType.SPHERE))
+        if (round_support or editing is not None and editing.kind in CYLINDRICAL_THICKEN_KINDS
+                or editing is None and geometry == GeomType.CYLINDER):
+            return self._open_radial_thicken(graph, source, editing, translate, round_support=round_support)
         settings = (editing.parameters if editing is not None else {
             'base_id': graph.latest_solid_id, 'thickness': LENGTH_UNITS[manager.document_units], 'symmetric': False,
         })
@@ -5007,18 +5054,23 @@ class LayoutManager:
                                      'Thicken updated the separate solid. The source surface was not changed.'))
         return True
 
-    def _open_cylindrical_thicken(self, graph, source, editing, translate):
+    def _open_radial_thicken(self, graph, source, editing, translate, *, round_support, direct_face=None):
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.cylindrical_surface_thicken import CYLINDRICAL_SECTOR_THICKEN
+        from UI.model.round_surface_thicken import round_thicken_source
 
         manager = self.action_manager
         current = self._model_edit_baseline(manager, graph)
         plotter = self.plotter
         try:
-            surface = graph.results[source.id]
-            sector = (editing.parameters.get(CYLINDRICAL_SECTOR_THICKEN) is True if editing is not None
-                      else not cylindrical_rectangle(surface.face)[2])
-            cylindrical_thicken_source(surface, sector=sector)
+            surface = direct_face[1] if direct_face is not None else graph.results[source.id]
+            if round_support:
+                sector = False
+                round_thicken_source(surface)
+            else:
+                sector = (editing.parameters.get(CYLINDRICAL_SECTOR_THICKEN) is True if editing is not None
+                          else not cylindrical_rectangle(surface.face)[2])
+                cylindrical_thicken_source(surface, sector=sector)
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
@@ -5034,31 +5086,43 @@ class LayoutManager:
                 default = f"{translate('Body')} {index + 1}"
                 custom = labels.get(index, {}).get('name')
                 targets.append((identity, f'{custom} ({default})' if custom else default))
-        editing_cut = editing is not None and editing.kind == CYLINDRICAL_THICKEN_CUT_KIND
+        editing_cut = editing is not None and 'target_body' in editing.parameters
+        support_label = 'Thicken Round Surface' if round_support else 'Thicken Cylindrical Surface'
 
         def candidate(thickness, symmetric, target):
             if not current():
                 raise ValueError('The model changed while editing the surface.')
-            kind = (CYLINDRICAL_THICKEN_CUT_KIND if target is not None else
-                    SYMMETRIC_CYLINDRICAL_THICKEN_KIND if symmetric else CYLINDRICAL_THICKEN_KIND)
             parameters = {'base_id': base_id, 'thickness': thickness}
-            if sector:
-                parameters[CYLINDRICAL_SECTOR_THICKEN] = True
-            if target is not None:
-                parameters['target_body'] = target
+            if round_support:
+                kind = ROUND_THICKEN_KIND
+                parameters['symmetric'] = symmetric
+                if direct_face is not None:
+                    parameters['face'] = direct_face[0]
+                if target is not None:
+                    parameters.update(operation='cut', target_body=target)
+            else:
+                kind = (CYLINDRICAL_THICKEN_CUT_KIND if target is not None else
+                        SYMMETRIC_CYLINDRICAL_THICKEN_KIND if symmetric else CYLINDRICAL_THICKEN_KIND)
+                if sector:
+                    parameters[CYLINDRICAL_SECTOR_THICKEN] = True
+                if target is not None:
+                    parameters['target_body'] = target
             if editing is not None:
                 step = Feature(editing.id, editing.name, kind, parameters,
                                source.id, editing.suppressed)
                 result = graph.replacing(step)
             else:
-                step = Feature.create(translate('Thicken Cylindrical Surface'), kind,
+                step = Feature.create(translate(support_label), kind,
                                       parameters, source.id)
                 result = graph.inserting(len(graph.features), [step])
-            result_bodies = result.results[step.id].solids()
+            solid = result.results.get(step.id)
+            if solid is None:
+                raise ValueError(result.blocked.get(step.id, 'The thickened solid could not be rebuilt.'))
+            result_bodies = solid.solids()
             preview_index = named_bodies.index(target) if target is not None else -1
             return result, (result_bodies[preview_index], target)
 
-        preview_name = 'cylindrical-thicken-preview'
+        preview_name = 'round-thicken-preview' if round_support else 'cylindrical-thicken-preview'
         stock_view = None
 
         def restore_stock_view():
@@ -5096,17 +5160,20 @@ class LayoutManager:
                             subset = mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface')
                             mapper.SetInputData(subset)
                             stock_view = mapper, original, subset
-                plotter.add_mesh(b123d_to_pro_mesh(body), name=preview_name, color='#f4a62a',
-                                      opacity=.7 if target is None else 1.,
-                                      pickable=False, reset_camera=False, render=False)
+                actor = plotter.add_mesh(b123d_to_pro_mesh(body), name=preview_name, color='#f4a62a',
+                                         opacity=.7 if target is None else 1.,
+                                         pickable=False, reset_camera=False, render=False)
+                actor.UseBoundsOff()
             plotter.render()
 
         initial = editing.parameters['thickness'] if editing is not None else LENGTH_UNITS[manager.document_units]
-        dialog = CylindricalThickenDialog(candidate, manager.document_units, source.name, initial, self.window,
-                                          preview=preview, translate=translate,
-                                          symmetric=editing is not None and editing.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
-                                          targets=targets, cut=editing_cut,
-                                          target=editing.parameters['target_body'] if editing_cut else None)
+        dialog_type = RoundThickenDialog if round_support else CylindricalThickenDialog
+        symmetric = bool(editing and (editing.parameters.get('symmetric') if round_support
+                                      else editing.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND))
+        dialog = dialog_type(candidate, manager.document_units, source.name, initial, self.window,
+                             preview=preview, translate=translate, symmetric=symmetric,
+                             targets=targets, cut=editing_cut,
+                             target=editing.parameters['target_body'] if editing_cut else None)
         try:
             if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -5116,12 +5183,14 @@ class LayoutManager:
             if dialog.candidate.to_data() == graph.to_data():
                 return False
             preview(None)
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
             cut = dialog.operation.currentData() == 'cut'
         finally:
             dialog.deleteLater()
             preview(None)
         self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.' if cut
+                                     else 'Thicken updated the separate solid. The source surface was not changed.' if round_support
                                      else 'Thicken created a separate cylindrical sector solid.' if sector
                                      else 'Thicken created a separate tubular solid. The source surface was not changed.'))
         return True
@@ -7517,6 +7586,10 @@ class LayoutManager:
             return self.open_selective_untrim(command.split(':', 1)[1], native=True)
         if command.startswith('surface_body_untrim:'):
             return self.untrim_surface_body(command.split(':', 1)[1])
+        if command.startswith('surface_body_offset_sphere:'):
+            return self.open_spherical_offset(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_sphere_offset:'):
+            return self.open_spherical_offset(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset_cone:'):
             return self.open_conical_offset(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset_cylinder:'):

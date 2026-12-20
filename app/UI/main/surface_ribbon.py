@@ -52,9 +52,12 @@ MODIFY = (
     ('surface_extend_cylinder', 'Extend Cylindrical Surface…', 'open_extend_cylinder', 'named'),
     ('surface_extend_sphere', 'Extend Spherical Surface…', 'open_extend_sphere', 'named'),
     ('offset_surface', 'Offset Surface', 'open_offset_surface', 'optional'),
+    ('offset_surface_review', 'Offset Multiple Surfaces…', 'open_offset_review', 'multi_optional'),
+    ('offset_spherical_surface', 'Offset Spherical Surface', 'open_spherical_offset', 'optional'),
     ('offset_conical_surface', 'Offset Conical Surface', 'open_conical_offset', 'optional'),
     ('offset_cylindrical_surface', 'Offset Cylindrical Surface', 'open_cylindrical_offset', 'optional'),
-    ('surface_thicken', 'Thicken Surface…', 'open_thicken_surface', 'named'),
+    ('surface_thicken', 'Thicken Surface…', 'open_thicken_surface', 'optional'),
+    ('thicken_surface_review', 'Thicken Multiple Surfaces…', 'open_thicken_review', 'multi_named'),
 )
 INSPECT = (
     ('surface_isocurve', 'Isocurve Analysis…', 'open_isocurve_analysis', 'optional'),
@@ -77,6 +80,8 @@ def _invoke(owner, method, selection):
     if not selection:
         return getattr(owner, method)()
     selected = _browser_surface_ids(owner)
+    if selection in ('multi_optional', 'multi_named'):
+        return getattr(owner, method)(surface_ids=selected)
     if len(selected) != 1 and (selected or selection != 'optional'):
         label = 'Select exactly one surface in the Browser.'
         translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
@@ -123,6 +128,9 @@ _ICON_PATHS = {
     'surface_trim': '<path fill="#edac7a" d="M3 4h18v16H3z"/><path fill="none" stroke="#655362" stroke-dasharray="2 1" d="m4 18 16-12"/><path fill="none" stroke="#f7f3e8" stroke-width="1.7" d="m8 9 12 9M9 17l11-8m-11 0a2.5 2.5 0 1 0-3 3m3 5a2.5 2.5 0 1 1-3-3"/>',
     'surface_extend': _PANE + _ARROW,
     'surface_extend_sphere': _SWEEP + _ARROW,
+    'offset_spherical_surface': _SWEEP + _ARROW,
+    'offset_surface_review': _STITCH + _ARROW,
+    'thicken_surface_review': _PANE + _ARROW,
     'offset_surface': '<path fill="#bd774f" d="M2 13l12-4 8 5-12 6z"/><path fill="#efb181" stroke="#ffe0bd" d="M2 7l12-4 8 5-12 6z"/>',
     'surface_thicken': _PANE,
     'surface_isocurve': _PANE + '<path fill="none" stroke="#fff1d7" d="m5 7 11 8m-6-10 11 8m-10 3 10-4m-10 8 10-4"/>',

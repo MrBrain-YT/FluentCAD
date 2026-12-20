@@ -30,7 +30,7 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
@@ -45,6 +45,7 @@ _SURFACE_EDIT_COMMANDS = {
     'patch_rectangular_bezier_rail': ('Edit Rail Patch…', 'edit_rail_patch'),
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
     CONE_OFFSET_KIND: ('Edit Conical Offset…', 'edit_cone_offset'),
+    SPHERE_OFFSET_KIND: ('Edit Spherical Offset…', 'edit_sphere_offset'),
     CONE_EXTEND_KIND: ('Edit Conical Extension…', 'edit_extend_cylinder'),
     SPHERE_EXTEND_KIND: ('Edit Spherical Extension…', 'edit_extend_cylinder'),
     CYLINDER_EXTEND_KIND: ('Edit Cylindrical Extension…', 'edit_extend_cylinder'),
@@ -566,6 +567,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if face.geom_type == GeomType.CONE:
                     entries.append(('Offset Conical Surface…', 'offset_cone'))
                 if face.geom_type in (GeomType.CONE, GeomType.SPHERE):
+                    from UI.model.round_surface_thicken import round_thicken_source
+
+                    try:
+                        round_thicken_source(surface)
+                    except (ValueError, RuntimeError):
+                        pass
+                    else:
+                        entries.append(('Thicken…', 'thicken'))
+                    if face.geom_type == GeomType.SPHERE:
+                        entries.append(('Offset Spherical Surface…', 'offset_sphere'))
                     from UI.model.conical_surface_extend import conical_extend_rims
                     from UI.model.spherical_surface_extend import spherical_extend_edges
                     choices, label = ((conical_extend_rims, 'Extend Conical Surface…') if face.geom_type == GeomType.CONE
