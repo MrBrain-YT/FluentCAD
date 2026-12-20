@@ -7,7 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.model.document_units import LENGTH_UNITS
 from UI.main.document_recovery import DEFAULT_RECOVERY_INTERVAL, MAX_RECOVERY_INTERVAL, MIN_RECOVERY_INTERVAL
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, display_label
-from UI.model.graphics_options import GRAPHICS_PRESET_NAMES
+from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, SCENE_LIGHTING
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, MODELING_ORIENTATIONS
 
 
@@ -38,6 +38,7 @@ PREFERENCES = {
         ('edges', 'Smooth edges (FXAA)', True, None),
         ('adaptive_navigation_graphics', 'Adaptive graphics while dragging the view', False, None),
         ('advanced_transparency', 'Advanced Transparency', True, None),
+        ('scene_lighting', 'Scene Lighting Effect', 'Off', SCENE_LIGHTING),
         ('display', 'Default visual style', 'Shaded', tuple(DISPLAY_LABELS.values())),
         ('hidden_edge_dimming', 'Hidden edge dimming (%)', DEFAULT_EDGE_STRENGTH, (0, 100)),
         ('outline_style', 'Selection highlights', 'Standard', ('Standard', 'High contrast')),

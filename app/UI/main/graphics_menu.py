@@ -1,7 +1,8 @@
 """Quick access to supported rendering settings from Display Settings."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, GraphicsOptions
+from UI.main.scene_lighting import SceneLighting
+from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, SCENE_LIGHTING, GraphicsOptions
 
 
 class GraphicsMenu:
@@ -33,6 +34,15 @@ class GraphicsMenu:
             action.setToolTip(tip)
             action.triggered.connect(lambda enabled, key=key: self.set_effect(key, enabled))
             self.effects[key] = action
+        self.lighting = SceneLighting(owner, owner.plotter.renderer, self.effects_menu)
+        self.lighting_actions = {}
+        self.effects_menu.addSeparator()
+        for label in SCENE_LIGHTING[1:]:
+            action = self.effects_menu.addAction(label)
+            action.setCheckable(True)
+            action.setToolTip('Available in a single shaded view; only one lighting effect can be used at a time.')
+            action.triggered.connect(lambda checked, choice=label: self.set_lighting(choice if checked else 'Off'))
+            self.lighting_actions[label] = action
         self.preset_menu.aboutToShow.connect(self.sync)
         self.effects_menu.aboutToShow.connect(self.sync)
         self.sync()
@@ -49,13 +59,18 @@ class GraphicsMenu:
         for key, action in self.effects.items():
             with QtCore.QSignalBlocker(action):
                 action.setChecked(active[key])
+        for key, action in self.lighting_actions.items():
+            with QtCore.QSignalBlocker(action):
+                action.setChecked(state.scene_lighting == key)
         return state
 
     def apply_preferences(self):
         owner = self.owner
         if configure := getattr(getattr(owner, 'mouse_navigation', None), 'set_adaptive_graphics', None):
             configure(getattr(owner, 'preferences', {}).get('adaptive_navigation_graphics', False))
-        self.sync().apply(owner.plotter.renderer)
+        options = self.sync()
+        options.apply(owner.plotter.renderer)
+        self.lighting.apply(options.scene_lighting)
 
     def _commit(self, options):
         owner = self.owner
@@ -71,3 +86,6 @@ class GraphicsMenu:
 
     def set_effect(self, key, enabled):
         self._commit(self.state().change_effect(key, enabled))
+
+    def set_lighting(self, lighting):
+        self._commit(self.state().change_lighting(lighting))

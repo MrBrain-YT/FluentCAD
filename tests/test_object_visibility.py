@@ -141,7 +141,7 @@ class ObjectVisibilityTest(unittest.TestCase):
         with patch.object(self.plotter, 'render', wraps=self.plotter.render) as render:
             for action in self.controls.visibility_actions.values():
                 action.trigger()
-            self.assertEqual(render.call_count, 3)
+            self.assertEqual(render.call_count, len(self.controls.visibility_actions))
         self.assertEqual(self.browser.export_visibility(), before)
         self.browser.refresh(self.manager)
         self.assertTrue(all(self.checked(key) for key in keys))
@@ -160,6 +160,57 @@ class ObjectVisibilityTest(unittest.TestCase):
         self.assertTrue(self.profile().GetVisibility())
         self.assertTrue(self.actor(self.manager.datum_actor_name(self.datum_id)).GetVisibility())
         self.assertTrue(self.actor(self.legacy_plane).GetVisibility())
+
+    def test_joint_origin_gate_is_independent_of_construction(self):
+        from UI.model.joint_origin import JOINT_ORIGIN, prepare_joint_origin
+
+        source, parameters = prepare_joint_origin(self.graph, 0)
+        joint = Feature.create('Mate origin', JOINT_ORIGIN, parameters, source)
+        self.manager.install_parametric_graph(FeatureGraph([*self.graph.features, joint]))
+        self.manager.set_datum_plane_visible(joint.id, True)
+        self.manager.set_datum_plane_visible(self.datum_id, True)
+        key = ('datum', joint.id)
+        self.browser.refresh(self.manager)
+        initial = self.browser.export_visibility()
+        glyph = self.actor(self.manager.datum_actor_name(joint.id))
+        plane = self.actor(self.manager.datum_actor_name(self.datum_id))
+        self.manager.project_selection.select([key])
+        self.assertIn(key, self.manager.project_selection.keys())
+        self.controls.visibility_actions['joint_origin'].trigger()
+        self.assertTrue(plane.GetVisibility())
+        self.assertFalse(glyph.GetVisibility())
+        self.assertNotIn(key, self.manager.project_selection.keys())
+        self.assertEqual(self.browser.export_visibility(), initial)
+        self.manager.project_selection.select([key])
+        self.assertNotIn(key, self.manager.project_selection.outlines)
+        self.controls.visibility_actions['joint_origin'].trigger()
+        self.assertTrue(glyph.GetVisibility())
+        self.controls.visibility_actions['construction'].trigger()
+        self.assertTrue(glyph.GetVisibility())
+        self.assertFalse(plane.GetVisibility())
+
+    def test_ground_controls_persist_by_document_and_follow_draft_mode(self):
+        from UI.model.document_view import validate_document_view
+
+        self.controls.ground_action.trigger()
+        self.assertTrue(self.controls.ground.actor.GetVisibility())
+        self.controls.ground_shadow_action.trigger()
+        self.controls.ground_reflection_action.trigger()
+        self.assertTrue(self.controls.ground_shadow_action.isChecked())
+        saved = self.controls.snapshot()
+        for key in ('ground_plane', 'ground_shadow', 'ground_reflection'):
+            self.assertTrue(validate_document_view(saved)[key])
+        self.controls.restore({})
+        self.assertFalse(self.controls.ground.actor.GetVisibility())
+        self.assertFalse(self.controls.ground_reflection_action.isEnabled())
+        self.controls.restore(saved, restore_camera=False)
+        self.assertTrue(self.controls.ground.actor.GetVisibility())
+        self.assertTrue(self.controls.ground_reflection_action.isChecked())
+        self.manager.activate_sketch_mode()
+        self.assertFalse(self.controls.ground.actor.GetVisibility())
+        self.manager.cancel_pending_selection()
+        self.plotter.render()
+        self.assertTrue(self.controls.ground.actor.GetVisibility())
 
     def test_individual_eye_and_v_edit_intent_while_category_is_hidden(self):
         self.controls.set_object_category('sketch', False)

@@ -1,8 +1,8 @@
-"""Edit solid material density without altering its visual appearance."""
+"""Edit solid density and optional inherited tint without editing Appearance."""
 
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.material_library_dialog import MaterialLibraryDialog, material_entry
+from UI.main.material_library_dialog import MaterialBaseColor, MaterialLibraryDialog, material_entry
 
 
 class PhysicalMaterialDialog(QtWidgets.QDialog):
@@ -23,6 +23,7 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         if initial is not None:
             self.name.setText(initial['name'])
             self.density.setText(format(initial['density_kg_m3'], '.15g'))
+        self.base_color = MaterialBaseColor(initial.get('base_color', '') if initial else '', translate=self.text)
         if settings is not None:
             self.library_button = QtWidgets.QPushButton(self.text('Choose From Library…'))
             self.library_button.setAutoDefault(False)
@@ -30,7 +31,8 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
             form.addRow(self.library_button)
         form.addRow(self.text('Material name'), self.name)
         form.addRow(self.text('Density (kg/m³)'), self.density)
-        note = QtWidgets.QLabel(self.text('Selected bodies: {count}. Appearance is not changed.')
+        form.addRow(self.text('Base color'), self.base_color)
+        note = QtWidgets.QLabel(self.text('Selected bodies: {count}. Explicit Appearance overrides are preserved.')
                                 .format(count=selection_count))
         note.setWordWrap(True)
         note.setTextFormat(QtCore.Qt.PlainText)
@@ -73,6 +75,7 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
                 return False
             self.name.setText(dialog.material['name'])
             self.density.setText(format(dialog.material['density_kg_m3'], '.15g'))
+            self.base_color.setText(dialog.material.get('base_color', ''))
             self.error.clear()
             return True
         finally:
@@ -80,7 +83,7 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
 
     def accept(self):
         try:
-            self.material = material_entry(self.name.text(), self.density.text())
+            self.material = material_entry(self.name.text(), self.density.text(), self.base_color.text())
         except ValueError as exc:
             self.error.setText(self.text(str(exc)))
             return

@@ -15,6 +15,7 @@ from OCP.gp import gp_Pnt2d
 from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import _FRACTIONS, _exact_edge_set, _same_points, cylindrical_rectangle
 from UI.model.surface_body import SurfaceBody, rectangular_surface_edges
+from UI.model.spline_isocurve_trim import spline_isocurve_families
 
 _MAX_CURVES = 16
 _TOL = 1.e-7
@@ -181,10 +182,12 @@ def face_isocurves(face, count_u, count_v):
     for count in (count_u, count_v):
         if type(count) is not int or not 0 <= count <= _MAX_CURVES:
             raise ValueError('Choose 0–16 isocurves in each parameter direction.')
-    kinds = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.TORUS, cad.GeomType.SPHERE)
+    spline_kinds = (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+    kinds = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.TORUS, cad.GeomType.SPHERE,
+             *spline_kinds)
     if not isinstance(face, cad.Face) or face.geom_type not in kinds:
         raise ValueError('Isocurve Analysis supports bounded planes, simple cylinder, cone or sphere trims, '
-                         'and regular torus trims.')
+                         'regular torus trims and bounded nonperiodic Bézier or B-spline faces.')
     planar_edges, radius, full = None, None, False
     toroidal = face.geom_type == cad.GeomType.TORUS
     spherical = face.geom_type == cad.GeomType.SPHERE
@@ -210,6 +213,8 @@ def face_isocurves(face, count_u, count_v):
               (adaptor.FirstVParameter(), adaptor.LastVParameter()))
     if any(not math.isfinite(lo) or not math.isfinite(hi) or hi - lo <= _TOL for lo, hi in bounds):
         raise ValueError('The face does not have a finite nondegenerate parameter domain.')
+    if face.geom_type in spline_kinds:
+        return FaceIsocurves(*spline_isocurve_families(face, (count_u, count_v), bounds), None)
     if face.geom_type == cad.GeomType.PLANE and planar_edges is None:
         return _clipped_planar_isos(face, adaptor, bounds, (count_u, count_v))
     torus_periodic = _torus_trim(face, adaptor, bounds) if toroidal else (False, False)

@@ -137,7 +137,7 @@ class SectionController:
         translate = getattr(getattr(self.owner, 'shell_language', None), 'text', None)
         dialog = SectionDialog(self.owner, self.pointer_target, self.owner.window,
                                entry=entry, preselected=self.preselected() if entry is None else None,
-                               translate=translate)
+                               translate=translate, measurement_source=self.measurement_source)
         self.editor, self.preview = dialog, None
         dialog.preview_changed.connect(self.preview_cut)
 
@@ -162,6 +162,33 @@ class SectionController:
         dialog.flush_preview()
         self.owner.plotter.setFocus()
         return True
+
+    def measurement_source(self):
+        editor = self.editor
+        part = self.manager.current_part
+        building = getattr(self.owner, 'active_operation_dialog', None)
+        if editor is None or building is not editor or editor.selecting_plane or editor.plane is None or part is None:
+            return None
+        main = self.plotter.actors.get('main_part')
+        if main is None or not main.GetVisibility():
+            return None
+        solids = list(part.solids())
+        ids = tuple(index for index in range(len(solids)) if index not in self.browser.hidden_bodies)
+        if not ids:
+            return None
+        # Represent the requested geometric plane without Flip or hatch
+        # presentation flags; changing those must not invalidate a result.
+        cut = editor.parameters().orient(editor.plane)
+        labels = []
+        text = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda value: value)
+        for index in ids:
+            item = self.browser.object_rows.get(('body', index))
+            labels.append(item.text(0) if item is not None else text('Body {number}').format(number=index + 1))
+        identity = id(part), ids, tuple(labels), cut.origin, cut.normal
+        # Preserve the count even for over-limit input so the explicit
+        # measurement can report a useful error instead of silently omitting bodies.
+        entries = tuple((index, label, solids[index]) for index, label in zip(ids, labels, strict=True))
+        return identity, entries, cut
 
     def close_handles(self):
         if self.handles is not None:
@@ -256,7 +283,9 @@ class SectionController:
                                  mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface'))
                         pieces.append((int(index), piece))
             self._pieces = tuple(pieces)
-        colors = getattr(self.browser, '_rendered_body_colors', {})
+        colors = (getattr(self.browser, '_presented_material_colors', {}) |
+                  getattr(self.browser, '_rendered_body_colors', {}) |
+                  getattr(self.browser, '_presented_component_colors', {}))
         return tuple(SectionBody(index, mesh, colors.get(index)) for index, mesh in self._pieces)
 
     def _overlays(self):
@@ -278,6 +307,8 @@ class SectionController:
                     yield actor.GetMapper()
 
     def refresh(self, *, render=True, force=False):
+        if self.editor is not None and self.editor.measurement is not None:
+            self.editor.measurement.source_changed()
         actors = getattr(self.plotter, 'actors', None)
         current = self._current() if actors is not None else None
         main = actors.get('main_part') if current is not None else None

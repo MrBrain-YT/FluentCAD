@@ -37,7 +37,7 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline, ScreenEdgeCache
 from UI.model.selection_window import LassoWindow, SelectionWindow
 from UI.model.project_selection import ProjectSelection
-from UI.model.object_visibility import OBJECT_CATEGORIES, ObjectVisibility
+from UI.model.object_visibility import ObjectVisibility, project_object_category
 from UI.model.look_at import LookTarget
 from UI.model.incremental_move import validate_move_increments
 from UI.model.sketch_constraints import (
@@ -272,7 +272,7 @@ class ActionManager():
             keys.add(picked[actor])
         if len(keys) == 1:
             key, = keys
-            if key in names and self.object_visibility.visible(OBJECT_CATEGORIES.get(key[0])):
+            if key in names and self.object_visibility.visible(project_object_category(self, key)):
                 plane = self._look_at_plane(key)
                 if plane is not None:
                     return 'plane', plane
@@ -397,7 +397,7 @@ class ActionManager():
                             if (actor := actors.get(name)) is not None and actor in self.selected_scene_actors)
             if len(selected) == 1:
                 key, = selected
-                if self.object_visibility.visible(OBJECT_CATEGORIES.get(key[0])):
+                if self.object_visibility.visible(project_object_category(self, key)):
                     return self._look_at_plane(key)
         return None
 
@@ -752,11 +752,16 @@ class ActionManager():
             forward = np.asarray(camera.GetDirectionOfProjection())
             depth = np.dot(center - origin, forward)
             radius = np.dot(half_size, abs(forward))
+            reflection_far = (self.reflection_far_depth(camera)
+                              if getattr(self, 'reflection_far_depth', None) is not None else None)
             if camera.GetParallelProjection():
                 padding = max(radius * .05, 1e-6)
                 # Orthographic projection can include geometry behind the
                 # eye position while preserving screen scale and framing.
-                camera.SetClippingRange(depth - radius - padding, depth + radius + padding)
+                far = depth + radius
+                if reflection_far is not None:
+                    far = max(far, reflection_far)
+                camera.SetClippingRange(depth - radius - padding, far + padding)
                 return
             renderer.ResetCameraClippingRange()
             near, far = camera.GetClippingRange()
@@ -767,6 +772,8 @@ class ActionManager():
                 # the nearest bounds or a camera inside the model need room.
                 nearest = depth - radius
                 safe_near = nearest * .9 if nearest > 0 else far * 1e-5
+                if reflection_far is not None:
+                    far = max(far, reflection_far)
                 camera.SetClippingRange(max(1e-8, min(near, safe_near)), far * 1.2)
         finally:
             self._adjusting_clipping = False
@@ -3597,7 +3604,7 @@ class ActionManager():
             self.clear_scene_hover(render=False)
             selection = self.project_selection
             for key, outline in list(selection.outlines.items()):
-                if OBJECT_CATEGORIES.get(key[0]) in suppressed:
+                if project_object_category(self, key) in suppressed:
                     self.highlight_renderer.RemoveActor(outline)
                     del selection.outlines[key]
             for actor, color in list(self.selected_scene_actors.items()):
@@ -3780,7 +3787,7 @@ class ActionManager():
                 actor = self.plotter.add_mesh(mesh, opacity=.3 if isinstance(geometry, cad_core.Plane) and not user_frame else 1.,
                                               line_width=3, point_size=10, name=name, pickable=True,
                                               reset_camera=False, render=False, **style)
-                self.object_visibility.set(actor, 'construction', True)
+                self.object_visibility.set(actor, 'joint_origin' if joint else 'construction', True)
                 self.visible_datum_planes.add(feature_id)
                 if isinstance(geometry, cad_core.Plane) and (label := self.parametric_graph.feature_name(feature_id)):
                     center = np.asarray(mesh.center)
@@ -4687,8 +4694,8 @@ class ActionManager():
                               and previous['features'] == data['features'])
             if (decorated_only or same_model_after_component_edit(previous, data)
                     or same_solid_after_surface_edit(previous, data)):
-                # These fields do not affect OCC results or the appearance of
-                # the body; keep the scene live during their Undo/Redo too.
+                # Keep the native actor and topology for metadata-only edits.
+                # Browser refresh reapplies inherited material and component tints.
                 self.parametric_graph = graph
                 if self.project_selection.components:
                     self.clear_scene_hover(render=False)
@@ -4703,6 +4710,8 @@ class ActionManager():
                     self.graph_undo.append(previous)
                     self.graph_redo.clear()
                 self.timeline_callback()
+                if previous.get('body_materials') != data.get('body_materials'):
+                    self.plotter.render()
                 return
         visible_spatial = []
         visible_datums = () if reset_history else tuple(self.visible_datum_planes)

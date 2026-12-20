@@ -54,6 +54,13 @@ class CurvatureWorkspaceTest(unittest.TestCase):
             self.assertGreater(np.count_nonzero(fields[:, 3]), 100)
             warm = self.plotter.screenshot()[210, 300, :3]
             self.assertGreater(int(warm[0]), int(warm[1]))
+            dialog.curvature_modes.setCurrentIndex(dialog.curvature_modes.findData('mean'))
+            dialog.curvature_limit.setValue(.3)
+            dialog.flush()
+            self.assertTrue(dialog.curvature_display.isEnabled())
+            self.assertEqual(evaluate.call_count, 1)
+            mean = self.plotter.screenshot()[210, 300, :3]
+            self.assertFalse(np.array_equal(mean, warm))
             dialog.curvature_modes.setCurrentIndex(dialog.curvature_modes.findData('maximum'))
             dialog.curvature_limit.setValue(-.1)
             dialog.flush()

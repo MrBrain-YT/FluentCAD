@@ -69,6 +69,36 @@ class MaterialValidationTest(unittest.TestCase):
         self.assertEqual([changed.body_material(i) for i in range(2)], [None, None])
         self.assertEqual(graph.body_material(0)['name'], 'Steel')
 
+    def test_material_base_color_version_gates_current_and_history(self):
+        import json
+        from zipfile import ZipFile
+
+        from UI.model.component_graph import component_occurrence_projection, create_components_from_bodies, prepare_child_component
+
+        feature = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 4, 3]})
+        graph, (root,) = create_components_from_bodies(FeatureGraph([feature]), [(0, 'Root part')])
+        occurrence = component_occurrence_projection(graph)[0][root].occurrence.identity
+        graph, _child = prepare_child_component(graph, occurrence, 'Nested group')
+        tinted = graph.edit_body_material([0], {'name': 'Copper', 'density_kg_m3': 8960., 'base_color': '#C8754A'})
+        self.assertEqual(tinted.body_material_base_colors(), {0: '#c8754a'})
+        self.assertIs(tinted.latest_solid, graph.latest_solid)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'nested-tint.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph,
+                          graph_history={'undo': [], 'redo': [tinted.to_data()]})
+            with ZipFile(path) as old:
+                files = {name: old.read(name) for name in old.namelist()}
+            manifest = json.loads(files['manifest.json'])
+            self.assertEqual(manifest['version'], 218)
+            load_snapshot(path, include_feature_graph=True)
+            forged = Path(directory) / 'old-version.fcad'
+            manifest['version'] = 217
+            with ZipFile(forged, 'w') as archive:
+                for name, value in files.items():
+                    archive.writestr(name, json.dumps(manifest) if name == 'manifest.json' else value)
+            with self.assertRaisesRegex(ValueError, 'base color'):
+                load_snapshot(forged)
+
     def test_duplicates_and_bad_density_cannot_attach_to_a_different_body(self):
         value = {'name': 'Stone', 'density_kg_m3': 2400}
         for names in ((), (None,), ('repeated', 'repeated')):
@@ -176,6 +206,56 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
         loaded = load_snapshot(file, include_feature_graph=True)[-1]
         self.assertEqual(loaded.body_material(right), preset)
         self.assertIsNone(loaded.body_material(1 - right))
+
+    def test_optional_base_color_precedence_and_undo_preserve_actor_identity(self):
+        import numpy as np
+
+        from UI.main.body_coloring import COLOR_ARRAY
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.action_manager, owner.report_status = manager, Mock()
+        browser = owner.model_browser = ModelBrowser(owner.window)
+        manager.timeline_callback = lambda: browser.refresh(manager)
+        feature = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 4, 3]})
+        graph = FeatureGraph([feature])
+        manager.install_parametric_graph(graph)
+        actor = plotter.actors['main_part']
+        body_key = graph.body_names[graph.latest_solid_id][0]
+        self.assertNotIn(COLOR_ARRAY, actor.mapper.dataset.cell_data)
+
+        def confirm(dialog):
+            dialog.name.setText('Custom copper')
+            dialog.density.setText('8900.')
+            dialog.base_color.setText('bad')
+            dialog.accept()
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Rejected)
+            self.assertIn('#RRGGBB', dialog.error.text())
+            dialog.base_color.setText('#C8754A')
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(PhysicalMaterialDialog, 'exec', confirm):
+            self.assertTrue(owner.open_physical_material({('body', 0)}))
+        self.assertEqual(manager.parametric_graph.body_material(0)['base_color'], '#c8754a')
+        self.assertIs(plotter.actors['main_part'], actor)
+        array = actor.mapper.dataset.cell_data[COLOR_ARRAY]
+        self.assertTrue(np.all(array[:, :3] == (200, 117, 74)))
+        browser.set_body_appearances([{'body': body_key, 'color': '#13579b'}])
+        self.assertTrue(np.all(actor.mapper.dataset.cell_data[COLOR_ARRAY][:, :3] == (19, 87, 155)))
+        browser.set_body_appearances([])
+        self.assertTrue(np.all(actor.mapper.dataset.cell_data[COLOR_ARRAY][:, :3] == (200, 117, 74)))
+        self.assertFalse(browser.body_appearance_snapshot())
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(COLOR_ARRAY, actor.mapper.dataset.cell_data)
+        self.assertTrue(manager.redo_solid())
+        self.assertTrue(np.all(actor.mapper.dataset.cell_data[COLOR_ARRAY][:, :3] == (200, 117, 74)))
+        self.assertEqual(len(manager.parametric_graph.features), 1)
+        self.assertIs(plotter.actors['main_part'], actor)
 
     def test_browser_assignment_undo_redo_and_reopen_use_density_without_geometry_changes(self):
         plotter = pv.Plotter(off_screen=True, window_size=(600, 400))

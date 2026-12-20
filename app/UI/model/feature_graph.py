@@ -418,6 +418,19 @@ class FeatureGraph:
                 return material
         return material_for_body(self._body_materials or {}, names, self._material_source_index(index))
 
+    def body_material_base_colors(self):
+        """Skip lineage resolution entirely for documents with no authored tints."""
+        if not (any('base_color' in material for material in (self._body_materials or {}).values())
+                or any(isinstance(member, dict) and isinstance(material := member.get('material'), dict)
+                       and 'base_color' in material
+                       for feature in self._features
+                       if isinstance(members := feature.parameters.get('members'), list)
+                       for member in members)):
+            return {}
+        names = self.body_names.get(self.latest_solid_id, ())
+        return {i: material['base_color'] for i in range(len(names))
+                if (material := self.body_material(i)) is not None and 'base_color' in material}
+
     def is_material_only_edit_of(self, previous):
         return (previous is not None
                 and (self._body_materials or {}) != (previous._body_materials or {})

@@ -152,6 +152,34 @@ class LiveSectionPanelTest(unittest.TestCase):
         self.addCleanup(fixture.close_active)
         self.plotter.show(auto_close=False)
 
+    def test_real_panel_measures_visible_solids_and_travels_with_current_cut(self):
+        self.assertTrue(self.layout.inspect_solid_analysis('section'))
+        dialog = self.layout.active_operation_dialog
+        graph = self.manager.parametric_graph
+        original = self.manager.current_part
+        dialog.set_plane(SectionPlane.principal('XY'), 'XY')
+        panel = dialog.measurement
+        panel.setChecked(True)
+        panel.compute.click()
+        self.assertTrue(panel.copy.isEnabled())
+        self.assertGreater(panel.results.rows[0].measurements.area_mm2, 0.)
+        actor = self.plotter.actors['main_part']
+        with_cut = actor.GetMapper().GetInput()
+        dialog.hatch.setChecked(False)
+        dialog.flush_preview()
+        self.assertTrue(panel.copy.isEnabled())
+        dialog.offset.setValue(20.)
+        dialog.flush_preview()
+        self.assertFalse(panel.copy.isEnabled())
+        self.assertIsNone(panel.results)
+        self.layout.cancel_selection()
+        self.assertIsNone(self.layout.active_operation_dialog)
+        self.assertEqual(self.sections.book.entries, ())
+        self.assertIs(self.manager.parametric_graph, graph)
+        self.assertIs(self.manager.current_part, original)
+        self.assertIs(actor.GetMapper().GetInput(), with_cut)
+        self.assertFalse(self.manager.graph_undo)
+
     def test_center_of_mass_marker_follows_section_visibility_without_another_command(self):
         from PySide6 import QtCore, QtWidgets
         from UI.main.mass_controller import MassController

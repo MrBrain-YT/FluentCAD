@@ -141,6 +141,7 @@ class RenderedMeasureTest(unittest.TestCase):
             self.assertEqual(manager.selected_face_ids, {0})
             self.assertEqual(manager.selected_vertices, {})
             dialog.precision.setValue(6)
+            dialog.angle_precision.setValue(5)
             dialog.secondary.setCurrentIndex(dialog.secondary.findData('cm'))
             dialog.delta.setChecked(False)
             self.assertEqual(label.GetInput(), '7.211103 mm (0.721110 cm)')
@@ -156,7 +157,7 @@ class RenderedMeasureTest(unittest.TestCase):
             commit.assert_not_called()
         self.assertTrue(layout.open_measure())
         again = layout.active_operation_dialog
-        self.assertEqual(again.display_options(), {'precision': 6, 'secondary_unit': 'cm', 'xyz_delta': False,
+        self.assertEqual(again.display_options(), {'precision': 6, 'angle_precision': 5, 'secondary_unit': 'cm', 'xyz_delta': False,
                                                    'show_snaps': False})
         again.buttons.button(QtWidgets.QDialogButtonBox.Close).click()
         self.assertIsNone(layout.active_operation_dialog)

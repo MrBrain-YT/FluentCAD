@@ -272,11 +272,12 @@ class SurfaceDialog(QtWidgets.QDialog):
 
     def create_curvature_controls(self, form):
         self.curvature_modes = QtWidgets.QComboBox()
-        for key, label in (('gaussian', 'Gaussian'), ('minimum', 'Principal Minimum'), ('maximum', 'Principal Maximum')):
+        for key, label in (('gaussian', 'Gaussian'), ('minimum', 'Principal Minimum'), ('maximum', 'Principal Maximum'),
+                           ('mean', 'Mean curvature')):
             self.curvature_modes.addItem(self.text(label), key)
         self.curvature_modes.setCurrentIndex(self.curvature_modes.findData(self.initial.mode))
         self.curvature_kind = self.initial.mode
-        self.curvature_limits = {'gaussian': .04, 'minimum': .2, 'maximum': -.2}
+        self.curvature_limits = {'gaussian': .04, 'minimum': .2, 'maximum': -.2, 'mean': .2}
         self.curvature_limits[self.initial.mode] = self.initial.limit
         form.addRow(self.text('Type'), self.curvature_modes)
         self.curvature_limit = _CurvatureNumber()
@@ -305,28 +306,29 @@ class SurfaceDialog(QtWidgets.QDialog):
         return scale**2 if self.curvature_kind == 'gaussian' else scale
 
     def remember_curvature_limit(self, value):
-        lower = 1.e-9 if self.curvature_kind == 'gaussian' else -1.e6
+        lower = 1.e-9 if self.curvature_kind in ('gaussian', 'mean') else -1.e6
         self.curvature_limits[self.curvature_kind] = max(lower, min(1.e6, value / self.curvature_scale()))
         self.queue()
 
     def update_curvature_controls(self):
         self.curvature_kind = self.curvature_modes.currentData()
         gaussian = self.curvature_kind == 'gaussian'
+        signed_map = gaussian or self.curvature_kind == 'mean'
         scale = self.curvature_scale()
         unit = self.manager.document_units
         with QtCore.QSignalBlocker(self.curvature_limit):
-            self.curvature_limit.setRange(1.e-9 * scale if gaussian else -1.e6 * scale, 1.e6 * scale)
+            self.curvature_limit.setRange(1.e-9 * scale if signed_map else -1.e6 * scale, 1.e6 * scale)
             self.curvature_limit.setValue(self.curvature_limits[self.curvature_kind] * scale)
             self.curvature_limit.setSuffix(f' 1/{unit}' + ('²' if gaussian else ''))
             self.curvature_limit.setSingleStep(.01 * scale)
-        self.curvature_display.setEnabled(gaussian)
+        self.curvature_display.setEnabled(signed_map)
         colors = ('stop:0 #4d1ca6, stop:.25 #30a1ec, stop:.5 #33a35e, stop:.75 #ffda33, stop:1 #e8361c'
-                  if gaussian else 'stop:0 #33a35e, stop:.499 #33a35e, stop:.5 #de3630, stop:1 #de3630')
+                  if signed_map else 'stop:0 #33a35e, stop:.499 #33a35e, stop:.5 #de3630, stop:1 #de3630')
         self.curvature_bar.setStyleSheet('QWidget#curvatureLegend { background: '
                                         'qlineargradient(x1:0, y1:0, x2:1, y2:0, ' + colors + '); }')
         self.curvature_legend.setText(
             self.text('Purple/blue: negative · Green: zero · Yellow/red: positive · Gray: undefined')
-            if gaussian else self.text('Green: meets limit · Red: outside limit · Gray: undefined'))
+            if signed_map else self.text('Green: meets limit · Red: outside limit · Gray: undefined'))
         self.queue()
 
     def set_direction(self, vector, name):

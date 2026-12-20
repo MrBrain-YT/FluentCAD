@@ -316,6 +316,7 @@ class LayoutManager:
                     ('Fillet', 'F', self.open_model_fillet),
                     ('Move / Copy', 'M', self.open_move_copy),
                     ('Appearance', 'A', self.open_appearance),
+                    ('Component Color Cycling', 'Shift+N', lambda: self.view_controls.toggle_component_color_cycling()),
                     ('As-Built Rigid Joint', 'Shift+J', self.shortcut_as_built_joint),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
@@ -2907,6 +2908,7 @@ class LayoutManager:
                     view=self.view_controls.snapshot(), recovery=(self.recovery.path, self.recovery.last),
                     legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo,
                     meshes=self.document_meshes(), canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None),
+                    component_color_cycling=getattr(self.model_browser, 'component_color_cycling', False),
                     active_component_occurrence=getattr(manager, 'active_component_occurrence', None))
 
     def restore_document_state(self, state, path):
@@ -2952,6 +2954,7 @@ class LayoutManager:
             surfaces.sync(None)
             surfaces.hidden = set((state.get('view') or {}).get('hidden_surface_bodies', ()))
             self.model_browser.set_surface_body_rows(())
+        self.model_browser.set_component_color_cycling(False)
         self.model_browser.reset_visibility()
         self.model_browser.set_body_appearances([])
         self.model_browser.set_face_appearances([])
@@ -2995,6 +2998,7 @@ class LayoutManager:
         if meshes is not None:
             meshes.install(state.get('meshes', ()))
             self.model_browser.set_mesh_rows(meshes.meshes)
+        self.view_controls.set_component_color_cycling(state.get('component_color_cycling', False), restore=True)
         self.view_controls.restore(view)
         if fresh:
             self.plotter.enable_parallel_projection()
@@ -9015,7 +9019,7 @@ class LayoutManager:
         language = getattr(getattr(self, 'shell_language', None), 'text', None)
         length_precision, angle_precision = getattr(manager, 'dimension_precision', (3, 3))
         display = {'precision': self.settings.value('measure/precision', length_precision, type=int),
-                   'angle_precision': angle_precision,
+                   'angle_precision': self.settings.value('measure/angle_precision', angle_precision, type=int),
                    'secondary_unit': self.settings.value('measure/secondary_unit', '', type=str),
                    'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool),
                    'show_snaps': self.settings.value('measure/show_snaps', False, type=bool)}
@@ -9161,7 +9165,7 @@ class LayoutManager:
                 return False
 
             manager.install_parametric_graph(updated, preserve_camera=True)
-            self.report_status(translate('Physical material updated. Appearance was not changed.'))
+            self.report_status(translate('Physical material updated. Appearance overrides were preserved.'))
             return True
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))

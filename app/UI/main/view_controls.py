@@ -4,6 +4,7 @@ from copy import deepcopy
 from vtkmodules.vtkRenderingAnnotation import vtkAxesActor
 
 from UI.main.canvas_environment import EnvironmentControls
+from UI.main.ground_plane import GroundPlane
 from UI.main.canvas_full_screen import CanvasFullScreen
 from UI.main.display_edge_overlay import DisplayEdgeOverlay
 from UI.main.graphics_menu import GraphicsMenu
@@ -120,8 +121,32 @@ class ViewControls:
         self.style_menu.addSeparator()
         self.dim_edges_action = self.style_menu.addAction('Hidden Edge Dimming…', self.edit_hidden_edges)
         self.style_menu.aboutToShow.connect(self.sync_visual_style)
+        self.component_colors_action = QtGui.QAction('Component Color Cycling', self.menu)
+        self.component_colors_action.setCheckable(True)
+        self.component_colors_action.setProperty('shortcutLabel', 'Shift+N')
+        self.component_colors_action.setToolTip('Temporarily tint solid bodies by component without editing Appearance.')
+        self.component_colors_action.triggered.connect(self.set_component_color_cycling)
+        self.menu.insertAction(first, self.component_colors_action)
         self.environment = EnvironmentControls(owner, self.menu, first, self._environment_changed)
         self.environment.menu.aboutToShow.connect(self._sync_environment_commands)
+        self.ground_visible = False
+        self.ground = None
+        self.ground_action = self.environment.menu.addAction('Ground Plane')
+        self.ground_action.setCheckable(True)
+        self.ground_action.setToolTip('Show a display-only floor in the shaded Design viewport')
+        self.ground_action.triggered.connect(self.set_ground_plane)
+        self.ground_shadow_visible = False
+        self.ground_shadow_action = self.environment.menu.addAction('Ground Shadow')
+        self.ground_shadow_action.setCheckable(True)
+        self.ground_shadow_action.setEnabled(False)
+        self.ground_shadow_action.setToolTip('Cast a directional shadow from visible solid bodies onto the ground')
+        self.ground_shadow_action.triggered.connect(self.set_ground_shadow)
+        self.ground_reflection_visible = False
+        self.ground_reflection_action = self.environment.menu.addAction('Ground Reflection')
+        self.ground_reflection_action.setCheckable(True)
+        self.ground_reflection_action.setEnabled(False)
+        self.ground_reflection_action.setToolTip('Show a neutral mirror of visible solid bodies in the ground')
+        self.ground_reflection_action.triggered.connect(self.set_ground_reflection)
         self.graphics = GraphicsMenu(owner, self.menu, first)
         self.visibility_menu = QtWidgets.QMenu('Object Visibility', self.menu)
         self.menu.insertMenu(first, self.visibility_menu)
@@ -569,6 +594,21 @@ class ViewControls:
         self.sync_visual_style()
         self.sync_projection()
         self._sync_environment_commands()
+        self.component_colors_action.setEnabled(self._camera_commands_allowed() and not self.owner.action_manager.interaction_locked)
+
+    def toggle_component_color_cycling(self):
+        return self.set_component_color_cycling(not self.component_colors_action.isChecked())
+
+    def set_component_color_cycling(self, enabled, *, restore=False):
+        browser = self.owner.model_browser
+        if not restore and (not self._camera_commands_allowed() or self.owner.action_manager.interaction_locked):
+            enabled = getattr(browser, 'component_color_cycling', False)
+        with QtCore.QSignalBlocker(self.component_colors_action):
+            self.component_colors_action.setChecked(enabled)
+        changed = browser.set_component_color_cycling(enabled)
+        if changed and not restore:
+            self.refresh_display()
+        return changed
 
     def sync_visual_style(self):
         self.sync_display_actions()
@@ -665,6 +705,49 @@ class ViewControls:
         enabled = self._camera_commands_allowed()
         for action in self.environment.actions.values():
             action.setEnabled(enabled)
+        self.ground_action.setEnabled(enabled)
+        self.ground_shadow_action.setEnabled(enabled and self.ground_visible)
+        self.ground_reflection_action.setEnabled(enabled and self.ground_visible)
+
+    def set_ground_plane(self, visible, *, notify=True):
+        self.ground_visible = bool(visible)
+        with QtCore.QSignalBlocker(self.ground_action):
+            self.ground_action.setChecked(self.ground_visible)
+        self.ground_shadow_action.setEnabled(self.ground_visible and self._camera_commands_allowed())
+        self.ground_reflection_action.setEnabled(self.ground_visible and self._camera_commands_allowed())
+        if self.ground_visible and self.ground is None:
+            self.ground = GroundPlane(self.owner, self)
+            self.owner.action_manager.reflection_far_depth = self.ground.reflection_far_depth
+        if self.ground is not None:
+            self.ground.sync()
+        if notify:
+            self.owner.action_manager.refresh_camera_clipping()
+            self.owner.plotter.render()
+            if (documents := getattr(self.owner, 'documents', None)) is not None:
+                documents.refresh()
+
+    def set_ground_shadow(self, visible, *, notify=True):
+        self.ground_shadow_visible = bool(visible)
+        with QtCore.QSignalBlocker(self.ground_shadow_action):
+            self.ground_shadow_action.setChecked(self.ground_shadow_visible)
+        if self.ground is not None:
+            self.ground.sync()
+        if notify:
+            self.owner.plotter.render()
+            if (documents := getattr(self.owner, 'documents', None)) is not None:
+                documents.refresh()
+
+    def set_ground_reflection(self, visible, *, notify=True):
+        self.ground_reflection_visible = bool(visible)
+        with QtCore.QSignalBlocker(self.ground_reflection_action):
+            self.ground_reflection_action.setChecked(self.ground_reflection_visible)
+        if self.ground is not None:
+            self.ground.sync()
+        if notify:
+            self.owner.action_manager.refresh_camera_clipping()
+            self.owner.plotter.render()
+            if (documents := getattr(self.owner, 'documents', None)) is not None:
+                documents.refresh()
 
     def _environment_changed(self):
         self.refresh_display()
@@ -935,6 +1018,12 @@ class ViewControls:
             result['modeling_orientation'] = orientation
         if hidden := self.owner.action_manager.object_visibility.hidden:
             result['hidden_categories'] = [key for key in CATEGORY_LABELS if key in hidden]
+        if getattr(self, 'ground_visible', False):
+            result['ground_plane'] = True
+        if getattr(self, 'ground_shadow_visible', False):
+            result['ground_shadow'] = True
+        if getattr(self, 'ground_reflection_visible', False):
+            result['ground_reflection'] = True
         if self.environment.current != 'theme':
             result['environment'] = self.environment.current
         if self.viewport_scene is not None and (views := self.viewport_scene.snapshot()):
@@ -987,6 +1076,9 @@ class ViewControls:
         self.owner.action_manager.move_increments = validate_move_increments(settings.get('move_increments'))
         self.sync_move_increment_action()
         self.environment.set(settings.get('environment', 'theme'), notify=False)
+        self.set_ground_shadow(settings.get('ground_shadow', False), notify=False)
+        self.set_ground_reflection(settings.get('ground_reflection', False), notify=False)
+        self.set_ground_plane(settings.get('ground_plane', False), notify=False)
         self.set_display(settings.get('display', self.owner.default_display_style()), remember=False)
         self.grid_action.setChecked(settings.get('grid', False))
         self.refresh_grid()
@@ -1007,6 +1099,10 @@ class ViewControls:
         if not saved_viewports or self.viewport_scene is None:
             self.hybrid_projection.set_enabled(use_hybrid)
         self.sync_projection()
+        if self.ground is not None:
+            self.ground.sync()
+            self.owner.action_manager.refresh_camera_clipping()
+            self.owner.plotter.render()
         if (sections := getattr(self.owner, 'section_analysis', None)) is not None:
             sections.restore(settings.get('section_analyses'))
         if (mass := getattr(self.owner, 'mass_analysis', None)) is not None:

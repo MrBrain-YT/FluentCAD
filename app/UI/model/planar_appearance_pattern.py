@@ -15,6 +15,10 @@ MAX_PATTERN_AXIS_PX = 1024
 
 def validate_planar_pattern(value):
     """The texture is procedural; never load paths or user scripts."""
+    if isinstance(value, dict) and value.get('kind') == 'image':
+        from UI.model.planar_image_pattern import validate_image_pattern
+
+        return validate_image_pattern(value)
     if not isinstance(value, dict) or set(value) != set(PATTERN_KEYS):
         raise ValueError('Invalid planar appearance pattern.')
     kind = value['kind']
@@ -92,8 +96,17 @@ def plan_pattern_sampling(uv, pattern, *, max_axis=MAX_PATTERN_AXIS_PX):
     size = upper - lower
     if np.min(size) <= 1.e-8 or not np.isfinite(size).all():
         raise ValueError('Pattern projection has no finite planar extent.')
-    raw = size / pattern['pitch_mm'] * PX_PER_PERIOD
+    if pattern['kind'] == 'image':
+        from UI.model.planar_image_pattern import image_tile_sampling
+
+        height, px, py = image_tile_sampling(pattern)
+        density = max(px / pattern['width_mm'], py / height)
+        raw = size * density
+    else:
+        raw = size / pattern['pitch_mm'] * PX_PER_PERIOD
     if not np.isfinite(raw).all() or np.max(raw) > max_axis - 2 * TILE_PADDING:
+        if pattern['kind'] == 'image':
+            raise ValueError('This face is too large for the chosen image width. Increase the image width.')
         raise ValueError('This face is too large for the chosen pattern pitch. Increase the pitch.')
     return PatternSampling(tuple(lower), tuple(upper), tuple(max(2, math.ceil(a)) for a in raw))
 
@@ -105,6 +118,10 @@ def sample_planar_pattern(plan, settings):
     y = (np.arange(height) - TILE_PADDING + .5) / plan.resolution[1]
     x = plan.minimum[0] + x * (plan.maximum[0] - plan.minimum[0])
     y = plan.minimum[1] + y * (plan.maximum[1] - plan.minimum[1])
+    if settings['kind'] == 'image':
+        from UI.model.planar_image_pattern import sample_image_albedo
+
+        return sample_image_albedo(x, y, settings)
     rad = math.radians(settings['angle_deg'])
     k = math.tau / settings['pitch_mm']
     c, s = math.cos(rad), math.sin(rad)

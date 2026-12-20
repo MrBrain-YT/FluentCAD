@@ -1,6 +1,6 @@
 """Model-space measurement for actual OCC faces, edges, points and solids."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import build123d as cad
@@ -22,6 +22,9 @@ class PairMeasurement:
     xyz_delta_mm: tuple[float, float, float] | None = None
     center_distance_mm: float | None = None
     center_points: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    delta_axes: tuple[tuple[float, float, float], ...] | None = None
+    angle_rays: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    angle_extent_mm: float = 0.
 
 
 def geometry_quantities(shape):
@@ -63,18 +66,35 @@ def _oriented_axis(shape):
     return None
 
 
-def _angle(first, second):
+def _angle_geometry(first, second):
     a, b = _oriented_axis(first), _oriented_axis(second)
     if a is None or b is None:
-        return None
-    length = math.hypot(*a[1]) * math.hypot(*b[1])
-    if not length:
-        return None
-    cosine = min(1., abs(sum(left * right for left, right in zip(a[1], b[1]))) / length)
+        return None, None
+    a_length, b_length = math.hypot(*a[1]), math.hypot(*b[1])
+    if not min(a_length, b_length) or not all(map(math.isfinite, (a_length, b_length))):
+        return None, None
+    left = tuple(x / a_length for x in a[1])
+    right = tuple(x / b_length for x in b[1])
+    dot = sum(x * y for x, y in zip(left, right, strict=True))
+    cosine = min(1., abs(dot))
     # Plane normals and straight edge directions are not oriented by the
     # selection order; report the smaller angle between the geometric loci.
-    radians = math.acos(cosine) if a[0] == b[0] else math.asin(cosine)
-    return math.degrees(radians)
+    if a[0] == b[0]:
+        if dot < 0:
+            right = tuple(-x for x in right)
+        return math.degrees(math.acos(cosine)), (left, right)
+    normal, edge = (left, right) if a[0] == 'plane' else (right, left)
+    signed = sum(x * y for x, y in zip(normal, edge, strict=True))
+    in_plane = tuple(x - signed * y for x, y in zip(edge, normal, strict=True))
+    tangent_length = math.hypot(*in_plane)
+    if tangent_length <= 1.e-10:
+        # A perpendicular line has no unique projection direction in the
+        # plane. Choose one well-conditioned in-plane ray for the 90° glyph.
+        axis = min(range(3), key=lambda index: abs(normal[index]))
+        in_plane = tuple(float(i == axis) - normal[axis] * x for i, x in enumerate(normal))
+        tangent_length = math.hypot(*in_plane)
+    tangent = tuple(x / tangent_length for x in in_plane)
+    return math.degrees(math.asin(cosine)), (tangent, edge)
 
 
 def _center_distance(first, second):
@@ -100,7 +120,25 @@ def measure_pair(first, second):
     delta = (tuple(q - p for p, q in zip(*points))
              if isinstance(first, cad.Vertex) and isinstance(second, cad.Vertex) else None)
     center_distance, centers = _center_distance(first, second)
-    return PairMeasurement(float(distance), *points, _angle(first, second), delta, center_distance, centers)
+    angle, rays = _angle_geometry(first, second)
+    angle_extent = 0.
+    if rays is not None:
+        extents = [float(shape.bounding_box().diagonal) for shape in (first, second)]
+        angle_extent = min(extents) if all(math.isfinite(x) and x > 0. for x in extents) else 0.
+    return PairMeasurement(float(distance), *points, angle, delta, center_distance, centers,
+                           angle_rays=rays, angle_extent_mm=angle_extent)
+
+
+def express_delta_in_frame(world_measurement, plane):
+    """Re-express the existing point pair without re-running a CAD measurement."""
+    if world_measurement is None or world_measurement.xyz_delta_mm is None or plane is None:
+        return world_measurement
+    axes = tuple(tuple(axis) for axis in (plane.x_dir, plane.y_dir, plane.z_dir))
+    world_delta = tuple(q - p for p, q in zip(world_measurement.first_point, world_measurement.second_point))
+    delta = tuple(sum(value * component for value, component in zip(world_delta, axis)) for axis in axes)
+    if not all(math.isfinite(value) for value in delta):
+        raise ValueError('The selected coordinate system cannot express a finite XYZ delta.')
+    return replace(world_measurement, xyz_delta_mm=delta, delta_axes=axes)
 
 
 def format_geometry_quantity(quantity, unit, decimals):

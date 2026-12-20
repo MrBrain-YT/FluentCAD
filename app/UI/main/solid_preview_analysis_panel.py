@@ -21,7 +21,8 @@ class SolidPreviewAnalysisPanel(QtWidgets.QGroupBox):
         self.detail.setValue(4)
         self.form.addRow(self.translate('Count'), self.detail)
         self.curvature = QtWidgets.QComboBox(self)
-        for label, key in [('Gaussian', 'gaussian'), ('Minimum', 'minimum'), ('Maximum', 'maximum')]:
+        for label, key in [('Gaussian', 'gaussian'), ('Minimum', 'minimum'), ('Maximum', 'maximum'),
+                           ('Mean curvature', 'mean')]:
             self.curvature.addItem(self.translate(label), key)
         self.form.addRow(self.translate('Curvature'), self.curvature)
         self.limit = QtWidgets.QDoubleSpinBox(self)

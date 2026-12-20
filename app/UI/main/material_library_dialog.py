@@ -1,7 +1,7 @@
 """Select a density preset or manage a library local to this installation."""
 import json
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.material_component_drop import MaterialDragTree
 from UI.model.body_material import validate_body_material
@@ -16,12 +16,28 @@ _MAX_FAVORITES = 128
 _MAX_PAYLOAD = 32768
 
 
-def material_entry(name, density_text):
+def material_entry(name, density_text, base_color=''):
     try:
         density = float(density_text.strip().replace(',', '.'))
     except ValueError as exc:
         raise ValueError('Enter a positive finite density in kg/m³.') from exc
-    return validate_body_material({'name': name, 'density_kg_m3': density})
+    material = {'name': name, 'density_kg_m3': density}
+    if color := base_color.strip():
+        material['base_color'] = color
+    return validate_body_material(material)
+
+
+class MaterialBaseColor(QtWidgets.QLineEdit):
+    """Optional #RRGGBB input stays inside the reviewed operation panel."""
+
+    def __init__(self, value='', *, translate=None):
+        super().__init__(value)
+        text = translate or (lambda value: value)
+        self.setMaxLength(7)
+        self.setClearButtonEnabled(True)
+        self.setPlaceholderText(text('None (use default shading)'))
+        self.setAccessibleName(text('Base color'))
+        self.setToolTip(text('Optional #RRGGBB color used only when Appearance does not override it.'))
 
 
 def _favorite_key(material, scope):
@@ -105,6 +121,7 @@ class MaterialEntryDialog(QtWidgets.QDialog):
         self.name.setMaxLength(MAX_MATERIAL_NAME)
         self.density = QtWidgets.QLineEdit(format(initial['density_kg_m3'], '.15g') if initial else '')
         self.density.setMaxLength(24)
+        self.base_color = MaterialBaseColor(initial.get('base_color', '') if initial else '', translate=self.text)
         self.error = QtWidgets.QLabel()
         self.error.setWordWrap(True)
         self.error.setTextFormat(QtCore.Qt.PlainText)
@@ -114,13 +131,14 @@ class MaterialEntryDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(self)
         form.addRow(self.text('Material name'), self.name)
         form.addRow(self.text('Density (kg/m³)'), self.density)
+        form.addRow(self.text('Base color'), self.base_color)
         form.addRow(self.error)
         form.addRow(self.buttons)
         self.name.selectAll()
 
     def accept(self):
         try:
-            self.edited = self.convert(material_entry(self.name.text(), self.density.text()))
+            self.edited = self.convert(material_entry(self.name.text(), self.density.text(), self.base_color.text()))
         except ValueError as exc:
             self.error.setText(self.text(str(exc)))
             return
@@ -263,6 +281,10 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
                     continue
                 row = QtWidgets.QTreeWidgetItem((name, family, density))
                 row.setData(0, self._MATERIAL_ROLE, material)
+                if color := material.get('base_color'):
+                    swatch = QtGui.QPixmap(13, 13)
+                    swatch.fill(QtGui.QColor(color))
+                    row.setIcon(0, QtGui.QIcon(swatch))
                 row.setData(0, self._FAVORITE_ROLE, key)
                 if source:
                     row.setToolTip(0, source)

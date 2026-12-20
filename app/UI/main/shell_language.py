@@ -2003,6 +2003,11 @@ _RU = {
     'Measure': 'Измерить', 'Measurement': 'Измерение', 'Value': 'Значение', 'Results': 'Результаты',
     'Faces, Edges, Vertices': 'Грани, рёбра, вершины', 'Precision': 'Точность',
     'Length precision': 'Точность длин',
+    'Angle precision': 'Точность углов', 'Clear measurements': 'Очистить измерения',
+    'World XYZ': 'Глобальная XYZ', 'Coordinate System': 'Система координат',
+    'XYZ Delta Coordinate System': 'Система координат для разностей XYZ',
+    'The selected measurement coordinate system is unavailable.': 'Выбранная система координат недоступна.',
+    'The selected measurement coordinate system is invalid.': 'Выбранная система координат некорректна.',
     'Faces': 'Грани', 'Edges': 'Рёбра', 'Vertices': 'Вершины',
     'Center Distance': 'Расстояние между центрами',
     'Section Analysis': 'Анализ сечения', 'Section': 'Сечение', 'Analysis': 'Анализ',
@@ -2013,6 +2018,40 @@ _RU = {
         'Некоторые сохранённые рёбра не найдены. Заново выберите рёбра для анализа.',
     'Select at most 64 edges.': 'Выберите не более 64 рёбер.',
     'Curvature Map Analysis': 'Карта кривизны', 'New Curvature Map Analysis…': 'Создать карту кривизны…',
+    'Section Measurements': 'Измерения сечения',
+    'Measure Cut': 'Измерить сечение',
+    'Combine overlapping sections': 'Объединить перекрывающиеся сечения',
+    'Count overlap once in the combined row. Individual body rows remain unchanged.':
+        'В общей строке перекрытия учитываются один раз. Строки отдельных тел не меняются.',
+    'Combined section': 'Общее сечение', 'Regions': 'Области',
+    'Centroid X': 'Центр площади X', 'Centroid Y': 'Центр площади Y', 'Centroid Z': 'Центр площади Z',
+    'Copy Section Measurements': 'Скопировать измерения сечения',
+    'Measure the current cut to calculate exact planar contours.':
+        'Измерьте текущее сечение, чтобы рассчитать точные плоские контуры.',
+    'Perimeters include inner boundaries; centroids are in world coordinates.':
+        'Периметры включают внутренние границы. Центры площади указаны в глобальных координатах.',
+    'The selected plane does not enclose material on any visible body.':
+        'В выбранной плоскости нет замкнутого сечения видимых тел.',
+    'Planar Image Texture': 'Плоская текстура из изображения',
+    'Image Texture…': 'Текстура из изображения…',
+    'Choose Image Texture': 'Выбрать изображение для текстуры',
+    'Choose Image…': 'Выбрать изображение…', 'No image selected': 'Изображение не выбрано',
+    'Preview on Face': 'Показать на грани', 'Texture placement preview': 'Предпросмотр размещения текстуры',
+    'Preview in the face plane. Crosshair marks the original face centre.':
+        'Вид в плоскости грани. Перекрестие отмечает исходный центр грани.',
+    'Single image': 'Одно изображение', 'Repeat image': 'Повторять изображение',
+    'Image placement': 'Размещение изображения', 'Image width': 'Ширина изображения',
+    'Image Offset X': 'Смещение изображения X', 'Image Offset Y': 'Смещение изображения Y',
+    'Image rotation': 'Угол изображения', 'Image strength': 'Интенсивность изображения',
+    'Undo Preview': 'Отменить правку', 'Redo Preview': 'Повторить правку',
+    'Preview changed. Select Done to keep it.': 'Предпросмотр изменён. Нажмите «Готово», чтобы сохранить.',
+    'Ground Plane': 'Плоскость земли', 'Ground Shadow': 'Тень на земле',
+    'Object Shadows': 'Тени от объектов', 'Ambient Occlusion': 'Фоновое затенение',
+    'Scene Lighting Effect': 'Эффект освещения сцены',
+    'Available in a single shaded view; only one lighting effect can be used at a time.':
+        'Доступно в одном затенённом виде. Можно включить только один эффект освещения.',
+    'Ground Reflection': 'Отражение на земле', 'Joint Origins': 'Начала соединений',
+    'Mean curvature': 'Средняя кривизна',
     'Gaussian': 'Гауссова', 'Principal Minimum': 'Минимальная главная', 'Principal Maximum': 'Максимальная главная',
     'Scale / Limit': 'Шкала / порог', 'Smooth': 'Плавная', 'Bands': 'Полосы',
     'Purple/blue: negative · Green: zero · Yellow/red: positive · Gray: undefined':
@@ -2026,6 +2065,10 @@ _RU = {
     'Solid Face {number}': 'Грань тела №{number}',
     'Constant U (blue)': 'Постоянное U (синие)', 'Constant V (orange)': 'Постоянное V (оранжевые)',
     'Show Isocurve Curvature Comb': 'Показать гребёнку кривизны изокривых',
+    'Temporary preview. Choose a planar or supported curved face, including bounded Bézier and B-spline patches.':
+        'Временный предпросмотр. Выберите плоскую или поддерживаемую кривую грань, включая ограниченные поверхности Безье и B-сплайны.',
+    'Spline isocurves follow the trimmed face. The comb shows local curvature.':
+        'Изокривые сплайна учитывают обрезку грани. Гребёнка показывает локальную кривизну.',
     'Straight isocurves have zero curvature.': 'Кривизна прямых изокривых равна нулю.',
     'Circular isocurve curvature: {value} {unit}⁻¹. Comb length is scaled for display.':
         'Кривизна круговой изокривой: {value} {unit}⁻¹. Длина зубцов масштабирована для отображения.',
@@ -2701,6 +2744,17 @@ _RU = {
     'Choose a different object for the second selection.': 'Для второго выбора укажите другой объект.',
     'Select geometry in the canvas.': 'Укажите геометрию в сцене.',
     'Select a second object to measure distance or angle.': 'Укажите второй объект, чтобы измерить расстояние или угол.',
+    'Base color': 'Базовый цвет', 'None (use default shading)': 'Нет (обычное затенение)',
+    'Enter an optional base color as #RRGGBB.': 'Введите необязательный базовый цвет в формате #RRGGBB.',
+    'Optional #RRGGBB color used only when Appearance does not override it.':
+        'Необязательный цвет #RRGGBB. Применяется, если оформление его не переопределяет.',
+    'Selected bodies: {count}. Explicit Appearance overrides are preserved.':
+        'Выбрано тел: {count}. Явно заданное оформление сохраняется.',
+    'Physical material updated. Appearance overrides were preserved.':
+        'Физический материал обновлён. Явно заданное оформление сохранено.',
+    'Component Color Cycling': 'Цвета компонентов',
+    'Temporarily tint solid bodies by component without editing Appearance.':
+        'Временно окрашивает тела по компонентам, не меняя внешний вид модели.',
     'Object Visibility': 'Видимость объектов', 'Origins': 'Начала координат',
     'Construction': 'Вспомогательная геометрия', 'Camera': 'Камера',
     'Enter Full Screen': 'На весь экран', 'Exit Full Screen': 'Выйти из полноэкранного режима',

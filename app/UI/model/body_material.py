@@ -4,13 +4,21 @@ from UI.model.mass_properties import validated_density
 
 
 def validate_body_material(material):
-    if not isinstance(material, dict) or set(material) != {'name', 'density_kg_m3'}:
+    required = {'name', 'density_kg_m3'}
+    if not isinstance(material, dict) or not required <= set(material) <= required | {'base_color'}:
         raise ValueError('Invalid physical material.')
     name = material['name']
     if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 80
             or not all(char.isprintable() for char in name)):
         raise ValueError('Enter a material name of up to 80 characters.')
-    return {'name': name.strip(), 'density_kg_m3': validated_density(material['density_kg_m3'])}
+    assigned = {'name': name.strip(), 'density_kg_m3': validated_density(material['density_kg_m3'])}
+    if 'base_color' in material:
+        color = material['base_color']
+        if (not isinstance(color, str) or len(color) != 7 or not color.startswith('#')
+                or any(ch not in '0123456789abcdefABCDEF' for ch in color[1:])):
+            raise ValueError('Enter an optional base color as #RRGGBB.')
+        assigned['base_color'] = color.lower()
+    return assigned
 
 
 def validate_body_materials(data):
@@ -48,3 +56,24 @@ def edit_body_materials(materials, names, indices, material):
         else:
             output[names[index]] = material
     return validate_body_materials(output)
+
+def has_material_base_color(graph_records):
+    """Detect authored colors in live, draft, history and cached source records."""
+    def colored(material):
+        return isinstance(material, dict) and 'base_color' in material
+
+    for graph in graph_records:
+        if not isinstance(graph, dict):
+            continue
+        direct = graph.get('body_materials')
+        if isinstance(direct, dict) and any(colored(material) for material in direct.values()):
+            return True
+        if not isinstance(graph.get('features'), list):
+            continue
+        for step in graph['features']:
+            args = step.get('parameters') if isinstance(step, dict) else None
+            members = args.get('members') if isinstance(args, dict) else None
+            if isinstance(members, list) and any(isinstance(item, dict) and colored(item.get('material'))
+                                                 for item in members):
+                return True
+    return False

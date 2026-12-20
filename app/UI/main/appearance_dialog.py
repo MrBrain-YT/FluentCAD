@@ -4,7 +4,9 @@ import pyvista as pv
 
 from UI.main.appearance_favorites import AppearanceFavorites, favorite_key
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
+from UI.main.face_image_editor import FaceImageEditor
 from UI.model.appearance_finish import FINISH_KEYS, finish_key
+from UI.model.appearance_draft_history import AppearanceDraftHistory
 from UI.model.appearance_identity import validate_swatch_id
 from UI.model.appearance_palette import (
     new_swatch_id, remove_appearance_asset, remove_appearance_swatch, replace_applied_color,
@@ -104,6 +106,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.browser = owner.model_browser
         self.part = self.manager.current_part
         self.graph = self.manager.parametric_graph
+        self.documents = getattr(owner, 'documents', None)
+        self.document = getattr(self.documents, 'current', None)
         self.bodies = list(self.part.solids())
         self.names = self.browser._current_body_ids()
         self.face_owners = self.browser.body_topology(self.bodies).owners
@@ -117,6 +121,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
         self.original_palette = self.browser.appearance_palette_snapshot()
         self.palette = self.browser.appearance_palette_snapshot()
+        self.preview_history = AppearanceDraftHistory(self.draft, self.faces, self.palette)
         self.targets = set(index for index in initial if 0 <= index < len(self.bodies))
         self._body_targets = self.targets
         if self._face_mode:
@@ -198,8 +203,16 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.remove_pattern_button = QtWidgets.QPushButton(self.translate('Remove pattern'))
         self.remove_pattern_button.clicked.connect(lambda: self._preview_pattern(None))
         pattern_row.addWidget(self.pattern_button, 1)
+        self.image_pattern_button = QtWidgets.QPushButton(self.translate('Image Texture…'))
+        self.image_pattern_button.clicked.connect(self._edit_image_pattern)
+        pattern_row.addWidget(self.image_pattern_button, 1)
         pattern_row.addWidget(self.remove_pattern_button)
         layout.addLayout(pattern_row)
+        self.image_pattern_editor = FaceImageEditor(self.manager.document_units, self, translate=self.translate)
+        self.image_pattern_editor.accepted.connect(self._apply_image_pattern)
+        self.image_pattern_editor.cancelled.connect(self.image_pattern_editor.hide)
+        self.image_pattern_editor.hide()
+        layout.addWidget(self.image_pattern_editor)
 
         design_heading = QtWidgets.QHBoxLayout()
         design_heading.addWidget(QtWidgets.QLabel('In This Design'), 1)
@@ -251,6 +264,12 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.message.hide()
         layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.undo_preview = self.buttons.addButton(self.translate('Undo Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.redo_preview = self.buttons.addButton(self.translate('Redo Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        for button, redo in ((self.undo_preview, False), (self.redo_preview, True)):
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _checked=False, forward=redo: self.step_preview(redo=forward))
+        self._sync_preview_history()
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText('Done')
@@ -337,8 +356,54 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.pattern_button.setVisible(self._face_mode)
         self.remove_pattern_button.setVisible(self._face_mode)
         self.pattern_button.setEnabled(bool(self.targets))
+        self.image_pattern_button.setVisible(self._face_mode)
+        self.image_pattern_button.setEnabled(bool(self.targets))
+        if not self._face_mode or self.image_pattern_editor.review_targets != self.targets:
+            self.image_pattern_editor.hide()
         styles = self.browser.face_appearance_index(self.bodies).resolve_styles(self.faces) if self._face_mode else {}
         self.remove_pattern_button.setEnabled(any('pattern' in styles.get(index, {}) for index in self.targets))
+
+    def _sync_preview_history(self):
+        self.undo_preview.setEnabled(self.preview_history.can_undo)
+        self.redo_preview.setEnabled(self.preview_history.can_redo)
+
+    def _show_appearance_frame(self, frame):
+        if not self._current_scene():
+            return False
+        self.browser.preview_appearance(bodies=frame.bodies, faces=frame.faces)
+        self.draft, self.faces, self.palette = frame.bodies, frame.faces, frame.palette
+        return True
+
+    def _record_preview(self, *, bodies=None, faces=None, palette=None):
+        try:
+            changed = self.preview_history.publish(
+                self.draft if bodies is None else bodies, self.faces if faces is None else faces,
+                self.palette if palette is None else palette, self._show_appearance_frame)
+        except (RuntimeError, ValueError) as error:
+            self._status(str(error))
+            return False
+        self._sync_preview_history()
+        return changed
+
+    def step_preview(self, *, redo=False):
+        try:
+            if not self.preview_history.step(self._show_appearance_frame, redo=redo):
+                return False
+        except (RuntimeError, ValueError) as error:
+            self._status(str(error))
+            return False
+        if self.selected_swatch is not None:
+            asset = self._asset(self.selected_swatch)
+            if asset is None:
+                self._choose_color_source(self.selected_color)
+            else:
+                self._choose_color_source(asset['color'], identity=self.selected_swatch)
+        self.image_pattern_editor.hide()
+        self._update_design()
+        self._refresh_reset()
+        self._sync_preview_history()
+        self._status('Preview changed. Select Done to keep it.')
+        return True
 
     def _preview_pattern(self, pattern):
         if not self._current_scene():
@@ -357,10 +422,41 @@ class AppearanceDialog(QtWidgets.QDialog):
         except ValueError as error:
             self._status(str(error))
             return False
-        self.faces = draft
-        self.browser.preview_face_appearances(draft)
+        if draft != self.faces and not self._record_preview(faces=draft):
+            return False
         self._refresh_reset()
         self._status(self.browser.appearance_pattern_warning or 'Pattern preview. Select Done to keep it.')
+        return True
+
+    def _edit_image_pattern(self):
+        if not self._current_scene() or not self._face_mode or not self.targets:
+            return False
+        if any(self._body_from_face(face) is None for face in self.targets):
+            self._status('Select visible faces in the current view.')
+            return False
+        try:
+            index = self.browser.face_appearance_index(self.bodies)
+            for face in self.targets:
+                index.pattern_frame(face)
+            styles = index.resolve_styles(self.faces)
+            selected = [styles.get(face, {}).get('pattern') for face in sorted(self.targets)]
+            seed = selected[0] if all(pattern == selected[0] for pattern in selected) else None
+            extent = min(self.part.faces()[face].bounding_box().diagonal for face in self.targets)
+            self.image_pattern_editor.restart(seed, self.targets, extent)
+        except (ValueError, RuntimeError) as error:
+            self._status(str(error))
+            return False
+        self.image_pattern_editor.show()
+        return True
+
+    def _apply_image_pattern(self, pattern):
+        if self.image_pattern_editor.review_targets != self.targets:
+            self.image_pattern_editor.set_error('The selected faces changed. Reopen Image Texture.')
+            return False
+        if not self._preview_pattern(pattern):
+            self.image_pattern_editor.set_error(self.message.text())
+            return False
+        self.image_pattern_editor.hide()
         return True
 
     def _edit_pattern(self):
@@ -374,7 +470,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         existing = index.resolve_styles(self.faces)
         values = [existing.get(face, {}).get('pattern') for face in sorted(self.targets)]
         seed = (values[0] if values and all(value == values[0] for value in values) else None)
-        seed = seed or {'kind': 'stripes', 'pitch_mm': 4, 'angle_deg': 0, 'strength': 60}
+        if seed is None or seed['kind'] == 'image':
+            seed = {'kind': 'stripes', 'pitch_mm': 4, 'angle_deg': 0, 'strength': 60}
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle(self.translate('Set planar pattern…'))
         form = QtWidgets.QFormLayout(dialog)
@@ -455,12 +552,14 @@ class AppearanceDialog(QtWidgets.QDialog):
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None or not self._current_scene():
                 return False
+            bodies, faces = self.draft, self.faces
             if not create:
                 finish = dialog.edited[swatch_index(dialog.edited, identity)].get('finish')
-                self.draft = update_appearance_asset_links(self.draft, identity, dialog.new_color, finish=finish)
-                self.faces = update_appearance_asset_links(self.faces, identity, dialog.new_color, finish=finish)
-                self.browser.preview_appearance(bodies=self.draft, faces=self.faces)
-            self.palette = dialog.edited
+                bodies = update_appearance_asset_links(bodies, identity, dialog.new_color, finish=finish)
+                faces = update_appearance_asset_links(faces, identity, dialog.new_color, finish=finish)
+            if (bodies, faces, dialog.edited) != (self.draft, self.faces, self.palette):
+                if not self._record_preview(bodies=bodies, faces=faces, palette=dialog.edited):
+                    return False
             self._choose_color_source(dialog.new_color, identity=identity)
             self._update_design()
             self._status('Color saved in this design. Select Done to keep it.')
@@ -469,9 +568,10 @@ class AppearanceDialog(QtWidgets.QDialog):
             dialog.deleteLater()
 
     def _remove_asset(self, identity):
-        self.palette = remove_appearance_asset(self.palette, identity)
-        self.draft = update_appearance_asset_links(self.draft, identity, None)
-        self.faces = update_appearance_asset_links(self.faces, identity, None)
+        if not self._record_preview(palette=remove_appearance_asset(self.palette, identity),
+                                    bodies=update_appearance_asset_links(self.draft, identity, None),
+                                    faces=update_appearance_asset_links(self.faces, identity, None)):
+            return False
         if self.selected_swatch == identity:
             self._choose_color_source(self.selected_color)
         self._update_design()
@@ -481,14 +581,16 @@ class AppearanceDialog(QtWidgets.QDialog):
         dialog = AppearanceSwatchDialog(self.palette, color, name, replaces=replaces, parent=self,
                                         used=any(item.get('color') == replaces for item in (*self.draft, *self.faces)))
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None or not self._current_scene():
                 return False
+            bodies, faces = self.draft, self.faces
             if (dialog.update_bodies.isEnabled() and dialog.update_bodies.isChecked()
                     and replaces is not None and dialog.new_color != replaces):
-                self.draft = replace_applied_color(self.draft, replaces, dialog.new_color)
-                self.faces = replace_face_appearance_color(self.faces, replaces, dialog.new_color)
-                self.browser.preview_appearance(bodies=self.draft, faces=self.faces)
-            self.palette = dialog.edited
+                bodies = replace_applied_color(bodies, replaces, dialog.new_color)
+                faces = replace_face_appearance_color(faces, replaces, dialog.new_color)
+            if (bodies, faces, dialog.edited) != (self.draft, self.faces, self.palette):
+                if not self._record_preview(bodies=bodies, faces=faces, palette=dialog.edited):
+                    return False
             self.color.setText(dialog.new_color.upper())
             self._update_design()
             self._status('Color saved in this design. Select Done to keep it.')
@@ -497,7 +599,8 @@ class AppearanceDialog(QtWidgets.QDialog):
             dialog.deleteLater()
 
     def _remove_swatch(self, color):
-        self.palette = remove_appearance_swatch(self.palette, color)
+        if not self._record_preview(palette=remove_appearance_swatch(self.palette, color)):
+            return False
         self._update_design()
         self._status('Saved color removed from the palette. Model appearance stays unchanged.')
 
@@ -634,7 +737,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.message.setVisible(bool(message))
 
     def _current_scene(self):
-        return self.manager.current_part is self.part and self.manager.parametric_graph is self.graph
+        return (self.manager.current_part is self.part and self.manager.parametric_graph is self.graph
+                and getattr(self.documents, 'current', None) is self.document)
 
     def _paint(self, targets, color, *, identity=None, finish=None):
         if not self._current_scene():
@@ -659,8 +763,8 @@ class AppearanceDialog(QtWidgets.QDialog):
             if faces == self.faces:
                 self._status('The selected faces already have this appearance.')
                 return True
-            self.faces = faces
-            self.browser.preview_face_appearances(faces)
+            if not self._record_preview(faces=faces):
+                return False
             self._update_design()
             self._status('Face color preview. Select Done to keep it.')
             return True
@@ -674,8 +778,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         if draft == self.draft and faces == self.faces:
             self._status('The selected bodies already have this appearance.')
             return True
-        self.browser.preview_appearance(bodies=draft, faces=faces)
-        self.draft, self.faces = draft, faces
+        if not self._record_preview(bodies=draft, faces=faces):
+            return False
         self._update_design()
         count = len(targets)
         self._status(f'Preview on {count} {"body" if count == 1 else "bodies"}. Select Done to keep it.')
@@ -795,6 +899,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             if actor is not None:
                 self.previous_highlights.append((actor, actor.GetVisibility()))
                 actor.SetVisibility(False)
+        self.browser.prefer_appearance_preview(True)
         self.browser.body_target_picker = self._browser_selection
         self._sync_targets(sync_tree=True)
         for widget in (self.owner.plotter, self.browser.viewport()):
@@ -814,6 +919,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             actor.SetVisibility(visible)
         self.previous_highlights.clear()
         self.browser.sync_scene_selection()
+        self.browser.prefer_appearance_preview(False)
         if result == QtWidgets.QDialog.Accepted and self._current_scene():
             self.browser.finish_appearance_preview(
                 bodies=self.draft if self.draft != self.original else None,

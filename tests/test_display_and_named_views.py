@@ -82,7 +82,7 @@ class DisplayAndNamedViewsTest(unittest.TestCase):
     def test_display_menu_toggle_respects_sketch_and_does_not_change_style(self):
         owner, controls = self.layout()
         self.assertEqual([a.text() for a in owner.view_menu.actions() if not a.isSeparator()],
-                         ['Visual Style', 'Environment', 'Graphics Preset', 'Effects', 'Object Visibility',
+                         ['Visual Style', 'Component Color Cycling', 'Environment', 'Graphics Preset', 'Effects', 'Object Visibility',
                           'Camera', 'More View Commands', 'Enter Full Screen'])
         self.assertIn('Fit', [action.text() for action in controls.more_view_menu.actions()])
         controls.style_actions['edges'].trigger()
@@ -95,6 +95,8 @@ class DisplayAndNamedViewsTest(unittest.TestCase):
         self.assertEqual(controls.display, 'edges')
         owner.action_manager.sketch_editing = True
         controls.projection_menu.aboutToShow.emit()
+        controls.sync_display_menu()
+        self.assertFalse(controls.component_colors_action.isEnabled())
         self.assertFalse(controls.projection_options[False].isEnabled())
         self.assertFalse(controls.set_projection(False))
         self.assertTrue(owner.plotter.camera.GetParallelProjection())

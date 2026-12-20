@@ -5,6 +5,7 @@ from dataclasses import replace
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.section_measurement_panel import SectionMeasurementPanel
 from UI.model.section_analysis import SectionParameters, SectionPlane
 
 
@@ -16,7 +17,7 @@ class SectionDialog(QtWidgets.QDialog):
     scene_read_only = True
     result_shape = None
 
-    def __init__(self, owner, source_at_pointer, parent=None, *, entry=None, preselected=None, translate=None):
+    def __init__(self, owner, source_at_pointer, parent=None, *, entry=None, preselected=None, translate=None, measurement_source=None):
         super().__init__(parent)
         self.owner = owner
         self.manager = owner.action_manager
@@ -87,6 +88,11 @@ class SectionDialog(QtWidgets.QDialog):
         swatch.addWidget(self.color_button)
         form.addRow(self.text('Section Color'), swatch)
         layout.addLayout(form)
+        self.measurement = (SectionMeasurementPanel(measurement_source, self.manager.document_units, self,
+                                                    translate=self.text)
+                            if measurement_source is not None else None)
+        if self.measurement is not None:
+            layout.addWidget(self.measurement)
 
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
@@ -156,6 +162,8 @@ class SectionDialog(QtWidgets.QDialog):
         self.sync_fields()
         self.message.setText(self.text('Select a planar face or a construction plane.'))
         self.preview_changed.emit(None, None)
+        if self.measurement is not None:
+            self.measurement.invalidate()
         self.owner.plotter.setFocus()
 
     def set_plane(self, plane, label):

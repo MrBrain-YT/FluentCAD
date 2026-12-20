@@ -1,8 +1,14 @@
 """Read-only Inspect panel for one or two selected CAD objects."""
+from dataclasses import replace
+
+import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
-from UI.model.measure_geometry import GeometryQuantity, format_geometry_quantity, geometry_quantities, measure_pair
+from UI.model.measure_geometry import (
+    GeometryQuantity, express_delta_in_frame, format_geometry_quantity, geometry_quantities, measure_pair,
+)
+from UI.model.user_coordinate_system import USER_FRAME
 from UI.model.measure_selection import MeasureSelection
 
 
@@ -33,7 +39,7 @@ class MeasureDialog(QtWidgets.QDialog):
         options = display or {}
         self.targets = [None, None]
         self.active_slot = 0
-        self.measurement = None
+        self.measurement = self._world_measurement = None
         self._geometry = [(), ()]
         self._result_quantities = ()
         self._error = None
@@ -50,9 +56,13 @@ class MeasureDialog(QtWidgets.QDialog):
         self.precision = QtWidgets.QSpinBox()
         self.precision.setRange(0, 8)
         precision = options.get('precision')
-        self.angle_precision = options.get('angle_precision', 3)
+        angle_precision = options.get('angle_precision')
         self.precision.setValue(precision if type(precision) is int else 3)
         form.addRow(self._text('Length precision'), self.precision)
+        self.angle_precision = QtWidgets.QSpinBox()
+        self.angle_precision.setRange(0, 8)
+        self.angle_precision.setValue(angle_precision if type(angle_precision) is int else 3)
+        form.addRow(self._text('Angle precision'), self.angle_precision)
         self.secondary = QtWidgets.QComboBox()
         self.secondary.addItem(self._text('None'), None)
         for unit in LENGTH_UNITS:
@@ -62,6 +72,20 @@ class MeasureDialog(QtWidgets.QDialog):
         self.delta = QtWidgets.QCheckBox(self._text('XYZ Delta'))
         self.delta.setChecked(options.get('xyz_delta') is not False)
         form.addRow(self.delta)
+        self.frame = QtWidgets.QComboBox()
+        self.frame.setObjectName('measureCoordinateSystem')
+        self.frame.setAccessibleName(self._text('XYZ Delta Coordinate System'))
+        self.frame.addItem(self._text('World XYZ'), None)
+        self._frame_graph = getattr(manager, 'parametric_graph', None)
+        if self._frame_graph is not None:
+            for row, step in enumerate(self._frame_graph.features, 1):
+                if (step.kind == 'datum_plane' and step.parameters.get('method') == USER_FRAME
+                        and isinstance(self._frame_graph.results.get(step.id), cad.Plane)):
+                    self.frame.addItem(f'{row}. {step.name}', step.id)
+        form.addRow(self._text('Coordinate System'), self.frame)
+        form.setRowVisible(self.frame, self.frame.count() > 1)
+        self.frame.setEnabled(self.delta.isChecked())
+        self.delta.toggled.connect(self.frame.setEnabled)
         self.show_snaps = QtWidgets.QCheckBox(self._text('Show Snap Points'))
         self.show_snaps.setChecked(options.get('show_snaps') is True)
         self.show_snaps.setToolTip(self._text('Hold Ctrl to pin points; hold Shift to hide them temporarily.'))
@@ -109,16 +133,22 @@ class MeasureDialog(QtWidgets.QDialog):
         self.copy_button = self.buttons.addButton(self._text('Copy Measurements'),
                                                   QtWidgets.QDialogButtonBox.ActionRole)
         self.copy_button.clicked.connect(self.copy_measurements)
+        self.reset_button = self.buttons.addButton(self._text('Clear measurements'),
+                                                   QtWidgets.QDialogButtonBox.ResetRole)
+        self.reset_button.clicked.connect(self.clear_measurements)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.mode.currentIndexChanged.connect(self.update_filter)
         self.precision.valueChanged.connect(self.populate_results)
+        self.angle_precision.valueChanged.connect(self.populate_results)
         self.secondary.currentIndexChanged.connect(self.populate_results)
         self.delta.toggled.connect(self.populate_results)
+        self.frame.currentIndexChanged.connect(self.populate_results)
         self.reset_for_mode()
 
     def display_options(self):
-        return {'precision': self.precision.value(), 'secondary_unit': self.secondary.currentData(),
+        return {'precision': self.precision.value(), 'angle_precision': self.angle_precision.value(),
+                'secondary_unit': self.secondary.currentData(),
                 'xyz_delta': self.delta.isChecked(), 'show_snaps': self.show_snaps.isChecked()}
 
     def reset_for_mode(self):
@@ -142,6 +172,14 @@ class MeasureDialog(QtWidgets.QDialog):
     def clear_slot(self, index):
         self.targets[index] = None
         self.active_slot = index
+        self.recompute()
+
+    def clear_measurements(self):
+        self.targets = [None, None]
+        self.active_slot = 0
+        self.reset_snap_display()
+        self.hover_target.emit(None)
+        self.hover_measurement.emit(None)
         self.recompute()
 
     def reset_snap_display(self, *_):
@@ -184,11 +222,11 @@ class MeasureDialog(QtWidgets.QDialog):
         return True
 
     def recompute(self):
-        self.measurement, self._error, rows = None, None, []
+        self._world_measurement, self._error, rows = None, None, []
         try:
             self._geometry = [geometry_quantities(item.geometry) if item else () for item in self.targets]
             if all(item is not None for item in self.targets):
-                result = self.measurement = measure_pair(*(item.geometry for item in self.targets))
+                result = self._world_measurement = measure_pair(*(item.geometry for item in self.targets))
                 rows.append(GeometryQuantity('minimum', result.distance_mm, 'length'))
                 if result.center_distance_mm is not None:
                     rows.append(GeometryQuantity('center_distance', result.center_distance_mm, 'length'))
@@ -207,7 +245,7 @@ class MeasureDialog(QtWidgets.QDialog):
             button.setText(self._text(target.kind.title()) if target is not None else self._text('Select'))
 
     def _value_text(self, quantity):
-        precision = self.angle_precision if quantity.unit == 'angle' else self.precision.value()
+        precision = self.angle_precision.value() if quantity.unit == 'angle' else self.precision.value()
         primary = format_geometry_quantity(quantity, self.manager.document_units, precision)
         secondary = self.secondary.currentData()
         if secondary is not None and secondary != self.manager.document_units and quantity.unit != 'angle':
@@ -230,9 +268,29 @@ class MeasureDialog(QtWidgets.QDialog):
         self.results.clear()
         labels = []
         pairs = self._result_quantities
+        coordinate_name = None
+        frame_id = self.frame.currentData() if self.delta.isChecked() else None
+        frame_error = ''
+        self.measurement = self._world_measurement
+        if frame_id is not None and self.measurement is not None and self.measurement.xyz_delta_mm is not None:
+            graph = getattr(self.manager, 'parametric_graph', None)
+            plane = graph.results.get(frame_id) if graph is self._frame_graph and graph is not None else None
+            if not isinstance(plane, cad.Plane):
+                frame_error = self._text('The selected measurement coordinate system is unavailable.')
+            else:
+                try:
+                    self.measurement = express_delta_in_frame(self.measurement, plane)
+                    coordinate_name = self.frame.currentText()
+                except ValueError:
+                    frame_error = self._text('The selected measurement coordinate system is invalid.')
+            if frame_error:
+                self.measurement = replace(self.measurement, xyz_delta_mm=None, delta_axes=None)
+        pair_title = self._text('Results')
         if self.measurement is not None and self.delta.isChecked() and (xyz := self.measurement.xyz_delta_mm) is not None:
             pairs = (*pairs, *(GeometryQuantity(key, value, 'length') for key, value in zip(('dx', 'dy', 'dz'), xyz)))
-        sections = [(self._text('Results'), pairs)]
+            if coordinate_name is not None:
+                pair_title += f' · {coordinate_name}'
+        sections = [(pair_title, pairs)]
         sections.extend((self._text('Selection {index}').format(index=index + 1), quantities)
                         for index, quantities in enumerate(self._geometry))
         for section, quantities in sections:
@@ -246,12 +304,13 @@ class MeasureDialog(QtWidgets.QDialog):
                 child = QtWidgets.QTreeWidgetItem(parent, [title, value])
                 child.setToolTip(0, title)
                 child.setToolTip(1, self._text('Click to copy: {value}').format(value=value))
-                child.setData(0, QtCore.Qt.UserRole, item.key if section == self._text('Results') else None)
+                child.setData(0, QtCore.Qt.UserRole, item.key if section == pair_title else None)
                 labels.append(f'{title}: {value}')
             parent.setExpanded(True)
         self._copy_text = '\n'.join(labels)
         self.copy_button.setEnabled(bool(labels))
-        self.message.setText(self._error or (
+        self.reset_button.setEnabled(any(self.targets))
+        self.message.setText(self._error or frame_error or (
             self._text('Select geometry in the canvas.') if not any(self.targets)
             else self._text('Select a second object to measure distance or angle.') if not all(self.targets) else ''))
         self.display_changed.emit()

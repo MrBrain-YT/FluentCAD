@@ -20,6 +20,7 @@ from UI.model.appearance_identity import validate_swatch_id
 from UI.model.body_appearance import validate_appearance_color
 
 from UI.model.planar_appearance_pattern import MAX_PATTERN_TILES, planar_pattern_frame, validate_planar_pattern
+from UI.model.planar_image_pattern import MAX_DOCUMENT_IMAGE_CHARS
 
 MAX_FACE_OVERRIDES = 1024
 MAX_FACE_EDGES = 128
@@ -32,6 +33,7 @@ def validate_face_appearances(entries):
         raise ValueError('Invalid face appearances.')
     normalized = []
     seen = set()
+    image_chars = 0
     for entry in entries:
         if (not isinstance(entry, dict) or not {'body', 'face'} <= entry.keys()
                 or set(entry) - {'body', 'face', 'color', 'swatch', 'finish', 'pattern'}
@@ -52,6 +54,10 @@ def validate_face_appearances(entries):
             style['color'] = validate_appearance_color(entry['color'])
         if 'pattern' in entry:
             style['pattern'] = validate_planar_pattern(entry['pattern'])
+            if style['pattern']['kind'] == 'image':
+                image_chars += len(style['pattern']['image'])
+                if image_chars > MAX_DOCUMENT_IMAGE_CHARS:
+                    raise ValueError('Too many embedded face textures. Reduce the number of textured faces.')
         if 'finish' in entry:
             style['finish'] = validate_appearance_finish(entry['finish'])
         if 'swatch' in entry:

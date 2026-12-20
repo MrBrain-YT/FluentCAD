@@ -47,6 +47,9 @@ from UI.model.sketch_fit_insert import has_sketch_fit_insert_manifest
 from UI.model.sketch_fit_tangent import has_sketch_fit_end_tangent_manifest
 from UI.model.sketch_fit_interior import has_interior_fit_tangent_manifest
 from UI.model.sketch_fit_curvature import has_fit_curvature_manifest
+from UI.model.surface_analysis import has_mean_curvature_manifest
+from UI.model.body_material import has_material_base_color
+from UI.model.planar_image_pattern import has_face_image_pattern
 from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
 from UI.model.body_pattern import BODY_PATTERN_KINDS, BODY_PATTERN_OPTIONS
@@ -634,9 +637,24 @@ def _drawing_archive_version(manifest):
     return 0
 
 
+_GROUND_ARCHIVE_VERSION = 100
+_MEAN_CURVATURE_ARCHIVE_VERSION = 111
 _ASSEMBLY_ARCHIVE_VERSION = 215
 _NESTED_ASSEMBLY_ARCHIVE_VERSION = 217
+_MATERIAL_COLOR_ARCHIVE_VERSION = 218
+_FACE_IMAGE_ARCHIVE_VERSION = 219
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
+
+
+def _uses_ground_display(manifest):
+    view = manifest.get('view')
+    if not isinstance(view, dict):
+        return False
+    flags = {'ground_plane', 'ground_shadow', 'ground_reflection'}.intersection(view)
+    if any(view[key] is not True for key in flags):
+        raise ValueError('Invalid viewport ground plane, shadow or Joint Origins data version.')
+    hidden = view.get('hidden_categories', ())
+    return bool(flags or isinstance(hidden, list) and 'joint_origin' in hidden)
 
 
 def _uses_nested_assembly(manifest):
@@ -992,8 +1010,13 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
                               _surface_archive_version(manifest),
+                              _GROUND_ARCHIVE_VERSION if _uses_ground_display(manifest) else 0,
+                              _MEAN_CURVATURE_ARCHIVE_VERSION if has_mean_curvature_manifest(manifest) else 0,
                               _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0,
-                              _NESTED_ASSEMBLY_ARCHIVE_VERSION if _uses_nested_assembly(manifest) else 0)
+                              _NESTED_ASSEMBLY_ARCHIVE_VERSION if _uses_nested_assembly(manifest) else 0,
+                              _MATERIAL_COLOR_ARCHIVE_VERSION
+                              if has_material_base_color(_snapshot_graph_records(manifest)) else 0,
+                              _FACE_IMAGE_ARCHIVE_VERSION if has_face_image_pattern(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1199,17 +1222,35 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
+                                                                         _GROUND_ARCHIVE_VERSION,
+                                                                         _MEAN_CURVATURE_ARCHIVE_VERSION,
                                                                          _ASSEMBLY_ARCHIVE_VERSION,
                                                                          _NESTED_ASSEMBLY_ARCHIVE_VERSION,
+                                                                         _MATERIAL_COLOR_ARCHIVE_VERSION,
+                                                                         _FACE_IMAGE_ARCHIVE_VERSION,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if has_face_image_pattern(manifest) != (version == _FACE_IMAGE_ARCHIVE_VERSION):
+                raise ValueError('Invalid planar face image data version.')
+            colored_material = has_material_base_color(_snapshot_graph_records(manifest))
+            if (version <= _MATERIAL_COLOR_ARCHIVE_VERSION
+                    and colored_material != (version == _MATERIAL_COLOR_ARCHIVE_VERSION)):
+                raise ValueError('Invalid physical material base color data version.')
+            mean_curvature = has_mean_curvature_manifest(manifest)
+            if (version <= _MEAN_CURVATURE_ARCHIVE_VERSION
+                    and mean_curvature != (version == _MEAN_CURVATURE_ARCHIVE_VERSION)):
+                raise ValueError('Invalid mean curvature data version.')
+            ground_display = _uses_ground_display(manifest)
+            if version <= _GROUND_ARCHIVE_VERSION and ground_display != (version == _GROUND_ARCHIVE_VERSION):
+                raise ValueError('Invalid viewport ground plane, shadow or Joint Origins data version.')
             nested_assembly = _uses_nested_assembly(manifest)
             if version in _LEGACY_NESTED_ASSEMBLY_ARCHIVES:
                 locks = has_component_manifest(manifest, ('component_ground_to_parent', 'component_pose_pin'))
                 if not nested_assembly or locks != (version == 149):
                     raise ValueError('Invalid legacy nested assembly archive data.')
-            elif (version == _NESTED_ASSEMBLY_ARCHIVE_VERSION) != nested_assembly:
+            elif ((version == _NESTED_ASSEMBLY_ARCHIVE_VERSION and not nested_assembly)
+                  or (version < _NESTED_ASSEMBLY_ARCHIVE_VERSION and nested_assembly)):
                 raise ValueError('Unsupported nested assembly archive data.')
             extended_assembly = _uses_extended_assembly(manifest)
             if ((version == _ASSEMBLY_ARCHIVE_VERSION and not extended_assembly)

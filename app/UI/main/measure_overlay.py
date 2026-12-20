@@ -32,14 +32,34 @@ def measurement_segments(result, *, xyz_delta):
     if result.center_points is not None and result.center_distance_mm > 1e-10:
         parts.append(MeasurementSegment('center_distance', *result.center_points, _CENTER))
     if xyz_delta and result.xyz_delta_mm is not None:
-        cursor = list(a)
-        for index, (key, color) in enumerate(_DELTA):
+        cursor = np.asarray(a, dtype=float)
+        axes = result.delta_axes if result.delta_axes is not None else np.eye(3)
+        for (key, color), travel, axis in zip(_DELTA, result.xyz_delta_mm, axes, strict=True):
+            if abs(travel) <= 1.e-10:
+                continue
             before = tuple(cursor)
-            cursor[index] = b[index]
-            after = tuple(cursor)
-            if before != after:
-                parts.append(MeasurementSegment(key, before, after, color))
+            cursor = cursor + travel * np.asarray(axis)
+            parts.append(MeasurementSegment(key, before, tuple(cursor), color))
     return tuple(parts)
+
+
+def measurement_angle_arc(result):
+    """Return a scale-local angle glyph in the same plane as the measured rays."""
+    if result.angle_rays is None or result.angle_deg is None or result.angle_deg <= 1.e-5:
+        return None
+    radius = result.angle_extent_mm * .22
+    if not np.isfinite(radius) or radius <= 1.e-8:
+        return None
+    first, second = np.asarray(result.angle_rays)
+    side = second - np.dot(first, second) * first
+    length = np.linalg.norm(side)
+    if not np.isfinite(length) or length <= 1.e-10:
+        return None
+    side /= length
+    center = (np.asarray(result.first_point) + np.asarray(result.second_point)) * .5
+    angles = np.deg2rad(np.linspace(0., result.angle_deg, 33))
+    points = center + radius * (np.cos(angles)[:, None] * first + np.sin(angles)[:, None] * side)
+    return center, points
 
 
 class MeasureOverlay:
@@ -55,6 +75,7 @@ class MeasureOverlay:
         self.snap_points = ()
         self.label = None
         self.angle_label = None
+        self.angle_arc = None
         self.selection_styles = {}
         self.last = None
 
@@ -219,11 +240,14 @@ class MeasureOverlay:
         self.actors[key] = actor
 
     def _remove_angle_label(self):
-        if self.angle_label is None:
-            return False
-        self.plotter.renderer.RemoveViewProp(self.angle_label)
-        self.angle_label = None
-        return True
+        changed = self.angle_label is not None or self.angle_arc is not None
+        if self.angle_label is not None:
+            self.plotter.renderer.RemoveViewProp(self.angle_label)
+            self.angle_label = None
+        if self.angle_arc is not None:
+            self.plotter.remove_actor(self.angle_arc, render=False)
+            self.angle_arc = None
+        return changed
 
     def _emphasize_angle(self, text):
         if not text or self.last is None:
@@ -239,6 +263,20 @@ class MeasureOverlay:
             label.UseBoundsOff()
             label.SetDisplayOffset(0, 40 if self.label is not None else 10)
             label.SetPosition(*(0.5 * (a + b) for a, b in zip(result.first_point, result.second_point)))
+            if (glyph := measurement_angle_arc(result)) is not None:
+                center, points = glyph
+                vertex_array = np.vstack((center, points, center))
+                lines = np.arange(len(vertex_array) + 1, dtype=np.int64)
+                lines[0], lines[1:] = len(vertex_array), np.arange(len(vertex_array), dtype=np.int64)
+                mesh = pv.PolyData(vertex_array, lines=lines)
+                self.angle_arc = self.plotter.add_mesh(mesh, name='measure_angle_arc', color='#ffdc8c',
+                                                       lighting=False, pickable=False, line_width=3.,
+                                                       reset_camera=False, render=False)
+                self.angle_arc.UseBoundsOff()
+                self._bias_overlay(self.angle_arc)
+                midpoint = points[len(points) // 2]
+                label.SetPosition(*(center + 1.17 * (midpoint - center)))
+                label.SetDisplayOffset(0, 7)
             prop = label.GetTextProperty()
             prop.SetFontSize(15)
             prop.SetColor(1., .87, .55)

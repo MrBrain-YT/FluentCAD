@@ -80,6 +80,32 @@ class SurfaceSettingsTest(unittest.TestCase):
         self.assertFalse(has_custom_zebra_manifest({'view': {'surface_analyses': SurfaceBook().add(
             'zebra', ['sphere'], legacy).serialize()}}))
 
+    def test_mean_curvature_archive_gate_preserves_hidden_and_active_analysis(self):
+        from UI.model.surface_analysis import CurvatureSettings
+
+        with self.assertRaises(ValueError):
+            CurvatureSettings('mean', 0.)
+        settings = CurvatureSettings('mean', .35, bands=True)
+        self.assertEqual(settings.unit, '1/mm')
+        shapes = cad.Sphere(4.)
+        base = SurfaceBook().add('curvature', ['sphere'], settings)
+        for book in (base, base.show(base.entries[0].identity)):
+            with self.subTest(active=bool(book.active)), tempfile.TemporaryDirectory() as loc:
+                path = Path(loc) / 'mean.fcad'
+                save_snapshot(path, shapes, [], [], view={'surface_analyses': book.serialize()})
+                self.assertEqual(SurfaceBook.load(load_snapshot(path, include_view=True)[-1]['surface_analyses']), book)
+                with ZipFile(path) as old:
+                    contents = {name: old.read(name) for name in old.namelist()}
+                manifest = json.loads(contents['manifest.json'])
+                self.assertEqual(manifest['version'], 111)
+                manifest['version'] = 100
+                altered = Path(loc) / 'downgraded.fcad'
+                with ZipFile(altered, 'w') as archive:
+                    for name, value in contents.items():
+                        archive.writestr(name, json.dumps(manifest) if name == 'manifest.json' else value)
+                with self.assertRaisesRegex(ValueError, 'mean curvature'):
+                    load_snapshot(altered)
+
     def test_invalid_settings_rejected_and_zero_tolerance_is_continuous(self):
         for args in ({'low': -91.}, {'high': 0.}, {'tolerance': 3.}, {'low': float('nan')}):
             with self.subTest(args=args), self.assertRaises(ValueError):

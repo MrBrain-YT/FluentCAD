@@ -5,7 +5,7 @@ from math import isclose
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
-from UI.model.object_visibility import OBJECT_CATEGORIES
+from UI.model.object_visibility import project_object_category
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,7 @@ def project_search_objects(owner, mode):
     bodies = tuple(part.solids()) if mode == 'size' and part is not None else ()
     for key, row in owner.model_browser.object_rows.items():
         kind, identity = key
-        if not manager.object_visibility.visible(OBJECT_CATEGORIES.get(kind)):
+        if not manager.object_visibility.visible(project_object_category(manager, key)):
             continue
         if mode == 'size':
             if kind != 'body' or not 0 <= identity < len(bodies):

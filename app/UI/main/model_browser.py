@@ -14,7 +14,7 @@ from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
 from UI.model.face_appearance import FaceAppearanceIndex, validate_face_appearances
-from UI.model.object_visibility import OBJECT_CATEGORIES
+from UI.model.object_visibility import project_object_category
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_appearances, edit_body_appearances,
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
@@ -436,6 +436,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.document.setExpanded(True)
         self.manager = None
         self.component_swatches_enabled = False
+        self.component_color_cycling = False
+        self.suspend_component_colors = False
+        self._presented_component_colors = {}
+        self._presented_material_colors = {}
+        self._appearance_graph = None
         self.object_rows = {}
         self.sketch_annotation_rows = {}
         self._annotation_feature = None
@@ -1717,7 +1722,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select([key for key in keys if key[0] not in ('joint', 'motion_link')])
             visibility = self.manager.object_visibility
-            gated = [key for key in keys if key[0] in ('joint', 'motion_link') or not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
+            gated = [key for key in keys if key[0] in ('joint', 'motion_link') or not visibility.visible(project_object_category(self.manager, key))]
             self.sync_scene_selection(preserve=gated)
             self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
@@ -1904,12 +1909,27 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._apply_component_swatch(row)
         self.viewport().update()
 
+    def set_component_color_cycling(self, enabled):
+        enabled = bool(enabled)
+        if self.component_color_cycling == enabled:
+            return False
+        self.component_color_cycling = enabled
+        self.set_component_swatches(self.component_swatches_enabled)
+        self._update_body_coloring()
+        return True
+
+    def prefer_appearance_preview(self, enabled):
+        if self.suspend_component_colors != enabled:
+            self.suspend_component_colors = enabled
+            if self.component_color_cycling:
+                self._update_body_coloring()
+
     def _apply_component_swatch(self, item):
         from UI.model.timeline_component_scope import component_color
 
         occurrence, _definition = item.data(0, self.COMPONENT_ROLE)
         item.setData(0, self.COMPONENT_SWATCH_ROLE, component_color(occurrence)
-                     if self.component_swatches_enabled else None)
+                     if self.component_swatches_enabled or self.component_color_cycling else None)
 
     def _component_expansion(self):
         return {row.data(0, self.COMPONENT_ROLE)[0]:
@@ -2002,6 +2022,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._update_body_coloring()
             elif old_mask != self._component_hidden_bodies:
                 self._apply_body_visibility()
+            elif graph is not self._appearance_graph and (
+                    self.component_color_cycling or self._presented_material_colors
+                    or (graph is not None and graph.body_material_base_colors())):
+                self._update_body_coloring()
+            self._appearance_graph = graph
             bodies = list(manager.current_part.solids())
             ids = self._current_body_ids() if self.body_labels or graph is not None else ()
             labels = self._resolved_body_labels(bodies, ids) if self.body_labels else {}
@@ -2028,6 +2053,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._colored_actor = self._body_topology = self._body_id_cache = self._body_description_cache = None
             self._rendered_body_colors = {}
             self._rendered_body_opacities = {}
+            self._presented_material_colors = {}
+            self._presented_component_colors = {}
+            self._appearance_graph = None
             self._manually_hidden_bodies.clear()
             self._component_hidden_bodies = set()
         graph = manager.parametric_graph
@@ -2598,21 +2626,41 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         part = self.manager.current_part if self.manager is not None else None
         owners = None
         face_index = None
-        if (entries or faces) and actor is not None and part is not None:
+        component_colors = {}
+        base_colors = {}
+        cycle = self.component_color_cycling and not self.suspend_component_colors
+        graph = getattr(self.manager, 'parametric_graph', None)
+        if (entries or faces or cycle or graph is not None) and actor is not None and part is not None:
             bodies = list(part.solids())
             descriptions = self._body_descriptions(bodies) if any(isinstance(entry['body'], dict) for entry in entries) else None
             styles = resolve_body_styles(entries, bodies, self._current_body_ids(), descriptions=descriptions)
+            if graph is not None:
+                base_colors = graph.body_material_base_colors()
             colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
             opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
             if faces:
                 face_index = self.face_appearance_index(bodies)
                 face_styles = face_index.resolve_styles(faces)
-            if colors or opacities or face_styles:
+            if cycle:
+                from UI.model.component_display_colors import component_display_colors
+
+                component_colors = component_display_colors(self.manager.parametric_graph, self._current_body_ids(),
+                                                           len(bodies))
+            body_finishes = {index: style['finish'] for index, style in styles.items()
+                             if 'finish' in style and index not in component_colors}
+            if colors or opacities or face_styles or base_colors or component_colors or body_finishes:
                 owners = self.body_topology(bodies).owners
-            body_finishes = {index: style['finish'] for index, style in styles.items() if 'finish' in style}
-            if body_finishes or any('finish' in style for style in face_styles.values()):
-                finish_keys = face_finish_keys(owners, body_finishes, face_styles)
-        face_colors = {index: style['color'] for index, style in face_styles.items() if 'color' in style}
+            if component_colors:
+                active_face_styles = {index: style for index, style in face_styles.items()
+                                      if 0 <= index < len(owners) and owners[index] not in component_colors}
+            else:
+                active_face_styles = face_styles
+            if body_finishes or any('finish' in style for style in active_face_styles.values()):
+                finish_keys = face_finish_keys(owners, body_finishes, active_face_styles)
+        else:
+            active_face_styles = face_styles
+        face_colors = {index: style['color'] for index, style in active_face_styles.items() if 'color' in style}
+        presentation_colors = base_colors | colors | component_colors
         pattern_count = sum('pattern' in entry for entry in faces)
         had_texture = self.appearance_finish_texture is not None
         self.appearance_pattern_warning = None
@@ -2623,7 +2671,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     patterns = self._resolved_patterns(face_index, face_styles)
                     if len(patterns) < pattern_count:
                         self.appearance_pattern_warning = 'Some saved patterns no longer match a flat face.'
-                    mesh, texture, albedo = build_planar_pattern_layer(mesh, finish_keys, patterns)
+                    active_patterns = {index: item for index, item in patterns.items() if index in active_face_styles}
+                    mesh, texture, albedo = build_planar_pattern_layer(mesh, finish_keys, active_patterns)
                 except ValueError as error:
                     # Keep saved settings and restore ordinary shading rather
                     # than blocking a refresh when later topology changes.
@@ -2634,10 +2683,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 actor.mapper.SetInputData(mesh)
             self.appearance_finish_texture, self.appearance_albedo_texture = texture, albedo
             self.set_actor_surface_textures(actor, enabled=self._appearance_display_enabled)
-        if actor is not None and (colors or opacities or face_colors or actor is self._colored_actor):
-            configure_body_coloring(actor, owners, colors, enabled=self._appearance_display_enabled,
+        if actor is not None and (presentation_colors or opacities or face_colors or actor is self._colored_actor):
+            configure_body_coloring(actor, owners, presentation_colors, enabled=self._appearance_display_enabled,
                                     opacities=opacities, face_colors=face_colors)
-        self._colored_actor = actor if colors or opacities or face_colors else None
+        self._colored_actor = actor if presentation_colors or opacities or face_colors else None
+        self._presented_component_colors = component_colors
+        self._presented_material_colors = base_colors
         self._rendered_body_colors, self._rendered_body_opacities = colors, opacities
         with QtCore.QSignalBlocker(self):
             for (kind, index), item in self.object_rows.items():

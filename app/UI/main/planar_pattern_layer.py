@@ -153,7 +153,8 @@ def build_planar_pattern_layer(mesh, finishes, patterns):
             tile = projection[i-len(neutral)]
             xy = tile.frame.project(coords[source[mask]])
             uv[dest[mask]] = (tile.plan.local_pixels(xy) + (x,y)) / (width,height)
-            albedo[y:y+h,x:x+w] = sample_planar_pattern(tile.plan,tile.settings)[:,:,None]
+            sample = sample_planar_pattern(tile.plan, tile.settings)
+            albedo[y:y+h, x:x+w] = sample[..., None] if sample.ndim == 2 else sample
             finish = tile.finish
         orm[y:y+h,x:x+w] = _orm_rgb(finish)
     layer.active_texture_coordinates = uv
