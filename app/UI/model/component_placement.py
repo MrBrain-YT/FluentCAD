@@ -147,13 +147,26 @@ def _component(results, creation_id):
     return creation
 
 
-def _members(features, results, definition, body_names):
+def _members(features, results, definition, body_names, *, descendants=None):
+    from types import SimpleNamespace
+    from UI.model.component_graph import descendant_components
+    from UI.model.component_ground import active_grounds, grounded_descendants
+
+    records, _ = component_projection(SimpleNamespace(features=features, results=results))
+    actual = descendant_components(records, definition)
+    if descendants is not None:
+        if not set(descendants) <= set(actual):
+            raise ValueError('The child component hierarchy changed.')
+        selected = {key: actual[key] for key in descendants}
+    else:
+        selected = grounded_descendants(records, active_grounds(features, results), definition)
+    accepted = {definition, *(record.definition.identity for record in selected.values())}
     witnesses = {}
     for feature in features:
         result = results.get(feature.id)
         if isinstance(result, ComponentAssignment):
             for identity in result.body_ids:
-                if result.definition_id == definition:
+                if result.definition_id in accepted:
                     witnesses[identity] = feature.id
                 else:
                     witnesses.pop(identity, None)
@@ -228,6 +241,9 @@ def prepare_placement(graph, creation_id, translation, *, local=False, use_conta
         raise ValueError('Translate is not yet supported for a shared component definition.')
     members = _members(features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     occurrence = creation.occurrence.identity
+    from UI.model.component_pin import require_not_pinned
+
+    require_not_pinned(features, graph.results, (occurrence,))
     previous, frame = placement_world_transform(features, graph.results, source, occurrence)
     args = {'component': creation_id, 'occurrence': occurrence, 'members': members,
             'prior': previous, 'translation': list(translation)}
@@ -262,6 +278,9 @@ def build_component_translation(feature, prefix, results, body_names, seen):
     try:
         active, _ = component_projection(SimpleNamespace(features=prefix, results=results))
         creation = _component(active, creation_id)
+        from UI.model.component_pin import require_not_pinned
+
+        require_not_pinned(prefix, results, (occurrence,))
         if creation.occurrence.identity != occurrence:
             raise ValueError('The destination occurrence changed.')
         if _members(prefix, results, creation.definition.identity, names) != recorded:
@@ -347,6 +366,9 @@ def _independent_member(records, features, results, source, names, creation_id):
     if sum(record.definition.identity == definition for record in records.values()) != 1:
         raise ValueError('Translate is not yet supported for a shared component definition.')
     occurrence = creation.occurrence.identity
+    from UI.model.component_pin import require_not_pinned
+
+    require_not_pinned(features, results, (occurrence,))
     witnesses = _members(features, results, definition, names)
     prior, origin = placement_pose(features, results, source, occurrence)
     return PositionMember(creation_id, occurrence, creation.definition.name, tuple(sorted(witnesses.items())),

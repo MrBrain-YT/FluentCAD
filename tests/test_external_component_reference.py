@@ -212,6 +212,70 @@ class NativeExternalReferenceTest(TestCase):
         self.assertEqual(seen, [cls])
         return answer
 
+    def test_initial_position_uses_viewcube_preview_without_applying_until_confirmed(self):
+        from test_external_component_edit import install_viewport_review_host
+
+        install_viewport_review_host(self.owner)
+        manager = self.manager
+        scene = manager.plotter
+        before = self.source.read_bytes()
+        seen = []
+
+        def run(approve):
+            def drive():
+                dlg = self.owner.panel_inputs.active_dialog
+                if not isinstance(dlg, ExternalPositionDialog):
+                    if dlg is not None:
+                        dlg.reject()
+                    return
+                try:
+                    dlg.findChild(QtWidgets.QDoubleSpinBox, 'externalOffsetY').setValue(45.)
+                    dlg.preview_button.click()
+                    candidate = dlg.candidate
+                    actor = scene.actors.get('external-component-position-preview')
+                    center = ((actor.GetBounds()[2] + actor.GetBounds()[3]) / 2.) if actor is not None else None
+                    seen.append((dlg.parentWidget() is self.owner.operation_content, candidate, center,
+                                 bool(actor.GetPickable()) if actor is not None else None,
+                                 manager.parametric_graph is self.base))
+                    if approve:
+                        dlg.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                finally:
+                    if dlg.result() != QtWidgets.QDialog.Accepted:
+                        dlg.reject()
+
+            timer = QtCore.QTimer(singleShot=True)
+            timer.timeout.connect(drive)
+            timer.start(0)
+            try:
+                with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.source), '')):
+                    return self.owner.run_browser_command('insert_external_component')
+            finally:
+                timer.stop()
+
+        self.assertFalse(run(False))
+        self.assertIs(manager.parametric_graph, self.base)
+        self.assertNotIn('external-component-position-preview', scene.actors)
+        self.assertTrue(run(True))
+        self.assertEqual(len(seen), 2)
+        for hosted, candidate, center, pickable, baseline in seen:
+            self.assertTrue(hosted)
+            self.assertIsNotNone(candidate)
+            self.assertAlmostEqual(center, 45.)
+            self.assertFalse(pickable)
+            self.assertTrue(baseline)
+        self.assertIs(manager.parametric_graph, seen[1][1])
+        self.assertNotIn('external-component-position-preview', scene.actors)
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertEqual(len(manager.graph_undo), 1)
+
+    def test_opening_placement_controls_does_not_round_untouched_values(self):
+        offsets, angles = (1.123456789, 0., -3.987654321), (10.0123456789, 0., -20.0123456789)
+        dlg = ExternalPositionDialog('Part.fcad', 'cm', offsets, angles, editing=True)
+        self.addCleanup(dlg.close)
+        self.assertEqual(dlg.values(), (offsets, angles))
+        dlg.offset_fields[1].setValue(4.5)
+        self.assertEqual(dlg.values(), ((offsets[0], 45., offsets[2]), angles))
+
     def test_browser_link_marker_explicit_open_update_cancel_undo_and_redo(self):
         manager = self.manager
         start = lambda: self.owner.run_browser_command('insert_external_component')

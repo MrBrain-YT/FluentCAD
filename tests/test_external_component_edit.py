@@ -147,6 +147,35 @@ class ExternalEditModelTest(TestCase):
             load_snapshot(saved, include_feature_graph=True)
 
 
+def install_viewport_review_host(owner):
+    """Use the production hosted-dialog bridge with the lightweight Browser fixture."""
+    from UI.main.operation_panel import OperationPanel
+    from UI.main.panel_inputs import PanelInputs
+
+    owner.window.resize(900, 600)
+    owner.sync_cube_navigation = Mock()
+    owner.panel_inputs = PanelInputs(owner)
+    panel = owner.operation_panel = OperationPanel(owner.window.centralWidget())
+    panel.navigation_size = lambda: (96, 96)
+    layout = QtWidgets.QVBoxLayout(panel)
+    owner.operation_title = panel.title = QtWidgets.QToolButton(panel)
+    panel.title.setCheckable(True)
+    panel.title.setChecked(True)
+    layout.addWidget(panel.title)
+    owner.operation_scroll = panel.scroll = QtWidgets.QScrollArea(panel)
+    panel.scroll.setWidgetResizable(True)
+    owner.operation_content = panel.content = QtWidgets.QWidget()
+    QtWidgets.QVBoxLayout(panel.content)
+    panel.scroll.setWidget(panel.content)
+    layout.addWidget(panel.scroll)
+    panel.footer = QtWidgets.QFrame(panel)
+    QtWidgets.QVBoxLayout(panel.footer)
+    layout.addWidget(panel.footer)
+    panel.footer.hide()
+    panel.hide()
+    owner.window.show()
+
+
 class NativeExternalEditTest(TestCase):
     @classmethod
     def setUpClass(cls):
@@ -211,6 +240,61 @@ class NativeExternalEditTest(TestCase):
         result = self.owner.run_browser_command(f'external_component:{command}:{self.occurrence}')
         self.assertEqual(seen, [cls])
         return result
+
+    def test_saved_revision_preview_docks_and_clears_on_selection_without_touching_files(self):
+        install_viewport_review_host(self.owner)
+        manager = self.manager
+        scene = manager.plotter
+        before = self.source.read_bytes(), self.version.read_bytes()
+        seen = []
+
+        def run(approve):
+            def drive():
+                dialog = self.owner.panel_inputs.active_dialog
+                if not isinstance(dialog, SavedExternalRevisionsDialog):
+                    if dialog is not None:
+                        dialog.reject()
+                    return
+                try:
+                    dialog.table.selectRow(0)
+                    dialog.preview_button.click()
+                    actor = scene.actors.get('external-component-revision-preview')
+                    bounds = actor.GetBounds() if actor is not None else None
+                    first = dialog.candidate
+                    dialog.table.selectRow(1)
+                    cleared = ('external-component-revision-preview' not in scene.actors and dialog.candidate is None)
+                    dialog.table.selectRow(0)
+                    dialog.preview_button.click()
+                    seen.append((dialog.parentWidget() is self.owner.operation_content, cleared, first is not None,
+                                 None if bounds is None else bounds[1] - bounds[0],
+                                 dialog.candidate, manager.parametric_graph is self.graph))
+                    if approve:
+                        dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                finally:
+                    if dialog.result() != QtWidgets.QDialog.Accepted:
+                        dialog.reject()
+
+            timer = QtCore.QTimer(singleShot=True)
+            timer.timeout.connect(drive)
+            timer.start(0)
+            try:
+                with patch('PySide6.QtWidgets.QFileDialog.getOpenFileNames',
+                           return_value=([str(self.version), str(self.source)], '')):
+                    return self.owner.run_browser_command(f'external_component:choose_revision:{self.occurrence}')
+            finally:
+                timer.stop()
+
+        self.assertFalse(run(False))
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertTrue(run(True))
+        self.assertEqual(len(seen), 2)
+        for hosted, cleared, staged, width, candidate, unchanged in seen:
+            self.assertTrue(hosted and cleared and staged and unchanged)
+            self.assertAlmostEqual(width, 8.)
+            self.assertIsNotNone(candidate)
+        self.assertIs(manager.parametric_graph, seen[1][4])
+        self.assertEqual((self.source.read_bytes(), self.version.read_bytes()), before)
+        self.assertNotIn('external-component-revision-preview', scene.actors)
 
     def test_select_saved_file_then_replace_then_break_and_undo(self):
         names = self.action_names()

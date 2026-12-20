@@ -7180,6 +7180,15 @@ class LayoutManager:
         if separator and verb == 'surface_body_rail_patch':
             return self.open_rail_patch(surface_id=identity)
 
+        if verb == 'new_child_component' and separator:
+            from UI.main.component_commands import open_new_component
+            return open_new_component(self, parent=identity)
+        if verb in ('ground_child', 'unground_child', 'pin_component', 'unpin_component') and separator:
+            from UI.main.component_commands import ground_child_command, pin_component_command
+
+            if verb in ('ground_child', 'unground_child'):
+                return ground_child_command(self, identity, verb == 'ground_child')
+            return pin_component_command(self, identity, verb == 'pin_component')
         if command == 'activate_root':
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
@@ -9650,7 +9659,7 @@ class LayoutManager:
         ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
 
         self.ribbon_group(top_layout, 'assemble', "Assemble", [
-            ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
+            ("joint_origin", "Joint Origin…", self.create_joint_origin),
             ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
             ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
              self.create_joint_edge_intersection),

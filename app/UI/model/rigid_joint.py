@@ -9,7 +9,9 @@ import build123d as cad
 from UI.model.as_built_pose import AS_BUILT_RELATIVE_POSE, capture_relative_pose, replay_relative_pose, validate_relative_pose
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, CYLINDRICAL_JOINT_KIND,
                                       BALL_JOINT_KIND, MOTION_JOINT_KINDS, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND,
-                                      RIGID_GROUP_KIND, RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
+                                      RIGID_GROUP_KIND, RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection, descendant_components, valid_component_identity)
+from UI.model.component_ground import active_grounds, grounded_descendants
+from UI.model.component_pin import require_not_pinned
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame, resolve_origin_frame
 from UI.model.transforms import move_copy_bodies, place_bodies, place_body_groups
@@ -18,6 +20,8 @@ _MAX_INDEPENDENT_JOINTS = 16
 SCALAR_MOTION_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND))
 MOTION_LINK_KIND = 'motion_link_scalar_pair'
 MAX_RIGID_GROUP_MOVERS = 8
+INCLUDE_CHILDREN = 'include_children'
+FOLLOW_GROUNDED = 'follow_grounded_children'
 _GROUP_EXCLUSIVE = 'A Rigid Group cannot share a Timeline with any other assembly joint or group.'
 JOINT_TARGET_OFFSET = 'target_offset'
 JOINT_TARGET_ANGLE = 'target_angle'
@@ -83,7 +87,9 @@ def dependencies(args):
                 continue
             members = endpoint.get('members')
             deps.update(value for value in (endpoint.get('origin'), endpoint.get('component'),
-                        *(members.values() if isinstance(members, dict) else ())) if isinstance(value, str))
+                        *(members.values() if isinstance(members, dict) else ()),
+                        *(endpoint['children'] if isinstance(endpoint.get('children'), dict) else ()))
+                        if isinstance(value, str))
         return deps
     members = args.get('members')
     return {value for value in (args.get('moving'), args.get('stationary'), args.get('component'),
@@ -95,10 +101,13 @@ def validate_history(features):
     """The supported assembly block remains terminal for solids and ownership."""
     count, active, group_seen, link_seen = 0, False, False, False
     movers = []
+    tangent_seen = False
     permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
         if feature.kind in ASSEMBLY_JOINT_KINDS:
+            if tangent_seen:
+                return feature.id, 'Additional joints cannot follow an active Slider Tangency relationship.'
             count += 1
             if link_seen:
                 return feature.id, 'Assembly joints must precede the Motion Link.'
@@ -113,6 +122,8 @@ def validate_history(features):
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
+        elif feature.kind == 'tangent_slider_relationship':
+            tangent_seen = tangent_seen or not feature.suppressed
         elif feature.kind == MOTION_LINK_KIND:
             if link_seen or len(movers) != 2:
                 return feature.id, 'Motion Link requires exactly one preceding Revolute and Slider pair.'
@@ -528,7 +539,10 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
 
 
 def rigid_group_arguments(args):
-    if (not isinstance(args, dict) or set(args) != {'anchor', 'movers'} or not isinstance(args['movers'], list)
+    if (not isinstance(args, dict) or not {'anchor', 'movers'} <= set(args) <= {'anchor', 'movers', INCLUDE_CHILDREN, FOLLOW_GROUNDED}
+            or any(args[key] is not True for key in (INCLUDE_CHILDREN, FOLLOW_GROUNDED) if key in args)
+            or INCLUDE_CHILDREN in args and FOLLOW_GROUNDED in args
+            or not isinstance(args['movers'], list)
             or not 2 <= len(args['movers']) <= MAX_RIGID_GROUP_MOVERS):
         raise ValueError('Rigid Group needs one stationary component and 2–8 independent moving components.')
     endpoints = (args['anchor'], *args['movers'])
@@ -537,6 +551,8 @@ def rigid_group_arguments(args):
         keys = {'origin', 'component', 'occurrence', 'members'}
         if index:
             keys.add(AS_BUILT_RELATIVE_POSE)
+        if args.get(INCLUDE_CHILDREN) or args.get(FOLLOW_GROUNDED):
+            keys.add('children')
         if not isinstance(endpoint, dict) or set(endpoint) != keys:
             raise ValueError('Invalid Rigid Group endpoint.')
         origin, component, occurrence, members = (endpoint[key] for key in ('origin', 'component', 'occurrence', 'members'))
@@ -544,18 +560,26 @@ def rigid_group_arguments(args):
                 or not isinstance(members, dict) or not 1 <= len(members) <= 1024
                 or any(not _identity(body, 4096) or not _identity(witness) for body, witness in members.items())):
             raise ValueError('Invalid Rigid Group ownership or dependency.')
-        if occurrence in owners or origin in origins or component in components or bodies & members.keys():
+        children = endpoint.get('children', {})
+        if (not isinstance(children, dict) or len(children) > 127
+                or any(not _identity(key) or not valid_component_identity(value) for key, value in children.items())):
+            raise ValueError('Invalid Rigid Group child occurrences.')
+        selected_owners = {occurrence, *children.values()}
+        selected_components = {component, *children}
+        if (len(selected_owners) != len(children) + 1 or len(selected_components) != len(children) + 1
+                or owners & selected_owners or origin in origins or components & selected_components
+                or bodies & members.keys()):
             raise ValueError('Rigid Group components and their owned bodies must be distinct.')
-        owners.add(occurrence)
+        owners.update(selected_owners)
         origins.add(origin)
-        components.add(component)
+        components.update(selected_components)
         bodies.update(members)
         if index:
             validate_relative_pose(endpoint[AS_BUILT_RELATIVE_POSE])
     return endpoints
 
 
-def _group_endpoint(origin_id, prefix, results, body_names, source, records):
+def _group_endpoint(origin_id, prefix, results, body_names, source, records, include_children):
     origin = results.get(origin_id)
     if (not isinstance(origin, JointOrigin) or origin.body_x is None or origin.center_normal is None
             or origin.direction is not None):
@@ -563,21 +587,25 @@ def _group_endpoint(origin_id, prefix, results, body_names, source, records):
     occurrence, supporting = _pose_owner(origin)
     if occurrence is None:
         raise ValueError('Each Rigid Group frame must belong to an explicit independent component.')
-    component = records.get(occurrence)
+    component = next((key for key, record in records.items() if record.occurrence.identity == occurrence), None)
     creation = _component(results, component)
-    members = _members(prefix, results, creation.definition.identity, body_names.get(source, ()))
+    children = (descendant_components(records, creation.definition.identity) if include_children else
+                grounded_descendants(records, active_grounds(prefix, results), creation.definition.identity))
+    members = _members(prefix, results, creation.definition.identity, body_names.get(source, ()),
+                       descendants=children)
     if not supporting <= members.keys():
         raise ValueError('A Rigid Group frame no longer belongs to its saved component.')
     frame = resolve_origin_frame(origin, source, prefix, results, body_names)
-    return {'origin': origin_id, 'component': component, 'occurrence': occurrence, 'members': members}, frame
+    args = {'origin': origin_id, 'component': component, 'occurrence': occurrence, 'members': members}
+    args['children'] = {key: record.occurrence.identity for key, record in children.items()}
+    return args, frame
 
 
-def _group_component_ids(features, results):
-    records, _ = component_projection(SimpleNamespace(features=features, results=results))
-    return {entry.occurrence.identity: identity for identity, entry in records.items()}
+def _group_components(features, results):
+    return component_projection(SimpleNamespace(features=features, results=results))[0]
 
 
-def prepare_rigid_group(graph, stationary, moving):
+def prepare_rigid_group(graph, stationary, moving, *, include_children=False):
     if any(entry.kind in ASSEMBLY_JOINT_KINDS for entry in graph.features):
         raise ValueError(_GROUP_EXCLUSIVE)
     if (not isinstance(moving, (list, tuple)) or not 2 <= len(moving) <= MAX_RIGID_GROUP_MOVERS
@@ -586,20 +614,28 @@ def prepare_rigid_group(graph, stationary, moving):
     source = graph.latest_solid_id
     if source is None:
         raise ValueError('Rigid Group requires an active solid model.')
-    records = _group_component_ids(graph.features, graph.results)
+    records = _group_components(graph.features, graph.results)
 
     def get(origin_id):
-        return _group_endpoint(origin_id, graph.features, graph.results, graph.body_names, source, records)
+        return _group_endpoint(origin_id, graph.features, graph.results, graph.body_names, source, records, include_children)
 
     anchor, fixed = get(stationary)
     movers = []
     for origin_id in moving:
         endpoint, initial = get(origin_id)
+        require_not_pinned(graph.features, graph.results, (endpoint['occurrence'],))
         relative = capture_relative_pose(initial, fixed)
         if not _same_as_built_pose(initial, replay_relative_pose(fixed, relative)):
             raise ValueError('The authored Rigid Group cannot be captured without repositioning.')
         movers.append({**endpoint, AS_BUILT_RELATIVE_POSE: relative})
     args = {'anchor': anchor, 'movers': movers}
+    if include_children:
+        args[INCLUDE_CHILDREN] = True
+    elif any(endpoint['children'] for endpoint in (anchor, *movers)):
+        args[FOLLOW_GROUNDED] = True
+    else:
+        for endpoint in (anchor, *movers):
+            endpoint.pop('children')
     rigid_group_arguments(args)
     return source, args
 
@@ -613,10 +649,13 @@ def _build_rigid_group(feature, prefix, results, body_names, seen):
     source, _ = _assembly_source(feature.input_id, prefix, results, tuple(item['origin'] for item in endpoints))
     original = results[source]
     names = body_names[source]
-    records = _group_component_ids(prefix, results)
+    records = _group_components(prefix, results)
     frames = []
     for endpoint in endpoints:
-        actual, frame = _group_endpoint(endpoint['origin'], prefix, results, body_names, source, records)
+        actual, frame = _group_endpoint(endpoint['origin'], prefix, results, body_names, source, records,
+                                        feature.parameters.get(INCLUDE_CHILDREN, False))
+        if 'children' not in endpoint and not actual['children']:
+            actual.pop('children')
         if actual != {key: value for key, value in endpoint.items() if key != AS_BUILT_RELATIVE_POSE}:
             raise ValueError('Rigid Group component ownership changed. No bodies were moved.')
         frames.append(frame)
@@ -624,6 +663,7 @@ def _build_rigid_group(feature, prefix, results, body_names, seen):
     desired_frames = [fixed]
     placements = {}
     for endpoint, initial in zip(endpoints[1:], frames[1:], strict=True):
+        require_not_pinned(prefix, results, (endpoint['occurrence'],))
         desired = replay_relative_pose(fixed, endpoint[AS_BUILT_RELATIVE_POSE])
         displacement = desired.origin - initial.origin
         if not all(isfinite(value) and abs(value) <= MAX_JOINT_GAP_MM for value in displacement):
@@ -762,6 +802,7 @@ def _prepare_pair(graph, moving, stationary, mode):
     if component is None:
         raise ValueError('The moving occurrence is unavailable.')
     creation = _component(graph.results, component)
+    require_not_pinned(features, graph.results, (moving_occ,))
     members = _members(graph.features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     if not moving_bodies <= members.keys() or stationary_bodies & members.keys():
         raise ValueError('The selected origins no longer match the owned moving and stationary bodies.')
@@ -948,6 +989,7 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         moving_occ, moving_bodies = _pose_owner(first)
         stationary_occ, stationary_bodies = _pose_owner(second)
         creation = _component(results, component)
+        require_not_pinned(prefix, results, (occurrence,))
         if moving_occ != occurrence or creation.occurrence.identity != occurrence or stationary_occ == occurrence:
             raise ValueError('The joint origins no longer refer to the original moving and stationary owners.')
         if (_members(prefix, results, creation.definition.identity, names) != members

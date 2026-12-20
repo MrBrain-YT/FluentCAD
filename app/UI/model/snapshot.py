@@ -153,19 +153,22 @@ def _uses_extended_joint_limits(manifest):
     return False
 
 
-def _uses_assembly_context(manifest):
+def _assembly_context_point_count(manifest):
     from UI.model.assembly_context import CONTEXT_POINT_METHOD
 
+    maximum = 0
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             continue
-        for row in graph['features']:
-            if (isinstance(row, dict) and row.get('kind') == 'datum_point'
+        count = sum(isinstance(row, dict) and row.get('kind') == 'datum_point'
                     and isinstance(args := row.get('parameters'), dict)
-                    and args.get('method') == CONTEXT_POINT_METHOD):
-                return True
-    return False
+                    and args.get('method') == CONTEXT_POINT_METHOD for row in graph['features'])
+        maximum = max(maximum, count)
+    return maximum
 
+
+def _uses_assembly_context(manifest):
+    return _assembly_context_point_count(manifest) > 0
 
 def _uses_v49_modify(manifest):
     for graph in _snapshot_graph_records(manifest):
@@ -529,10 +532,12 @@ def _advanced_projection_archive_version(manifest):
     return version
 
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 185, 204)
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207)
 
 
 def _sketch_construction_archive_version(manifest):
+    from UI.model.assembly_context import (CONTEXT_AXIS_ARCHIVE, CONTEXT_AXIS_METHOD,
+                                          CONTEXT_PLANE_ARCHIVE, CONTEXT_PLANE_METHOD, MULTI_CONTEXT_ARCHIVE)
     from UI.model.construction_geometry import (
         AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_CURVED, PERPENDICULAR_PLANE_AXIS,
         POINT_CONIC_PLANE, POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS,
@@ -547,8 +552,10 @@ def _sketch_construction_archive_version(manifest):
         ('datum_point', POINT_LINE_CONIC): 178,
         ('datum_point', POINT_TWO_CIRCLES): 185,
         ('datum_point', POINT_TWO_CONICS): 204,
+        ('datum_plane', CONTEXT_PLANE_METHOD): CONTEXT_PLANE_ARCHIVE,
+        ('datum_axis', CONTEXT_AXIS_METHOD): CONTEXT_AXIS_ARCHIVE,
     }
-    version = 0
+    version = MULTI_CONTEXT_ARCHIVE if _assembly_context_point_count(manifest) > 1 else 0
     for kind in ('datum_plane', 'datum_axis', 'datum_point'):
         for args in _feature_records(manifest, kind):
             method = args.get('method')
@@ -628,6 +635,18 @@ def _drawing_archive_version(manifest):
 
 
 _ASSEMBLY_ARCHIVE_VERSION = 215
+_NESTED_ASSEMBLY_ARCHIVE_VERSION = 217
+_LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
+
+
+def _uses_nested_assembly(manifest):
+    from UI.model.component_graph import PARENT_COMPONENT, RIGID_GROUP_KIND
+    from UI.model.rigid_joint import FOLLOW_GROUNDED, INCLUDE_CHILDREN
+
+    return (any(PARENT_COMPONENT in args for args in _feature_records(manifest, 'component_create'))
+            or has_component_manifest(manifest, ('component_ground_to_parent', 'component_pose_pin'))
+            or any({FOLLOW_GROUNDED, INCLUDE_CHILDREN} & args.keys()
+                   for args in _feature_records(manifest, RIGID_GROUP_KIND)))
 
 _LEGACY_RELIEF_ARCHIVE_VERSIONS = (99, 106, 112, 113)
 
@@ -973,7 +992,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
                               _surface_archive_version(manifest),
-                              _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0)
+                              _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0,
+                              _NESTED_ASSEMBLY_ARCHIVE_VERSION if _uses_nested_assembly(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1179,9 +1199,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
-                                                                         _ASSEMBLY_ARCHIVE_VERSION)):
+                                                                         _ASSEMBLY_ARCHIVE_VERSION,
+                                                                         _NESTED_ASSEMBLY_ARCHIVE_VERSION,
+                                                                         *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            nested_assembly = _uses_nested_assembly(manifest)
+            if version in _LEGACY_NESTED_ASSEMBLY_ARCHIVES:
+                locks = has_component_manifest(manifest, ('component_ground_to_parent', 'component_pose_pin'))
+                if not nested_assembly or locks != (version == 149):
+                    raise ValueError('Invalid legacy nested assembly archive data.')
+            elif (version == _NESTED_ASSEMBLY_ARCHIVE_VERSION) != nested_assembly:
+                raise ValueError('Unsupported nested assembly archive data.')
             extended_assembly = _uses_extended_assembly(manifest)
             if ((version == _ASSEMBLY_ARCHIVE_VERSION and not extended_assembly)
                     or (version < _ASSEMBLY_ARCHIVE_VERSION and extended_assembly)):

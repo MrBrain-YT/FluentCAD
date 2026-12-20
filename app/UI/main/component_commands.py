@@ -6,7 +6,43 @@ from UI.model.component_graph import EXTERNAL_KIND, component_projection, new_co
 from UI.model.feature_graph import Feature, FeatureGraph
 
 
-def open_new_component(owner):
+def _update_component_lock(owner, occurrence, value, update, status):
+    manager = owner.action_manager
+    if not owner._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+        return False
+    graph, part = manager.parametric_graph, manager.current_part
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+    if graph is None or graph.latest_solid is not part:
+        owner.report_status(tr('Choose an active component.'))
+        return False
+    try:
+        candidate = update(graph, occurrence, value)
+        if candidate is graph or manager.parametric_graph is not graph or manager.current_part is not part:
+            return False
+        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+    except (ValueError, RuntimeError) as exc:
+        owner.report_status(tr(str(exc)))
+        return False
+    owner.report_status(tr(status))
+    return True
+
+
+def ground_child_command(owner, occurrence, enabled):
+    from UI.model.component_ground import set_parent_ground
+
+    return _update_component_lock(owner, occurrence, enabled, set_parent_ground,
+                                  'Component fixed relative to its parent.' if enabled
+                                  else 'Component released from its parent.')
+
+
+def pin_component_command(owner, occurrence, pinned):
+    from UI.model.component_pin import set_component_pin
+
+    return _update_component_lock(owner, occurrence, pinned, set_component_pin,
+                                  'Component pinned in its current pose.' if pinned else 'Component unpinned.')
+
+
+def open_new_component(owner, *, parent=None):
     if not owner._direct_model_allowed():
         owner.report_status('Finish the active operation before creating a component.')
         return False
@@ -17,20 +53,33 @@ def open_new_component(owner):
         return False
     baseline = graph if graph is not None else FeatureGraph()
     creations, _ = component_projection(baseline)
-    requested, accepted = owner.panel_inputs.getText(owner.window, 'New Component', 'Component name',
+    documents = getattr(owner, 'documents', None)
+    document = getattr(documents, 'current', None)
+    original = graph.to_data() if graph is not None else None
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+    title = 'New Child Component' if parent is not None else 'New Component'
+    requested, accepted = owner.panel_inputs.getText(owner.window, tr(title), tr('Component name'),
                                                      text=f'Component {len(creations) + 1}')
-    if not accepted:
+    if (not accepted or owner.action_manager is not manager or manager.parametric_graph is not graph
+            or getattr(documents, 'current', None) is not document or not owner._direct_model_allowed()
+            or (graph is not None and graph.to_data() != original)):
         return False
     try:
         name = requested.strip()
-        feature = Feature.create(f'New Component: {name}', 'component_create', new_component_parameters(name))
-        candidate = baseline.inserting(len(baseline.features), (feature,))
-        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
-        if graph is None:
-            manager.graph_undo.append(baseline.to_data())
+        if parent is None:
+            feature = Feature.create(f'New Component: {name}', 'component_create', new_component_parameters(name))
+            candidate = baseline.inserting(len(baseline.features), (feature,))
+        else:
+            from UI.model.component_graph import prepare_child_component
+
+            if manager.parametric_graph is not graph or graph is None:
+                raise ValueError('Choose an active component.')
+            candidate, _ = prepare_child_component(graph, parent, name)
+        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True,
+                                         initial_undo=baseline if graph is None else None)
         owner.report_status(f'Created component {name}.')
     except (ValueError, RuntimeError) as exc:
-        QtWidgets.QMessageBox.warning(owner.window, 'New Component', str(exc))
+        owner.report_status(tr(str(exc)))
         return False
     return True
 

@@ -4,9 +4,10 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import EXTERNAL_KIND, component_projection
 from UI.model.external_component import (
-    edit_external_position, prepare_chosen_external_revision, prepare_external_break_link,
+    edit_external_position, external_member_ids, prepare_chosen_external_revision, prepare_external_break_link,
     prepare_external_insert, prepare_external_replacement, prepare_external_update,
     read_external_revision, require_same_source, validated_selection,
 )
@@ -40,21 +41,30 @@ def _document_context(owner):
     return (_current_document(owner), manager.parametric_graph, manager.current_part)
 
 
-def _unchanged(owner, context, prior_data):
+def _review_context_matches(owner, manager, context, prior_data):
+    """Check a live review's pinned document without rejecting its own hosted panel."""
+    if owner.action_manager is not manager or manager.active_component_occurrence is not None:
+        return False
     current = _document_context(owner)
-    return (all(before is after for before, after in zip(context, current, strict=True)) and
-            (current[1] is None or current[1].to_data() == prior_data) and
-            owner._direct_model_allowed() and owner.action_manager.active_component_occurrence is None)
+    return (all(before is after for before, after in zip(context, current, strict=True))
+            and (current[1] is None or current[1].to_data() == prior_data))
 
+
+def _unchanged(owner, context, prior_data):
+    return owner._direct_model_allowed() and _review_context_matches(owner, owner.action_manager, context, prior_data)
 
 class ExternalPositionDialog(QtWidgets.QDialog):
     """Bounded six numeric offsets around the source design origin."""
     def __init__(self, label, units, offsets, angles, parent=None, *, editing=False, translate=None):
         super().__init__(parent)
+        self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
 
         tr = translate or (lambda value: value)
         self.factor = LENGTH_UNITS[units]
+        self.stage_position = None
+        self.clear_position = None
+        self.candidate = None
         self.setObjectName('externalComponentPosition')
         self.setWindowTitle(tr('Edit External Position' if editing else 'Initial Position'))
         layout = QtWidgets.QVBoxLayout(self)
@@ -78,10 +88,22 @@ class ExternalPositionDialog(QtWidgets.QDialog):
                 spin.setRange(-limit / factor, limit / factor)
                 spin.setSuffix(suffix)
                 spin.setValue(values[index] / factor)
+                # Preserve exact saved offsets when the visible six-digit
+                # spin value is unchanged.
+                spin.exact_initial = values[index]
+                spin.display_initial = spin.value()
+                spin.valueChanged.connect(self.invalidate)
                 fields.append(spin)
                 form.addRow(tr(caption).format(axis=axis), spin)
         layout.addLayout(form)
+        self.tr = tr
+        self.message = QtWidgets.QLabel()
+        self.message.setTextFormat(QtCore.Qt.PlainText)
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.preview_button = self.buttons.addButton(tr('Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.preview_button.clicked.connect(self.preview_position)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(tr('Apply' if editing else 'Insert'))
         self.buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
         self.buttons.accepted.connect(self.accept)
@@ -89,14 +111,143 @@ class ExternalPositionDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
 
     def values(self):
-        return tuple(field.value() * self.factor for field in self.offset_fields), tuple(
-            field.value() for field in self.angle_fields)
+        def read(fields, factor):
+            return tuple(field.exact_initial if field.value() == field.display_initial else field.value() * factor
+                         for field in fields)
+        return read(self.offset_fields, self.factor), read(self.angle_fields, 1.)
+
+    def invalidate(self, *_):
+        self.candidate = None
+        self.message.clear()
+        if self.clear_position is not None:
+            self.clear_position()
+
+    def _stage(self, show):
+        if self.stage_position is None:
+            return True
+        try:
+            self.candidate = self.stage_position(self.values(), show)
+            self.message.clear()
+            return True
+        except (ValueError, RuntimeError) as error:
+            self.invalidate()
+            self.message.setText(self.tr(str(error)))
+            return False
+
+    def preview_position(self, *_):
+        self._stage(True)
+
+    def accept(self):
+        if self._stage(False):
+            super().accept()
 
 
-class ExternalRevisionDialog(QtWidgets.QDialog):
+def _remove_external_preview(plotter, name):
+    if name in plotter.actors:
+        plotter.remove_actor(name, render=False)
+        plotter.render()
+
+
+def _draw_external_preview(plotter, name, candidate, key):
+    from build123d import Part
+    from UI.model.ModelConverter import b123d_to_pro_mesh
+
+    names = candidate.body_names[candidate.latest_solid_id]
+    members = external_member_ids(candidate.feature_step(key))
+    if not members or any(names.count(identity) != 1 for identity in members):
+        raise ValueError('The placed component cannot be isolated for preview.')
+    solids = candidate.latest_solid.solids()
+    mesh = b123d_to_pro_mesh(Part([solids[names.index(identity)] for identity in members]), .1, .2)
+    if not mesh.n_points:
+        raise ValueError('The placed component cannot be isolated for preview.')
+    plotter.remove_actor(name, render=False)
+    actor = plotter.add_mesh(mesh, name=name, opacity=.55, color='#66b8fc',
+                            pickable=False, reset_camera=False, render=False)
+    actor.UseBoundsOff()
+    plotter.render()
+
+
+def _review_external_position(owner, dialog, context, prior, build):
+    """Preview precisely the candidate that Apply will install, without editing the graph."""
+    manager = owner.action_manager
+    plotter = manager.plotter
+    preview = 'external-component-position-preview'
+    staged = None
+    last_values = None
+
+    def clear():
+        _remove_external_preview(plotter, preview)
+
+    def stage(values, show):
+        nonlocal staged, last_values
+        if not _review_context_matches(owner, manager, context, prior):
+            raise ValueError('The assembly changed. Open the external component command again.')
+        if last_values != values:
+            staged = build(*values)
+            last_values = values
+        candidate, key = staged
+        if show:
+            _draw_external_preview(plotter, preview, candidate, key)
+        return candidate
+
+    dialog.stage_position, dialog.clear_position = stage, clear
+    try:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+            return None
+        if not _unchanged(owner, context, prior):
+            raise ValueError('The assembly changed. Open the external component command again.')
+        return dialog.candidate
+    finally:
+        clear()
+        dialog.deleteLater()
+
+
+class _RevisionPreviewDialog(QtWidgets.QDialog):
+    def setup_preview(self, layout, tr):
+        self.tr = tr
+        self.stage_revision = None
+        self.clear_revision = None
+        self.candidate = None
+        self.message = QtWidgets.QLabel()
+        self.message.setTextFormat(QtCore.Qt.PlainText)
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.preview_button = self.buttons.addButton(tr('Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.preview_button.clicked.connect(lambda: self.stage(True))
+        self.buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+
+    def invalidate(self):
+        self.candidate = None
+        self.message.clear()
+        if self.clear_revision is not None:
+            self.clear_revision()
+
+    def stage(self, show):
+        if self.stage_revision is None:
+            return True
+        try:
+            self.candidate = self.stage_revision(show)
+            self.message.clear()
+            return True
+        except (ValueError, RuntimeError) as error:
+            self.invalidate()
+            self.message.setText(self.tr(str(error)))
+            return False
+
+    def accept(self):
+        if self.stage(False):
+            super().accept()
+
+
+class ExternalRevisionDialog(_RevisionPreviewDialog):
     def __init__(self, basename, old_revision, new_revision, count, old_volume, new_volume,
                  units, parent=None, *, translate=None, replacing=False, old_count=None):
         super().__init__(parent)
+        self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
 
         tr = translate or (lambda value: value)
@@ -117,17 +268,14 @@ class ExternalRevisionDialog(QtWidgets.QDialog):
         note = QtWidgets.QLabel(tr('Only this assembly reference will change. The source file will not be edited.'))
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.setup_preview(layout, tr)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(tr('Apply Update'))
-        self.buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
 
 
-class SavedExternalRevisionsDialog(QtWidgets.QDialog):
+class SavedExternalRevisionsDialog(_RevisionPreviewDialog):
     def __init__(self, choices, current, omitted, units, parent=None, *, translate=None):
         super().__init__(parent)
+        self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
 
         tr = translate or (lambda value: value)
@@ -156,22 +304,51 @@ class SavedExternalRevisionsDialog(QtWidgets.QDialog):
             for col, value in enumerate((revision.basename, label, f'{revision.volume / unit:.8g} {units}³')):
                 self.table.setItem(row, col, QtWidgets.QTableWidgetItem(value))
         layout.addWidget(self.table)
-        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.setup_preview(layout, tr)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(tr('Use Revision'))
-        self.buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        self.table.itemSelectionChanged.connect(lambda: self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(
-            bool(self.table.selectedItems())))
-        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
-        layout.addWidget(self.buttons)
+        self.table.itemSelectionChanged.connect(self.selection_changed)
+        self.selection_changed()
+
+    def selection_changed(self):
+        self.invalidate()
+        enabled = self.revision() is not None
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(enabled)
+        self.preview_button.setEnabled(enabled)
 
     def revision(self):
         row = self.table.currentRow()
         return self.choices[row] if self.table.selectedItems() and row >= 0 else None
 
 
-def _selected_revisions(owner, saved):
+def _review_external_revision(owner, dialog, saved, context, prior, build):
+    manager = owner.action_manager
+    plotter = manager.plotter
+    preview = 'external-component-revision-preview'
+
+    def clear():
+        _remove_external_preview(plotter, preview)
+
+    def stage(show):
+        if not _review_context_matches(owner, manager, context, prior):
+            raise ValueError('The assembly changed. Open the external component command again.')
+        candidate = dialog.candidate if dialog.candidate is not None else build()
+        if show:
+            _draw_external_preview(plotter, preview, candidate, saved.id)
+        return candidate
+
+    dialog.stage_revision, dialog.clear_revision = stage, clear
+    try:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+            return None
+        if not _unchanged(owner, context, prior):
+            raise ValueError('The assembly changed. Open the external component command again.')
+        return dialog.candidate
+    finally:
+        clear()
+        dialog.deleteLater()
+
+
+def _selected_revisions(owner, saved, context, prior):
     tr = _translate(owner)
     current = _current_path(owner)
     directory = str(Path(current).parent) if current else ''
@@ -192,11 +369,48 @@ def _selected_revisions(owner, saved):
             omitted += 1
             continue
         choices.setdefault(revision.revision, revision)
+    if not _unchanged(owner, context, prior):
+        raise ValueError('The assembly changed. Open the external component command again.')
     if not choices:
         raise ValueError('None of the selected files match the reviewed source bodies.')
     dialog = SavedExternalRevisionsDialog(tuple(choices.values()), saved.parameters['revision'], omitted,
                                           owner.action_manager.document_units, owner.window, translate=tr)
-    return dialog.revision() if dialog.exec() == QtWidgets.QDialog.Accepted else None
+    def build():
+        if (revision := dialog.revision()) is None:
+            raise ValueError('Select a saved external revision.')
+        return prepare_chosen_external_revision(context[1], saved.id, revision)
+
+    return _review_external_revision(owner, dialog, saved, context, prior, build)
+
+
+def _named_revision(owner, saved, context, prior):
+    from UI.main.named_project_versions_dialog import NamedVersionPicker
+    from UI.model.external_named_revision import named_external_versions, read_named_external_revision
+
+    tr = _translate(owner)
+    path = _pick_source(owner, 'Choose External Source for Local Version History')
+    if not path or not _unchanged(owner, context, prior):
+        return None
+    source, stamp, versions = named_external_versions(path, saved.parameters['basename'], _current_path(owner))
+    if not versions:
+        raise ValueError('This project has no local named versions.')
+    picker = NamedVersionPicker(source, versions, 'External Source Version History',
+                                'Choose a named version to preview in this assembly:', tr, owner.window)
+    try:
+        version = picker.selection if run_viewport_tool(owner, picker) == QtWidgets.QDialog.Accepted else None
+    finally:
+        picker.deleteLater()
+    if version is None:
+        return None
+    if not _unchanged(owner, context, prior):
+        raise ValueError('The assembly changed. Open the external component command again.')
+    revision = read_named_external_revision(source, stamp, version, saved.parameters['source'])
+    dialog = SavedExternalRevisionsDialog((revision,), saved.parameters['revision'], 0,
+                                          owner.action_manager.document_units, owner.window, translate=tr)
+    dialog.table.selectRow(0)
+    return _review_external_revision(owner, dialog, saved, context, prior, lambda: prepare_chosen_external_revision(
+        context[1], saved.id, revision))
+
 
 
 def _lookup(owner, occurrence):
@@ -227,15 +441,14 @@ def insert_external_component(owner):
         revision = read_external_revision(path, _current_path(owner))
         dialog = ExternalPositionDialog(revision.basename, manager.document_units, (0., 0., 0.), (0., 0., 0.),
                                         owner.window, translate=tr)
-        if dialog.exec() != QtWidgets.QDialog.Accepted:
-            return False
-        if not _unchanged(owner, context, prior):
-            raise ValueError('The assembly changed. Open the external component command again.')
         baseline = graph if graph is not None else FeatureGraph()
-        candidate, _ = prepare_external_insert(baseline, revision, *dialog.values())
-        manager.install_parametric_graph(candidate, preserve_camera=True)
-        if graph is None:
-            manager.graph_undo.append(baseline.to_data())
+        candidate = _review_external_position(owner, dialog, context, prior,
+                                              lambda offsets, angles: prepare_external_insert(
+                                                  baseline, revision, offsets, angles))
+        if candidate is None:
+            return False
+        manager.install_parametric_graph(candidate, preserve_camera=True,
+                                         initial_undo=baseline if graph is None else None)
         manager.plotter.reset_camera()
         return True
     except (OSError, ValueError, RuntimeError) as exc:
@@ -262,28 +475,35 @@ def external_command(owner, occurrence, command):
         if command == 'position':
             dialog = ExternalPositionDialog(args['basename'], manager.document_units, args['offset'], args['angles'],
                                             owner.window, editing=True, translate=tr)
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            candidate = _review_external_position(owner, dialog, context, prior, lambda offsets, angles: (
+                edit_external_position(graph, saved.id, offsets, angles), saved.id))
+            if candidate is None:
                 return False
-            if not _unchanged(owner, context, prior):
-                raise ValueError('The assembly changed. Open the external component command again.')
-            candidate = edit_external_position(graph, saved.id, *dialog.values())
-        elif command == 'choose_revision':
-            revision = _selected_revisions(owner, saved)
-            if revision is None:
+        elif command in ('choose_revision', 'named_revision'):
+            review = _named_revision if command == 'named_revision' else _selected_revisions
+            candidate = review(owner, saved, context, prior)
+            if candidate is None:
                 return False
-            if not _unchanged(owner, context, prior):
-                raise ValueError('The assembly changed. Open the external component command again.')
-            candidate = prepare_chosen_external_revision(graph, saved.id, revision)
         elif command == 'break_link':
-            box = QtWidgets.QMessageBox(owner.window)
-            box.setWindowTitle(tr('Break External Link'))
-            box.setTextFormat(QtCore.Qt.PlainText)
-            box.setText(tr('Keep the current geometry as a local component and stop updates from this file?'))
-            box.setInformativeText(tr('The source file will not change. Undo restores the external link.'))
-            box.setStandardButtons(QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
-            box.setDefaultButton(QtWidgets.QMessageBox.Cancel)
-            box.button(QtWidgets.QMessageBox.Ok).setText(tr('Break Link'))
-            if box.exec() != QtWidgets.QMessageBox.Ok:
+            from UI.main.model_change_review import review_hosted_model_change
+
+            title = 'Break External Link'
+            prompt = 'Keep the current geometry as a local component and stop updates from this file?'
+            explanation = 'The source file will not change. Undo restores the external link.'
+            accepted = review_hosted_model_change(
+                owner, identity='breakExternalLinkReview', title=title, prompt=prompt,
+                explanation=explanation, action='Break Link', project_review=True)
+            if accepted is None:
+                box = QtWidgets.QMessageBox(owner.window)
+                box.setWindowTitle(tr(title))
+                box.setTextFormat(QtCore.Qt.PlainText)
+                box.setText(tr(prompt))
+                box.setInformativeText(tr(explanation))
+                box.setStandardButtons(QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
+                box.setDefaultButton(QtWidgets.QMessageBox.Cancel)
+                box.button(QtWidgets.QMessageBox.Ok).setText(tr('Break Link'))
+                accepted = box.exec() == QtWidgets.QMessageBox.Ok
+            if not accepted:
                 return False
             if not _unchanged(owner, context, prior):
                 raise ValueError('The assembly changed. Open the external component command again.')
@@ -312,14 +532,17 @@ def external_command(owner, occurrence, command):
                                             len(revision.members), volume, revision.volume, manager.document_units,
                                             owner.window, translate=tr, replacing=replacing,
                                             old_count=len(args['members']))
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            reviewed = _review_external_revision(owner, dialog, saved, context, prior, lambda: candidate)
+            if reviewed is None:
                 return False
-            if not _unchanged(owner, context, prior):
-                raise ValueError('The assembly changed. Open the external component command again.')
+            candidate = reviewed
         else:
             return False
         if candidate is not graph:
-            manager.install_parametric_graph(candidate, preserve_camera=True)
+            if not _unchanged(owner, context, prior):
+                raise ValueError('The assembly changed. Open the external component command again.')
+            if manager.install_parametric_graph(candidate, preserve_camera=True) is False:
+                return False
         return True
     except (OSError, ValueError, RuntimeError) as exc:
         owner.report_status(tr(str(exc)))

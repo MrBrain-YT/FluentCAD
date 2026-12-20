@@ -294,6 +294,12 @@ def feature_dependencies(feature):
         dependencies.add(ancestor)
     if feature.kind == 'patch_two_interior_points' and isinstance(points := args.get('point_ids'), list):
         dependencies.update(point for point in points if isinstance(point, str))
+    if feature.kind == 'component_create' and isinstance(parent := args.get('parent_component'), str):
+        dependencies.add(parent)
+    if feature.kind == 'component_ground_to_parent':
+        dependencies.update(args.get(key) for key in ('parent', 'child') if isinstance(args.get(key), str))
+    if feature.kind == 'component_pose_pin' and isinstance(component := args.get('component'), str):
+        dependencies.add(component)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == LINKED_KIND:
@@ -678,12 +684,45 @@ class FeatureGraph:
                         raise ValueError('The referenced body is ambiguous or missing.')
                     source = list(source.solids())[body_index]
                 if feature.kind == 'component_create':
+                    from UI.model.component_graph import PARENT_COMPONENT, validate_live_component_parent
+
+                    if PARENT_COMPONENT in args:
+                        issue = validate_live_component_parent(args[PARENT_COMPONENT], features[:index], results)
+                        if issue is not None:
+                            blocked[feature.id] = issue
+                            continue
                     result = component_registry[feature.id]
+                elif feature.kind in ('component_ground_to_parent', 'component_pose_pin'):
+                    from UI.model.component_ground import GROUND_KIND, build_parent_ground
+                    from UI.model.component_pin import build_component_pin
+
+                    if feature.kind == GROUND_KIND:
+                        result, issue = build_parent_ground(feature, features[:index], results)
+                    else:
+                        result, issue = build_component_pin(feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
                 elif feature.kind == 'component_assign':
+                    from UI.model.component_graph import assignment_ids
+                    from UI.model.component_ground import guard_grounded_assignment
+                    from UI.model.component_pin import guard_pinned_assignment
+
                     guard_linked_assignment(active_links, args)
+                    assigned, destination = assignment_ids(feature)
+                    guard_grounded_assignment(features[:index], results, assigned, destination)
+                    guard_pinned_assignment(features[:index], results, assigned, destination)
                     result, issue = assign_result(feature, body_names, results, seen, features[:index])
                     if issue is not None:
                         blocked[feature.id] = issue
+                        continue
+                elif feature.kind == 'tangent_slider_relationship':
+                    from UI.model.tangent_relationship import build_tangent_relationship
+
+                    try:
+                        result = build_tangent_relationship(feature, features[:index], results, body_names)
+                    except (ValueError, RuntimeError) as exc:
+                        blocked[feature.id] = str(exc)
                         continue
                 elif feature.kind == 'component_contact_settings':
                     from UI.model.component_contact import contact_settings
@@ -1332,6 +1371,12 @@ class FeatureGraph:
                     if result is None:
                         blocked[feature.id] = 'This construction instance is suppressed or no longer in the layout.'
                         continue
+                elif feature.kind == 'datum_axis' and args.get('method') == 'assembly_context_axis':
+                    from UI.model.assembly_context import replay_context_axis
+                    result = replay_context_axis(feature)
+                elif feature.kind == 'datum_plane' and args.get('method') == 'assembly_context_plane':
+                    from UI.model.assembly_context import replay_context_plane
+                    result = replay_context_plane(feature)
                 elif feature.kind == 'datum_point' and args.get('method') == 'assembly_context_point':
                     from UI.model.assembly_context import replay_context_point
                     result = replay_context_point(feature)
@@ -1911,11 +1956,21 @@ class FeatureGraph:
                     rotation = [number(x) for x in args.get('rotation', (0, 0, 0))]
                     pivot = [number(x) for x in args.get('pivot', (0, 0, 0))]
                     copying = bool(args.get('copy', False))
+                    from UI.model.component_ground import guard_grounded_body_move
+                    from UI.model.component_pin import guard_pinned_body_move
+
+                    def guard_move(indices):
+                        if not copying:
+                            names = body_names.get(feature.input_id, ())
+                            guard_pinned_body_move(features[:index], results, names, indices)
+                            guard_grounded_body_move(features[:index], results, names, indices)
+
                     if 'body_targets' in args:
                         if body_index is not None:
                             raise ValueError('Choose a single body-selection method for Move.')
                         names = body_names.get(feature.input_id, ())
                         indices = resolve_body_targets(args['body_targets'], list(source.solids()), names)
+                        guard_move(indices)
                         if 'move_origin' in args or 'align_origin' in args:
                             if any(key in args for key in ('translation', 'rotation', 'pivot')):
                                 raise ValueError('An anchored transform cannot include a free transform.')
@@ -1936,6 +1991,11 @@ class FeatureGraph:
                     else:
                         if 'move_origin' in args or 'align_origin' in args:
                             raise ValueError('An anchored transform requires explicit body targets.')
+                        names = body_names.get(feature.input_id, ())
+                        if body_index is None:
+                            guard_move(range(len(names)))
+                        else:
+                            guard_move((body_index,))
                         result = move_copy(source, translation, rotation, pivot, copying)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')

@@ -6,6 +6,7 @@ import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.external_edit_in_place import begin_external_edit, save_reviewed_source
@@ -56,6 +57,11 @@ class AssemblyContextPreview:
                               pickable=False, reset_camera=False, render=False)
         self.plotter.render()
 
+    def set_context_visible(self, visible):
+        if self.started and (actor := self.plotter.actors.get(self.ghost)) is not None:
+            actor.SetVisibility(visible)
+            self.plotter.render()
+
     def restore(self):
         if self.started:
             self.started = False
@@ -68,11 +74,13 @@ class AssemblyContextPreview:
 
 
 class ExternalInPlaceDialog(QtWidgets.QDialog):
-    def __init__(self, edit, body_index, preview, owner_window, tr):
+    def __init__(self, edit, body_index, preview, owner_window, tr, *, intact=None):
         super().__init__(owner_window)
         self.edit, self.body_index, self.preview, self.tr = edit, body_index, preview, tr
+        self.intact = intact or (lambda: True)
         self.candidate = None
         self.setObjectName('externalEditInPlace')
+        self.setProperty('anchorUnderCube', True)
         self.setWindowTitle(tr('Edit External Component in Place'))
         layout = QtWidgets.QVBoxLayout(self)
         path = QtWidgets.QLabel(tr('Save changes to this source file: {path}').format(path=str(edit.path)))
@@ -96,6 +104,12 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
             self.inputs.append(spin)
             form.addRow(tr(caption), spin)
         layout.addLayout(form)
+        self.show_context = QtWidgets.QCheckBox(tr('Show surrounding assembly'))
+        self.show_context.setObjectName('externalInPlaceShowContext')
+        self.show_context.setChecked(True)
+        self.show_context.setVisible(preview.context_mesh is not None)
+        self.show_context.toggled.connect(preview.set_context_visible)
+        layout.addWidget(self.show_context)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setTextFormat(QtCore.Qt.PlainText)
@@ -126,6 +140,12 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
         self.preview.show(self.edit.parent_graph.latest_solid.solids()[self.body_index])
 
     def _preview(self):
+        if not self.intact():
+            self.candidate = None
+            self.save.setEnabled(False)
+            self.message.setText(self.tr('The assembly changed. Open the external component command again.'))
+            self.preview.restore()
+            return
         try:
             values = tuple(spin.value() * self.factor for spin in self.inputs)
             # Controls have finite display precision; untouched boxes keep
@@ -153,6 +173,9 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
 
 
 def _require_source_closed(owner, path):
+    panel = getattr(owner, 'data_panel', None)
+    if panel is not None and getattr(panel, 'is_shared_original', lambda _: False)(path) is True:
+        raise ValueError('Save a local copy before editing a shared source.')
     # Reject even a clean open tab: replacing its file would leave that tab
     # stale and allow it to overwrite the in-place edit later.
     for document in getattr(getattr(owner, 'documents', None), 'documents', ()):
@@ -162,7 +185,9 @@ def _require_source_closed(owner, path):
 
 
 def edit_in_place(owner, saved, context, prior):
-    from UI.main.external_component_commands import _current_path, _pick_source, _translate, _unchanged
+    from UI.main.external_component_commands import (
+        _current_path, _pick_source, _review_context_matches, _translate, _unchanged,
+    )
 
     manager = owner.action_manager
     tr = _translate(owner)
@@ -181,10 +206,11 @@ def edit_in_place(owner, saved, context, prior):
         raise ValueError('The pinned source must have exactly one reviewed assembly body.')
     index = next(iter(indices))
     preview = AssemblyContextPreview(owner, index)
-    dialog = ExternalInPlaceDialog(edit, index, preview, owner.window, tr)
+    dialog = ExternalInPlaceDialog(edit, index, preview, owner.window, tr,
+                                   intact=lambda: _review_context_matches(owner, manager, context, prior))
     try:
         preview.start(manager.current_part.solids()[index])
-        if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
             return False
         candidate = dialog.candidate
     finally:

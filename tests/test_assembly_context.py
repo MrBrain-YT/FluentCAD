@@ -15,7 +15,7 @@ from PySide6 import QtCore
 import test_external_component_edit as fixture
 from test_external_component_reference import box, save
 from UI.main.assembly_context import AssemblyPointContextDialog
-from UI.model.assembly_context import begin_context, eligible_assembly_points
+from UI.model.assembly_context import begin_context, eligible_assembly_planes, eligible_assembly_points, eligible_assembly_references
 from UI.model.external_component import (
     edit_external_position, external_pose, prepare_external_insert, prepare_external_update, read_external_revision,
 )
@@ -127,6 +127,139 @@ class AssemblyContextModelTest(TestCase):
             save_reviewed_source(session, staged)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_many_points_stage_and_refresh_as_one_source_revision(self):
+        second = replace(point((-3., 11., 27.)), name='Other anchor')
+        parent = self.parent.inserting(2, [second])
+        session = self.context(parent)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            session.stage_many((self.witness.id, self.witness.id))
+        staged = session.stage_many((self.witness.id, second.id))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(set(staged.point_ids)), 2)
+        np.testing.assert_allclose(staged.local_points, [
+            self.expected_local((31., -11., 25.), parent),
+            self.expected_local((-3., 11., 27.), parent),
+        ], atol=1e-10)
+        save_reviewed_source(session, staged)
+        with ZipFile(self.path) as archive:
+            manifest = json.loads(archive.read('manifest.json'))
+        self.assertEqual(manifest['version'], 184)
+        self.assertEqual(manifest['graph_history']['undo'], [self.part.to_data()])
+        offline = source_graph(self.path)
+        self.assertEqual([offline.feature_step(identity).parameters['anchor'] for identity in staged.point_ids],
+                         [self.witness.id, second.id])
+        self.assertIsNone(self.context(staged.graph, refresh=True).stage_many((self.witness.id, second.id)))
+
+        next_point = (-9., 7., 43.)
+        changed = staged.graph.replacing(replace(second, parameters=point(next_point).parameters))
+        ready = self.context(changed, refresh=True)
+        with self.assertRaisesRegex(ValueError, 'original assembly reference'):
+            ready.stage_many((second.id,))
+        refreshed = ready.stage_many((second.id, self.witness.id))
+        self.assertEqual(refreshed.point_ids, staged.point_ids)
+        np.testing.assert_allclose(refreshed.local_points[0], staged.local_points[0], atol=1e-10)
+        np.testing.assert_allclose(refreshed.local_points[1], self.expected_local(next_point, changed), atol=1e-10)
+        self.assertTrue(refreshed.graph.latest_solid.solids()[0].is_same(changed.latest_solid.solids()[0]))
+        save_reviewed_source(ready, refreshed)
+        reloaded = source_graph(self.path)
+        for identity, local in zip(refreshed.point_ids, refreshed.local_points, strict=True):
+            np.testing.assert_allclose(tuple(reloaded.results[identity]), local, atol=1e-10)
+        missing = refreshed.graph.with_suppression([self.witness.id], True)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'original assembly reference'):
+            self.context(missing, refresh=True).stage_many((self.witness.id, second.id))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_mixed_point_and_plane_reopen_and_refresh_preserves_dependent_sketch(self):
+        support = Feature.create('Stock work plane', 'datum_plane',
+                                 {'origin': [21., 14., 22.], 'normal': [1., 1., 2.], 'x_dir': [1., -1., 0.]})
+        parent = self.parent.inserting(2, [support])
+        self.assertIn(support.id, eligible_assembly_planes(parent, self.key))
+        original = self.path.read_bytes()
+        session = self.context(parent)
+        staged = session.stage_many((self.witness.id, support.id))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(staged.kinds, ('datum_point', 'datum_plane'))
+        self.assertEqual(staged.point_ids, staged.reference_ids[:1])
+        save_reviewed_source(session, staged)
+        with ZipFile(self.path) as archive:
+            self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 206)
+
+        source = source_graph(self.path)
+        identity = staged.reference_ids[1]
+        stored = source.results[identity]
+        expected = parent.results[support.id]
+        frame = np.array(external_pose(parent.feature_step(self.key).parameters)).reshape(3, 4)
+        np.testing.assert_allclose(tuple(stored.origin), self.expected_local(tuple(expected.origin), parent), atol=1e-8)
+        np.testing.assert_allclose(tuple(stored.x_dir), frame[:, :3].T @ np.asarray(tuple(expected.x_dir)), atol=1e-8)
+        np.testing.assert_allclose(tuple(stored.z_dir), frame[:, :3].T @ np.asarray(tuple(expected.z_dir)), atol=1e-8)
+        sketch = Feature.create('Context sketch', 'rectangle_sketch', {'width': 4., 'height': 3.}, identity)
+        modeled = source.inserting(len(source.features), [sketch])
+        save(self.path, modeled, {'undo': [source.to_data()], 'redo': []})
+
+        moved = staged.graph.replacing(replace(support, parameters={**support.parameters, 'origin': [30., 5., 27.]}))
+        pinned = prepare_external_update(moved, self.key, read_external_revision(self.path))
+        refresh = self.context(pinned, refresh=True)
+        candidate = refresh.stage_many((support.id, self.witness.id))
+        self.assertEqual(candidate.reference_ids, staged.reference_ids)
+        save_reviewed_source(refresh, candidate)
+        new_source = source_graph(self.path)
+        expected_origin = self.expected_local((30., 5., 27.), pinned)
+        np.testing.assert_allclose(tuple(new_source.results[sketch.id].center()), expected_origin, atol=1e-8)
+        self.assertEqual(new_source.body_material(0), self.part.body_material(0))
+        tampered = new_source.feature_step(identity)
+        wrong_plane = [[0., 0., 0.], *tampered.parameters['local_plane'][1:]]
+        with self.assertRaisesRegex(ValueError, 'occurrence frame'):
+            new_source.replacing(replace(tampered, parameters={**tampered.parameters, 'local_plane': wrong_plane}))
+
+    def test_references_from_root_box_face_and_edge_reopen_and_refresh(self):
+        stock = self.root.features[0]
+        part = self.root.results[stock.id]
+        names = self.root.body_names[stock.id]
+        face_index = next(i for i, face in enumerate(part.faces()) if face.normal_at().Z > .9)
+        edge_index = next(i for i, edge in enumerate(part.edges()) if abs(edge.tangent_at(.5).X) > .9)
+        face = make_reference(stock.id, part, 'face', face_index, names, body_frame=True)
+        edge = make_reference(stock.id, part, 'edge', edge_index, names, body_frame=True)
+        plane = Feature.create('Stock plane', 'datum_plane', {'face': face}, stock.id)
+        axis = Feature.create('Stock rail', 'datum_axis', {'method': 'axis_from_geometry',
+                              'references': [{'kind': 'edge', 'reference': edge}]})
+        parent = self.parent.inserting(2, [plane, axis])
+        self.assertIn(plane.id, eligible_assembly_references(parent, self.key))
+        self.assertIn(axis.id, eligible_assembly_references(parent, self.key))
+        session = self.context(parent)
+        staged = session.stage_many((plane.id, axis.id))
+        self.assertEqual(staged.kinds, ('datum_plane', 'datum_axis'))
+        save_reviewed_source(session, staged)
+        with ZipFile(self.path) as archive:
+            self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 207)
+        source = source_graph(self.path)
+        identity = staged.reference_ids[1]
+        stored = source.results[identity]
+        expected = parent.results[axis.id]
+        frame = np.array(external_pose(parent.feature_step(self.key).parameters)).reshape(3, 4)
+        np.testing.assert_allclose(tuple(stored.position), self.expected_local(tuple(expected.position), parent), atol=1e-8)
+        np.testing.assert_allclose(tuple(stored.direction), frame[:, :3].T @ np.asarray(tuple(expected.direction)), atol=1e-8)
+        moved = edit_external_position(staged.graph, self.key, (0., 4., 8.), (4., 17., -39.))
+        refresh = self.context(moved, refresh=True)
+        pending = refresh.stage_many((plane.id, axis.id))
+        self.assertEqual(pending.reference_ids, staged.reference_ids)
+        save_reviewed_source(refresh, pending)
+        updated = source_graph(self.path)
+        self.assertGreater((updated.results[identity].direction - stored.direction).length, .01)
+        guard = updated.feature_step(identity)
+        wrong = [[0., 0., 0.], guard.parameters['local_axis'][1]]
+        with self.assertRaisesRegex(ValueError, 'occurrence frame'):
+            updated.replacing(replace(guard, parameters={**guard.parameters, 'local_axis': wrong}))
+
+    def test_more_than_eight_context_points_are_rejected_before_staging(self):
+        witnesses = [point((float(index), 0., 0.)) for index in range(8)]
+        parent = self.parent.inserting(2, witnesses)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'one and eight'):
+            self.context(parent).stage_many((self.witness.id, *(witness.id for witness in witnesses)))
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_native_vertex_point_is_eligible_but_not_transitive_or_post_insertion(self):
         primitive = self.root.features[0]
         shape = self.root.results[primitive.id]
@@ -177,6 +310,44 @@ class AssemblyContextNativeTest(TestCase):
     setUpClass = classmethod(fixture.NativeExternalEditTest.setUpClass.__func__)
     setUp = fixture.NativeExternalEditTest.setUp
     action_names = fixture.NativeExternalEditTest.action_names
+
+    def test_multi_point_review_is_hosted_and_cancel_clears_all_markers(self):
+        fixture.install_viewport_review_host(self.owner)
+        self.owner.documents.documents = []
+        anchors = [point((70., 1., 3.)), point((71., 2., 4.))]
+        revised = self.graph.inserting(1, anchors)
+        self.manager.install_parametric_graph(revised, reset_history=True)
+        before = self.source.read_bytes()
+        seen = []
+
+        def observe():
+            dialog = self.owner.panel_inputs.active_dialog
+            if not isinstance(dialog, AssemblyPointContextDialog):
+                if dialog is not None:
+                    dialog.reject()
+                return
+            try:
+                dialog.multi.setChecked(True)
+                dialog.point_list.item(1).setCheckState(QtCore.Qt.Checked)
+                marker = self.manager.plotter.actors.get(dialog.marker)
+                count = marker.GetMapper().GetInput().GetNumberOfPoints() if marker is not None else 0
+                seen.append((dialog.parentWidget() is self.owner.operation_content, dialog.isWindow(),
+                             count, dialog.save.isEnabled()))
+            finally:
+                dialog.reject()
+
+        timer = QtCore.QTimer(singleShot=True)
+        timer.timeout.connect(observe)
+        timer.start(0)
+        try:
+            with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.source), '')):
+                self.assertFalse(self.owner.run_browser_command(f'external_component:create_context:{self.occurrence}'))
+        finally:
+            timer.stop()
+        self.assertEqual(seen, [(True, False, 2, True)])
+        self.assertIsNone(self.owner.panel_inputs.active_dialog)
+        self.assertNotIn('assembly-context-reviewed-point', self.manager.plotter.actors)
+        self.assertEqual(self.source.read_bytes(), before)
 
     def test_browser_preview_cancel_and_source_write_then_parent_undo(self):
         self.owner.documents.documents = []

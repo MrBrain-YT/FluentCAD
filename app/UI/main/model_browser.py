@@ -173,7 +173,8 @@ class ModelBrowserPanel(QtWidgets.QFrame):
             for row in self.tree.component_rows():
                 if not row.isHidden() and row.childCount():
                     row.setExpanded(expanded)
-                    row.child(0).setExpanded(expanded)
+                    if (folder := self.tree._component_body_folder(row)) is not None:
+                        folder.setExpanded(expanded)
             self.tree.document.setExpanded(True)
         self.reposition()
 
@@ -490,8 +491,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.motion_link_group.setToolTip(0, translate('Motion Links'))
             for row in self.component_rows():
                 self._translate_component_row(row)
-                if row.childCount():
-                    folder = row.child(0)
+                if (folder := self._component_body_folder(row)) is not None:
                     folder.setText(0, translate('Bodies'))
                     folder.setToolTip(0, translate('Bodies'))
             for (kind, index), row in self.object_rows.items():
@@ -499,16 +499,29 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._sync_body_gate_hint(row, index)
         self.filter_objects(self.query)
 
-    def _translate_component_row(self, row):
+    def _component_pose_status(self):
+        from UI.model.component_ground import active_grounds
+        from UI.model.component_pin import active_pins
+
+        graph = getattr(self.manager, 'parametric_graph', None)
+        if graph is None:
+            return set(), set()
+        return (set(active_pins(graph.features, graph.results)),
+                {record.child_occurrence for record in active_grounds(graph.features, graph.results).values()})
+
+    def _translate_component_row(self, row, pose_status=None):
         occurrence, _ = row.data(0, self.COMPONENT_ROLE)
         name = row.data(0, self.COMPONENT_NAME_ROLE)
-        if getattr(self.manager, 'active_component_occurrence', None) == occurrence:
-            row.setText(0, self._translate('{name} · Active').format(name=name))
-            font = row.font(0)
-            font.setBold(True)
-            row.setFont(0, font)
-        else:
-            row.setText(0, name)
+        pins, grounded = self._component_pose_status() if pose_status is None else pose_status
+        if occurrence in grounded:
+            name = self._translate('{name} · Grounded to Parent').format(name=name)
+        if occurrence in pins:
+            name = self._translate('{name} · Pinned').format(name=name)
+        active = getattr(self.manager, 'active_component_occurrence', None) == occurrence
+        row.setText(0, self._translate('{name} · Active').format(name=name) if active else name)
+        font = row.font(0)
+        font.setBold(active)
+        row.setFont(0, font)
         self._sync_component_eye(row)
 
     def visibility_editable(self):
@@ -864,16 +877,44 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         linked = step is not None and step.kind == LINKED_KIND
         external = step is not None and step.kind == EXTERNAL_KIND
         detached = step is not None and step.kind == DETACHED_KIND
+        from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, descendant_components
+        from UI.model.component_ground import active_grounds
+        from UI.model.component_pin import active_pins
+
+        pinned = role[0] in active_pins(graph.features, graph.results)
+        grounded = key in active_grounds(graph.features, graph.results)
+        if key is None:
+            return None
+        child = records[key].occurrence.owner_definition_id is not None
+        has_children = bool(descendant_components(records, role[1]))
+        if step is not None and step.kind == 'component_create':
+            new_child = menu.addAction(self._translate('New Child Component…'),
+                                       lambda: self.command_requested.emit('new_child_component:' + role[0]))
+            new_child.setEnabled(self.visibility_editable() and active is None and not shared and not pinned)
+            if child:
+                title = 'Unground From Parent' if grounded else 'Ground To Parent'
+                command = 'unground_child:' if grounded else 'ground_child:'
+            else:
+                title = 'Unpin Component' if pinned else 'Pin Component'
+                command = 'unpin_component:' if pinned else 'pin_component:'
+            lock = menu.addAction(self._translate(title),
+                                  lambda: self.command_requested.emit(command + role[0]))
+            has_bodies = self._component_body_folder(item) is not None
+            lock.setEnabled(self.visibility_editable() and active is None and not shared
+                            and (child or not has_children and (pinned or has_bodies))
+                            and not any(saved.kind in ASSEMBLY_JOINT_KINDS and saved.id in graph.results
+                                        for saved in graph.features))
         activate.setEnabled(self.visibility_editable() and active != role[0] and not shared and not external)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
         menu.addSeparator()
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
-        editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
+        editable_bodies = (self.visibility_editable() and self._component_body_folder(item) is not None
+                           and active is None)
         self._add_position_set_action(menu, item, graph, editable_bodies)
         self._add_rigid_position_action(menu, item, graph, editable_bodies and graph is not None)
-        action.setEnabled(editable_bodies and not shared and not external and not detached)
+        action.setEnabled(editable_bodies and not shared and not external and not detached and not pinned and not grounded)
         if linked:
             edit = menu.addAction(self._translate('Edit Linked Position…'),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
@@ -891,13 +932,18 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                               lambda: self.command_requested.emit('copy_component:' + role[0]))
         copy.setEnabled(editable_bodies and not external and not detached)
         if external:
+            from UI.model.assembly_context import eligible_assembly_frames
+            context_title = ('Create Assembly Context References…' if eligible_assembly_frames(graph, step.id)
+                             else 'Create Assembly Context Point…')
             terminal = graph.features[-1].id == step.id and graph.latest_solid_id == step.id
             for caption, action_id in (
                 ('Open External Source…', 'open'), ('Get Latest from File…', 'update'),
-                ('Choose Saved Revision…', 'choose_revision'), ('Replace External Component…', 'replace'),
+                ('Choose Saved Revision…', 'choose_revision'),
+                ('Choose From Local Version History…', 'named_revision'),
+                ('Replace External Component…', 'replace'),
                 ('Break Link…', 'break_link'), ('Edit in Place…', 'edit_in_place'),
                 ('Edit External Position…', 'position'),
-                ('Create Assembly Context Point…', 'create_context'),
+                (context_title, 'create_context'),
                 ('Refresh Assembly Context…', 'refresh_context'),
             ):
                 action = menu.addAction(self._translate(caption))
@@ -933,7 +979,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
         remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
-        remove.setEnabled(self.visibility_editable() and active is None and not shared and not external)
+        remove.setEnabled(self.visibility_editable() and active is None and not shared and not external
+                          and not has_children and not pinned and not grounded)
         remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
         from UI.main.delete_objects import delete_object_reason
 
@@ -1577,6 +1624,31 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.unfiltered_expansion = (self.document.isExpanded(), self.expanded_groups(),
                                          self._component_expansion())
             self.document.setExpanded(True)
+        def filter_component(row, prefix):
+            branch = (prefix + ' ' + row.text(0)).casefold()
+            matches = all(word in branch for word in words)
+            for i in range(row.childCount()):
+                child = row.child(i)
+                if child.data(0, self.COMPONENT_ROLE) is not None:
+                    matches = filter_component(child, branch) or matches
+                else:
+                    section = branch + ' bodies ' + child.text(0).casefold()
+                    folder_match = all(word in section for word in words)
+                    body_match = False
+                    for j in range(child.childCount()):
+                        body = child.child(j)
+                        show = all(word in section + ' ' + body.text(0).casefold() for word in words)
+                        body.setHidden(not show)
+                        body_match |= show
+                    child.setHidden(not (folder_match or body_match))
+                    if words and body_match:
+                        child.setExpanded(True)
+                    matches |= folder_match or body_match
+            row.setHidden(not matches)
+            if words and matches:
+                row.setExpanded(True)
+            return matches
+
         for label, group in self.groups.items():
             section = label + ' ' + group.text(0)
             any_visible = not words or all(word in section.casefold() for word in words)
@@ -1602,24 +1674,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 item = group.child(index)
                 matches = not words or all(word in (section + ' ' + item.text(0)).casefold() for word in words)
                 if label == 'Components':
-                    prefix = section + ' ' + item.text(0)
-                    if item.childCount():
-                        folder = item.child(0)
-                        branch = prefix + ' Bodies ' + folder.text(0)
-                        folder_matches = not words or all(word in branch.casefold() for word in words)
-                        any_body_matches = False
-                        for child_index in range(folder.childCount()):
-                            child = folder.child(child_index)
-                            child_matches = folder_matches or all(word in (branch + ' ' + child.text(0)).casefold()
-                                                                  for word in words)
-                            child.setHidden(not child_matches)
-                            any_body_matches |= child_matches
-                        folder.setHidden(not (folder_matches or any_body_matches))
-                        matches |= folder_matches or any_body_matches
-                        if words and any_body_matches:
-                            folder.setExpanded(True)
-                    if matches and words:
-                        item.setExpanded(True)
+                    matches = filter_component(item, section)
                 item.setHidden(not matches)
                 any_visible |= matches
             empty_geometry = label in ('Bodies', 'Components', 'Surface Bodies', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
@@ -1637,7 +1692,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     expanded, bodies_expanded = component_expansion[identity]
                     row.setExpanded(expanded)
                     if bodies_expanded is not None and row.childCount():
-                        row.child(0).setExpanded(bodies_expanded)
+                        if (folder := self._component_body_folder(row)) is not None:
+                            folder.setExpanded(bodies_expanded)
             self.restore_expansion(expansion)
         else:
             self.tree_changed.emit()
@@ -1828,8 +1884,18 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         super().keyPressEvent(event)
 
     def component_rows(self):
-        group = self.groups['Components']
-        return (group.child(index) for index in range(group.childCount()))
+        def descendants(parent):
+            for index in range(parent.childCount()):
+                row = parent.child(index)
+                if row.data(0, self.COMPONENT_ROLE) is not None:
+                    yield row
+                    yield from descendants(row)
+
+        return descendants(self.groups['Components'])
+
+    def _component_body_folder(self, row):
+        return next((child for i in range(row.childCount()) if
+                     (child := row.child(i)).data(0, self.COMPONENT_ROLE) is None), None)
 
     def set_component_swatches(self, enabled):
         self.component_swatches_enabled = bool(enabled)
@@ -1847,7 +1913,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _component_expansion(self):
         return {row.data(0, self.COMPONENT_ROLE)[0]:
-                (row.isExpanded(), row.child(0).isExpanded() if row.childCount() else None)
+                (row.isExpanded(), folder.isExpanded() if (folder := self._component_body_folder(row)) is not None else None)
                 for row in self.component_rows()}
 
     def _refresh_geometry(self, manager):
@@ -1865,12 +1931,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         body_folders = {}
         definition_counts = Counter(creation.definition.identity for creation in creations.values())
         occurrence_serial = Counter()
+        definition_rows = {}
+        pose_status = self._component_pose_status()
         for step_id, creation in creations.items():
             definition, occurrence = creation.definition, creation.occurrence
             identity = occurrence.identity
             feature = graph.feature_step(step_id)
             external = feature is not None and feature.kind == EXTERNAL_KIND
-            row = self._add_item(components_group, definition.name, 'external_component' if external else 'folder')
+            parent = definition_rows.get(occurrence.owner_definition_id, components_group)
+            row = self._add_item(parent, definition.name, 'external_component' if external else 'folder')
+            definition_rows.setdefault(definition.identity, row)
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
             occurrence_serial[definition.identity] += 1
             label = (f'{definition.name}:{occurrence_serial[definition.identity]}'
@@ -1878,7 +1948,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row.setData(0, self.COMPONENT_NAME_ROLE, label)
             self._apply_component_swatch(row)
             self._register_object(row, ('component', identity))
-            self._translate_component_row(row)
+            self._translate_component_row(row, pose_status)
             hints = [f"{self._translate('Part Number')}: {definition.part_number}"] if definition.part_number else []
             if definition.description:
                 hints.append(definition.description)
@@ -2580,8 +2650,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return self._manually_hidden_bodies | self._component_hidden_bodies
 
     def _resolve_component_mask(self):
-        members = self.manager.project_selection.component_index()[1] if self.hidden_components else {}
-        self._component_hidden_bodies = set().union(*(members.get(key, ()) for key in self.hidden_components))
+        hidden = set(self.hidden_components)
+        if not hidden:
+            self._component_hidden_bodies = set()
+            return
+        members = self.manager.project_selection.component_index()[1]
+        records, _ = component_projection(self.manager.parametric_graph)
+        hidden_definitions = set()
+        for record in records.values():
+            occurrence = record.occurrence
+            if occurrence.identity in hidden or occurrence.owner_definition_id in hidden_definitions:
+                hidden.add(occurrence.identity)
+                hidden_definitions.add(record.definition.identity)
+        self._component_hidden_bodies = set().union(*(members.get(key, ()) for key in hidden))
 
     def _sync_component_eye(self, item):
         identity = item.data(0, self.COMPONENT_ROLE)[0]

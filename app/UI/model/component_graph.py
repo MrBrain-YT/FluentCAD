@@ -31,6 +31,8 @@ _MAX_OCCURRENCES = 256
 MAX_PART_NUMBER = 80
 MAX_DESCRIPTION = 1024
 COMPONENT_PROPERTIES = frozenset({'part_number', 'description'})
+PARENT_COMPONENT = 'parent_component'
+MAX_COMPONENT_NESTING = 8
 _CREATION_KEYS = frozenset({'name', 'definition_id', 'occurrence_id'})
 _ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
 _IDENTITY_POSE = (1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.)
@@ -81,9 +83,10 @@ def _property_arguments(part_number='', description=''):
     return {key: value for key, value in zip(('part_number', 'description'), values, strict=True) if value}
 
 
-def new_component_parameters(name, *, part_number='', description=''):
+def new_component_parameters(name, *, part_number='', description='', parent=None):
     return {'name': name, 'definition_id': uuid4().hex, 'occurrence_id': uuid4().hex,
-            **_property_arguments(part_number, description)}
+            **_property_arguments(part_number, description),
+            **({PARENT_COMPONENT: parent} if parent is not None else {})}
 
 
 def same_component_geometry(new, old):
@@ -91,12 +94,12 @@ def same_component_geometry(new, old):
     return (new.kind == old.kind == 'component_create'
             and (new.id, new.name, new.input_id, new.suppressed) ==
                 (old.id, old.name, old.input_id, old.suppressed)
-            and all(new.parameters.get(key) == old.parameters.get(key) for key in _CREATION_KEYS))
+            and all(new.parameters.get(key) == old.parameters.get(key) for key in _CREATION_KEYS | {PARENT_COMPONENT}))
 
 
-def _creation(feature):
+def _creation(feature, parent=None):
     args = feature.parameters
-    if (feature.input_id is not None or not _CREATION_KEYS <= args.keys() <= _CREATION_KEYS | COMPONENT_PROPERTIES
+    if (feature.input_id is not None or not _CREATION_KEYS <= args.keys() <= _CREATION_KEYS | COMPONENT_PROPERTIES | {PARENT_COMPONENT}
             or not isinstance(args['name'], str) or not 1 <= len(args['name'].strip()) <= 80
             or not args['name'].strip().isprintable()
             or any(not isinstance(args[key], str) or _ID.fullmatch(args[key]) is None
@@ -105,7 +108,8 @@ def _creation(feature):
         raise ValueError('Invalid component definition or occurrence.')
     part_number, description = component_property_values(args.get('part_number', ''), args.get('description', ''))
     definition = ComponentDefinition(args['definition_id'], args['name'].strip(), part_number, description)
-    return ComponentCreation(definition, ComponentOccurrence(args['occurrence_id'], definition.identity))
+    return ComponentCreation(definition, ComponentOccurrence(
+        args['occurrence_id'], definition.identity, parent.definition.identity if parent is not None else None))
 
 
 def valid_component_identity(value):
@@ -117,11 +121,17 @@ def validate_component_registry(features):
     from UI.model.external_component import detached_arguments, external_arguments
     from UI.model.linked_occurrence import instance_arguments
 
-    creations, used = {}, set()
+    creations, depths, used = {}, {}, set()
     occurrences = 0
     for feature in features:
         if feature.kind == 'component_create':
-            creation = _creation(feature)
+            parent_id = feature.parameters.get(PARENT_COMPONENT)
+            if PARENT_COMPONENT in feature.parameters and (
+                    not isinstance(parent_id, str) or parent_id not in depths
+                    or depths[parent_id] >= MAX_COMPONENT_NESTING):
+                raise ValueError('The parent must be an earlier native component within the supported nesting limit.')
+            creation = _creation(feature, creations.get(parent_id))
+            depths[feature.id] = depths[parent_id] + 1 if parent_id is not None else 0
             pair = {creation.definition.identity, creation.occurrence.identity}
             if pair & used:
                 raise ValueError('Duplicate component identity.')
@@ -172,6 +182,54 @@ def descendant_components(records, definition):
             children[key] = record
             known.add(record.definition.identity)
     return children
+
+
+def validate_live_component_parent(parent_id, features, results):
+    """Do not silently attach to a removed, positioned, or shared occurrence."""
+    from types import SimpleNamespace
+    from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS, placement_dependencies
+    from UI.model.rigid_joint import dependencies as joint_dependencies
+
+    records, _ = component_projection(SimpleNamespace(features=features, results=results))
+    parent = records.get(parent_id)
+    if parent is None:
+        return 'The parent component is suppressed, blocked, or removed.'
+    if sum(record.definition.identity == parent.definition.identity for record in records.values()) != 1:
+        return 'A shared component cannot own a new child.'
+    by_definition = {record.definition.identity: key for key, record in records.items()}
+    from UI.model.component_pin import active_pins
+
+    pins = active_pins(features, results)
+    if parent.occurrence.identity in pins:
+        return 'Unpin the parent before adding a child component.'
+    ancestors = {parent_id}
+    while parent.occurrence.owner_definition_id is not None:
+        key = by_definition.get(parent.occurrence.owner_definition_id)
+        if key is None:
+            return 'The parent component hierarchy is no longer available.'
+        ancestors.add(key)
+        parent = records[key]
+    for step in features:
+        if step.id not in results:
+            continue
+        if (step.kind in COMPONENT_PLACEMENT_KINDS and placement_dependencies(step.parameters) & ancestors
+                or step.kind in ASSEMBLY_JOINT_KINDS and joint_dependencies(step.parameters) & ancestors):
+            return 'Create the child before applying a component position or assembly relation to its parent.'
+    return None
+
+
+def prepare_child_component(graph, parent_occurrence, name):
+    from UI.model.feature_graph import Feature
+
+    parent = active_component_creation(graph, parent_occurrence)
+    if parent is None or graph.feature_step(parent[0]).kind != 'component_create':
+        raise ValueError('Choose an independent native parent component.')
+    feature = Feature.create(f'New Component: {name}', 'component_create',
+                             new_component_parameters(name, parent=parent[0]))
+    candidate = graph.inserting(len(graph.features), (feature,))
+    if feature.id not in candidate.results or candidate.latest_solid is not graph.latest_solid:
+        raise ValueError(candidate.blocked.get(feature.id, 'Could not create the child component.'))
+    return candidate, feature.id
 
 
 def assignment_ids(feature):

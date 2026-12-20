@@ -126,7 +126,9 @@ class ExternalInPlaceModelTest(TestCase):
 
 class NativeExternalInPlaceTest(TestCase):
     setUpClass = classmethod(fixture.NativeExternalEditTest.setUpClass.__func__)
-    setUp = fixture.NativeExternalEditTest.setUp
+    def setUp(self):
+        fixture.NativeExternalEditTest.setUp(self)
+        fixture.install_viewport_review_host(self.owner)
     action_names = fixture.NativeExternalEditTest.action_names
 
     def run_dialog(self, *, accept, replace_before_apply=False):
@@ -136,7 +138,7 @@ class NativeExternalInPlaceTest(TestCase):
         seen = []
 
         def finish():
-            dialog = self.app.activeModalWidget()
+            dialog = self.owner.panel_inputs.active_dialog
             if not isinstance(dialog, ExternalInPlaceDialog):
                 seen.append(('missing', type(dialog)))
                 if dialog is not None:
@@ -146,6 +148,10 @@ class NativeExternalInPlaceTest(TestCase):
             dialog._preview()
             seen.append((dialog.save.isEnabled(), 'external-in-place-preview' in scene.actors,
                          'external-in-place-context' in scene.actors, scene.actors['main_part'].GetVisibility()))
+            ghost = scene.actors['external-in-place-context']
+            dialog.show_context.setChecked(False)
+            seen.append((dialog.isWindow(), bool(ghost.GetVisibility()), self.manager.parametric_graph is self.graph))
+            dialog.show_context.setChecked(True)
             if replace_before_apply:
                 self.source.write_bytes(self.version.read_bytes())
             if accept and dialog.save.isEnabled():
@@ -163,7 +169,7 @@ class NativeExternalInPlaceTest(TestCase):
                 result = self.owner.run_browser_command(command)
         finally:
             timer.stop()
-        self.assertEqual(seen, [(True, True, True, 0)], self.owner.report_status.call_args_list)
+        self.assertEqual(seen, [(True, True, True, 0), (False, False, True)], self.owner.report_status.call_args_list)
         self.assertNotIn('external-in-place-preview', scene.actors)
         self.assertNotIn('external-in-place-context', scene.actors)
         self.assertTrue(scene.actors['main_part'].GetVisibility())

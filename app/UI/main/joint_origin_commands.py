@@ -13,8 +13,14 @@ from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_CENTER_KINDS, JOIN
 
 
 def create_joint_origin(owner):
+    from UI.main.panel_inputs import PanelInputs
+
     manager = owner.action_manager
     graph = manager.parametric_graph
+    if isinstance(getattr(owner, 'panel_inputs', None), PanelInputs):
+        from UI.main.joint_origin_snap import open_joint_origin_snap
+        return open_joint_origin_snap(
+            owner, lambda title, kind, source, args: _install(owner, graph, Feature.create(title, kind, args, source)))
     if not owner._direct_model_allowed() or graph is None or manager.current_part is None:
         owner.report_status('Select one vertex on an active parametric solid.')
         return False
