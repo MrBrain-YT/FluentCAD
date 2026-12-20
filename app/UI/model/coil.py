@@ -4,13 +4,15 @@ import math
 
 import build123d as cad
 
+from UI.model.coil_reference import COIL_PHASE, COIL_REFERENCE_DIAMETER, MODEL_COIL_AXIS, coil_start_phase, resolve_model_coil_axis
 from UI.model.extrude_cut_scope import scoped_boolean
+from UI.model.flat_spiral import SPIRAL_MODE, SpiralDimensions, spiral_dimensions, spiral_path
 from UI.model.hole_operation import hole_target_indices
 from UI.model.solid_operations import combine_solid
 
 
 COIL_KIND = 'coil'
-COIL_MODES = ('turns_height', 'turns_pitch', 'height_pitch')
+COIL_MODES = ('turns_height', 'turns_pitch', 'height_pitch', SPIRAL_MODE)
 COIL_SECTIONS = ('round', 'square', 'triangle_outward', 'triangle_inward')
 COIL_OPERATIONS = ('new_body', 'join', 'cut', 'intersect')
 WORLD_COIL_PLANES = {'XY': cad.Plane.XY, 'XZ': cad.Plane.XZ, 'YZ': cad.Plane.YZ}
@@ -30,7 +32,9 @@ def _positive(value, label, maximum=100000.):
     return float(value)
 
 
-def coil_dimensions(mode, *, turns=None, height=None, pitch=None):
+def coil_dimensions(mode, *, turns=None, height=None, pitch=None, radial_pitch=None):
+    if mode == SPIRAL_MODE:
+        return spiral_dimensions(turns, radial_pitch)
     if mode == 'turns_height':
         turns, height = _positive(turns, 'Revolutions', 40.), _positive(height, 'Height')
         pitch = height / turns
@@ -49,11 +53,14 @@ def coil_dimensions(mode, *, turns=None, height=None, pitch=None):
     return CoilDimensions(turns, height, pitch)
 
 
-def coil_axis_frame(reference, results, start_u=0., start_v=0., reverse=False):
+def coil_axis_support(reference, results, start_u=0., start_v=0., reverse=False, *, body_names=None):
     if not isinstance(reference, dict) or type(reverse) is not bool:
         raise ValueError('Choose a valid Coil axis and direction.')
     kind = reference.get('kind')
-    if kind == 'world' and set(reference) == {'kind', 'plane'}:
+    reference_diameter = None
+    if kind == MODEL_COIL_AXIS:
+        plane, reference_diameter = resolve_model_coil_axis(reference, results, body_names)
+    elif kind == 'world' and set(reference) == {'kind', 'plane'}:
         plane = WORLD_COIL_PLANES.get(reference['plane']) if isinstance(reference['plane'], str) else None
     elif kind == 'datum' and set(reference) == {'kind', 'feature_id'} and isinstance(reference['feature_id'], str):
         selected = results.get(reference['feature_id'])
@@ -68,7 +75,11 @@ def coil_axis_frame(reference, results, start_u=0., start_v=0., reverse=False):
     if any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in (start_u, start_v)):
         raise ValueError('Coil center offsets must be finite.')
     return cad.Plane(origin=plane.from_local_coords((start_u, start_v, 0)), x_dir=plane.x_dir,
-                     z_dir=-plane.z_dir if reverse else plane.z_dir)
+                     z_dir=-plane.z_dir if reverse else plane.z_dir), reference_diameter
+
+
+def coil_axis_frame(reference, results, start_u=0., start_v=0., reverse=False):
+    return coil_axis_support(reference, results, start_u, start_v, reverse)[0]
 
 
 def _section_points(section, radius):
@@ -109,6 +120,28 @@ def coil_path(frame, dimensions, diameter, size, section, position, taper=0., le
     inner, outer = (-half, half) if polygon is None else (
         min(p[0] for p in polygon), max(p[0] for p in polygon))
     center = radius + {'inside': -outer, 'center': 0., 'outside': -inner}[position]
+    if isinstance(dimensions, SpiralDimensions):
+        if taper != 0.:
+            raise ValueError('Flat spiral does not use a taper angle.')
+        path, point, tangent = spiral_path(frame, dimensions, center, half, left)
+        # Radial profile direction is the planar normal to the tangent,
+        # not the nominal X direction when radius changes along the path.
+        x = tangent.cross(frame.z_dir).normalized()
+        if x.dot(frame.x_dir) < 0:
+            x = -x
+        end_radius = center + dimensions.growth
+    else:
+        path, point, tangent, x, end_radius = _helical_path(
+            frame, dimensions, taper, left, center, half)
+    profile_frame = cad.Plane(origin=point, x_dir=x, z_dir=tangent)
+    if polygon is None:
+        wire = cad.Wire(cad.Edge.make_circle(half, profile_frame))
+    else:
+        wire = cad.Wire.make_polygon([profile_frame.from_local_coords(p) for p in polygon], close=True)
+    return path, cad.Face(wire), center, end_radius
+
+
+def _helical_path(frame, dimensions, taper, left, center, half):
     end_radius = center + dimensions.height * math.tan(math.radians(taper))
     if min(center, end_radius) <= half + 1e-6:
         raise ValueError('The Coil section would cross or touch its axis. Reduce the size or taper.')
@@ -119,12 +152,7 @@ def coil_path(frame, dimensions, diameter, size, section, position, taper=0., le
     point, tangent = native.position_at(0.), native.tangent_at(0.)
     radial = (point - frame.origin).normalized()
     x = (radial - tangent * radial.dot(tangent)).normalized()
-    profile_frame = cad.Plane(origin=point, x_dir=x, z_dir=tangent)
-    if polygon is None:
-        wire = cad.Wire(cad.Edge.make_circle(half, profile_frame))
-    else:
-        wire = cad.Wire.make_polygon([profile_frame.from_local_coords(p) for p in polygon], close=True)
-    return native, cad.Face(wire), center, end_radius
+    return native, point, tangent, x, end_radius
 
 
 def build_coil(frame, dimensions, diameter, size, section='round', position='center', taper=0., left=False):
@@ -139,16 +167,25 @@ def build_coil(frame, dimensions, diameter, size, section='round', position='cen
     return solids[0]
 
 
-def coil_parameters(args, results, number):
-    axis = coil_axis_frame(args['coil_axis'], results, number(args.get('center_u', 0)),
-                           number(args.get('center_v', 0)), args.get('reverse_axis', False))
+def coil_parameters(args, results, number, *, body_names=None):
+    axis, linked_diameter = coil_axis_support(args['coil_axis'], results, number(args.get('center_u', 0)),
+                                              number(args.get('center_v', 0)), args.get('reverse_axis', False),
+                                              body_names=body_names)
+    if COIL_PHASE in args:
+        axis = coil_start_phase(axis, number(args[COIL_PHASE]))
+    if COIL_REFERENCE_DIAMETER in args:
+        if linked_diameter is None:
+            raise ValueError('A linked diameter needs a model face or circular rim.')
+        diameter = linked_diameter + number(args[COIL_REFERENCE_DIAMETER])
+    else:
+        diameter = number(args['diameter'])
     mode = args.get('coil_mode')
     required = {'turns_height': ('turns', 'height'), 'turns_pitch': ('turns', 'pitch'),
-                'height_pitch': ('height', 'pitch')}.get(mode)
+                'height_pitch': ('height', 'pitch'), SPIRAL_MODE: ('turns', 'radial_pitch')}.get(mode)
     if required is None:
-        raise ValueError('Choose one of the three Coil dimension modes.')
+        raise ValueError('Choose a supported Coil dimension mode.')
     dims = coil_dimensions(mode, **{key: number(args[key]) for key in required})
-    return (axis, dims, number(args['diameter']), number(args['section_size']), args.get('section', 'round'),
+    return (axis, dims, diameter, number(args['section_size']), args.get('section', 'round'),
             args.get('section_position', 'center'), number(args.get('taper', 0)), args.get('left', False))
 
 

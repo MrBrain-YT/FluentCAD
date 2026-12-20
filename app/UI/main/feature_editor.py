@@ -11,6 +11,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
 from UI.model.hole_clearance import CLEARANCE_DIAMETERS, CLEARANCE_FITS, clearance_diameter
 from UI.model.hole_operation import HOLE_BODY_SCOPE
+from UI.model.tapped_hole import TAP_SPAN
 from UI.model.taper_pipe_threads import NPT_THREADS, taper_pipe_thread
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available
@@ -32,7 +33,7 @@ _VECTOR_LABELS = {
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
 _LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'chord_length', 'first_setback', 'second_setback', 'diameter', 'depth',
-                'head_depth', 'head_diameter', 'taper_length', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
+                'head_depth', 'head_diameter', 'taper_length', TAP_SPAN, 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
 
@@ -58,12 +59,34 @@ class FeatureEditor(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         layout.addLayout(form)
+        self.custom_tap_span = None
+        if feature.kind == 'hole' and feature.parameters.get('designation'):
+            from UI.model.thread_library import THREAD_LIBRARIES
+
+            saved = feature.parameters
+            standard = saved.get('tap_standard', 'iso_metric')
+            form.addRow('Thread Standard', QtWidgets.QLabel(
+                'Unified Inch (UNC / UNF)' if standard == 'unified_inch' else 'ISO Metric'))
+            self.add_field(form, ('designation',), 'Thread', saved['designation'],
+                           choices=tuple(THREAD_LIBRARIES[standard]), literal=True)
+            if standard == 'unified_inch':
+                form.addRow('Class', QtWidgets.QLabel('Basic profile; no tolerance class'))
+            elif saved.get('tolerance') in ('6H', '6G'):
+                self.add_field(form, ('tolerance',), 'Thread class', saved['tolerance'], choices=('6H', '6G'), literal=True)
+            if not saved.get('through_all') and saved.get('depth_target') is None:
+                self.custom_tap_span = QtWidgets.QCheckBox('Limit cylindrical thread length')
+                self.custom_tap_span.setChecked(TAP_SPAN in saved)
+                form.addRow(self.custom_tap_span)
+                self.custom_tap_span.toggled.connect(self.schedule)
+                span = saved.get(TAP_SPAN, {'start': 0., 'length': 3.})
+                self.add_field(form, (TAP_SPAN, 'start'), 'Thread Start Offset', span['start'])
+                self.add_field(form, (TAP_SPAN, 'length'), 'Thread Length', span['length'])
         for key, value in feature.parameters.items():
             if key in ('type', 'base_id', 'reviewed_edges', 'full_round_cap') or (
-                    feature.kind == 'hole' and key in ('drill_point', 'tip_angle')):
+                    feature.kind == 'hole' and key in ('drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN)):
                 continue
             if feature.kind == 'hole' and key == 'diameter' and (
-                    feature.parameters.get('clearance') or feature.parameters.get('taper_tap')):
+                    feature.parameters.get('clearance') or feature.parameters.get('taper_tap') or feature.parameters.get('designation')):
                 continue
             if feature.kind == 'datum_point' and feature.parameters.get('method') in (
                     'point_edge_plane', 'point_center', 'point_three_planes', 'point_two_edges') and key == 'method':
@@ -85,6 +108,8 @@ class FeatureEditor(QtWidgets.QDialog):
                                choices=tuple(NPT_THREADS), literal=True)
                 self.taper_value = QtWidgets.QLabel()
                 form.addRow('Entry diameter / default length', self.taper_value)
+                if 'left' not in feature.parameters:
+                    self.add_field(form, ('left',), 'Left hand thread', False)
             elif feature.kind == 'hole' and key == HOLE_BODY_SCOPE:
                 self.add_hole_cut_fields(form, value)
             elif feature.kind == 'hole' and key == 'position_references':
@@ -256,11 +281,18 @@ class FeatureEditor(QtWidgets.QDialog):
         available = hole_drill_point_available(
             through_all=through[0].isChecked() if through is not None else params.get('through_all', False),
             target=params.get('depth_target'),
-            designation=(threaded[0].text().strip() or None) if threaded is not None else params.get('designation'),
+            designation=threaded[0].currentData() if threaded is not None else params.get('designation'),
         )
         return available, available and self.fields[('drill_point',)][0].currentData() == 'angle'
 
     def update_drill_point_rows(self):
+        if self.custom_tap_span is not None:
+            checked = self.custom_tap_span.isChecked()
+            through = self.fields.get(('through_all',))
+            allowed = through is None or not through[0].isChecked()
+            self.form.setRowVisible(self.custom_tap_span, allowed)
+            for name in ('start', 'length'):
+                self.form.setRowVisible(self.fields[(TAP_SPAN, name)][0], checked and allowed)
         visible, angled = self.drill_point_state()
         if ('drill_point',) in self.fields:
             self.form.setRowVisible(self.fields[('drill_point',)][0], visible)
@@ -286,7 +318,15 @@ class FeatureEditor(QtWidgets.QDialog):
         if self.feature.kind == 'hole' and not angled:
             parameters.pop('drill_point', None)
             parameters.pop('tip_angle', None)
+        span_active = (self.custom_tap_span is not None and not self.custom_tap_span.isHidden()
+                       and self.custom_tap_span.isChecked())
+        if span_active:
+            parameters.setdefault(TAP_SPAN, {})
+        else:
+            parameters.pop(TAP_SPAN, None)
         for path, (field, original) in self.fields.items():
+            if path[0] == TAP_SPAN and not span_active:
+                continue
             if path in (('drill_point',), ('tip_angle',)) and not angled:
                 continue
             if isinstance(field, QtWidgets.QCheckBox):

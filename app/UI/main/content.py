@@ -6155,7 +6155,7 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = (isinstance(dialog, PositionSetDialog) and hasattr(dialog, 'scene_click'))
         scene_pick = scene_pick or type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, PipeDialog, LoftDialog,
-                                                                           CombineDialog, SplitBodyDialog, SplitFaceDialog))
+                                                                           CombineDialog, SplitBodyDialog, SplitFaceDialog, CoilDialog))
         scene_pick = scene_pick or (isinstance(dialog, TransformDialog)
                                     and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
                                     and manager.current_part is not None)

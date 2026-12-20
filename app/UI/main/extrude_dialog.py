@@ -368,7 +368,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 field.set_length_unit(unit)
         for name, field in getattr(self, 'controls', {}).items():
             lengths = {'diameter', 'depth', 'head_diameter', 'head_depth', 'outside', 'offset_u', 'offset_v',
-                       'offset', 'value', 'end_radius', 'reference_1', 'reference_2', 'taper_length', 'dx', 'dy', 'dz', 'dX', 'dY', 'dZ',
+                       'offset', 'value', 'end_radius', 'reference_1', 'reference_2', 'taper_length', 'tap_start', 'tap_length',
+                       'dx', 'dy', 'dz', 'dX', 'dY', 'dZ',
                        'pX', 'pY', 'pZ', 'tX', 'tY', 'tZ', 'width', 'height', 'length', 'radius', 'radius2', 'cx', 'cy', 'cz'}
             if name in lengths and isinstance(field, ExpressionSpinBox):
                 field.set_length_unit(unit)
@@ -3110,6 +3111,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             form.addRow(flip)
             from UI.model.hole_clearance import CLEARANCE_DIAMETERS, CLEARANCE_FITS
             from UI.model.metric_threads import METRIC_THREADS
+            from UI.model.thread_library import UNIFIED_THREADS
             from UI.model.taper_pipe_threads import NPT_THREADS
 
             choice('hole_tap_type', 'Hole Tap Type',
@@ -3119,7 +3121,12 @@ class SolidFeatureDialog(ExtrudeDialog):
             form.addRow('Standard', self.clearance_standard)
             choice('clearance_size', 'Fastener Size', [(size, size) for size in CLEARANCE_DIAMETERS])
             choice('clearance_fit', 'Fit', [(fit.title(), fit) for fit in CLEARANCE_FITS])
+            choice('tap_standard', 'Thread Standard', [('ISO Metric', 'iso_metric'), ('Unified Inch (UNC / UNF)', 'unified_inch')])
             choice('designation', 'Thread', [(preset.label, name) for name, preset in METRIC_THREADS.items()])
+            choice('inch_designation', 'Thread', [(preset.label, name) for name, preset in UNIFIED_THREADS.items()])
+            self.tap_profile = QtWidgets.QLabel('Basic profile; no tolerance class')
+            self.tap_profile.setWordWrap(True)
+            form.addRow('Class', self.tap_profile)
             choice('taper_size', 'NPT Size', [(f'{key} – {tap.per_inch}', key) for key, tap in NPT_THREADS.items()])
             self.taper_description = QtWidgets.QLabel()
             self.taper_description.setWordWrap(True)
@@ -3130,7 +3137,8 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.controls['custom_taper_length'] = custom_taper
             form.addRow(custom_taper)
             number('taper_length', 'Thread Length', NPT_THREADS['1/8'].default_length, 0.)
-            for key, default in (('clearance_size', 'M6'), ('clearance_fit', 'medium'), ('designation', 'M6x1')):
+            for key, default in (('clearance_size', 'M6'), ('clearance_fit', 'medium'), ('designation', 'M6x1'),
+                                 ('inch_designation', '1/4-20 UNC')):
                 field = self.controls[key]
                 with QtCore.QSignalBlocker(field):
                     field.setCurrentIndex(field.findData(default))
@@ -3160,6 +3168,12 @@ class SolidFeatureDialog(ExtrudeDialog):
                 field.toggled.connect(self.request_preview)
                 self.controls[key] = field
                 form.addRow(field)
+            custom_span = QtWidgets.QCheckBox('Limit cylindrical thread length')
+            custom_span.toggled.connect(self.request_preview)
+            self.controls['custom_tap_span'] = custom_span
+            form.addRow(custom_span)
+            number('tap_start', 'Thread Start Offset', 0., 0.)
+            number('tap_length', 'Thread Length', 3., 0.)
             self.hole_cut = HoleCutControls(self, form)
         layout.addLayout(form)
         if kind == 'fillet_selected':
@@ -3883,7 +3897,8 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def hole_thread_designation(self):
         c = self.controls
-        return c['designation'].currentData() if c['hole_tap_type'].currentData() == 'tapped' else None
+        key = 'inch_designation' if c['tap_standard'].currentData() == 'unified_inch' else 'designation'
+        return c[key].currentData() if c['hole_tap_type'].currentData() == 'tapped' else None
 
     def hole_clearance(self):
         c = self.controls
@@ -3964,10 +3979,16 @@ class SolidFeatureDialog(ExtrudeDialog):
         if clearance := self.hole_clearance():
             params['clearance'] = clearance
         if designation := self.hole_thread_designation():
-            params.update(designation=designation, tolerance=c['tolerance'].currentData(),
+            standard = c['tap_standard'].currentData()
+            params.update(designation=designation, tolerance=c['tolerance'].currentData() if standard == 'iso_metric' else None,
                           modeled=c['modeled'].isChecked(), left=c['left'].isChecked())
+            if standard != 'iso_metric':
+                params['tap_standard'] = standard
+            if extent == 'distance' and c['custom_tap_span'].isChecked():
+                params['tap_span'] = {'start': value('tap_start'), 'length': value('tap_length')}
         if taper_tap := self.hole_taper_tap():
             params['taper_tap'] = taper_tap
+            params['left'] = c['left'].isChecked()
             if c['custom_taper_length'].isChecked():
                 params['taper_length'] = value('taper_length')
         return params
@@ -4189,8 +4210,19 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.form.setRowVisible(self.controls[key], clearance)
             self.form.setRowVisible(self.clearance_standard, clearance)
             self.form.setRowVisible(self.clearance_value, clearance)
-            for key in ('designation', 'tolerance', 'modeled', 'left'):
+            inch = threaded and self.controls['tap_standard'].currentData() == 'unified_inch'
+            for key in ('tap_standard', 'modeled'):
                 self.form.setRowVisible(self.controls[key], threaded)
+            for key in ('designation', 'tolerance'):
+                self.form.setRowVisible(self.controls[key], threaded and not inch)
+            self.form.setRowVisible(self.controls['inch_designation'], inch)
+            self.form.setRowVisible(self.tap_profile, inch)
+            self.form.setRowVisible(self.controls['left'], threaded or tapered)
+            can_limit = threaded and extent == 'distance'
+            self.form.setRowVisible(self.controls['custom_tap_span'], can_limit)
+            active_limit = can_limit and self.controls['custom_tap_span'].isChecked()
+            for key in ('tap_start', 'tap_length'):
+                self.form.setRowVisible(self.controls[key], active_limit)
             mode = self.controls['hole_kind'].currentData()
             self.form.setRowVisible(self.controls['head_diameter'], mode != 'simple')
             self.form.setRowVisible(self.controls['head_depth'], mode == 'counterbore')

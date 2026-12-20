@@ -654,8 +654,32 @@ _SURFACE_FRACTION_ARCHIVE_VERSION = 226
 _ROUND_FACE_EDIT_ARCHIVE_VERSION = 227
 _EXACT_FACE_OFFSET_ARCHIVE_VERSION = 228
 _MULTI_PLANE_SPLIT_ARCHIVE_VERSION = 229
+_ADVANCED_TAP_ARCHIVE_VERSION = 230
+_FLAT_SPIRAL_ARCHIVE_VERSION = 231
+_LINKED_COIL_ARCHIVE_VERSION = 232
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
+
+
+def _uses_advanced_tap(manifest):
+    from UI.model.tapped_hole import TAP_SPAN
+
+    return any('tap_standard' in args or TAP_SPAN in args or ('taper_tap' in args and args.get('left') is True)
+               for args in _feature_records(manifest, 'hole'))
+
+
+def _uses_flat_spiral(manifest):
+    from UI.model.flat_spiral import SPIRAL_MODE
+
+    return any(args.get('coil_mode') == SPIRAL_MODE for args in _feature_records(manifest, 'coil'))
+
+
+def _uses_linked_coil(manifest):
+    from UI.model.coil_reference import COIL_PHASE, COIL_REFERENCE_DIAMETER, MODEL_COIL_AXIS
+
+    return any(COIL_PHASE in args or COIL_REFERENCE_DIAMETER in args
+               or (isinstance(axis := args.get('coil_axis'), dict) and axis.get('kind') == MODEL_COIL_AXIS)
+               for args in _feature_records(manifest, 'coil'))
 
 
 def _uses_multi_plane_split(manifest):
@@ -1097,7 +1121,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _SURFACE_FRACTION_ARCHIVE_VERSION if _uses_surface_path_fraction(manifest) else 0,
                               _ROUND_FACE_EDIT_ARCHIVE_VERSION if _uses_round_face_edits(manifest) else 0,
                               _EXACT_FACE_OFFSET_ARCHIVE_VERSION if _uses_exact_face_offset(manifest) else 0,
-                              _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0)
+                              _MULTI_PLANE_SPLIT_ARCHIVE_VERSION if _uses_multi_plane_split(manifest) else 0,
+                              _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
+                              _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
+                              _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -1319,10 +1346,22 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _ROUND_FACE_EDIT_ARCHIVE_VERSION,
                                                                          _EXACT_FACE_OFFSET_ARCHIVE_VERSION,
                                                                          _MULTI_PLANE_SPLIT_ARCHIVE_VERSION,
+                                                                         _ADVANCED_TAP_ARCHIVE_VERSION,
+                                                                         _FLAT_SPIRAL_ARCHIVE_VERSION,
+                                                                         _LINKED_COIL_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= _LINKED_COIL_ARCHIVE_VERSION
+                    and _uses_linked_coil(manifest) != (version == _LINKED_COIL_ARCHIVE_VERSION)):
+                raise ValueError('Invalid linked Coil archive version.')
+            if (version <= _FLAT_SPIRAL_ARCHIVE_VERSION
+                    and _uses_flat_spiral(manifest) != (version == _FLAT_SPIRAL_ARCHIVE_VERSION)):
+                raise ValueError('Invalid flat spiral archive version.')
+            if (version <= _ADVANCED_TAP_ARCHIVE_VERSION
+                    and _uses_advanced_tap(manifest) != (version == _ADVANCED_TAP_ARCHIVE_VERSION)):
+                raise ValueError('Invalid advanced tap archive version.')
             if (version <= _MULTI_PLANE_SPLIT_ARCHIVE_VERSION
                     and _uses_multi_plane_split(manifest) != (version == _MULTI_PLANE_SPLIT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid native multi-plane split format version.')

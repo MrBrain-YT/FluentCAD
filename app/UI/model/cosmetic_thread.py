@@ -12,8 +12,6 @@ def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designa
         standard=standard)
     plane = cad.Plane(start, z_dir=axis.direction)
     axis_dir, u, v = plane.z_dir, plane.x_dir, plane.y_dir
-    turns = length / pitch
-    samples = max(8, math.ceil(turns * 24))
     handedness = -1. if left else 1.
     # Lift the trace just off the coincident surface towards open air.
     # Test the unlifted positions against the trimmed BRep face.
@@ -24,6 +22,12 @@ def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designa
         outward = u * math.cos(angle) + v * math.sin(angle)
         point = start + axis_dir * distance + outward * radius
         return face.is_inside(point, tolerance=1e-6), tuple(point + outward * lift)
+
+    return sample_trimmed_thread(point_at, 0., length, pitch)
+
+
+def sample_trimmed_thread(point_at, first, last, pitch):
+    samples = min(4800, max(8, math.ceil((last - first) * 24 / pitch)))
 
     def boundary(low, high, keep_high):
         for _ in range(13):
@@ -36,9 +40,9 @@ def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designa
         return point_at(high if keep_high else low)[1]
 
     runs, run = [], []
-    last_d, last_inside = 0., False
+    last_d, last_inside = first, False
     for i in range(samples + 1):
-        distance = length * i / samples
+        distance = first + (last - first) * i / samples
         inside, point = point_at(distance)
         if inside:
             if i > 0 and not last_inside:
@@ -70,11 +74,12 @@ def document_thread_traces(graph, part):
         return
     cosmetic = [feature for feature in graph.features if feature.kind == 'thread'
                 and feature.id in graph.results and feature.parameters.get('modeled') is False]
-    if not cosmetic:
+    drilled = graph.drilled_threads
+    if not cosmetic and not drilled:
         return
     live = {}
     for index, face in enumerate(part.faces()):
-        if face.geom_type == cad.GeomType.CYLINDER:
+        if face.geom_type in (cad.GeomType.CYLINDER, cad.GeomType.CONE):
             live.setdefault(hash(face.wrapped), []).append((index, face))
     for feature in cosmetic:
         args = feature.parameters
@@ -101,3 +106,15 @@ def document_thread_traces(graph, part):
                                       standard=args.get('thread_standard', 'iso_metric'))
         if lines:
             yield feature.id, owner, lines
+    for feature_id, walls in drilled.items():
+        by_owner = {}
+        for wall in walls:
+            match = [i for i, current in live.get(hash(wall.face.wrapped), ()) if current.is_same(wall.face)]
+            if len(match) != 1:
+                continue
+            owner = body_index_for_face(part, match[0])
+            if owner is not None:
+                by_owner.setdefault(owner, []).extend(wall.trace_lines())
+        for owner, lines in by_owner.items():
+            if lines:
+                yield f'{feature_id}_hole_{owner}', owner, lines

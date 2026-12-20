@@ -286,21 +286,22 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
                         *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
                         flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
                         drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, taper_tap=None,
-                        taper_length=None):
+                        taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None):
     if shape is None:
         raise ValueError('Create a valid solid first.')
     return _build_holes(shape, _face(shape, face_index), diameter, depth, offset_u, offset_v, through_all,
                         kind=kind, head_diameter=head_diameter, head_depth=head_depth, head_angle=head_angle,
                         locations=locations, flip=flip, target=target, designation=designation, tolerance=tolerance,
                         modeled=modeled, left=left, drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
-                        taper_tap=taper_tap, taper_length=taper_length)
+                        taper_tap=taper_tap, taper_length=taper_length, tap_standard=tap_standard,
+                        thread_walls=thread_walls, tap_span=tap_span)
 
 
 def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, through_all=False,
                  *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
                  flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
                  drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, scoped_indices=None,
-                 taper_tap=None, taper_length=None):
+                 taper_tap=None, taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None):
     _body(shape)
     face = placement if isinstance(placement, cad.Face) else None
     if scoped_indices is None and face is None:
@@ -330,11 +331,16 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
         raise ValueError('An angled drill point requires an unthreaded Distance hole.')
     preset = None
     if designation is not None:
-        from UI.model.metric_threads import metric_thread
-        preset = metric_thread(designation)
-        diameter = preset.diameter - preset.pitch
-        if tolerance is not None:
-            diameter = max(diameter, preset.blank_range(True, tolerance)[0])
+        from UI.model.thread_library import thread_definition
+
+        preset = thread_definition(tap_standard, designation)
+        bore_minimum, _ = preset.blank_range(True, tolerance)
+        # Keep the existing common metric drill diameter where it fits.
+        # Inch basic geometry uses the internal minor limit of its profile.
+        diameter = (max(preset.diameter - preset.pitch, bore_minimum)
+                    if tap_standard == 'iso_metric' else bore_minimum)
+    elif tap_standard != 'iso_metric':
+        raise ValueError('A thread standard needs a tapped hole designation.')
     _positive(diameter, 'Diameter')
     if not through_all and target is None:
         _positive(depth, 'Depth')
@@ -359,6 +365,14 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
         _positive(head_depth, 'Head depth')
         if not through_all and target is None and head_depth >= depth:
             raise ValueError('Head depth must be less than the hole depth.')
+    window = None
+    if tap_span is not None:
+        if len(points) > 48:
+            raise ValueError('Custom tapped portions support up to 48 hole centers.')
+        from UI.model.tapped_hole import validate_tap_span
+
+        window = validate_tap_span(tap_span, thread=preset, depth=depth, through_all=through_all,
+                                   target=target, head_depth=head_depth if kind != 'simple' else 0.)
     inward = normal if flip else -normal
     if (scoped_indices is None and kind == 'simple' and not angled and locations is None
             and not flip and target is None and preset is None and taper_thread is None):
@@ -391,7 +405,7 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             end_plane = -end_plane
     tip_length = hole_tip_length(diameter, tip_angle) if angled else 0.
     tools = []
-    centers = []
+    centers, thread_frames = [], []
     for location in points:
         point = location + u * offset_u + v * offset_v
         if not np.isfinite(point).all() or abs(float(np.dot(point - center, normal))) > 1e-6:
@@ -400,6 +414,8 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             raise ValueError('Every hole center must lie on the selected face.')
         plane = cad.Plane(origin=tuple(point), z_dir=tuple(inward))
         centers.append(plane.origin)
+        if window is not None or (thread_walls is not None and (taper_thread is not None or (preset is not None and not modeled))):
+            thread_frames.append(plane)
         if taper_thread is not None:
             from UI.model.taper_pipe_threads import taper_thread_tool
 
@@ -427,11 +443,33 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             tools.append(cad.Solid.make_cylinder(head_diameter / 2, head_depth, plane))
         elif kind == 'countersink':
             tools.append(cad.Solid.make_cone(head_diameter / 2, diameter / 2, head_depth, plane))
+    def finish_tap(result):
+        if window is not None:
+            from dataclasses import replace
+            from UI.model.tapped_hole import cut_tapped_walls, resolve_tapped_walls
+
+            walls = resolve_tapped_walls(shape, result, thread_frames, preset, diameter, left, window)
+            if modeled:
+                return cut_tapped_walls(result, walls, window, designation, tolerance, standard=tap_standard)
+            if thread_walls is not None:
+                thread_walls.extend(replace(wall, first=window.start, last=window.end) for wall in walls)
+            return result
+        if not thread_frames:
+            return result
+        from UI.model.drilled_thread_trace import drilled_thread_walls
+        from UI.model.taper_pipe_threads import tapered_tap_lengths
+
+        limit = tapered_tap_lengths(taper_thread, depth, taper_length)[1] if taper_thread is not None else None
+        thread_walls.extend(drilled_thread_walls(shape, result, thread_frames, radius=diameter / 2,
+                                               pitch=(taper_thread or preset).pitch, left=left,
+                                               taper=taper_thread is not None, depth=limit))
+        return result
+
     if scoped_indices is not None:
         from UI.model.extrude_cut_scope import ScopedBoolean, scoped_boolean
 
         result = scoped_boolean(shape, tools, scoped_indices, 'cut', label='Hole')
-        if preset is not None and modeled:
+        if preset is not None and modeled and window is None:
             # Process one stock body at a time: the same drill axis can
             # intentionally occur in separate parts of an assembly.
             solids = list(result.shape.solids())
@@ -441,11 +479,10 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
                     raise ValueError('A modeled tapped hole needs one retained solid per affected body.')
                 slot = slots[0]
                 threaded = _thread_hole_walls(solids[slot], centers, diameter, designation, tolerance,
-                                             left, end_plane, partial=True)
+                                             left, end_plane, standard=tap_standard, partial=True)
                 solids[slot], = threaded.solids()
-            shape = _validate(cad.Part(solids))
-            result = ScopedBoolean(shape, result.touched, result.source_indices)
-        return result
+            result = ScopedBoolean(_validate(cad.Part(solids)), result.touched, result.source_indices)
+        return ScopedBoolean(finish_tap(result.shape), result.touched, result.source_indices)
 
     result = shape.cut(*tools)
     if isinstance(result, list):
@@ -453,12 +490,14 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
     if result is None or shape.volume - result.volume <= 1e-9:
         raise ValueError('The holes do not intersect the target in this direction.')
     result = _validate(result)
-    if preset is not None and modeled:
-        result = _thread_hole_walls(result, centers, diameter, designation, tolerance, left, end_plane)
-    return result
+    if preset is not None and modeled and window is None:
+        result = _thread_hole_walls(result, centers, diameter, designation, tolerance, left, end_plane,
+                                    standard=tap_standard)
+    return finish_tap(result)
 
 
-def _thread_hole_walls(result, centers, diameter, designation, tolerance, left, end_plane, *, partial=False):
+def _thread_hole_walls(result, centers, diameter, designation, tolerance, left, end_plane, *,
+                       standard='iso_metric', partial=False):
     from UI.model.solid_details import thread_cylinder, thread_face
 
     matched = False
@@ -477,7 +516,7 @@ def _thread_hole_walls(result, centers, diameter, designation, tolerance, left, 
             raise ValueError('The bore wall cannot be identified for threading. Check the hole spacing and depth.')
         matched = True
         result = thread_face(result, matches[0], None, None, left=left, designation=designation,
-                             tolerance=tolerance, end_plane=end_plane)
+                             tolerance=tolerance, end_plane=end_plane, standard=standard)
     if not matched:
         raise ValueError('The bore wall cannot be identified for threading. Check the hole spacing and depth.')
     return result

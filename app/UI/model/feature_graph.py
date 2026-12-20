@@ -484,7 +484,8 @@ class FeatureGraph:
         prefix = copy(self)
         prefix._features = self._features[:index]
         ids = {feature.id for feature in prefix._features}
-        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched', 'model_dimension_values'):
+        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
+                     'model_dimension_values', 'drilled_threads'):
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
 
@@ -536,7 +537,8 @@ class FeatureGraph:
         candidate = copy(self)
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
-        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched', 'model_dimension_values'):
+        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
+                     'model_dimension_values', 'drilled_threads'):
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
 
@@ -593,6 +595,7 @@ class FeatureGraph:
         typed_scope = ChainMap(bound_quantities, quantities, values)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
+        drilled_threads = {}
         start = 0
         active_links = []
         all_ids = {feature.id for feature in features}
@@ -638,7 +641,8 @@ class FeatureGraph:
                                        (previous.body_names, body_names), (previous.link_issues, link_issues),
                                        (previous.measurements, measurements),
                                        (previous.reviewed_touched, reviewed_touched),
-                                       (previous.model_dimension_values, model_dimension_values)):
+                                       (previous.model_dimension_values, model_dimension_values),
+                                       (previous.drilled_threads, drilled_threads)):
                     if key in source:
                         target[key] = source[key]
                 if new.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND) and key in results:
@@ -1704,7 +1708,7 @@ class FeatureGraph:
                         if axis_id not in results:
                             blocked[feature.id] = f'Coil axis {axis_id} is suppressed or blocked.'
                             continue
-                    tool = build_coil(*coil_parameters(args, results, number))
+                    tool = build_coil(*coil_parameters(args, results, number, body_names=body_names))
                     names = body_names.get(feature.input_id, ())
                     op = args.get('operation', 'new_body')
                     result, touched, extrusion_origins = apply_coil(tool, op, source, names, args.get('coil_targets'))
@@ -2331,13 +2335,19 @@ class FeatureGraph:
                         diameter = 0. if clearance is not None or taper_tap is not None else number(args['diameter'])
                         taper_length = number(value) if (value := args.get('taper_length')) is not None else None
                         dimensions = (diameter, number(args['depth']), *offsets, bool(args.get('through_all', False)))
+                        from UI.model.tapped_hole import TAP_SPAN, resolve_tap_span
+
+                        tap_span = resolve_tap_span(args[TAP_SPAN], number) if TAP_SPAN in args else None
+                        thread_walls = []
                         options = dict(kind=args.get('hole_kind', 'simple'), head_diameter=number(args.get('head_diameter', 0)),
                                        head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
                                        locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,
                                        designation=args.get('designation'), tolerance=args.get('tolerance'),
                                        modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
                                        drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
-                                       taper_tap=taper_tap, taper_length=taper_length)
+                                       taper_tap=taper_tap, taper_length=taper_length,
+                                       tap_standard=args.get('tap_standard', 'iso_metric'), thread_walls=thread_walls,
+                                       tap_span=tap_span)
                         if HOLE_BODY_SCOPE in args:
                             from UI.model.surface_operations import _build_holes
 
@@ -2354,6 +2364,8 @@ class FeatureGraph:
                             reviewed_touched[feature.id] = tuple(names[i] for i in built_hole.touched)
                         else:
                             result = hole_at_face_center(source, indices[0], *dimensions, **options)
+                        if thread_walls:
+                            drilled_threads[feature.id] = tuple(thread_walls)
                 elif feature.kind == 'plastic_screw_boss':
                     from UI.model.plastic_screw_boss import rebuild_screw_boss
 
@@ -2624,12 +2636,14 @@ class FeatureGraph:
             results[feature.id] = result
             if feature.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND):
                 active_links.append(feature)
-        return results, blocked, body_names, link_issues, measurements, reviewed_touched, model_dimension_values
+        return (results, blocked, body_names, link_issues, measurements, reviewed_touched,
+                model_dimension_values, drilled_threads)
 
     def rebuild(self, *, previous=None):
         features = self.features
         (self.results, self.blocked, self.body_names, self.link_issues,
-         self.measurements, self.reviewed_touched, self.model_dimension_values) = self._build(features, self.parameters, previous)
+         self.measurements, self.reviewed_touched, self.model_dimension_values,
+         self.drilled_threads) = self._build(features, self.parameters, previous)
         self._features = features
         return self.results
 
@@ -2637,13 +2651,14 @@ class FeatureGraph:
         features = tuple(deepcopy(features))
         parameters = self._parameters.with_expressions(parameters)
         (results, blocked, body_names, link_issues, measurements,
-         reviewed_touched, model_dimension_values) = self._build(features, parameters, self)
+         reviewed_touched, model_dimension_values, drilled_threads) = self._build(features, parameters, self)
         self._features, self._parameters = features, parameters
         self.results, self.blocked, self.body_names = results, blocked, body_names
         self.link_issues = link_issues
         self.measurements = measurements
         self.reviewed_touched = reviewed_touched
         self.model_dimension_values = model_dimension_values
+        self.drilled_threads = drilled_threads
 
     def to_data(self):
         data = {'version': 1, 'parameters': deepcopy(dict(self._parameters)),
