@@ -177,8 +177,8 @@ def mesh_section_world_preview(plane, offset, paths):
     return tuple(np.asarray(origin) + path @ basis for path in paths), origin, normal
 
 
-def mesh_section_features(name, plane, offset, paths, *, plane_name=None, fit=None):
-    """Frozen section references, optionally with one editable exact line, arc, or circle."""
+def mesh_section_features(name, plane, offset, paths, *, plane_name=None, fit=None, requests=()):
+    """Frozen section references plus optional editable, endpoint-connected fits."""
     from UI.model.feature_graph import Feature
 
     origin, x_dir, normal, default_name = _section_workplane(plane, offset)
@@ -186,10 +186,47 @@ def mesh_section_features(name, plane, offset, paths, *, plane_name=None, fit=No
                            {'origin': origin, 'normal': normal, 'x_dir': x_dir})
     args = {'entities': [
         {'type': 'line', 'points': array.tolist(), 'construction': True} for array in paths]}
-    if fit is not None and fit.kind == 'circle':
+    if requests:
+        from UI.model.mesh_section_fit import fit_mesh_section_batch
+
+        if fit is not None:
+            raise ValueError('Use either a single section fit or a fit list.')
+        entries = fit_mesh_section_batch(paths, requests)
+        points = args['points'] = {}
+
+        def point(key, value):
+            if key not in points:
+                points[key] = list(value)
+            elif points[key] != list(value):
+                raise ValueError('Joined section fit endpoints no longer match.')
+            return key
+
+        for i, entry in enumerate(entries):
+            row, fitted = entry.request, entry.fit
+            if row.kind == 'circle':
+                center = point(f'fit_{i}_center', fitted.points[0])
+                args['entities'].append({'type': 'circle', 'center': center, 'radius': fitted.radius})
+                continue
+            keys = [f'fit_contour_{row.contour}_vertex_{index}' for index in (row.first, row.last)]
+            if row.kind == 'spline':
+                keys[1:1] = [f'fit_{i}_pole_{k}' for k in range(1, len(fitted.points) - 1)]
+                names = [point(key, value) for key, value in zip(keys, fitted.points, strict=True)]
+                args['entities'].append({'type': 'nurbs', 'points': names, 'degree': 3,
+                                         'knots': list(fitted.knots), 'weights': [1.] * len(names)})
+                continue
+            if row.kind == 'arc':
+                keys.append(f'fit_{i}_mid')
+            names = [point(key, value) for key, value in zip(keys, fitted.points, strict=True)]
+            args['entities'].append({'type': row.kind, 'points': names})
+    elif fit is not None and fit.kind == 'circle':
         center, = fit.points
         args['points'] = {'fit_center': list(center)}
         args['entities'].append({'type': 'circle', 'center': 'fit_center', 'radius': fit.radius})
+    elif fit is not None and fit.kind == 'spline':
+        names = ['fit_start', *(f'fit_pole_{k}' for k in range(1, len(fit.points) - 1)), 'fit_end']
+        args['points'] = {key: list(value) for key, value in zip(names, fit.points, strict=True)}
+        args['entities'].append({'type': 'nurbs', 'points': names, 'degree': 3,
+                                 'knots': list(fit.knots), 'weights': [1.] * len(names)})
     elif fit is not None:
         names = ('fit_start', 'fit_end') if fit.kind == 'line' else ('fit_start', 'fit_end', 'fit_mid')
         args['points'] = {key: list(point) for key, point in zip(names, fit.points, strict=True)}

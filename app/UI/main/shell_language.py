@@ -447,6 +447,56 @@ _RU = {
     'Limit surface deviation': 'Ограничить отклонение поверхности',
     'Surface deviation certification supports up to 25,000 triangles per mesh.': 'Проверка отклонения поддерживает до 25 000 треугольников на сетку.',
     'Close without new cap vertices': 'Закрыть срез без новых вершин крышки',
+    'Convert Mesh: Prismatic': 'Преобразовать сетку: Призматическое',
+    'Convert Mesh: Prismatic…': 'Преобразовать сетку: Призматическое…',
+    'Analytic shape': 'Аналитическая форма',
+    'Axial solid or tube': 'Тело вращения или труба',
+    'Straight prism with optional round bores': 'Прямая призма с круглыми отверстиями или без них',
+    'Use flat end caps and 2–12 matching circular stations. Cylindrical and tapered sections may be mixed.':
+        'Нужны плоские торцы и от 2 до 12 согласованных кольцевых сечений. Можно сочетать цилиндрические и конические участки.',
+    'Use a convex straight outline and up to eight parallel round bores through both ends.':
+        'Нужен выпуклый прямолинейный контур. Допускается до восьми параллельных сквозных круглых отверстий.',
+    'Axial stations': 'Кольцевые сечения',
+    'Z {z:.6g}: outer Ø{outer:.6g} {unit}': 'Z {z:.6g}: наружный Ø{outer:.6g} {unit}',
+    'Z {z:.6g}: outer Ø{outer:.6g}, bore Ø{inner:.6g} {unit}':
+        'Z {z:.6g}: наружный Ø{outer:.6g}, внутренний Ø{inner:.6g} {unit}',
+    'Prism cross-section': 'Сечение призмы',
+    '{count} straight sides · {height:.6g} {unit} high': 'Сторон: {count} · Высота: {height:.6g} {unit}',
+    'Bore {index}: Ø{diameter:.6g} {unit}': 'Отверстие {index}: Ø{diameter:.6g} {unit}',
+    'Verifying analytic mesh conversion…': 'Проверка аналитического преобразования сетки…',
+    'Source mesh volume: {value:.6g} {unit}³': 'Объём исходной сетки: {value:.6g} {unit}³',
+    'Fitted solid volume: {value:.6g} {unit}³': 'Объём восстановленного тела: {value:.6g} {unit}³',
+    'Deviation bound {bound:.6g} {unit} exceeds tolerance {limit:.6g} {unit}.':
+        'Верхняя оценка отклонения {bound:.6g} {unit} превышает допуск {limit:.6g} {unit}.',
+    'Prismatic mesh fit: {name}': 'Призматическое преобразование: {name}',
+    'Axial fitting needs one closed body with flat ends and matching coaxial circular rings.':
+        'Для восстановления нужно одно замкнутое тело с плоскими торцами и согласованными соосными кольцами.',
+    'Prism fitting needs an exact convex outline and matching straight circular through-holes.':
+        'Для восстановления призмы нужен точный выпуклый контур и согласованные круглые сквозные отверстия.',
+    'Fitted circular bores touch the prism boundary or another bore.':
+        'Восстановленные круглые отверстия касаются границы призмы или друг друга.',
+    'Too many possible axial end caps. Choose a simpler closed mesh.':
+        'Слишком много возможных торцов. Выберите более простую замкнутую сетку.',
+    'Pick start': 'Выбрать начало',
+    'Pick end': 'Выбрать конец',
+    'Click a highlighted contour vertex.': 'Щёлкните по подсвеченной вершине контура.',
+    'Section fit list': 'Список аппроксимаций сечения',
+    'Add Fit': 'Добавить кривую',
+    'Remove Fit': 'Убрать кривую',
+    'Contour {contour} · {kind} · error {error:.5g} {unit}': 'Контур {contour} · {kind} · отклонение {error:.5g} {unit}',
+    'OK saves the curves in the fit list. Add the current fit to include it.':
+        'ОК сохраняет кривые из списка. Чтобы сохранить текущую кривую, добавьте её в список.',
+    'Section fits may share endpoints, but not contour edges.':
+        'Кривые могут иметь общие конечные точки, но не общие участки контура.',
+    'Fit Spline': 'Аппроксимировать сплайном',
+    'Choose a line, arc, circle or spline and a positive fit tolerance.':
+        'Выберите линию, дугу, окружность или сплайн и задайте положительный допуск.',
+    'A section spline needs 3–512 contour vertices.': 'Для сплайна сечения нужно от 3 до 512 вершин.',
+    'The section spline cannot meet this tolerance with at most 12 cubic spans.':
+        'Не удалось уложиться в допуск при ограничении в 12 кубических участков сплайна.',
+    'The spline interval must progress along its endpoint chord without turning back.':
+        'Участок для сплайна должен идти вдоль хорды от начала к концу без обратного хода.',
+    'Choose between 1 and 24 section fits.': 'Выберите от одной до 24 кривых сечения.',
     'Fit Hollow Tube': 'Восстановить полую трубу',
     'Fit Hollow Tube…': 'Восстановить полую трубу…',
     'Fit a tapered tube': 'Восстановить коническую трубу',

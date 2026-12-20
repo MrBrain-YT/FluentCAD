@@ -240,7 +240,7 @@ class MeshCommands:
         'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
         'mesh_combine_face_groups', 'mesh_split_face_group', 'mesh_extract_face_groups',
         'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
-        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_export_obj', 'mesh_section_sketch',
+        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic', 'mesh_export_obj', 'mesh_section_sketch',
     ))
 
     def __init__(self, owner):
@@ -319,7 +319,7 @@ class MeshCommands:
         if key == 'mesh_remesh_adaptive' and not any(
                 mesh.visible and mesh.geometry.triangle_count < MAX_REMESH_TRIANGLES for mesh in meshes):
             return self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.')
-        if key in ('mesh_convert_faceted', 'mesh_fit_analytic_tube'):
+        if key in ('mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic'):
             if getattr(manager, 'active_component_occurrence', None) is not None:
                 return self.text('Activate the root component before converting a mesh.')
             if not any(4 <= mesh.geometry.triangle_count <= MAX_FACETED_TRIANGLES for mesh in meshes):
@@ -1235,15 +1235,19 @@ class MeshCommands:
             return False
         scene, before, source = chosen
         graph, part = manager.parametric_graph, manager.current_part
-        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        revision = graph.to_data() if graph is not None else None
+        units = manager.document_units
+        tabs = getattr(owner, 'documents', None)
+        document = getattr(tabs, 'current', None)
         panel = getattr(owner, 'panel_inputs', None)
         dialog = None
 
         def unchanged(*, inside_dialog=False):
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
                     and owner.action_manager is manager
-                    and getattr(getattr(owner, 'documents', None), 'current', None) is document
+                    and getattr(owner, 'documents', None) is tabs and getattr(tabs, 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
+                    and (graph is None or graph.to_data() == revision) and manager.document_units == units
                     and getattr(manager, 'active_component_occurrence', None) is None
                     and (owner._direct_model_allowed() or
                          (inside_dialog and dialog is not None and getattr(panel, 'active_dialog', None) is dialog)))
@@ -1262,9 +1266,18 @@ class MeshCommands:
                 world, origin, normal = mesh_section_world_preview(*options, paths)
                 scene.preview_section(world, source.identity, origin, normal)
 
+        def show_world_fits(options, saved, draft):
+            if options is None or not unchanged(inside_dialog=True):
+                scene.preview_section_fits()
+                return
+            saved_world, _, _ = mesh_section_world_preview(*options, saved)
+            draft_world, _, _ = mesh_section_world_preview(*options, draft)
+            scene.preview_section_fits(saved_world, draft_world)
+
         datums, selected_face = self._available_plane_frames(graph, part, manager)
-        dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate,
-                                   datum_planes=datums, selected_face=selected_face, show_world_preview=show_world_preview)
+        dialog = MeshSectionDialog(owner.window, source, units, self.text, calculate,
+                                   datum_planes=datums, selected_face=selected_face,
+                                   show_world_preview=show_world_preview, show_world_fits=show_world_fits)
         try:
             result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
             if result != QtWidgets.QDialog.Accepted:
@@ -1279,9 +1292,12 @@ class MeshCommands:
             name = self.text('Mesh section: {name}').format(name=source.name)
             plane_name = self.text('Mesh section plane ({plane})').format(plane=dialog.plane.currentText())
             selected_fit = dialog.fit_kind.currentData()
-            if selected_fit is not None and (dialog.fit is None or dialog.preview_options != options):
+            if (dialog.fit_requests or selected_fit is not None) and (
+                    (not dialog.fit_requests and dialog.fit is None) or dialog.preview_options != options):
                 raise ValueError('Preview and fit the curve again before saving.')
-            datum, sketch = mesh_section_features(name, *options, paths, plane_name=plane_name, fit=dialog.fit)
+            datum, sketch = mesh_section_features(name, *options, paths, plane_name=plane_name,
+                                                 requests=dialog.fit_requests,
+                                                 fit=None if dialog.fit_requests else dialog.fit)
             features = graph.features if graph is not None else ()
             candidate = FeatureGraph([*features, datum, sketch], graph.parameters if graph is not None else {},
                                      previous=graph)
@@ -1348,6 +1364,10 @@ class MeshCommands:
             return False
         owner.report_status(self.text('Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.'))
         return True
+
+    def convert_prismatic(self):
+        from UI.main.mesh_prismatic_dialog import convert_prismatic_mesh
+        return convert_prismatic_mesh(self)
 
     def convert_analytic_tube(self):
         from UI.main.model_change_review import review_hosted_model_change
@@ -1634,6 +1654,7 @@ def create_mesh_tab(owner):
             ('mesh_erase_fill_group', 'Erase and Fill Mesh Group as Copy…', commands.erase_fill_group, 'mesh_plane_cut'),
             ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
             ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
+            ('mesh_convert_prismatic', 'Convert Mesh: Prismatic…', commands.convert_prismatic, 'mesh_convert_faceted'),
             ('mesh_fit_analytic_tube', 'Fit Hollow Tube…', commands.convert_analytic_tube, 'mesh_convert_faceted'),
         )),
         ('export', 'Export', (

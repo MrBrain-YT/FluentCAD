@@ -1,4 +1,4 @@
-"""Fit an editable line, arc, or circle to an ordered mesh section."""
+"""Fit editable native curves to an ordered mesh section."""
 from dataclasses import dataclass
 import math
 
@@ -14,6 +14,7 @@ class SectionCurveFit:
     preview: np.ndarray
     deviation: float
     radius: float | None = None
+    knots: tuple[float, ...] = ()
 
 
 def section_interval(path, first, last):
@@ -127,12 +128,16 @@ def _closed_circle_fit(path, tolerance):
 
 
 def fit_mesh_section_curve(path, first, last, kind, tolerance):
-    if (kind not in ('line', 'arc', 'circle') or type(tolerance) not in (int, float)
+    if (kind not in ('line', 'arc', 'circle', 'spline') or type(tolerance) not in (int, float)
             or not math.isfinite(tolerance) or not 0 < tolerance <= 1000.):
-        raise ValueError('Choose a line, arc or circle and a positive fit tolerance.')
+        raise ValueError('Choose a line, arc, circle or spline and a positive fit tolerance.')
     if kind == 'circle':
         return _closed_circle_fit(path, tolerance)
     samples = section_interval(path, first, last)
+    if kind == 'spline':
+        from UI.model.mesh_section_spline import section_spline
+        points, knots, preview, deviation = section_spline(samples, tolerance)
+        return SectionCurveFit(kind, points, preview, deviation, knots=knots)
     a, b = samples[0], samples[-1]
     eps = max(1.e-10, 64. * np.spacing(max(1., float(np.max(np.abs(samples))))))
     chord = b - a
@@ -155,3 +160,53 @@ def fit_mesh_section_curve(path, first, last, kind, tolerance):
     if not math.isfinite(error) or error > tolerance + eps:
         raise ValueError('The section fit exceeds the selected tolerance.')
     return SectionCurveFit(kind, tuple(tuple(map(float, item)) for item in points), preview, error)
+
+
+MAX_SECTION_FITS = 24
+
+
+@dataclass(frozen=True)
+class SectionFitRequest:
+    contour: int
+    first: int
+    last: int
+    kind: str
+    tolerance: float
+
+
+@dataclass(frozen=True)
+class SectionFitEntry:
+    request: SectionFitRequest
+    fit: SectionCurveFit
+
+
+def _fit_edges(path, request):
+    if request.kind == 'circle':
+        return frozenset(range(len(path) - 1))
+    first, last = request.first, request.last
+    if first < last:
+        return frozenset(range(first, last))
+    # A wrapped interval crosses the seam but cannot cover the full loop.
+    return frozenset((*range(first, len(path) - 1), *range(last)))
+
+
+def fit_mesh_section_batch(paths, requests):
+    """Fit a bounded set against one section, with no duplicate source edges."""
+    requests = tuple(requests)
+    if not 1 <= len(requests) <= MAX_SECTION_FITS:
+        raise ValueError('Choose between 1 and 24 section fits.')
+    covered = {}
+    result = []
+    for request in requests:
+        if (not isinstance(request, SectionFitRequest) or type(request.contour) is not int
+                or not 0 <= request.contour < len(paths)):
+            raise ValueError('Choose a valid mesh section contour.')
+        path = paths[request.contour]
+        fit = fit_mesh_section_curve(path, request.first, request.last, request.kind, request.tolerance)
+        edges = _fit_edges(path, request)
+        prior = covered.setdefault(request.contour, set())
+        if prior.intersection(edges):
+            raise ValueError('Section fits may share endpoints, but not contour edges.')
+        prior.update(edges)
+        result.append(SectionFitEntry(request, fit))
+    return tuple(result)

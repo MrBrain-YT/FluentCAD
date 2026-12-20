@@ -619,7 +619,20 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
             geometry = actor.GetMapper().GetInput()
             xyz = np.array([geometry.GetPoint(i) for i in range(geometry.GetNumberOfPoints())])
             np.testing.assert_allclose((xyz - center) @ normal, 1.17)
+            dialog.fit_kind.setCurrentIndex(dialog.fit_kind.findData('line'))
+            dialog.last.setValue(2)
+            draft, = owner.mesh_scene._section_fit_actors
+            self.assertFalse(draft.GetPickable())
+            self.assertFalse(draft.GetUseBounds())
+            coords = draft.GetMapper().GetInput()
+            measured = np.array([coords.GetPoint(i) for i in range(coords.GetNumberOfPoints())])
+            np.testing.assert_allclose((measured - center) @ normal, 1.17)
+            dialog.add_fit.click()
+            self.assertTrue(any(actor.name == 'mesh-section-fit-saved'
+                                for actor in owner.mesh_scene._section_fit_actors))
             dialog.plane.setCurrentIndex(0)
+            self.assertFalse(owner.mesh_scene._section_fit_actors)
+            dialog.fit_kind.setCurrentIndex(0)
             self.assertIsNone(dialog.paths)
             self.assertIsNone(owner.mesh_scene._section_preview)
             self.assertEqual(dialog.options(), ('XY', 30.))
@@ -718,9 +731,9 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
                          ['Create', 'Prepare', 'Modify', 'Export'])
         exposed = [key for group in groups for key in group.buttons]
         self.assertEqual(len(exposed), len(set(exposed)))
-        self.assertEqual(len(exposed), 29)
+        self.assertEqual(len(exposed), 30)
         self.assertTrue({'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_fit_analytic_tube',
-                         'mesh_erase_fill_group', 'mesh_export_obj'} <= set(exposed))
+                         'mesh_erase_fill_group', 'mesh_export_obj', 'mesh_convert_prismatic'} <= set(exposed))
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

@@ -65,6 +65,7 @@ class MeshScene:
         self._updating = False
         self._section_preview = None
         self._section_preview_source = None
+        self._section_fit_actors = ()
 
     def install(self, meshes, *, display=None):
         """Install one complete mesh batch; optionally render inside the transaction.
@@ -268,12 +269,49 @@ class MeshScene:
                     original.SetVisibility(visible)
             self.plotter.render()
 
+    @staticmethod
+    def _section_polylines(paths):
+        points = np.concatenate(paths)
+        start = 0
+        cells = []
+        for path in paths:
+            end = start + len(path)
+            cells.append(np.r_[len(path), np.arange(start, end, dtype=np.int64)])
+            start = end
+        return pv.PolyData(points, lines=np.concatenate(cells))
+
+    def preview_section_fits(self, saved=(), draft=(), *, render=True):
+        """Overlay native-curve samples only; no source actor or pick changes."""
+        if not (saved or draft or self._section_fit_actors):
+            return
+        for actor in self._section_fit_actors:
+            self.plotter.remove_actor(actor, reset_camera=False, render=False)
+        actors = []
+        try:
+            for name, paths, color in (('saved', saved, '#59d078'), ('draft', draft, '#44cde3')):
+                if not paths:
+                    continue
+                actor = self.plotter.add_mesh(self._section_polylines(paths), name=f'mesh-section-fit-{name}',
+                                              color=color, lighting=False, line_width=3, render_lines_as_tubes=True,
+                                              pickable=False, reset_camera=False, render=False)
+                actors.append(actor)
+                actor.SetUseBounds(False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-3., -15.)
+        finally:
+            self._section_fit_actors = tuple(actors)
+        if render:
+            self.plotter.render()
+
     def preview_section(self, paths, identity=None, origin=None, normal=None):
         """Show world-space contour polylines without picking or changing camera bounds."""
         actor = self._section_preview
         restore = self._section_preview_source
-        if not paths and actor is None and restore is None:
+        if not paths and actor is None and restore is None and not self._section_fit_actors:
             return
+        if not paths:
+            self.preview_section_fits(render=False)
         if restore is not None:
             mapper, plane = restore
             mapper.RemoveClippingPlane(plane)
@@ -282,14 +320,7 @@ class MeshScene:
             self.plotter.remove_actor(actor, reset_camera=False, render=False)
             self._section_preview = None
         if paths:
-            points = np.concatenate(paths)
-            start = 0
-            cells = []
-            for path in paths:
-                end = start + len(path)
-                cells.append(np.r_[len(path), np.arange(start, end, dtype=np.int64)])
-                start = end
-            poly = pv.PolyData(points, lines=np.concatenate(cells))
+            poly = self._section_polylines(paths)
             actor = self.plotter.add_mesh(
                 poly, name='mesh-section-contour-preview', color='#f08d30', lighting=False,
                 line_width=4, render_lines_as_tubes=True, pickable=False, reset_camera=False, render=False)
