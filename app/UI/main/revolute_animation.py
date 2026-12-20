@@ -246,6 +246,11 @@ def animate_revolute_joint(owner, feature_id):
     feature = next((item for item in graph.features if item.id == feature_id), None)
     if feature is None:
         return False
+    from UI.main.tangent_drive_dialog import offer_tangent_animation
+
+    handled = offer_tangent_animation(owner, graph, focus_joint=feature_id)
+    if handled is not None:
+        return handled
     from UI.model.serial_joint import SERIAL_PARENT, serial_roles
     if SERIAL_PARENT in feature.parameters or feature.id in serial_roles(graph.features):
         from UI.main.assembly_animation import animate_assembly

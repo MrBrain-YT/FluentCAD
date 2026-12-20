@@ -377,6 +377,10 @@ def feature_dependencies(feature):
     if feature.kind == 'assembly_pose_preset':
         from UI.model.assembly_pose_preset import pose_dependencies
         dependencies.update(pose_dependencies(args))
+    if feature.kind == 'tangent_slider_relationship':
+        from UI.model.tangent_relationship import tangent_relationship_dependencies
+
+        dependencies.update(tangent_relationship_dependencies(args))
     if feature.kind == MOTION_LINK_KIND:
         from UI.model.motion_link import motion_link_endpoint_ids
         dependencies.update(motion_link_endpoint_ids(args))
@@ -801,6 +805,9 @@ class FeatureGraph:
                     if feature.input_id is not None:
                         raise ValueError('Contact settings must not have a solid input.')
                     result = contact_settings(args)
+                    if result.mode != 'off' and any(step.kind == 'tangent_slider_relationship' and not step.suppressed
+                                                    for step in features[:index]):
+                        raise ValueError('Slider Tangency cannot be combined with Contact Sets, Motion Links or serial joints.')
                 elif feature.kind in COMPONENT_PLACEMENT_KINDS:
                     builder = build_component_translation if feature.kind == PLACEMENT_KIND else build_component_position_set
                     result, issue = builder(feature, features[:index], results, body_names, seen)

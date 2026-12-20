@@ -687,8 +687,13 @@ _REFERENCED_MOVE_ARCHIVE_VERSION = 255
 _REFERENCED_SCALE_ARCHIVE_VERSION = 256
 _COORDINATED_FACE_ARCHIVE_VERSION = 257
 _ROUND_SURFACE_ARCHIVE_VERSION = 259
+_TANGENT_RELATIONSHIP_ARCHIVE_VERSION = 260
 _LEGACY_SOLID_SWEEP_ARCHIVES = tuple(range(120, 126))
 _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
+
+
+def _uses_tangent_relationship(manifest):
+    return has_component_manifest(manifest, ('tangent_slider_relationship',))
 
 
 def _uses_round_surface(manifest):
@@ -1223,6 +1228,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
                               _ROUND_SURFACE_ARCHIVE_VERSION if _uses_round_surface(manifest) else 0,
+                              _TANGENT_RELATIONSHIP_ARCHIVE_VERSION if _uses_tangent_relationship(manifest) else 0,
                               _surface_archive_version(manifest),
                               _GROUND_ARCHIVE_VERSION if _uses_ground_display(manifest) else 0,
                               _MEAN_CURVATURE_ARCHIVE_VERSION if has_mean_curvature_manifest(manifest) else 0,
@@ -1643,6 +1649,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _REFERENCED_SCALE_ARCHIVE_VERSION,
                                                                          _COORDINATED_FACE_ARCHIVE_VERSION,
                                                                          _ROUND_SURFACE_ARCHIVE_VERSION,
+                                                                         _TANGENT_RELATIONSHIP_ARCHIVE_VERSION,
                                                                          *_LEGACY_SOLID_SWEEP_ARCHIVES,
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
@@ -1710,6 +1717,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _ADVANCED_TAP_ARCHIVE_VERSION
                     and _uses_advanced_tap(manifest) != (version == _ADVANCED_TAP_ARCHIVE_VERSION)):
                 raise ValueError('Invalid advanced tap archive version.')
+            if (version <= _TANGENT_RELATIONSHIP_ARCHIVE_VERSION and
+                    _uses_tangent_relationship(manifest) != (version == _TANGENT_RELATIONSHIP_ARCHIVE_VERSION)):
+                raise ValueError('Invalid Slider Tangency archive version.')
             if (version <= _ROUND_SURFACE_ARCHIVE_VERSION
                     and _uses_round_surface(manifest) != (version == _ROUND_SURFACE_ARCHIVE_VERSION)):
                 raise ValueError('Invalid round surface archive version.')

@@ -1305,6 +1305,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
         if feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND):
             return None if from_preview else lambda: self.open_extend_cylinder(edit_id=feature.id)
+        if feature.kind == 'tangent_slider_relationship':
+            return None if from_preview else lambda: self.open_tangent_relationship(edit_id=feature.id)
         if feature.kind == 'local_component_mirror':
             return None if from_preview else lambda: self.open_mirror_component(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
@@ -1923,6 +1925,7 @@ class LayoutManager:
                       'ball_joint_center': 'Drive Ball Joint…',
                       'planar_joint_face': 'Drive Planar Joint…',
                       'motion_link_scalar_pair': 'Edit Motion Link…',
+                      'tangent_slider_relationship': 'Edit Tangent Relationship',
                       'assembly_pose_preset': 'Preview Position Preset…',
                       'base_feature': 'Edit Base Feature',
                       'local_component_instance': 'Edit Linked Position…',
@@ -1941,6 +1944,14 @@ class LayoutManager:
                 contact_drive.setObjectName('timelineSliderContactDrive')
                 contact_drive.setEnabled(self._direct_model_allowed()
                                          and self.action_manager.active_component_occurrence is None)
+        drive_tangent = None
+        if (feature.kind == 'tangent_slider_relationship' and feature.id in graph.results
+                and feature.parameters.get('driver')):
+            translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+            drive_tangent = menu.addAction(translate('Drive Tangent Relationship'))
+            drive_tangent.setObjectName('timelineDriveTangent')
+            drive_tangent.setEnabled(self._direct_model_allowed()
+                                     and self.action_manager.active_component_occurrence is None)
         animate_link = None
         if feature.kind == 'motion_link_scalar_pair' and feature.id in graph.results:
             language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
@@ -2098,6 +2109,9 @@ class LayoutManager:
 
                 open_slider_contact_drive(self, feature.id)
                 return
+            if drive_tangent is not None and chosen == drive_tangent:
+                self.open_tangent_drive(feature.id)
+                return
             if animate_link is not None and chosen == animate_link:
                 self.animate_linked_joint(feature.id)
                 return
@@ -2236,7 +2250,7 @@ class LayoutManager:
 
     def timeline_browser_key(self, feature, graph):
         rows = getattr(getattr(self, 'model_browser', None), 'object_rows', {})
-        for key in (('motion_link', feature.id), ('joint', feature.id), ('sketch', feature.id), ('datum', feature.id)):
+        for key in (('tangent_relationship', feature.id), ('motion_link', feature.id), ('joint', feature.id), ('sketch', feature.id), ('datum', feature.id)):
             if key in rows:
                 return key
         names = graph.body_names.get(graph.latest_solid_id, ())
@@ -2318,6 +2332,8 @@ class LayoutManager:
             return position_components(self, editing=feature)
         if feature.kind == 'motion_link_scalar_pair':
             return self.open_motion_link(feature.id)
+        if feature.kind == 'tangent_slider_relationship':
+            return self.open_tangent_relationship(edit_id=feature.id)
         if feature.kind == DERIVE_SKETCH_KIND:
             return self.run_browser_command(f'derive_sketch:update:{feature.id}')
         if feature.kind == DERIVE_KIND:
@@ -5531,6 +5547,16 @@ class LayoutManager:
         from UI.main.assembly_pose_preset_dialog import open_position_presets
         return open_position_presets(self, identity)
 
+    def open_tangent_relationship(self, *, edit_id=None, follower_id=None):
+        from UI.main.tangent_relationship_dialog import open_tangent_relationship
+
+        return open_tangent_relationship(self, edit_id=edit_id, follower_id=follower_id)
+
+    def open_tangent_drive(self, identity):
+        from UI.main.tangent_drive_dialog import open_tangent_drive
+
+        return open_tangent_drive(self, identity)
+
     def open_motion_link(self, identity=None):
         from UI.main.motion_link_dialog import open_motion_link
         return open_motion_link(self, identity)
@@ -7963,6 +7989,28 @@ class LayoutManager:
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
             return
+        if key[0] == 'tangent_relationship':
+            graph = manager.parametric_graph
+            if graph is None or not self._direct_model_allowed():
+                return False
+            feature = graph.feature_step(key[1])
+            if feature is None or feature.kind != 'tangent_slider_relationship':
+                return False
+            if command == 'tangent_timeline':
+                return self.reveal_timeline_feature(feature.id)
+            if manager.active_component_occurrence is not None:
+                return False
+            if command == 'tangent_edit':
+                return self.open_tangent_relationship(edit_id=feature.id)
+            if command == 'tangent_drive':
+                return self.open_tangent_drive(feature.id)
+            if command == 'tangent_suppress':
+                try:
+                    return self.apply_timeline_suppression(graph, {feature.id}, not feature.suppressed)
+                except (ValueError, RuntimeError) as error:
+                    self.report_status(str(error))
+                    return False
+            return False
         if key[0] == 'motion_link':
             if not self._direct_model_allowed() or (graph := manager.parametric_graph) is None:
                 return False
@@ -10046,6 +10094,7 @@ class LayoutManager:
             ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
             ("contact_settings", "Contact Settings", self.open_contact_settings),
             ("motion_link_scalar_pair", "Motion Link…", self.open_motion_link),
+            ("tangent_slider_relationship", "Tangent Relationship…", self.open_tangent_relationship),
             ("animate_model", "Animate Model…", self.animate_assembly),
             ("assembly_pose_preset", "Assembly Position Presets…", self.open_position_presets),
         ], {"rigid_joint_aligned", "rigid_joint_as_built"})

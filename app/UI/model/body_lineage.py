@@ -181,7 +181,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, *(f'{originals[index]}/path-pattern:{feature.id}:{slot}' if originals[index] else None
                               for slot in range(1, copies + 1) for index in indices))
-    if feature.kind in (*COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS):
+    if feature.kind in (*COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS, 'tangent_slider_relationship'):
         if len(inputs) != len(output) or len(input_names) != len(output):
             raise ValueError('Component placement did not retain body identities.')
         return input_names

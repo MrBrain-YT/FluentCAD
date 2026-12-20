@@ -584,6 +584,11 @@ def _link(g, key):
         g.dot(13, 12, TEAL)
         g.dot(19, 17, TEAL)
         g.dot(15, 22, TEAL)
+    elif key == 'tangent_slider_relationship':
+        g.oval(13, 11, 6, 6, fill=None, color=VIOLET, width=1.6)
+        g.line((7, 17), (25, 17), color=LIGHT, width=1.7)
+        g.dot(13, 17, TEAL)
+        g.line((25, 8), (25, 16), color=VIOLET, width=1.5)
     elif key == 'motion_link_scalar_pair':
         g.oval(9, 15, 5, 5, fill=LIGHT)
         g.line((9, 15), (9, 10), color=VIOLET, width=2.)
@@ -889,7 +894,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern construction_pattern entity_mirror construction_mirror material_mirror'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
-           'intersect intersect_face intersect_edge intersection_curve intersection_sketch_pair relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair animate_model assembly_pose_preset'.split())
+           'intersect intersect_face intersect_edge intersection_curve intersection_sketch_pair relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair tangent_slider_relationship animate_model assembly_pose_preset'.split())
 
 
 def _draw(g, key):

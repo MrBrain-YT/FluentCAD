@@ -29,6 +29,7 @@ ALIASES = {
     'center_of_mass': 'центр масс центр тяжести centroid',
     'draft_analysis': 'уклон уклоны анализ наклона draft',
     'isocurve_analysis': 'изокривые параметрические линии isocurve uv',
+    'tangent_slider_relationship': 'касание касательная связь ползун tangent follower',
     'zebra_analysis': 'зебра полосы отражение zebra',
     'curvature_analysis': 'карта кривизны карта кривизна',
     'comb_analysis': 'гребёнка гребенка кривизны кривизна',

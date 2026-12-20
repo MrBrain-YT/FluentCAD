@@ -310,6 +310,11 @@ def animate_assembly(owner, *, focus_joint=None, focus_link=None):
     if (not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part
             or manager.active_component_occurrence is not None):
         return False
+    from UI.main.tangent_drive_dialog import offer_tangent_animation
+
+    handled = offer_tangent_animation(owner, graph, focus_joint=focus_joint, focus_link=focus_link)
+    if handled is not None:
+        return handled
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     try:
         dialog = AssemblyAnimationDialog(manager, graph, owner.window, translate=translate,

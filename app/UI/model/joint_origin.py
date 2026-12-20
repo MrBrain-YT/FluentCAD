@@ -217,7 +217,7 @@ def _active_ancestry(features, source_id, target_id):
             break
         if feature.kind in ASSEMBLY_JOINT_KINDS:
             target_id = pose_parents.get(feature.id, feature.input_id)
-        elif feature.kind in _INPUT_PARENT:
+        elif feature.kind in (*_INPUT_PARENT, 'tangent_slider_relationship'):
             target_id = feature.input_id
         elif feature.kind in _PROFILE_PARENT:
             target_id = feature.parameters.get('base_id')

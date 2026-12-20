@@ -169,7 +169,7 @@ class ModelBrowserPanel(QtWidgets.QFrame):
             for group in self.tree.groups.values():
                 if not group.isHidden():
                     group.setExpanded(expanded)
-            for branch in (self.tree.joint_group, self.tree.motion_link_group):
+            for branch in (self.tree.joint_group, self.tree.motion_link_group, self.tree.tangent_group):
                 if not branch.isHidden():
                     branch.setExpanded(expanded)
             for row in self.tree.component_rows():
@@ -429,6 +429,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.motion_link_group = self._add_item(self.groups['Relationships'], 'Motion Links', 'folder')
         self.motion_link_group.setFlags(self.motion_link_group.flags() & ~QtCore.Qt.ItemIsSelectable)
         self.motion_link_group.setExpanded(True)
+        self.tangent_group = self._add_item(self.groups['Relationships'], 'Tangent Relationships', 'folder')
+        self.tangent_group.setFlags(self.tangent_group.flags() & ~QtCore.Qt.ItemIsSelectable)
+        self.tangent_group.setExpanded(True)
         self.groups['Relationships'].setHidden(True)
         self.joint_symbols = JointSymbols()
         self._section_rows = {}
@@ -496,6 +499,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.joint_group.setToolTip(0, translate('Joints'))
             self.motion_link_group.setText(0, translate('Motion Links'))
             self.motion_link_group.setToolTip(0, translate('Motion Links'))
+            self.tangent_group.setText(0, translate('Tangent Relationships'))
+            self.tangent_group.setToolTip(0, translate('Tangent Relationships'))
             for row in self.component_rows():
                 self._translate_component_row(row)
                 if (folder := self._component_body_folder(row)) is not None:
@@ -666,6 +671,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action.setEnabled(editable and available)
             action.triggered.connect(lambda: self.object_command_requested.emit(name, key))
             return action
+
+        if kind == 'tangent_relationship':
+            feature = graph.feature_step(key[1]) if graph is not None else None
+            if feature is None:
+                menu.deleteLater()
+                return None
+            root = getattr(self.manager, 'active_component_occurrence', None) is None
+            command(self._translate('Show in Timeline'), 'tangent_timeline')
+            command(self._translate('Edit Tangent Relationship'), 'tangent_edit', available=root)
+            command(self._translate('Drive Tangent Relationship'), 'tangent_drive',
+                    available=root and not feature.suppressed and bool(feature.parameters.get('driver'))
+                    and feature.id in graph.results)
+            command(self._translate('Unsuppress Tangency' if feature.suppressed else 'Suppress Tangency'),
+                    'tangent_suppress', available=root)
+            return menu
 
         if kind == 'motion_link':
             feature = graph.feature_step(key[1]) if graph is not None else None
@@ -1331,7 +1351,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             manager.project_selection.changed = self.sync_scene_selection
         self.manager = manager
         old_mask = self._component_hidden_bodies
-        joint_rows = tuple(key for key in self.selected_object_keys() if key[0] in ('joint', 'motion_link'))
+        joint_rows = tuple(key for key in self.selected_object_keys() if key[0] in ('joint', 'motion_link', 'tangent_relationship'))
         with QtCore.QSignalBlocker(self):
             self._refresh_geometry(manager)
         if old_mask != self._component_hidden_bodies:
@@ -1686,7 +1706,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             any_visible = not words or all(word in section.casefold() for word in words)
             if label == 'Relationships':
                 any_branch = False
-                for folder in (self.joint_group, self.motion_link_group):
+                for folder in (self.joint_group, self.motion_link_group, self.tangent_group):
                     branch = section + ' ' + folder.text(0)
                     visible = False
                     for index in range(folder.childCount()):
@@ -1754,9 +1774,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if any(kind == 'constraint' for kind, _ in self.manager.history_selection_items):
                 self.manager.set_history_selection([])
         if (keys or not self.selectedItems()) and self.manager is not None:
-            self.manager.project_selection.select([key for key in keys if key[0] not in ('joint', 'motion_link')])
+            self.manager.project_selection.select([key for key in keys if key[0] not in ('joint', 'motion_link', 'tangent_relationship')])
             visibility = self.manager.object_visibility
-            gated = [key for key in keys if key[0] in ('joint', 'motion_link') or not visibility.visible(project_object_category(self.manager, key))]
+            gated = [key for key in keys if key[0] in ('joint', 'motion_link', 'tangent_relationship') or not visibility.visible(project_object_category(self.manager, key))]
             self.sync_scene_selection(preserve=gated)
             self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
@@ -2216,9 +2236,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 hint = self._translate('{first} ↔ {second}: {delta1} → {delta2}').format(
                     first=first, second=second, delta1=shifts[0], delta2=shifts[1])
             row.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
+        self.tangent_group.takeChildren()
+        if graph is not None:
+            for step in graph.steps_of_kind('tangent_slider_relationship'):
+                row = self._add_item(self.tangent_group, self._translate(step.name), 'tangent_slider_relationship')
+                self._register_object(row, ('tangent_relationship', step.id))
+                if step.suppressed or step.id not in graph.results:
+                    row.setForeground(0, self.palette().color(QtGui.QPalette.PlaceholderText))
+                    hint = self._translate('Suppressed Tangency') if step.suppressed else self._translate(
+                        graph.blocked.get(step.id, 'Tangent relationship is unavailable.'))
+                else:
+                    driver = step.parameters.get('driver')
+                    support = graph.feature_name(driver) if driver else self._translate('Fixed support')
+                    hint = self._translate('{support} → {follower}').format(
+                        support=support, follower=graph.feature_name(step.parameters['follower']))
+                row.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
         has_rows = bool(self.joint_symbols.rows)
         has_links = bool(self.motion_link_group.childCount())
-        self.groups['Relationships'].setHidden(not (has_rows or has_links))
+        has_tangent = bool(self.tangent_group.childCount())
+        self.groups['Relationships'].setHidden(not (has_rows or has_links or has_tangent))
+        self.tangent_group.setHidden(not has_tangent)
         self.joint_group.setHidden(not has_rows)
         self.motion_link_group.setHidden(not has_links)
         if was_empty and has_rows and not self.query:

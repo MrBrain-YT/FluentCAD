@@ -143,8 +143,12 @@ def validate_history(features):
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
         elif feature.kind == 'tangent_slider_relationship':
+            if not feature.suppressed and tangent_seen:
+                return feature.id, 'Only one active Slider Tangency is supported per assembly.'
             tangent_seen = tangent_seen or not feature.suppressed
         elif feature.kind == MOTION_LINK_KIND:
+            if tangent_seen and not feature.suppressed:
+                return feature.id, 'Slider Tangency cannot be combined with a Motion Link.'
             from UI.model.motion_link import read_motion_link
             try:
                 link = read_motion_link(feature.parameters)
@@ -933,6 +937,12 @@ def drive_slider_joint(graph, identity, distance, *, limits=_KEEP_MOTION_LIMITS)
     feature = next((item for item in graph.features if item.id == identity and item.kind == SLIDER_JOINT_KIND), None)
     if feature is None or feature.suppressed:
         raise ValueError('Select one active slider joint in the Timeline.')
+    from UI.model.tangent_relationship import active_tangent_relationship
+
+    distance = validate_slider_distance(distance)
+    constrained = active_tangent_relationship(graph, joint_id=identity)
+    if constrained is not None and abs(distance - feature.parameters[SLIDER_DRIVE_DISTANCE]) > 1.e-10:
+        raise ValueError('This Slider follows the tangent relationship. Drive its supporting joint instead.')
     args = dict(feature.parameters)
     limits = validate_slider_limits(args.get(SLIDER_LIMITS) if limits is _KEEP_MOTION_LIMITS else limits)
     args[SLIDER_DRIVE_DISTANCE] = _limited_slider_distance(distance, limits)
