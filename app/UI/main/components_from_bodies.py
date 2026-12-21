@@ -1,6 +1,7 @@
 """Preview an ownership-only batch and commit one independent component per body."""
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import component_projection, create_components_from_bodies, root_body_sources
 
 
@@ -37,6 +38,9 @@ class ComponentsFromBodiesDialog(QtWidgets.QDialog):
         layout.addWidget(note)
         self.table = QtWidgets.QTableWidget(len(suggestions), 2)
         self.table.setHorizontalHeaderLabels((tr('Body'), tr('Component name')))
+        self.table.setMinimumWidth(0)
+        self.table.setMinimumHeight(130)
+        self.table.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Expanding)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         for i, (_, body, name) in enumerate(suggestions):
@@ -101,17 +105,19 @@ def open_components_from_bodies(owner, key=None, *, all_root=False):
     if graph is None or graph.latest_solid is not manager.current_part or manager.active_component_occurrence is not None:
         owner.report_status(translate('Activate Root and select parametric solid bodies first.'))
         return False
+    current = owner._model_edit_baseline(manager, graph)
     dialog = None
     try:
         sources = root_body_sources(graph, _browser_indices(browser, key, all_root=all_root))
         dialog = ComponentsFromBodiesDialog(_suggestions(graph, sources, browser), owner.window, translate=translate)
-        if dialog.exec() != QtWidgets.QDialog.Accepted:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
             return False
-        if (not owner._direct_model_allowed() or manager.parametric_graph is not graph
+        if (not owner._direct_model_allowed() or not current()
                 or manager.current_part is not graph.latest_solid or manager.active_component_occurrence is not None):
             raise ValueError('The body selection changed. Open Create Components from Bodies again.')
         candidate, definitions = create_components_from_bodies(graph, dialog.entries)
-        manager.install_parametric_graph(candidate, preserve_camera=True)
+        if manager.install_parametric_graph(candidate, preserve_camera=True) is False:
+            return False
         owner.report_status(translate('Created components without moving their bodies.'))
         return bool(definitions)
     except (ValueError, RuntimeError) as exc:

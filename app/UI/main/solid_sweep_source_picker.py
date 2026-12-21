@@ -159,7 +159,7 @@ class SweepSourcePicker:
         self.paths.setCurrentIndex(max(0, self.paths.findData(desired)))
         self.refresh_paths({token for source, token in curve_selection if source == desired}, notify=False)
         self.paths.currentIndexChanged.connect(lambda *_: self.refresh_paths(set()))
-        self.body.currentIndexChanged.connect(lambda *_: self.refresh_paths(self.selected_keys()))
+        self.body.currentIndexChanged.connect(lambda *_: self.refresh_paths(self.selected_keys(), auto_select=False))
         self.curves.itemSelectionChanged.connect(changed)
 
     def is_sphere(self):
@@ -173,10 +173,12 @@ class SweepSourcePicker:
     def selected_keys(self):
         return {item.data(QtCore.Qt.UserRole) for item in self.curves.selectedItems()}
 
-    def refresh_paths(self, selected, *, notify=True):
+    def refresh_paths(self, selected, *, notify=True, auto_select=True):
         source = self.paths.currentData()
         items = self.catalog.get(source, ())
-        sphere = self.is_sphere()
+        # Clearing the body must not discard a circular path that is still
+        # useful when another spherical tool is selected.
+        accepts_curves = self.body.currentData() is None or self.is_sphere()
         with QtCore.QSignalBlocker(self.curves):
             self.curves.clear()
             for ordinal, (key, kind, closed) in enumerate(items, 1):
@@ -184,11 +186,11 @@ class SweepSourcePicker:
                 row = QtWidgets.QListWidgetItem(f'{ordinal}. {label} · {key}')
                 row.setData(QtCore.Qt.UserRole, key)
                 row.setToolTip(key)
-                if kind != cad.GeomType.LINE and not sphere:
+                if kind != cad.GeomType.LINE and not accepts_curves:
                     row.setFlags(row.flags() & ~QtCore.Qt.ItemIsEnabled & ~QtCore.Qt.ItemIsSelectable)
                 self.curves.addItem(row)
                 row.setSelected(key in selected and bool(row.flags() & QtCore.Qt.ItemIsEnabled))
-            if self.curves.count() == 1 and self.curves.item(0).flags() & QtCore.Qt.ItemIsEnabled:
+            if auto_select and self.curves.count() == 1 and self.curves.item(0).flags() & QtCore.Qt.ItemIsEnabled:
                 self.curves.item(0).setSelected(True)
         if notify:
             self.changed()

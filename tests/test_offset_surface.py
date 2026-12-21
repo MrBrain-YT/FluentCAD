@@ -184,8 +184,27 @@ class OffsetSurfaceRenderedTest(unittest.TestCase):
 
         def distance(value):
             def set_distance(dialog):
+                before = manager.parametric_graph
                 dialog.distance.setText(value)
+                dialog.preview_button.click()
+                name, = (name for name in plotter.actors if name.startswith('signed-surface-preview-'))
+                actor = plotter.actors[name]
+                self.assertFalse(actor.GetPickable())
+                self.assertFalse(actor.GetUseBounds())
+                self.assertIs(manager.parametric_graph, before)
+                self.assertIs(plotter.actors['main_part'], source_actor)
+                reviewed = actor.GetBounds()
+                dialog.distance.setText('bad +')
+                self.assertNotIn(name, plotter.actors)
+                self.assertFalse(dialog.preview_button.isChecked())
+                dialog.preview_button.click()
+                self.assertFalse(dialog.preview_button.isChecked())
+                self.assertNotIn(name, plotter.actors)
+                dialog.distance.setText(value)
+                dialog.preview_button.click()
+                np.testing.assert_allclose(plotter.actors[name].GetBounds(), reviewed)
                 dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                self.assertNotIn(name, plotter.actors)
                 self.assertIsNotNone(dialog.candidate, dialog.message.text())
                 return dialog.result()
             return set_distance

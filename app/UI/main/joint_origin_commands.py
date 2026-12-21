@@ -298,21 +298,30 @@ def edit_joint_origin_offsets(owner, feature_id):
     feature = next(entry for entry in graph.features if entry.id == feature_id)
     origin = graph.results[feature_id]
     body_attached = origin.body_x is not None if feature.kind in JOINT_CENTER_KINDS and origin.direction is None else None
+    from UI.main.panel_inputs import run_viewport_tool, viewport_notice
+
+    current = owner._model_edit_baseline(manager, graph)
     dialog = JointOriginOffsetDialog(feature.name, manager.document_units, origin.local_offset, owner.window,
                                      angle=origin.local_angle, flip=origin.flip_normal, body_attached=body_attached)
-    if dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph:
-        return False
     try:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        if not current() or not owner._direct_model_allowed() or live_joint_frame(graph, feature_id) is None:
+            owner.report_status('The original Joint Origin changed. Open Edit Joint Origin Frame again.')
+            return False
         body_option = {'body_attached': dialog.body_lock.isChecked()} if dialog.body_lock is not None else {}
         candidate = prepare_joint_offset(graph, feature_id, dialog.offsets(), angle=dialog.rotation(),
                                          flip=dialog.flip.isChecked(), **body_option)
         if candidate is not graph:
-            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
             owner.report_status('Joint Origin frame updated.')
         return True
     except (ValueError, RuntimeError) as exc:
-        QtWidgets.QMessageBox.warning(owner.window, 'Edit Joint Origin Frame', str(exc))
+        viewport_notice(owner, 'Edit Joint Origin Frame', str(exc), warning=True)
         return False
+    finally:
+        dialog.deleteLater()
 
 
 def joint_origin_plane(owner, feature_id):

@@ -18,6 +18,28 @@ def operation_heading(text):
     return label
 
 
+def preview_checkbox(parent, translate, callback):
+    """A dialog-local surface/solid overlay toggle, not an authoring setting."""
+    box = QtWidgets.QCheckBox(translate('Preview'), parent)
+    box.setObjectName('operationPreview')
+    box.setToolTip(translate('Show the operation result before applying.'))
+    box.setChecked(True)
+    box.toggled.connect(lambda _checked: callback())
+    return box
+
+
+def clear_selection_button(parent, translate, field, callback):
+    caption = translate('Clear {field}').format(field=translate(field))
+    button = QtWidgets.QToolButton(parent)
+    button.setObjectName('operationPickerClear')
+    button.setAccessibleName(caption)
+    button.setToolTip(caption)
+    button.setText('×')
+    button.setFocusPolicy(QtCore.Qt.StrongFocus)
+    button.clicked.connect(lambda _checked: callback())
+    return button
+
+
 class SelectionInput(QtWidgets.QWidget):
     """A scene-pick button with a separately focusable clear target."""
 

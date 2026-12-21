@@ -260,6 +260,17 @@ class RuledLoftReviewTest(unittest.TestCase):
         self.assertIsNone(draft.candidate)
         self.assertTrue(draft.move(1))
         self.assertIsNotNone(draft.candidate)
+        previous = draft.candidate
+        draft.show_preview.click()
+        self.assertIs(draft.candidate, previous)
+        self.assertNotIn('ruled-surface-loft-preview', plotter.actors)
+        self.assertTrue(draft.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        draft.clear_sections.click()
+        self.assertEqual(draft.picks(), ())
+        self.assertFalse(draft.clear_sections.isEnabled())
+        self.assertIsNone(draft.candidate)
+        draft.show_preview.click()
+        select(draft)
         draft.clear()
         with patch('UI.main.ruled_surface_loft_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Rejected):
             self.assertFalse(open_ruled_surface_loft(owner))

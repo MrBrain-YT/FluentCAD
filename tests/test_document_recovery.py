@@ -72,6 +72,104 @@ class TimerProbe(QtCore.QObject):
 
 
 class DocumentRecoveryTests(unittest.TestCase):
+    def test_default_recovery_chord_migrates_only_the_old_materialized_pair(self):
+        from UI.main.file_save_shortcuts import FILE_SAVE_DEFAULTS, RECOVERY_SAVE, SAVE_AS, file_save_bindings
+
+        previous = {SAVE_AS: 'Ctrl+Shift+S', RECOVERY_SAVE: 'Ctrl+Alt+Shift+S'}
+        with tempfile.TemporaryDirectory() as directory:
+            for case, initial in (
+                    ('fresh', {}), ('old_defaults', previous),
+                    ('custom', {SAVE_AS: 'Ctrl+Alt+A', RECOVERY_SAVE: 'Ctrl+Alt+K'}),
+                    ('old_save_as_only', {SAVE_AS: 'Ctrl+Shift+S'}),
+                    ('custom_disabled', {RECOVERY_SAVE: ''}),
+                    ('hand_edited_collision', {SAVE_AS: 'Ctrl+Alt+K', RECOVERY_SAVE: 'Ctrl+Alt+K'})):
+                with self.subTest(case=case):
+                    prefs = QtCore.QSettings(str(Path(directory) / (case + '.ini')), QtCore.QSettings.IniFormat)
+                    for name, value in initial.items():
+                        prefs.setValue(f'shortcuts/{name}', value)
+                    current = file_save_bindings(prefs)
+                    if case in ('fresh', 'old_defaults'):
+                        self.assertEqual(current, FILE_SAVE_DEFAULTS)
+                        self.assertEqual(current[RECOVERY_SAVE], 'Ctrl+Shift+S')
+                        self.assertNotEqual(current[SAVE_AS], current[RECOVERY_SAVE])
+                        for name in previous:
+                            self.assertFalse(prefs.contains(f'shortcuts/{name}'))
+                        # An explicit later choice of the same pair is user
+                        # intent, not another migration to perform at startup.
+                        for name, value in previous.items():
+                            prefs.setValue(f'shortcuts/{name}', value)
+                        self.assertEqual(file_save_bindings(prefs), previous)
+                    elif case == 'old_save_as_only':
+                        self.assertEqual(current, previous)
+                        self.assertFalse(prefs.contains(f'shortcuts/{RECOVERY_SAVE}'))
+                    elif case == 'hand_edited_collision':
+                        self.assertEqual(current, {SAVE_AS: 'Ctrl+Alt+K', RECOVERY_SAVE: ''})
+                    else:
+                        for name, value in initial.items():
+                            self.assertEqual(current[name], value)
+                            self.assertEqual(prefs.value(f'shortcuts/{name}'), value)
+
+    def test_default_native_key_writes_only_the_recovery_copy(self):
+        import subprocess
+
+        root = Path(__file__).resolve().parents[1]
+        paths = (str(root / 'app'), str(root / 'tests'), os.environ.get('PYTHONPATH', ''))
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(part for part in paths if part))
+        outcome = subprocess.run(
+            [sys.executable, '-X', 'faulthandler', '-m', 'unittest',
+             'test_document_recovery.DocumentRecoveryTests._check_native_recovery_key'],
+            capture_output=True, text=True, timeout=30, cwd=root, env=env)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+
+    def _check_native_recovery_key(self):
+        import build123d as cad
+        from PySide6 import QtGui, QtTest
+        from UI.main.content import LayoutManager
+        from UI.main.file_save_shortcuts import RECOVERY_SAVE, SAVE_AS
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        window = RecoveryWindow()
+        self.addCleanup(window.close)
+        viewport = QtWidgets.QWidget(window)
+        viewport.setFocusPolicy(QtCore.Qt.StrongFocus)
+        window.setCentralWidget(viewport)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window, owner.shortcuts, owner.shortcut_registry = window, [], {}
+        owner.command_actions = {name: QtGui.QAction(label, window)
+                                 for name, label in [('save_as', 'Save As'), ('recovery_save', 'Recovery')]}
+        save_as = Mock()
+        owner.command_actions['save_as'].triggered.connect(save_as)
+        shape = cad.Box(1, 2, 3)
+        report = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / 'original.fcad'
+            save_snapshot(original, shape, [], [])
+            saved_bytes = original.read_bytes()
+            owner.settings = QtCore.QSettings(str(root / 'test.ini'), QtCore.QSettings.IniFormat)
+            recovery = DocumentRecovery(window, lambda: 'clean', lambda path: save_snapshot(
+                path, shape, [], []), report)
+            recovery.directory = root / 'backup'
+            recovery.configure_periodic(120, enabled=False)
+            owner.command_actions['recovery_save'].triggered.connect(recovery.save_now)
+            owner.register_file_save_shortcuts()
+            key, default = owner.shortcut_registry[RECOVERY_SAVE]
+            self.assertEqual(key.key().toString(QtGui.QKeySequence.PortableText), 'Ctrl+Shift+S')
+            self.assertEqual(default, 'Ctrl+Shift+S')
+            self.assertNotEqual(key.key(), owner.shortcut_registry[SAVE_AS][0].key())
+            window.show()
+            window.activateWindow()
+            viewport.setFocus()
+            app.processEvents()
+            QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_S, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+            matches = tuple(recovery.directory.glob('*.fcad'))
+            self.assertEqual(len(matches), 1)
+            self.assertAlmostEqual(load_snapshot(matches[0])[0].volume, shape.volume)
+            self.assertEqual(original.read_bytes(), saved_bytes)
+            save_as.assert_not_called()
+            self.assertIn('Recover model', report.call_args.args[0])
+            recovery.timer.stop()
+
     def test_explicit_recovery_saves_even_unchanged_and_does_not_replace_project(self):
         import build123d as cad
 

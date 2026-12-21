@@ -3,7 +3,7 @@ from PySide6 import QtCore, QtWidgets
 
 
 class UnstitchSurfaceDialog(QtWidgets.QDialog):
-    def __init__(self, candidate, shell_name, faces, highlight, parent, *, solid=False, translate=None):
+    def __init__(self, candidate, shell_name, faces, highlight, parent, *, solid=False, initial=(), translate=None):
         super().__init__(parent)
         text = self.translate = translate or (lambda value: value)
         self.build_candidate = candidate
@@ -36,8 +36,9 @@ class UnstitchSurfaceDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addRow(self.buttons)
         self.resize(430, self.sizeHint().height())
-        if solid:
-            for checkbox in self.faces:
+        selected = frozenset(initial)
+        for identity, checkbox in zip(self.identities, self.faces, strict=True):
+            if solid or identity in selected:
                 checkbox.setChecked(True)
 
     def _highlight(self, highlight, index, enabled):

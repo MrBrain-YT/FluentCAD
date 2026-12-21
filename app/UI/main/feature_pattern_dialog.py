@@ -100,7 +100,7 @@ class FeaturePatternDialog(ExtrudeDialog):
         features = [feature if item.id == feature.id else item for item in self.graph.features]
         if not any(item.id == feature.id for item in self.graph.features):
             features.append(feature)
-        self.candidate = FeatureGraph(features, self.graph.parameters)
+        self.candidate = FeatureGraph(features, self.graph.parameters, previous=self.graph)
         return self.candidate.latest_solid
 
     def update_preview(self):

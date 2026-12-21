@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 import pyvista as pv
+import vtk
 from PySide6 import QtWidgets
 from vtkmodules.vtkRenderingCore import vtkLight
 
@@ -34,6 +35,83 @@ class SceneLightingTest(unittest.TestCase):
         y = world_light_position((0., 0., 0.), 2., 'Y up', 45., 30.)
         self.assertEqual((z[0], z[2], z[1]), y)
         self.assertAlmostEqual(np.linalg.norm(z), 6.)
+
+    def test_slow_navigation_suspends_owned_lighting_only_after_sustained_pressure(self):
+        from UI.model.adaptive_graphics import InteractiveGraphics
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        widget = QtWidgets.QWidget()
+        self.addCleanup(widget.close)
+        plot = pv.Plotter(off_screen=True, window_size=(600, 400), lighting='none')
+        self.addCleanup(plot.close)
+        actor = plot.add_mesh(pv.Cube(), name='main_part')
+        inputs = actor.GetMapper().GetInput()
+        viewport = SimpleNamespace(layout='single')
+        view = SimpleNamespace(display='shaded', environment=SimpleNamespace(current='theme'), viewport_scene=viewport)
+        manager = SimpleNamespace(current_part=object(), modeling_orientation='Z up')
+        owner = SimpleNamespace(plotter=plot, view_controls=view, action_manager=manager)
+        effects = SceneLighting(owner, plot.renderer, widget)
+        renderer, window = plot.renderer, plot.ren_win
+        renderer.SetUseDepthPeeling(True)
+        renderer.SetMaximumNumberOfPeels(24)
+        renderer.SetUseFXAA(True)
+        now = 0.
+        navigation = InteractiveGraphics(clock=lambda: now)
+        navigation.enabled = True
+        navigation.lighting = effects
+
+        def frame(duration, selected_renderer=renderer):
+            def render():
+                nonlocal now
+                window.InvokeEvent('StartEvent')
+                selected_renderer.InvokeEvent('StartEvent')
+                now += duration
+                window.InvokeEvent('EndEvent')
+            navigation.draw(window, selected_renderer, render)
+
+        effects.apply('Ambient Occlusion')
+        for _ in range(3):
+            frame(.04)
+        self.assertFalse(renderer.GetUseFXAA())
+        self.assertTrue(renderer.GetUseSSAO())
+        for duration in (.04, .04, .01, .04, .04):
+            frame(duration)
+            self.assertTrue(renderer.GetUseSSAO())
+        frame(.04)
+        self.assertTrue(effects.navigation_relief)
+        self.assertFalse(renderer.GetUseSSAO())
+        renderer.InvokeEvent('StartEvent')
+        self.assertFalse(renderer.GetUseSSAO())  # render policy must not revive the suspended effect
+        self.assertEqual(effects.requested, 'Ambient Occlusion')
+        self.assertTrue(renderer.GetUseDepthPeeling())
+        self.assertEqual(renderer.GetMaximumNumberOfPeels(), 24)
+        self.assertIs(actor.GetMapper().GetInput(), inputs)
+        self.assertTrue(actor.GetPickable())
+        self.assertTrue(navigation.end())
+        self.assertTrue(renderer.GetUseFXAA())
+        self.assertTrue(renderer.GetUseSSAO())
+        self.assertFalse(effects.navigation_relief)
+
+        effects.apply('Object Shadows')
+        renderer.SetUseFXAA(False)
+        other = vtk.vtkRenderer()
+        for _ in range(4):
+            frame(.06, other)
+        self.assertTrue(renderer.GetUseShadows())  # other pane never owns the scene lighting state
+        for _ in range(3):
+            frame(.04)
+        self.assertFalse(renderer.GetUseShadows())
+        self.assertEqual(renderer.GetLights().GetNumberOfItems(), 0)
+        viewport.layout = 'quad'
+        self.assertTrue(navigation.end())
+        self.assertFalse(renderer.GetUseShadows())  # unsupported layout must not revive a stale effect
+        self.assertFalse(renderer.GetUseFXAA())
+        viewport.layout = 'single'
+        effects.sync()
+        self.assertTrue(renderer.GetUseShadows())
+        self.assertEqual(renderer.GetLights().GetNumberOfItems(), 1)
+        self.assertEqual(effects.requested, 'Object Shadows')
+        app.processEvents()
 
     def test_rendered_effects_have_real_pixels_and_hide_during_unsupported_views(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

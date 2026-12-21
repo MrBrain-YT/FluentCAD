@@ -272,6 +272,41 @@ class PipeViewportTest(unittest.TestCase):
         self.assertNotIn(preview, self.plotter.actors.values())
         self.assertTrue(self.plotter.actors['main_part'].GetVisibility())
 
+    def test_preview_off_keeps_path_and_applies_latest_size_after_field_clear(self):
+        dialog = self.layout.open_pipe()
+        dialog.sketch.setCurrentIndex(dialog.sketch.findData(self.sketch.id))
+        dialog.use_chain.click()
+        dialog.refresh()
+        old_actor = dialog.preview
+        references = tuple(dialog.path)
+        self.assertIsNotNone(old_actor, dialog.message.text())
+        dialog.show_preview.click()
+        self.assertNotIn(old_actor, self.plotter.actors.values())
+        self.assertIsNone(dialog.preview)
+        self.assertTrue(dialog.ok.isEnabled())
+        self.assertEqual(tuple(dialog.path), references)
+        self.assertIs(self.manager.parametric_graph, self.graph)
+
+        dialog.clear_path.click()
+        self.assertFalse(dialog.path)
+        self.assertEqual(dialog.sketch.currentData(), self.sketch.id)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertFalse(dialog.clear_path.isEnabled())
+        dialog.accept()
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        dialog.use_chain.click()
+        self.assertEqual(tuple(dialog.path), references)
+        dialog.section.setCurrentIndex(dialog.section.findData('square'))
+        dialog.percent.setValue(50.)
+        dialog.size.setValue(2.)
+        self.assertTrue(dialog.timer.isActive())
+        dialog.accept()  # Flushes the pending quantity without producing an overlay.
+        graph = self.manager.parametric_graph
+        self.assertNotEqual(graph, self.graph)
+        self.assertAlmostEqual(graph.latest_solid.solids()[-1].volume, 52., places=7)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertIsNone(dialog.preview)
+
     def test_timeline_edit_preserves_feature_and_undo_after_invalid_changes(self):
         dialog = self.layout.open_pipe()
         dialog.sketch.setCurrentIndex(dialog.sketch.findData(self.sketch.id))

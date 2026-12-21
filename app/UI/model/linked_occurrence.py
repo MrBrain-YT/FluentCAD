@@ -2,6 +2,7 @@
 
 from collections import Counter
 from hashlib import blake2s
+from math import isfinite
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -259,7 +260,50 @@ def guard_linked_assignment(active_links, args):
         raise ValueError(PROTECTED_MESSAGE)
 
 
-def guard_linked_geometry(active_links, before, names, after, after_names):
+def _authorized_external_motion(active_links, feature):
+    """Only a native pair joint can move every member of one exact pinned occurrence."""
+    from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, RIGID_GROUP_KIND
+    from UI.model.external_component import external_member_ids
+
+    if feature is None or feature.kind not in ASSEMBLY_JOINT_KINDS or feature.kind == RIGID_GROUP_KIND:
+        return frozenset()
+    args = feature.parameters
+    for link in active_links:
+        if link.kind != EXTERNAL_KIND or args.get('component') != link.id:
+            continue
+        members = frozenset(external_member_ids(link))
+        if (not members or args.get('occurrence') != link.parameters['occurrence']
+                or args.get('members') != dict.fromkeys(members, link.id)):
+            return frozenset()
+        # The same bodies may also back another active definition. A joint
+        # on an external occurrence cannot relax the other link's protection.
+        others = [step for step in active_links if step is not link]
+        return frozenset() if protected_bodies(others) & members else members
+    return frozenset()
+
+
+def _same_native_rigid_motion(movers, old, new):
+    """Check all moving members share one relative TopLoc transform, not a reskinned B-rep."""
+    witness = None
+    for name in sorted(movers):
+        before, after = old[name].wrapped, new[name].wrapped
+        if not before.IsPartner(after) or before.Orientation() != after.Orientation():
+            return False
+        transform = after.Location().Transformation().Multiplied(before.Location().Transformation().Inverted())
+        if transform.IsNegative() or abs(transform.ScaleFactor() - 1.) > 1.e-10:
+            return False
+        values = tuple(transform.Value(row, col) for row in (1, 2, 3) for col in (1, 2, 3, 4))
+        if not all(isfinite(value) for value in values):
+            return False
+        if witness is None:
+            witness = values
+        elif any(abs(x - y) > (1.e-8 if i % 4 == 3 else 1.e-10)
+                 for i, (x, y) in enumerate(zip(witness, values, strict=True))):
+            return False
+    return True
+
+
+def guard_linked_geometry(active_links, before, names, after, after_names, *, feature=None):
     """Neither instance solids nor original definition solids may drift independently."""
     if not active_links:
         return
@@ -273,7 +317,11 @@ def guard_linked_geometry(active_links, before, names, after, after_names):
         raise ValueError(reason)
     old = dict(zip(names, before.solids(), strict=True))
     new = dict(zip(after_names, after.solids(), strict=True))
-    if any(not old[name].is_same(new[name]) for name in protected):
+    moved = {name for name in protected if not old[name].is_same(new[name])}
+    if not moved:
+        return
+    movers = _authorized_external_motion(active_links, feature)
+    if not moved <= movers or not _same_native_rigid_motion(movers, old, new):
         raise ValueError(reason)
 
 

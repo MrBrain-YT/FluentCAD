@@ -1,12 +1,17 @@
 """Mouse gestures for the CAD viewport, including cursor-anchored zoom."""
 from contextlib import nullcontext
+from math import atan2, degrees, pi
 
 import numpy as np
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 import vtk
 
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, world_up
 from UI.model.adaptive_graphics import InteractiveGraphics
+from UI.model.mouse_setup import (
+    CUSTOM_MOUSE_SETUP, INVENTOR_MOUSE_SETUP, POWERMILL_MOUSE_SETUP, TINKERCAD_MOUSE_SETUP, drag_mode,
+    normalized_mouse_setup, shift_middle_can_place_pivot, wheel_zooms,
+)
 
 
 class MouseNavigation(QtCore.QObject):
@@ -22,6 +27,11 @@ class MouseNavigation(QtCore.QObject):
         self.pivot_click = None
         self.previous = None
         self.active_button = None
+        self.gesture_mode = None
+        self.transient_box = False
+        self.function_keys = set()
+        self.right_press = None
+        self.ignore_mouse_context = False
         self.mode = None
         self.look_at_click = lambda _pixel: False
         self.look_at_origin = None
@@ -36,6 +46,7 @@ class MouseNavigation(QtCore.QObject):
         self.pivot_marker.setStyleSheet('background: #53b951; border: 1px solid #337c37; border-radius: 4px;')
         self.pivot_marker.hide()
         self.middle_orbits = False
+        self.mouse_setup = CUSTOM_MOUSE_SETUP
         self.invert_zoom = False
         self.zoom_base = 1.2
         self.constrain_orbit = False
@@ -78,7 +89,17 @@ class MouseNavigation(QtCore.QObject):
             return False
         if kind in (QtCore.QEvent.Show, QtCore.QEvent.ParentChange):
             self._watch_top_level()
+        if kind in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+            if self._function_event(event):
+                return True
+        if kind == QtCore.QEvent.FocusOut:
+            self.function_keys.clear()
+        if kind == QtCore.QEvent.ContextMenu and event.reason() == QtGui.QContextMenuEvent.Mouse:
+            if self.ignore_mouse_context:
+                return True
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
+            if event.button() == QtCore.Qt.RightButton:
+                self.ignore_mouse_context = False
             self.pivot_click = None
             # Some tools pick from the last rendered buffer on press.
             self.finish_adaptive_navigation()
@@ -92,16 +113,28 @@ class MouseNavigation(QtCore.QObject):
             return True
         if self.mode == 'zoom_window' and self.window_event(event):
             return True
+        if self.transient_box and self.window_event(event, button=QtCore.Qt.MiddleButton, transient=True):
+            return True
         if self.mode == 'look_at' and self.look_at_event(event):
             return True
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
                 self.active_button = event.button()
                 return True
-            if (event.button() == QtCore.Qt.MiddleButton
+            gesture = self._chord_mode(event) if self.mode is None else None
+            if (gesture == 'zoom_box' and kind == QtCore.QEvent.MouseButtonPress
+                    and self.input_rect().contains(event.position().toPoint())):
+                self.transient_box = True
+                self.previous = self.active_button = None
+                return self.window_event(event, button=QtCore.Qt.MiddleButton, transient=True)
+            if (gesture is not None or event.button() == QtCore.Qt.MiddleButton
                     or self.mode is not None and event.button() == QtCore.Qt.LeftButton):
                 self.previous = event.position()
                 self.active_button = event.button()
+                self.gesture_mode = gesture if self.active_button != QtCore.Qt.MiddleButton else None
+                if self.active_button == QtCore.Qt.RightButton:
+                    self.right_press = (event.position(), self.mouse_setup == TINKERCAD_MOUSE_SETUP, False)
+                    self.ignore_mouse_context = True
                 if (kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.MiddleButton
                         and self._pivot_click_allowed(event)
                         and self.input_rect().contains(self.previous.toPoint())):
@@ -109,13 +142,14 @@ class MouseNavigation(QtCore.QObject):
                 return True
         elif kind == QtCore.QEvent.MouseMove and self.previous is not None:
             if self.active_button is None or not event.buttons() & self.active_button:
-                self.previous = self.active_button = None
-                self.pivot_click = None
-                self.pivot_marker.hide()
-                self.finish_adaptive_navigation()
-                self._flush_frame()
+                self._lose_navigation(redraw=True)
                 return False
             current, previous = event.position(), self.previous
+            if self.right_press is not None:
+                origin, context_on_click, dragged = self.right_press
+                if not dragged and (current - origin).manhattanLength() < QtWidgets.QApplication.startDragDistance():
+                    return True
+                self.right_press = origin, context_on_click, True
             if self.pivot_click is not None:
                 origin, pane = self.pivot_click
                 if (self._pivot_click_allowed(event) and pane == self.input_rect()
@@ -123,30 +157,32 @@ class MouseNavigation(QtCore.QObject):
                     return True
                 self.pivot_click = None
             self.previous = current
-            modifiers = event.modifiers()
-            shifted = bool(modifiers & QtCore.Qt.ShiftModifier)
-            if self.active_button == QtCore.Qt.LeftButton:
-                mode = self.mode
-            elif shifted and modifiers & QtCore.Qt.ControlModifier:
-                mode = 'zoom'
+            if self.active_button == QtCore.Qt.MiddleButton:
+                mode = self._chord_mode(event, button=self.active_button)
             else:
-                mode = 'orbit' if shifted != self.middle_orbits else 'pan'
+                mode = self.gesture_mode or self.mode
             if mode == 'zoom':
                 self.pivot_marker.hide()
                 direction = -1 if self.invert_zoom else 1
                 turns = direction * (previous.y() - current.y()) / 30.
                 self._navigate(self.zoom, previous, self.zoom_base ** float(np.clip(turns, -8, 8)))
             elif mode == 'orbit':
-                self._navigate(self.orbit, current - previous,
-                               custom=self.active_button == QtCore.Qt.MiddleButton, show_pivot=True)
-            else:
+                options = {'custom': self.mode is None, 'show_pivot': True}
+                if self.mouse_setup == POWERMILL_MOUSE_SETUP and self.mode is None:
+                    options['respect_constraint'] = False
+                self._navigate(self.orbit, current - previous, **options)
+            elif mode in ('orbit_x', 'orbit_y', 'orbit_z'):
+                self._navigate(self.orbit_screen_axis, mode[-1], previous, current)
+            elif mode == 'pan':
                 self.pivot_marker.hide()
                 self._navigate(self.pan, previous, current)
+            else:
+                self.pivot_marker.hide()
             return True
         elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == self.active_button:
             click, self.pivot_click = self.pivot_click, None
-            self.previous = None
-            self.active_button = None
+            right, self.right_press = self.right_press, None
+            self.previous = self.active_button = self.gesture_mode = None
             self.pivot_marker.hide()
             self.finish_adaptive_navigation()
             self._flush_frame()
@@ -157,6 +193,16 @@ class MouseNavigation(QtCore.QObject):
                         and self.input_rect().contains(point.toPoint())
                         and (point - origin).manhattanLength() < QtWidgets.QApplication.startDragDistance()):
                     self._pick_orbit_center(origin)
+            if right is not None:
+                origin, context_on_click, dragged = right
+                point = event.position()
+                if (context_on_click and not dragged and self.input_rect().contains(point.toPoint())
+                        and (point - origin).manhattanLength() < QtWidgets.QApplication.startDragDistance()
+                        and self.viewport.contextMenuPolicy() == QtCore.Qt.CustomContextMenu):
+                    # Suppress the platform-generated mouse context event
+                    # (press on some platforms, release on others) and
+                    # deliver one ordinary menu only for an un-dragged click.
+                    self.viewport.customContextMenuRequested.emit(point.toPoint())
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
                 position = self._body_at(self._pixel(event.position()))
                 if position is not None:
@@ -177,7 +223,7 @@ class MouseNavigation(QtCore.QObject):
                     self._navigate(self.pan, pos, pos + QtCore.QPointF(event.pixelDelta()))
                 return True
             turns = event.angleDelta().y() / 120 or event.pixelDelta().y() / 100
-            if turns:
+            if turns and wheel_zooms(self.mouse_setup, **self._mouse_chord(event.modifiers())):
                 direction = -1 if self.invert_zoom else 1
                 self._navigate(self.zoom, event.position(), self.zoom_base ** np.clip(turns * direction, -8, 8))
             return True
@@ -193,14 +239,62 @@ class MouseNavigation(QtCore.QObject):
                 return True
         return False
 
+    @staticmethod
+    def _mouse_chord(modifiers):
+        shift, control, alt = QtCore.Qt.ShiftModifier, QtCore.Qt.ControlModifier, QtCore.Qt.AltModifier
+        # Qt reports Command as ControlModifier on macOS, and Option as Alt.
+        return {'shift': bool(modifiers & shift), 'control': bool(modifiers & control),
+                'alt': bool(modifiers & alt), 'other': bool(modifiers & ~(shift | control | alt))}
+
+    def _function_event(self, event):
+        if self.mouse_setup != INVENTOR_MOUSE_SETUP or self.mode is not None:
+            return False
+        functions = {QtCore.Qt.Key_F2: 2, QtCore.Qt.Key_F3: 3, QtCore.Qt.Key_F4: 4}
+        function = functions.get(event.key())
+        if function is None:
+            return False
+        if event.modifiers():
+            if event.type() == QtCore.QEvent.KeyRelease and not event.isAutoRepeat():
+                self.function_keys.discard(function)
+            return False
+        if event.type() == QtCore.QEvent.ShortcutOverride:
+            event.accept()
+        elif not event.isAutoRepeat():
+            if event.type() == QtCore.QEvent.KeyPress:
+                self.function_keys.add(function)
+            else:
+                self.function_keys.discard(function)
+        return True
+
+    def _chord_mode(self, event, *, button=None):
+        button = event.button() if button is None else button
+        names = {QtCore.Qt.LeftButton: 'left', QtCore.Qt.MiddleButton: 'middle', QtCore.Qt.RightButton: 'right'}
+        function = next(iter(self.function_keys)) if len(self.function_keys) == 1 else None
+        return drag_mode(self.mouse_setup, names.get(button), **self._mouse_chord(event.modifiers()),
+                         custom_middle_orbits=self.middle_orbits, function=function)
+
+    def reserves_mouse_press(self, event):
+        # Scene selection's filter may be installed after navigation and
+        # reach the same native press first. Let only the active preset's
+        # exact navigation chord bypass picking and sketch handles.
+        return self.mode is None and self.input_rect().contains(event.position().toPoint()) and bool(
+            self._chord_mode(event))
+
+    def set_mouse_setup(self, setup):
+        setup = normalized_mouse_setup(setup)
+        if setup != self.mouse_setup:
+            self._lose_navigation(redraw=True)
+            self.mouse_setup = setup
+
     def _pivot_click_allowed(self, event):
-        return (event.modifiers() == QtCore.Qt.ShiftModifier
+        return (shift_middle_can_place_pivot(self.mouse_setup)
+                and event.modifiers() == QtCore.Qt.ShiftModifier
                 and self.mode is None and not self.manager.sketch_editing
                 and not getattr(self.manager, 'interaction_locked', False)
                 and self.pivot_shortcut_enabled())
 
     def cancel_pivot_click(self):
-        if self.pivot_click is None:
+        if self.pivot_click is None and not self.transient_box and self.gesture_mode is None:
             return False
         self._lose_navigation(redraw=True)
         return True
@@ -218,7 +312,9 @@ class MouseNavigation(QtCore.QObject):
         self.mode = mode
         self.look_at_origin = None
         self.pivot_click = None
-        self.previous = self.active_button = None
+        self.previous = self.active_button = self.gesture_mode = None
+        self.right_press = None
+        self.function_keys.clear()
         self.clear_zoom_window()
         self.pivot_marker.hide()
         self.manager.viewport_navigation_mode = mode
@@ -244,31 +340,33 @@ class MouseNavigation(QtCore.QObject):
         return False
 
     def clear_zoom_window(self):
+        self.transient_box = False
         self.window_origin = None
         self.window_band.hide()
 
-    def window_event(self, event):
+    def window_event(self, event, *, button=QtCore.Qt.LeftButton, transient=False):
         kind = event.type()
-        if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+        if kind == QtCore.QEvent.MouseButtonPress and event.button() == button:
             self.window_origin = event.position().toPoint()
             self.window_band.setGeometry(QtCore.QRect(self.window_origin, QtCore.QSize()))
             self.window_band.show()
             return True
         if kind == QtCore.QEvent.MouseMove and self.window_origin is not None:
-            if event.buttons() & QtCore.Qt.LeftButton:
+            if event.buttons() & button:
                 area = QtCore.QRect(self.window_origin, event.position().toPoint()).normalized()
                 self.window_band.setGeometry(area.intersected(self.input_rect()))
             else:
                 self.clear_zoom_window()
             return True
-        if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+        if kind == QtCore.QEvent.MouseButtonRelease and event.button() == button:
             if self.window_origin is not None:
                 area = QtCore.QRect(self.window_origin, event.position().toPoint()).normalized()
                 self.clear_zoom_window()
                 if self.zoom_to_window(area):
-                    self.set_mode(None)
+                    if not transient:
+                        self.set_mode(None)
                     self.manager.status_callback('Zoomed to the selected area.')
-                else:
+                elif not transient:
                     self.manager.status_callback('Drag a larger rectangle, or press Escape to cancel.')
             return True
         if kind in (QtCore.QEvent.Hide, QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate):
@@ -327,11 +425,12 @@ class MouseNavigation(QtCore.QObject):
         finally:
             self._input_depth -= 1
 
-    def set_adaptive_graphics(self, enabled):
-        # A preference/preset change must clear the transient override
-        # before the authoritative graphics options are applied.
+    def set_adaptive_graphics(self, enabled, *, lighting=None):
+        # A preference/preset change must clear the transient overrides before
+        # the authoritative options are applied to this renderer.
         self.finish_adaptive_navigation(redraw=False)
         self.adaptive_graphics.enabled = bool(enabled)
+        self.adaptive_graphics.lighting = lighting
 
     def finish_adaptive_navigation(self, *, redraw=True):
         self._adaptive_drag_pending = False
@@ -343,7 +442,10 @@ class MouseNavigation(QtCore.QObject):
 
     def _lose_navigation(self, *, redraw):
         self.pivot_click = None
-        self.previous = self.active_button = None
+        self.previous = self.active_button = self.gesture_mode = None
+        self.right_press = None
+        self.function_keys.clear()
+        self.clear_zoom_window()
         self.pivot_marker.hide()
         self.finish_adaptive_navigation(redraw=redraw)
         if redraw:
@@ -433,7 +535,41 @@ class MouseNavigation(QtCore.QObject):
         self.pivot_marker.raise_()
         self.pivot_marker.show()
 
-    def orbit(self, delta, *, custom=True, show_pivot=False):
+    def orbit_screen_axis(self, axis, previous, current):
+        camera = self.viewport.camera
+        direction = np.asarray(camera.GetDirectionOfProjection())
+        up = np.asarray(camera.GetViewUp())
+        right = np.cross(direction, up)
+        if axis == 'x':
+            basis, angle = right, (previous.y() - current.y()) * .35
+        elif axis == 'y':
+            basis, angle = up, (previous.x() - current.x()) * .35
+        else:
+            basis = -direction
+            center = QtCore.QPointF(self.input_rect().center())
+            before, after = previous - center, current - center
+            if min(before.manhattanLength(), after.manhattanLength()) < 4.:
+                angle = (previous.x() - current.x()) * .35
+            else:
+                a = atan2(-after.y(), after.x()) - atan2(-before.y(), before.x())
+                angle = degrees((a + pi) % (2 * pi) - pi)
+        if abs(angle) < 1.e-9 or np.linalg.norm(basis) < 1.e-9:
+            return
+        pivot = self.orbit_center
+        if pivot is None:
+            actor = self._body_actor()
+            pivot = np.asarray(actor.GetCenter() if actor is not None else camera.GetFocalPoint())
+        rotation = vtk.vtkTransform()
+        rotation.RotateWXYZ(angle, *basis)
+        with self._camera_edit():
+            camera.SetPosition(*(pivot + np.asarray(rotation.TransformVector(np.asarray(camera.GetPosition()) - pivot))))
+            camera.SetFocalPoint(*(pivot + np.asarray(rotation.TransformVector(np.asarray(camera.GetFocalPoint()) - pivot))))
+            camera.SetViewUp(*rotation.TransformVector(up))
+            camera.OrthogonalizeViewUp()
+        self._refresh()
+        self._show_pivot(pivot)
+
+    def orbit(self, delta, *, custom=True, show_pivot=False, respect_constraint=True):
         camera = self.viewport.camera
         actor = self._body_actor()
         pivot = self.orbit_center if custom else None
@@ -443,7 +579,8 @@ class MouseNavigation(QtCore.QObject):
         view_up = np.asarray(camera.GetViewUp())
         axis = view_up
         pitch = -delta.y() * .35
-        if self.constrain_orbit:
+        constrained = self.constrain_orbit and respect_constraint
+        if constrained:
             axis = np.asarray(world_up(getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)))
             # Avoid crossing a pole and flipping the roll on the document up axis.
             inclination = np.degrees(np.arcsin(np.clip(np.dot(direction, axis), -1, 1)))
@@ -463,7 +600,7 @@ class MouseNavigation(QtCore.QObject):
         with self._camera_edit():
             camera.SetPosition(*(pivot + rotate(position - pivot)))
             camera.SetFocalPoint(*(pivot + rotate(focal - pivot)))
-            camera.SetViewUp(*(axis if self.constrain_orbit else rotate(view_up)))
+            camera.SetViewUp(*(axis if constrained else rotate(view_up)))
             camera.OrthogonalizeViewUp()
         self._refresh()
         if show_pivot:

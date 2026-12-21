@@ -1,6 +1,7 @@
 """Render exact faces and open shells without making them solid targets."""
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.native_surface_selection import SurfaceDisplaySource
 from UI.model.surface_body import SewnSurfaceBody
 
 
@@ -13,8 +14,10 @@ class SurfaceBodyScene:
         self.actors = {}
         self.results = {}
         self.rows = ()
+        self.timeline_end = None
 
     def sync(self, graph, end=None):
+        self.timeline_end = end
         bodies = graph.surface_body_steps() if graph is not None else ()
         rows = tuple((identity, name, identity not in self.hidden)
                      for index, identity, name, _ in bodies if end is None or index <= end)
@@ -43,6 +46,23 @@ class SurfaceBodyScene:
                 changed = True
         self.results, self.rows = desired, rows
         return changed
+
+    def selection_source(self, graph, identity):
+        if graph is None or identity in self.hidden:
+            return None
+        result = self.results.get(identity)
+        actor = self.actors.get(identity)
+        if (result is None or graph.results.get(identity) is not result
+                or actor is None or not actor.GetVisibility()
+                or self.plotter.actors.get(f'{self.prefix}{identity}') is not actor):
+            return None
+        mesh = actor.GetMapper().GetInput()
+        return (SurfaceDisplaySource(identity, result, actor, mesh, mesh.GetMTime())
+                if mesh is not None and mesh.GetNumberOfCells() > 0 else None)
+
+    def selection_sources(self, graph):
+        return tuple(source for identity, _, shown in self.rows
+                     if shown and (source := self.selection_source(graph, identity)) is not None)
 
     def set_visible(self, identity, visible):
         if identity not in self.actors or (identity not in self.hidden) == visible:

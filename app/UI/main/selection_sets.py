@@ -1,6 +1,8 @@
 """Persist groups of project objects selected together in the viewport."""
 from PySide6 import QtWidgets
 
+from UI.model.shell_region_bookmark import SHELL_REGION_SET_KIND, ShellRegionBookmark
+
 
 class SelectionSets:
     def __init__(self, owner):
@@ -16,11 +18,21 @@ class SelectionSets:
             else:
                 yield [kind, value]
 
+    def _active_records(self):
+        selection = self.owner.action_manager.project_selection
+        if (bookmark := selection.shell_region_bookmark()) is not None:
+            return [[SHELL_REGION_SET_KIND, bookmark.to_payload()]]
+        return list(self._records(selection.keys()))
+
     def save_selected(self):
         owner = self.owner
-        keys = owner.action_manager.project_selection.keys()
-        if not keys:
-            owner.report_status('Select bodies, sketches or planes to save a selection set.')
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        tab = getattr(getattr(owner, 'documents', None), 'current', None)
+        records = self._active_records()
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+        if not records:
+            owner.report_status(tr('Select bodies, surfaces, sketches or planes to save a selection set.'))
             return
         label, accepted = owner.panel_inputs.getText(owner.window, 'New Selection Set', 'Set name')
         label = label.strip()
@@ -32,7 +44,12 @@ class SelectionSets:
         if label in self.sets and QtWidgets.QMessageBox.question(owner.window, 'Replace Selection Set',
                 f'Replace {label}?') != QtWidgets.QMessageBox.Yes:
             return
-        self.sets[label] = list(self._records(keys))
+        if (owner.action_manager is not manager or manager.parametric_graph is not graph
+                or getattr(getattr(owner, 'documents', None), 'current', None) is not tab
+                or records != self._active_records()):
+            owner.report_status(tr('The model or selection changed. Save the selection set again.'))
+            return
+        self.sets[label] = records
         self.refresh()
 
     def update(self, name):
@@ -41,7 +58,7 @@ class SelectionSets:
         if name not in self.sets or (manager.interaction_locked or manager.sketch_editing
                                      or manager.selecting_sketch_plane):
             return False
-        records = list(self._records(manager.project_selection.keys()))
+        records = self._active_records()
         if not records or records == self.sets[name]:
             return False
         self.sets[name] = records
@@ -55,11 +72,27 @@ class SelectionSets:
         bodies = graph.body_names.get(graph.latest_solid_id, ()) if graph else ()
         saved = self.sets.get(name, [])
         keys = []
+        selection = owner.action_manager.project_selection
+        if len(saved) == 1 and saved[0][0] == SHELL_REGION_SET_KIND:
+            tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+            if not owner._direct_model_allowed():
+                return False
+            try:
+                bookmark = ShellRegionBookmark.from_payload(saved[0][1])
+                if not selection.restore_shell_region(bookmark):
+                    raise ValueError('Show the saved shell before selecting its region.')
+            except (ValueError, RuntimeError) as exc:
+                owner.report_status(tr(str(exc)))
+                return False
+            owner.model_browser.sync_scene_selection()
+            return True
         for kind, value in saved:
             if kind == 'body_name' and bodies.count(value) == 1:
                 kind, value = 'body', bodies.index(value)
-            if (kind, value) in owner.model_browser.object_rows:
-                keys.append((kind, value))
+            key = kind, value
+            if (owner.model_browser.item_for_object_key(key) is not None
+                    and (kind != 'surface_body' or selection.surface_available(value))):
+                keys.append(key)
         if keys:
             owner.select_project_objects(keys)
         if len(keys) != len(saved):
@@ -96,5 +129,5 @@ class SelectionSets:
 
     def refresh(self):
         self.owner.model_browser.set_selection_sets(self.sets)
-        if hasattr(self.owner, 'documents'):
-            self.owner.documents.refresh()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()

@@ -59,7 +59,7 @@ class ComponentPositionPreview:
             self.plotter.render()
         return True
 
-    def restore(self):
+    def restore(self, *, restore_clipping=True):
         active = self.display.source is not None
         same = self.current()
         self.display.close(refresh_clipping=False)
@@ -67,7 +67,9 @@ class ComponentPositionPreview:
             for name, actor in self.symbols:
                 if self.plotter.actors.get(name) is actor:
                     actor.SetVisibility(True)
-            if active and same and self.plotter.camera is self.camera:
+            if active and same and not restore_clipping:
+                self.manager.refresh_camera_clipping()
+            elif active and same and self.plotter.camera is self.camera:
                 was_adjusting = self.manager._adjusting_clipping
                 self.manager._adjusting_clipping = True
                 try:

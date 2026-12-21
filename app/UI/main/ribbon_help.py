@@ -34,6 +34,35 @@ _DIAGRAMS = {
                    _sketch_points((118, 30), (118, 90), (178, 90))),
     'tangent_arc': ('M48 91H105', 'M105 91A66 66 0 0 0 171 25 ' +
                     _sketch_points((105, 91), (171, 25))),
+    'sweep': (
+        'M53 88C79 33 133 20 195 36L191 55C137 48 109 62 77 103Z '
+        'M77 103C67 102 59 97 53 88M195 36C201 41 199 51 191 55',
+        'M65 94C101 44 137 32 194 46M53 88C56 80 67 86 77 103'),
+    'linear_solid_sweep': (
+        'M49 85L68 62 92 69 75 93ZM49 85v18l26 7 17-24V69M75 93v17 '
+        'M68 62L164 29l24 7-96 33M188 36v17L92 86M75 110l96-33 17-24',
+        'M105 99L197 67m-14-2 14 2-9 10'),
+    'pipe': (
+        'M57 92V62c0-21 17-38 38-38h87v22H95a16 16 0 0 0-16 16v30 '
+        'M182 24c12 0 12 22 0 22s-12-22 0-22M57 92c0 12 22 12 22 0s-22-12-22 0',
+        'M68 92V62c0-15 12-27 27-27h87M181 30c5 0 5 10 0 10s-5-10 0-10'),
+    'loft': (
+        'M53 85C53 105 109 108 133 94s4-28-25-28-55 9-55 19Z '
+        'M53 85C66 62 80 51 115 33M133 94c10-21 32-37 60-50',
+        'M115 33c0-12 26-18 50-16s39 13 28 27-36 17-58 11-27-13-20-22Z'),
+    'loft_surface': ('M50 93L78 45 191 27 194 63Z M89 85l28-46M128 77l29-44M168 68l24-39',
+                     'M50 93L194 63M78 45L191 27'),
+    'ruled_surface_loft': ('M47 95L65 67 64 46 84 19l118 21-14 24 7 27-10 17Z',
+                           'M47 95l138 13M65 67l130 24M64 46l124 18M84 19l118 21'),
+    'sweep_surface': ('M48 91C87 97 68 74 105 70L185 27C147 25 163 53 125 48Z '
+                      'M61 79l77-45M82 84l80-45',
+                      'M48 91C87 97 68 74 105 70M48 91l77-43m-14 0h14l-7 12'),
+    'coil': ('M64 90v-8M185 90v-8M124 15v95M64 30h121M64 77h121',
+             'M64 89C64 105 184 102 184 87c0-14-120-3-120-18s120-4 120-17S64 50 64 35s120-4 120-16'),
+    'select_by_boundary': (
+        'M38 85l78-30 70 26-78 27ZM111 57V28l47-18v35l-47 20M111 28l43 17 4-35',
+        'M72 55l71-28 54 25-71 28ZM72 55v30l54 24 71-27V52M126 80v29'),
+
 }
 
 _HELP = {
@@ -59,10 +88,30 @@ _HELP = {
                    'Укажите центр, затем начало дуги. Выберите конец или введите угол раствора.'),
     'tangent_arc': ('Start at the end of a line or an arc to keep tangency. Pick the second endpoint or enter a radius.',
                     'Начните с конца отрезка или дуги, чтобы сохранить касательность. Выберите второй конец или введите радиус.'),
+    'sweep': ('Select a closed profile and a connected path. Review the solid before applying; guide rails are optional.',
+              'Выберите замкнутый профиль и связную траекторию. Проверьте тело перед применением. Направляющая необязательна.'),
+    'linear_solid_sweep': (
+        'Choose a tool body and path. Non-spherical tools follow a straight path; spheres can also follow supported circular edges.',
+        'Выберите тело-инструмент и траекторию. Обычные тела идут по прямой; для шара доступны также поддерживаемые круговые рёбра.'),
+    'pipe': ('Select connected sketch curves or a supported model edge. Set the section size and optional wall thickness.',
+             'Выберите связанные кривые эскиза или поддерживаемое ребро. Задайте размер сечения и при необходимости толщину стенки.'),
+    'loft': ('Place closed profiles in order. Add guides that meet the section boundaries, or use a supported centerline.',
+             'Расположите замкнутые профили по порядку. Добавьте направляющие через контуры сечений или поддерживаемую осевую линию.'),
+    'loft_surface': ('Select straight sections on different parallel sketch planes. Review the open surface between them.',
+                     'Выберите прямые сечения в разных параллельных плоскостях. Проверьте открытую поверхность между ними.'),
+    'ruled_surface_loft': ('Order two to eight supported open sections. The exact surface passes through each section without adding thickness.',
+                           'Упорядочите от двух до восьми поддерживаемых открытых сечений. Поверхность проходит через них без добавления толщины.'),
+    'sweep_surface': ('Choose an open section and a straight path meeting at an endpoint. The section keeps its orientation.',
+                      'Выберите открытое сечение и прямую траекторию с общей конечной точкой. Ориентация сечения сохраняется.'),
+    'coil': ('Choose an axis, then set the diameter and turns. Change the mode for a flat spiral.',
+             'Выберите ось, затем задайте диаметр и число витков. Для плоской спирали переключите режим.'),
+    'select_by_boundary': ('Set a box in world coordinates and choose the geometry type. Include contact or require complete containment.',
+                           'Задайте коробку в мировых координатах и тип геометрии. Выберите, учитывать касания или выделять только объекты целиком внутри объёма.'),
+
 }
 
 
-@lru_cache(maxsize=24)
+@lru_cache(maxsize=48)
 def _clip(key, scale):
     shape, accent = _DIAGRAMS[key]
     renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(f'''

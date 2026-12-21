@@ -189,6 +189,32 @@ class SurfaceLoftRenderedTest(unittest.TestCase):
         def accept(index):
             def interact(dialog):
                 dialog.path.setCurrentIndex(index)
+                preview = plotter.actors['two-section-loft-preview']
+                initial = dialog.path.currentData()
+                self.assertFalse(preview.GetPickable())
+                self.assertFalse(preview.GetUseBounds())
+                self.assertIsNotNone(dialog.result_face)
+                previous = dialog.candidate
+                if index == 1 and scene.actors:
+                    committed = next(iter(scene.actors.values()))
+                    self.assertFalse(committed.GetVisibility())
+                else:
+                    committed = None
+                dialog.show_preview.click()
+                self.assertNotIn('two-section-loft-preview', plotter.actors)
+                self.assertIs(dialog.candidate, previous)
+                if committed is not None:
+                    identity = next(key for key, value in scene.actors.items() if value is committed)
+                    self.assertEqual(bool(committed.GetVisibility()), identity not in scene.hidden)
+                dialog.clear_path.click()
+                self.assertIsNone(dialog.candidate)
+                self.assertIsNone(dialog.path.currentData())
+                self.assertFalse(dialog.ok.isEnabled())
+                self.assertFalse(dialog.clear_path.isEnabled())
+                dialog.path.setCurrentIndex(index)
+                self.assertEqual(dialog.path.currentData(), initial)
+                self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+                self.assertNotIn('two-section-loft-preview', plotter.actors)
                 dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
                 self.assertIsNotNone(dialog.candidate, dialog.message.text())
                 return dialog.result()

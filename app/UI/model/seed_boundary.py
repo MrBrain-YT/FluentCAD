@@ -106,3 +106,18 @@ def solid_region(manager, seed, boundary_edges, visible_faces):
     if not faces <= visible_faces:
         raise ValueError('The seed face and its enclosed region must be visible.')
     return faces
+
+
+def native_boundary_wire(face, canonical_edge_ids, picked):
+    """Expand a reviewed edge to its sole exact, closed wire on that face."""
+    candidates = []
+    for wire in face.wires():
+        members = [canonical_edge_ids.get(edge) for edge in wire.edges()]
+        if picked not in members:
+            continue
+        if not wire.is_closed or None in members or len(members) != len(set(members)):
+            raise ValueError('This edge does not belong to one uniquely closed face contour.')
+        candidates.append(frozenset(members))
+    if len(candidates) != 1:
+        raise ValueError('This edge does not belong to one uniquely closed face contour.')
+    return candidates[0]

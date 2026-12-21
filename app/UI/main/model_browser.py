@@ -387,6 +387,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     COMPONENT_NAME_ROLE = QtCore.Qt.UserRole + 31
     COMPONENT_SWATCH_ROLE = QtCore.Qt.UserRole + 32
     DERIVE_SOURCE_ROLE = QtCore.Qt.UserRole + 33
+    BODY_DROP_ROLE = QtCore.Qt.UserRole + 34
+    COMPONENT_SKETCH_FOLDER = QtCore.Qt.UserRole + 35
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -415,6 +417,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         font.setBold(True)
         self.document.setFont(0, font)
         self.groups = {name: self._add_item(self.document, name, icon) for name, icon in self.GROUPS}
+        self.design_type_row = self._add_item(self.groups['Document Settings'], 'Hybrid Design', 'document')
+        self.design_type_row.setFlags(self.design_type_row.flags() & ~QtCore.Qt.ItemIsSelectable)
         for name, command, icon in (('Toggle projection', 'projection', 'projection'),
                                     ('Named parameters…', 'parameters', 'view_options')):
             self._add_command('Document Settings', name, command, icon)
@@ -424,6 +428,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.groups['Mesh Bodies'].setHidden(True)
         self.groups['Surface Bodies'].setHidden(True)
         self._surface_body_rows = ()
+        self._surface_body_items = {}
         self.groups['Components'].setHidden(True)
         self.groups['Joint Origins'].setHidden(True)
         self.joint_group = self._add_item(self.groups['Relationships'], 'Joints', 'folder')
@@ -443,8 +448,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.groups['Analysis'].setHidden(True)
         self.document.setExpanded(True)
         self.manager = None
+        self.body_ownership_drag = None
         self.component_swatches_enabled = False
         self.component_color_cycling = False
+        self._component_opacities = {}
+        self._component_origin_visibility = {}
+        self._component_origins_suspended = False
+        from UI.main.component_origin_scene import ComponentOriginScene
+
+        self.component_origin_scene = ComponentOriginScene()
         self.suspend_component_colors = False
         self._presented_component_colors = {}
         self._presented_material_colors = {}
@@ -495,6 +507,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._translate = translate
         self.setAccessibleName(translate('Project model tree'))
         with QtCore.QSignalBlocker(self):
+            self._sync_design_type_row()
             for name, group in self.groups.items():
                 group.setText(0, translate(name))
                 group.setToolTip(0, translate(name))
@@ -509,6 +522,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if (folder := self._component_body_folder(row)) is not None:
                     folder.setText(0, translate('Bodies'))
                     folder.setToolTip(0, translate('Bodies'))
+                if (origin := self._component_origin_folder(row)) is not None:
+                    self._translate_origin_folder(origin)
+                if (sketches := self._component_sketch_folder(row)) is not None:
+                    sketches.setText(0, translate('Sketches'))
             for (kind, index), row in self.object_rows.items():
                 if kind == 'body' and index in self._component_hidden_bodies:
                     self._sync_body_gate_hint(row, index)
@@ -560,7 +577,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if isinstance(surface, SewnSurfaceBody):
                 entries = [('Inspect Open Shell…', 'inspect_shell')]
                 if surface.operation in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, 'surface_body_pattern'):
-                    entries.insert(0, ('Unstitch Faces as Copies…', 'unstitch'))
+                    entries[:0] = [('Select Shell Region…', 'select_region'),
+                                   ('Unstitch Faces as Copies…', 'unstitch')]
             elif face is not None and face.geom_type == GeomType.CYLINDER:
                 try:
                     cylindrical_rectangle(face)
@@ -844,12 +862,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return menu
 
     def _add_opacity_menu(self, menu, key, editable):
-        options = QtWidgets.QMenu('Opacity Control', menu)
+        options = QtWidgets.QMenu(self._translate('Opacity Control'), menu)
         menu.addMenu(options)
         options.setEnabled(editable)
-        selected = [index for kind, index in self.selected_object_keys() if kind == 'body']
+        selected = [index for kind, index in self.selected_object_keys() if kind == key[0]]
         targets = set(selected) if key[1] in selected else {key[1]}
-        opacities = {self._rendered_body_opacities.get(index, DEFAULT_BODY_OPACITY) for index in targets}
+        read = self.component_opacity if key[0] == 'component' else self.body_opacity
+        opacities = {read(index) for index in targets}
         group = QtGui.QActionGroup(options)
         group.setExclusive(True)
         for percent in (100, 90, 75, 50, 25, 10):
@@ -860,7 +879,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action.triggered.connect(lambda _checked=False, value=percent:
                                      self.object_command_requested.emit('opacity', (key, value)))
         options.addSeparator()
-        action = options.addAction('Custom Opacity…')
+        action = options.addAction(self._translate('Custom Opacity…'))
         action.triggered.connect(lambda: self.object_command_requested.emit('opacity', (key, None)))
 
     def _show_object_menu(self, position):
@@ -969,6 +988,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         activate.setEnabled(self.visibility_editable() and active != role[0] and not shared and not external)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
+        self._add_opacity_menu(menu, ('component', role[0]), self.visibility_editable())
         menu.addSeparator()
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
@@ -1194,6 +1214,40 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action.triggered.connect(lambda _checked=False, identity=identity: self.command_requested.emit(identity))
         return menu
 
+    def enable_body_ownership_drag(self, *, allowed, commit):
+        from UI.main.body_ownership_drag import BodyOwnershipDrag
+
+        self.body_ownership_drag = BodyOwnershipDrag(self, allowed, commit)
+        self.setDragDropMode(QtWidgets.QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(QtCore.Qt.MoveAction)
+
+    def startDrag(self, _actions):
+        if (gesture := getattr(self, 'body_ownership_drag', None)) is not None:
+            gesture.start()
+
+    def dragEnterEvent(self, event):
+        if (gesture := getattr(self, 'body_ownership_drag', None)) is not None:
+            gesture.enter(event)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if (gesture := getattr(self, 'body_ownership_drag', None)) is not None:
+            gesture.move(event)
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        if (gesture := getattr(self, 'body_ownership_drag', None)) is not None:
+            gesture.leave()
+        event.accept()
+
+    def dropEvent(self, event):
+        if (gesture := getattr(self, 'body_ownership_drag', None)) is not None:
+            gesture.drop(event)
+        else:
+            event.ignore()
+
     def _set_object_checked(self, key, visible):
         item = self.object_rows.get(key)
         if item is not None:
@@ -1223,8 +1277,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._sync_group_visibility(group)
         if bodies_changed:
             self.body_visibility_changed.emit()
+        self.manager.sync_timeline_geometry_visibility()
         self.manager.plotter.render()
-        self.sync_scene_selection(preserve=[key for key in self.selected_object_keys() if key[0] == 'joint'])
+        self.sync_scene_selection(preserve=[key for key in self.selected_object_keys()
+                                            if key[0] in ('joint', 'surface_body')])
 
     def rename_display_object(self, key, name):
         kind, identity = key
@@ -1378,6 +1434,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         joint_rows = tuple(key for key in self.selected_object_keys() if key[0] in ('joint', 'motion_link', 'tangent_relationship'))
         with QtCore.QSignalBlocker(self):
             self._refresh_geometry(manager)
+        self._sync_component_origin_scene(render=True)
         if old_mask != self._component_hidden_bodies:
             self.body_visibility_changed.emit()
         self.filter_objects(self.query)
@@ -1517,12 +1574,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         group = self.groups['Surface Bodies']
         with QtCore.QSignalBlocker(self):
             empty = not group.childCount()
+            selected = {item.data(0, self.OBJECT_ROLE)[1] for item in self.selectedItems()
+                        if item in self._surface_body_items.values()}
+            self._surface_body_items.clear()
             group.takeChildren()
             for identity, name, visible in rows:
                 row = self._add_item(group, name, 'plane')
                 # Surface modelers can use this Browser selection even though
                 # saved surface actors are not globally pickable on the canvas.
-                row.setData(0, QtCore.Qt.UserRole, ('surface_body', identity))
+                key = 'surface_body', identity
+                row.setData(0, QtCore.Qt.UserRole, key)
+                row.setData(0, self.OBJECT_ROLE, key)
+                self._surface_body_items[key] = row
+                row.setSelected(identity in selected)
                 if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(identity)):
                     row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_{edit[1]}:{identity}')
                 row.setCheckState(0, QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked)
@@ -1531,6 +1595,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if empty and rows:
                 group.setExpanded(True)
         self.filter_objects(self.query)
+
+    def item_for_object_key(self, key):
+        return self._surface_body_items.get(key) if key[0] == 'surface_body' else self.object_rows.get(key)
 
     @staticmethod
     def _sketch_annotation_row(kind):
@@ -1800,7 +1867,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select([key for key in keys if key[0] not in ('joint', 'motion_link', 'tangent_relationship')])
             visibility = self.manager.object_visibility
-            gated = [key for key in keys if key[0] in ('joint', 'motion_link', 'tangent_relationship') or not visibility.visible(project_object_category(self.manager, key))]
+            gated = [key for key in keys
+                     if key[0] in ('joint', 'motion_link', 'tangent_relationship')
+                     or (key[0] == 'surface_body' and not self.manager.project_selection.surface_available(key[1]))
+                     or not visibility.visible(project_object_category(self.manager, key))]
             self.sync_scene_selection(preserve=gated)
             self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
@@ -1822,7 +1892,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         keys = self.manager.project_selection.keys() | set(preserve)
         self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
         self.scene_selection_changed.emit()
-        rows = [item for key, item in self.object_rows.items() if key in keys]
+        items = (*self.object_rows.items(), *self._surface_body_items.items())
+        rows = [item for key, item in items if key in keys]
         rows.extend(self.sketch_annotation_rows[index] for kind, index in getattr(self.manager, 'history_selection_items', ())
                     if kind == 'constraint' and index in self.sketch_annotation_rows)
         if set(rows) == set(self.selectedItems()) and all(
@@ -1978,7 +2049,89 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _component_body_folder(self, row):
         return next((child for i in range(row.childCount()) if
-                     (child := row.child(i)).data(0, self.COMPONENT_ROLE) is None), None)
+                     (child := row.child(i)).data(0, self.BODY_DROP_ROLE) is not None), None)
+
+    def _component_sketch_folder(self, row):
+        return next((child for index in range(row.childCount())
+                     if (child := row.child(index)).data(0, self.COMPONENT_SKETCH_FOLDER) is not None), None)
+
+    @staticmethod
+    def _component_origin_folder(row):
+        return next((child for index in range(row.childCount()) if
+                     (role := (child := row.child(index)).data(0, QtCore.Qt.UserRole))
+                     and role[0] == 'component_origin_group'), None)
+
+    def _translate_origin_folder(self, folder):
+        folder.setText(0, self._translate('Origin'))
+        for index in range(folder.childCount()):
+            item = folder.child(index)
+            _, (_, part) = item.data(0, QtCore.Qt.UserRole)
+            name = ('Origin Point' if part == 'point' else '{axis} Axis' if len(part) == 1 else '{axis} Plane')
+            item.setText(0, self._translate(name).format(axis=part))
+
+    def _add_component_origin_folder(self, row, identity, expanded):
+        from UI.model.component_origin_frame import ORIGIN_PARTS
+
+        folder = self._add_item(row, 'Origin', 'origin')
+        folder.setData(0, QtCore.Qt.UserRole, ('component_origin_group', identity))
+        folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
+        for part in ORIGIN_PARTS:
+            item = self._add_item(folder, part, 'plane' if len(part) == 2 else 'origin')
+            item.setFlags(item.flags() & ~QtCore.Qt.ItemIsSelectable)
+            item.setData(0, QtCore.Qt.UserRole, ('component_origin_part', (identity, part)))
+        self._translate_origin_folder(folder)
+        self._sync_origin_checks(folder, identity)
+        folder.setExpanded(expanded)
+
+    def _sync_origin_checks(self, folder, identity):
+        saved = self._component_origin_visibility.get(identity, [])
+        with QtCore.QSignalBlocker(self):
+            for index in range(folder.childCount()):
+                item = folder.child(index)
+                _, (_, part) = item.data(0, QtCore.Qt.UserRole)
+                item.setCheckState(0, QtCore.Qt.Checked if part in saved else QtCore.Qt.Unchecked)
+            self._sync_group_visibility(folder)
+
+    def component_origin_snapshot(self):
+        return deepcopy(self._component_origin_visibility)
+
+    def set_component_origin_visibility(self, values):
+        from UI.model.component_origin_frame import validate_component_origins
+
+        self._component_origin_visibility = validate_component_origins(values)
+        for row in self.component_rows():
+            origin = self._component_origin_folder(row)
+            if origin is not None:
+                self._sync_origin_checks(origin, origin.data(0, QtCore.Qt.UserRole)[1])
+        self._sync_component_origin_scene(render=True)
+
+    def set_component_origins_suspended(self, suspended):
+        self._component_origins_suspended = bool(suspended)
+        self._sync_component_origin_scene()
+
+    def _sync_component_origin_scene(self, *, render=False):
+        if self.manager is None:
+            return False
+        flags = {} if self._component_origins_suspended else self._component_origin_visibility
+        changed = self.component_origin_scene.sync(self.manager, flags, self.hidden_components)
+        if changed and render:
+            self.manager.plotter.render()
+        return changed
+
+    def _change_component_origin_visibility(self, element, role, visible):
+        from UI.model.component_origin_frame import ORIGIN_PARTS, change_origin_visibility
+
+        if role[0] == 'component_origin_group':
+            identity, parts, folder = role[1], ORIGIN_PARTS, element
+        else:
+            (identity, part), folder = role[1], element.parent()
+            parts = (part,)
+        if not self.visibility_editable():
+            self._sync_origin_checks(folder, identity)
+            return
+        self.set_component_origin_visibility(change_origin_visibility(
+            self._component_origin_visibility, identity, parts, visible))
+
 
     def set_component_swatches(self, enabled):
         self.component_swatches_enabled = bool(enabled)
@@ -2014,12 +2167,28 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 (row.isExpanded(), folder.isExpanded() if (folder := self._component_body_folder(row)) is not None else None)
                 for row in self.component_rows()}
 
+    def _sync_design_type_row(self):
+        from UI.model.design_intent import DESIGN_LABELS, HYBRID_DESIGN
+
+        graph = getattr(self.manager, 'parametric_graph', None)
+        value = getattr(graph, 'design_intent', HYBRID_DESIGN)
+        label = self._translate(DESIGN_LABELS.get(value, DESIGN_LABELS[HYBRID_DESIGN]))
+        self.design_type_row.setText(0, self._translate('Design type: {type}').format(type=label))
+
     def _refresh_geometry(self, manager):
+        self._sync_design_type_row()
         groups = self.groups
         self.object_rows.clear()
         self._forget_annotation_tree()
         components_group = groups['Components']
         expansion = self._component_expansion()
+        origin_expansion = {folder.data(0, QtCore.Qt.UserRole)[1]: folder.isExpanded()
+                            for row in self.component_rows()
+                            if (folder := self._component_origin_folder(row)) is not None}
+        sketch_expansion = {folder.data(0, self.COMPONENT_SKETCH_FOLDER): folder.isExpanded()
+                            for row in self.component_rows()
+                            if (folder := self._component_sketch_folder(row)) is not None}
+        origin_frames = self.component_origin_scene.sync_index(manager)
         graph = manager.parametric_graph
         creations, _ = component_projection(graph)
         by_body, members, _ = manager.project_selection.component_index() if creations else ({}, {}, {})
@@ -2027,6 +2196,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if not expansion and creations:
             components_group.setExpanded(True)
         body_folders = {}
+        sketch_folders = {}
         definition_counts = Counter(creation.definition.identity for creation in creations.values())
         occurrence_serial = Counter()
         definition_rows = {}
@@ -2060,8 +2230,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if members.get(identity):
                 folder = self._add_item(row, self._translate('Bodies'), 'folder')
                 folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
+                folder.setData(0, self.BODY_DROP_ROLE, identity)
                 folder.setExpanded(bodies_expanded is not False)
                 body_folders[identity] = folder
+            if identity in origin_frames.roots:
+                self._add_component_origin_folder(row, identity, origin_expansion.get(identity, False))
             row.setExpanded(expanded)
         construction = groups['Construction planes']
         pattern_open = {key: child.isExpanded() for i in range(construction.childCount())
@@ -2101,7 +2274,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             elif old_mask != self._component_hidden_bodies:
                 self._apply_body_visibility()
             elif graph is not self._appearance_graph and (
-                    self.component_color_cycling or self._presented_material_colors
+                    self.component_color_cycling or self._presented_material_colors or self._component_opacities
                     or (graph is not None and graph.body_material_base_colors())):
                 self._update_body_coloring()
             self._appearance_graph = graph
@@ -2138,10 +2311,25 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._component_hidden_bodies = set()
         graph = manager.parametric_graph
         if graph is not None:
+            from UI.model.component_sketch_scope import read_sketch_scope
+
             for feature in graph.features:
                 if 'sketch' in feature.kind:
                     linked_sketch = feature.kind == DERIVE_SKETCH_KIND
-                    item = self._add_item(groups['Sketches'], feature.name, 'derive_sketch' if linked_sketch else 'sketch')
+                    scope = read_sketch_scope(feature.parameters) if feature.kind == 'planar_sketch' else None
+                    parent = groups['Sketches']
+                    if scope is not None:
+                        component = self.object_rows.get(('component', scope[1]))
+                        if component is None:
+                            continue
+                        if scope[1] not in sketch_folders:
+                            folder = self._add_item(component, self._translate('Sketches'), 'folder')
+                            folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
+                            folder.setData(0, self.COMPONENT_SKETCH_FOLDER, scope[1])
+                            folder.setExpanded(sketch_expansion.get(scope[1], True))
+                            sketch_folders[scope[1]] = folder
+                        parent = sketch_folders[scope[1]]
+                    item = self._add_item(parent, feature.name, 'derive_sketch' if linked_sketch else 'sketch')
                     if linked_sketch:
                         args = feature.parameters
                         hint = self._translate('Derive source: {name} · pinned {revision}').format(
@@ -2331,6 +2519,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def reset_visibility(self):
         self.joint_symbols.reset()
+        self._component_origin_visibility = {}
+        self._component_origins_suspended = False
+        self.component_origin_scene.clear()
         self._manually_hidden_bodies.clear()
         self.hidden_components.clear()
         self._component_hidden_bodies = set()
@@ -2486,6 +2677,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if role and role[0] == 'mesh':
             self.mesh_visibility_requested.emit(role[1], visible)
             return
+        if role and role[0] in ('component_origin_group', 'component_origin_part'):
+            self._change_component_origin_visibility(item, role, visible)
+            return
         target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
         bodies_changed = False
         separate_changes = []
@@ -2521,6 +2715,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._surface_body_rows = tuple(
                 (key, name, visible if ('surface_body', key) in separate_changes else shown)
                 for key, name, shown in self._surface_body_rows)
+        self.manager.sync_timeline_geometry_visibility()
         self.manager.plotter.render()
         self.sync_scene_selection(preserve=[key for key in self.selected_object_keys() if key[0] == 'joint'])
 
@@ -2631,6 +2826,30 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.set_body_appearances(draft)
         return True
 
+    def component_opacity(self, occurrence):
+        return self._component_opacities.get(occurrence, DEFAULT_BODY_OPACITY)
+
+    def component_opacity_snapshot(self):
+        return self._component_opacities.copy()
+
+    def set_component_opacities(self, values):
+        from UI.model.component_opacity import validate_component_opacities
+
+        checked = validate_component_opacities(values)
+        if checked == self._component_opacities:
+            return False
+        self._component_opacities = checked
+        self._update_body_coloring()
+        if self.manager is not None:
+            self.manager.plotter.render()
+        return True
+
+    def apply_component_opacity(self, targets, opacity):
+        from UI.model.component_opacity import edit_component_opacities
+
+        draft = edit_component_opacities(self.manager.parametric_graph, self._component_opacities, targets, opacity)
+        return self.set_component_opacities(draft)
+
     def body_appearance_snapshot(self):
         return deepcopy(self._body_appearances)
 
@@ -2725,6 +2944,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         faces = (self._face_appearances if self._face_appearance_preview is None
                  else self._face_appearance_preview)
         colors, opacities, face_styles, finish_keys = {}, {}, {}, {}
+        component_opacities = {}
         part = self.manager.current_part if self.manager is not None else None
         owners = None
         face_index = None
@@ -2740,6 +2960,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 base_colors = graph.body_material_base_colors()
             colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
             opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
+            from UI.model.component_opacity import effective_body_opacities
+
+            component_opacities = effective_body_opacities(graph, self._current_body_ids(), opacities,
+                                                           self._component_opacities)
             if faces:
                 face_index = self.face_appearance_index(bodies)
                 face_styles = face_index.resolve_styles(faces)
@@ -2750,7 +2974,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                                            len(bodies))
             body_finishes = {index: style['finish'] for index, style in styles.items()
                              if 'finish' in style and index not in component_colors}
-            if colors or opacities or face_styles or base_colors or component_colors or body_finishes:
+            if colors or component_opacities or face_styles or base_colors or component_colors or body_finishes:
                 owners = self.body_topology(bodies).owners
             if component_colors:
                 active_face_styles = {index: style for index, style in face_styles.items()
@@ -2785,10 +3009,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 actor.mapper.SetInputData(mesh)
             self.appearance_finish_texture, self.appearance_albedo_texture = texture, albedo
             self.set_actor_surface_textures(actor, enabled=self._appearance_display_enabled)
-        if actor is not None and (presentation_colors or opacities or face_colors or actor is self._colored_actor):
+        if actor is not None and (presentation_colors or component_opacities or face_colors or actor is self._colored_actor):
             configure_body_coloring(actor, owners, presentation_colors, enabled=self._appearance_display_enabled,
-                                    opacities=opacities, face_colors=face_colors)
-        self._colored_actor = actor if presentation_colors or opacities or face_colors else None
+                                    opacities=component_opacities, face_colors=face_colors)
+        self._colored_actor = actor if presentation_colors or component_opacities or face_colors else None
         self._presented_component_colors = component_colors
         self._presented_material_colors = base_colors
         self._rendered_body_colors, self._rendered_body_opacities = colors, opacities
@@ -2866,3 +3090,4 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._body_actor.SetVisibility(bool(mesh.n_cells))
         self._update_body_coloring()
         self.manager.retain_visible_body_selection(self._body_actor)
+        self._sync_component_origin_scene()

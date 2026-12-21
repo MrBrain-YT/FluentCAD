@@ -6,6 +6,7 @@ import build123d as cad
 from OCP.Standard import Standard_Failure
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.operation_fields import clear_selection_button, preview_checkbox
 from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import Feature
@@ -29,9 +30,11 @@ class RuledSurfaceLoftDialog(QtWidgets.QDialog):
         self.document = getattr(getattr(owner, 'documents', None), 'current', None)
         self.candidate = None
         self.last = None
+        self.last_preview_enabled = False
         self.step = editing or Feature.create(translate('Ruled Surface Loft'), RULED_LOFT_KIND, {}, None)
         self.setWindowTitle(translate('Ruled Surface Loft'))
         self.setObjectName('ruledSurfaceLoft')
+        self.setProperty('anchorUnderCube', True)
         layout = QtWidgets.QVBoxLayout(self)
         self.list = QtWidgets.QListWidget()
         self.list.setObjectName('ruledLoftSectionOrder')
@@ -49,6 +52,9 @@ class RuledSurfaceLoftDialog(QtWidgets.QDialog):
             button.setAutoDefault(False)
             button.clicked.connect(callback)
             tools.addWidget(button)
+        self.clear_sections = clear_selection_button(self, translate, 'Loft profiles', self.clear_selection)
+        self.clear_sections.setObjectName('ruled-loft-clear-sections')
+        tools.addWidget(self.clear_sections)
         layout.addLayout(tools)
         picker = QtWidgets.QHBoxLayout()
         self.choices = QtWidgets.QComboBox()
@@ -107,6 +113,8 @@ class RuledSurfaceLoftDialog(QtWidgets.QDialog):
         self.message.setWordWrap(True)
         self.message.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(self.message)
+        self.show_preview = preview_checkbox(self, translate, self.refresh_preview)
+        layout.addWidget(self.show_preview)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -132,6 +140,7 @@ class RuledSurfaceLoftDialog(QtWidgets.QDialog):
         self.up.setEnabled(row > 0)
         self.down.setEnabled(0 <= row < count - 1)
         self.remove.setEnabled(row >= 0)
+        self.clear_sections.setEnabled(count > 0)
         self.add.setEnabled(self.choices.currentData() is not None and count < MAX_RULED_LOFT_SECTIONS)
 
     def add_current(self):
@@ -171,33 +180,42 @@ class RuledSurfaceLoftDialog(QtWidgets.QDialog):
         self.refresh_preview()
         return True
 
+    def clear_selection(self):
+        self.list.clear()
+        self._sync_controls()
+        self.refresh_preview()
+
     def clear(self, render=True):
         self.manager.plotter.remove_actor(_PREVIEW, render=False)
         if render:
             self.manager.plotter.render()
 
     def refresh_preview(self):
-        picks = self.picks()
-        if self.candidate is not None and picks == self.last and self._active():
+        picks, show = self.picks(), self.show_preview.isChecked()
+        cached = self.candidate if picks == self.last and self._active() else None
+        if cached is not None and show == self.last_preview_enabled:
             return True
         self.candidate = None
         self.clear(render=False)
         try:
             if not self._active():
                 raise ValueError('The source model changed. Reopen Ruled Surface Loft.')
-            settings = prepare_ruled_loft(picks, self.graph.results)
-            step = replace(self.step, parameters=settings, input_id=picks[0][0])
-            draft = (self.graph.replacing(step) if self.editing else
-                     self.graph.inserting(len(self.graph.features), [step]))
-            result = draft.results.get(step.id)
-            if result is None or draft.blocked.keys() - self.graph.blocked.keys():
-                raise ValueError(draft.blocked.get(step.id, 'The ruled surface loft could not be evaluated.'))
-            shape = result.shell if hasattr(result, 'shell') else result.face
-            actor = self.manager.plotter.add_mesh(b123d_to_pro_mesh(shape), name=_PREVIEW, color='#75c6ed',
-                                                 opacity=.52, pickable=False, reset_camera=False, render=False)
-            actor.UseBoundsOff()
-            self.last, self.candidate = picks, draft
-            self.message.setText(self.text('Preview only. The source sketches stay unchanged.'))
+            draft = cached
+            if draft is None:
+                settings = prepare_ruled_loft(picks, self.graph.results)
+                step = replace(self.step, parameters=settings, input_id=picks[0][0])
+                draft = (self.graph.replacing(step) if self.editing else
+                         self.graph.inserting(len(self.graph.features), [step]))
+                if step.id not in draft.results or draft.blocked.keys() - self.graph.blocked.keys():
+                    raise ValueError(draft.blocked.get(step.id, 'The ruled surface loft could not be evaluated.'))
+            if show:
+                result = draft.results[self.step.id]
+                shape = result.shell if hasattr(result, 'shell') else result.face
+                actor = self.manager.plotter.add_mesh(b123d_to_pro_mesh(shape), name=_PREVIEW, color='#75c6ed',
+                                                     opacity=.52, pickable=False, reset_camera=False, render=False)
+                actor.UseBoundsOff()
+            self.last, self.candidate, self.last_preview_enabled = picks, draft, show
+            self.message.setText(self.text('The source sketches stay unchanged.'))
         except (ValueError, RuntimeError, Standard_Failure) as error:
             self.message.setText(self.text(str(error)))
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)

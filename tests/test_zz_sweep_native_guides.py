@@ -278,6 +278,59 @@ class NativeGuideViewportTest(unittest.TestCase):
         with patch.object(dialog.manager, '_pick_actor', return_value=Picker(actor)):
             dialog.scene_click()
 
+    def test_clear_each_sweep_picker_keeps_the_other_inputs_and_draft(self):
+        graph, stock, profile, path_index, rail_index = circle_pair_graph()
+        original = graph.to_data()
+        manager = self.fixture(graph)
+        with patch.object(manager, 'selected_sketch_operation_inputs', return_value=([(profile.id, 0)], [])):
+            dialog = SweepDialog(manager)
+        self.addCleanup(dispose_viewport_test_widget, dialog)
+        dialog.edge_button.click()
+        self.pick(dialog, path_index)
+        dialog.native_rail_button.click()
+        self.pick(dialog, rail_index)
+        dialog.finish_rail.click()
+        dialog.exact_round_rail.setChecked(True)
+        self.assertIsNotNone(dialog.preview, dialog.message.text())
+        rail = dialog.model_guide
+        dialog.path_picker.clear_button.click()
+        self.assertIsNone(dialog.solid_path)
+        self.assertEqual(dialog.path, [])
+        self.assertEqual(dialog.profile, (profile.id, 0))
+        self.assertEqual(dialog.model_guide, rail)
+        self.assertTrue(dialog.exact_round_rail.isChecked())
+        self.assertIsNone(dialog.preview)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertFalse(dialog.path_picker.clear_button.isEnabled())
+
+        dialog.edge_button.click()
+        self.pick(dialog, path_index)
+        self.assertIsNotNone(dialog.preview, dialog.message.text())
+        path = dialog.solid_path
+        dialog.section_picker.clear_button.click()
+        self.assertIsNone(dialog.profile)
+        self.assertIsNone(dialog.candidate)
+        self.assertEqual(dialog.solid_path, path)
+        self.assertEqual(dialog.model_guide, rail)
+        self.assertTrue(dialog.choosing_profile)
+        self.assertFalse(dialog.section_picker.clear_button.isEnabled())
+
+        # Clearing a rail before reselecting a section must not reconstruct
+        # a preview from absent section geometry.
+        dialog.clear_rail.click()
+        self.assertIsNone(dialog.model_guide)
+        self.assertEqual(dialog.solid_path, path)
+        self.assertTrue(dialog.choosing_profile)
+        self.assertFalse(dialog.exact_round_rail.isChecked())
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertFalse(dialog.clear_rail.isEnabled())
+        self.pick(dialog, (profile.id, 0))
+        self.assertEqual(dialog.profile, (profile.id, 0))
+        self.assertIsNotNone(dialog.preview, dialog.message.text())
+        self.assertEqual(graph.to_data(), original)
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+
     def test_native_rail_draft_cancel_then_apply_and_edit_exact_arc(self):
         graph, stock, profile, path_index, rail_index = circle_pair_graph()
         starting = graph.to_data()

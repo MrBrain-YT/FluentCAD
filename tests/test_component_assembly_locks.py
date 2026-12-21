@@ -141,6 +141,75 @@ class AssemblyHierarchyBrowserTest(unittest.TestCase):
         self.assertNotIn(2, browser._component_hidden_bodies)
         self.assertEqual(graph.results[father].occurrence.identity, parent)
 
+    def test_browser_parent_child_and_body_select_different_native_targets(self):
+        import pyvista as pv
+
+        owner = self._hosted_owner()
+        manager, browser = owner.action_manager, owner.model_browser
+        graph, _, _, _, parent, child, leaf, _ = nested_fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        owner.plotter.show(auto_close=False)
+        records, _, _ = component_occurrence_projection(graph)
+        sub = records[child].occurrence.identity
+        payload = records[leaf].occurrence.identity
+        cases = [
+            (('component', parent), {1, 2}),
+            (('component', sub), {2}),
+            (('component', payload), {2}),
+            (('body', 2), {2}),
+        ]
+        for key, body_indices in cases:
+            with self.subTest(key=key):
+                row = browser.object_rows[key]
+                browser.setCurrentItem(row, 0, QtCore.QItemSelectionModel.ClearAndSelect)
+                self.assertEqual(browser.selected_object_keys(), [key])
+                self.assertEqual(manager.project_selection.keys(), {key})
+                visible_faces = set().union(*(manager.solid_body_face_ids(i) for i in body_indices))
+                if key[0] == 'component':
+                    self.assertFalse(manager.selected_face_ids)
+                    self.assertEqual(browser.selected_move_occurrences(), (key[1],))
+                    highlight = manager.project_selection.component_actors[key[1]]
+                    mesh = pv.wrap(highlight.GetMapper().GetInput())
+                    self.assertEqual(set(mesh.cell_data['face_id']), visible_faces)
+                    self.assertFalse(highlight.GetPickable())
+                else:
+                    self.assertIsNone(browser.selected_move_occurrences())
+                    self.assertFalse(manager.project_selection.component_actors)
+                    self.assertEqual(manager.selected_face_ids, visible_faces)
+        self.assertEqual(manager.project_selection.component_index()[1].get(sub), None)
+        self.assertEqual(manager.project_selection.component_at_face(next(iter(manager.solid_body_face_ids(2)))), payload)
+        parent_key, child_key = ('component', parent), ('component', payload)
+        browser.setCurrentItem(browser.object_rows[parent_key], 0, QtCore.QItemSelectionModel.ClearAndSelect)
+        browser.set_object_visibility({child_key: False})
+        self.assertEqual(browser.selected_object_keys(), [parent_key])
+        self.assertEqual(manager.project_selection.keys(), {parent_key})
+        preview = manager.project_selection.component_actors[parent]
+        self.assertEqual(set(pv.wrap(preview.GetMapper().GetInput()).cell_data['face_id']), manager.solid_body_face_ids(1))
+        browser.set_object_visibility({child_key: True})
+        self.assertTrue(manager.solid_body_face_ids(2) <= set(pv.wrap(
+            manager.project_selection.component_actors[parent].GetMapper().GetInput()).cell_data['face_id']))
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+
+    def test_browser_preserves_empty_nested_occurrence_selection_without_a_fake_body(self):
+        owner = self._hosted_owner()
+        manager, browser = owner.action_manager, owner.model_browser
+        parent = Feature.create('Empty assembly', 'component_create', new_component_parameters('Empty assembly'))
+        child = Feature.create('Empty child', 'component_create', new_component_parameters('Empty child', parent=parent.id))
+        graph = FeatureGraph([parent, child])
+        manager.install_parametric_graph(graph, allow_empty=True, reset_history=True)
+        self.assertIsNone(manager.current_part)
+        owner.plotter.show(auto_close=False)
+        child_key = ('component', child.parameters['occurrence_id'])
+        tree = browser.object_rows[child_key]
+        browser.setCurrentItem(tree, 0, QtCore.QItemSelectionModel.ClearAndSelect)
+        self.assertEqual(browser.selected_object_keys(), [child_key])
+        self.assertEqual(manager.project_selection.keys(), {child_key})
+        self.assertEqual(browser.selected_move_occurrences(), (child_key[1],))
+        self.assertFalse(manager.project_selection.component_actors)
+        self.assertFalse(manager.selected_face_ids)
+        self.assertFalse(manager.graph_undo)
+
     def test_native_parent_lock_command_refreshes_row_and_undo_without_moving_geometry(self):
         owner = self._hosted_owner()
         manager, browser = owner.action_manager, owner.model_browser

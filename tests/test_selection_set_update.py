@@ -23,7 +23,7 @@ class SelectionSetUpdateTest(unittest.TestCase):
         keys = Mock(return_value={('body', 1), ('sketch', 'plane-sketch')})
         owner.action_manager = SimpleNamespace(
             parametric_graph=SimpleNamespace(latest_solid_id='solid', body_names={'solid': ('a', 'b')}),
-            project_selection=SimpleNamespace(keys=keys), interaction_locked=False,
+            project_selection=SimpleNamespace(keys=keys, shell_region_bookmark=lambda: None), interaction_locked=False,
             sketch_editing=False, selecting_sketch_plane=False)
         owner.report_status = Mock()
         owner.documents = SimpleNamespace(refresh=Mock())

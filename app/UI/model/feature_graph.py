@@ -237,6 +237,11 @@ def feature_dependencies(feature):
     if feature.kind == 'sheet_parallel_bends':
         from UI.model.sheet_parallel_bends import parallel_bend_dependencies
         dependencies.update(parallel_bend_dependencies(args))
+    if feature.kind == 'planar_sketch':
+        from UI.model.component_sketch_scope import read_sketch_scope
+
+        if scope := read_sketch_scope(args):
+            dependencies.add(scope[0])
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
@@ -411,7 +416,11 @@ def feature_dependencies(feature):
 
 
 class FeatureGraph:
-    def __init__(self, features=(), parameters=None, *, previous=None):
+    def __init__(self, features=(), parameters=None, *, previous=None, design_intent=None):
+        from UI.model.design_intent import HYBRID_DESIGN, validate_design_intent
+
+        self._design_intent = validate_design_intent(
+            getattr(previous, 'design_intent', HYBRID_DESIGN) if design_intent is None else design_intent)
         self._features = tuple(deepcopy(tuple(features)))
         self._parameters = ParameterExpressions(parameters if parameters is not None else {})
         self._body_materials = previous._body_materials if previous is not None else None
@@ -422,6 +431,19 @@ class FeatureGraph:
     @property
     def features(self):
         return deepcopy(self._features)
+
+    @property
+    def design_intent(self):
+        return self._design_intent
+
+    def _validate_design_features(self, features):
+        from UI.model.design_intent import HYBRID_DESIGN, feature_design_notice
+
+        if self.design_intent == HYBRID_DESIGN:
+            return
+        for feature in features:
+            if notice := feature_design_notice(self.design_intent, feature.kind, feature.parameters):
+                raise RebuildError(notice, feature.id)
 
     def steps_of_kind(self, kind):
         return deepcopy(tuple(feature for feature in self._features if feature.kind == kind))
@@ -919,6 +941,9 @@ class FeatureGraph:
                 elif feature.kind == 'extend_opposite_planar_surface':
                     from UI.model.surface_body import extend_opposite_surface_edges
                     result = extend_opposite_surface_edges(source, feature.input_id, args, number)
+                elif feature.kind in ('trim_parametric_surface', 'extend_parametric_surface'):
+                    from UI.model.parametric_surface_extension import rebuild_parametric_surface
+                    result = rebuild_parametric_surface(source, feature.kind, args, number)
                 elif feature.kind == 'extend_spherical_surface':
                     from UI.model.spherical_surface_extend import rebuild_spherical_extend
                     result = rebuild_spherical_extend(source, args, number)
@@ -1417,6 +1442,7 @@ class FeatureGraph:
                     from UI.model.solid_operations import combine_solid
                     from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, stitch_convex_planar_solid
                     from UI.model.capped_surface_stitch import CAPPED_ROTATIONAL_STITCH, stitch_capped_rotational_solid
+                    from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE, stitch_native_manifold_solid
 
                     surface_ids = closed_stitch_surface_ids(feature.input_id, args)
                     base_id = args['base_id']
@@ -1431,7 +1457,8 @@ class FeatureGraph:
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Closed Stitch no longer matches the active solid at this Timeline position.')
                     sew = {CONVEX_PLANAR_STITCH: stitch_convex_planar_solid,
-                           CAPPED_ROTATIONAL_STITCH: stitch_capped_rotational_solid}.get(
+                           CAPPED_ROTATIONAL_STITCH: stitch_capped_rotational_solid,
+                           MANIFOLD_STITCH_MODE: stitch_native_manifold_solid}.get(
                                args.get('mode'), stitch_closed_rectangular_solid)
                     sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
@@ -1655,6 +1682,12 @@ class FeatureGraph:
                 elif feature.kind == 'planar_sketch':
                     if not isinstance(source, cad.Plane):
                         raise ValueError('Sketch requires a datum plane.')
+                    from UI.model.component_sketch_scope import check_sketch_owner, read_sketch_scope
+                    if scope := read_sketch_scope(args):
+                        if scope[0] in seen and scope[0] not in results:
+                            blocked[feature.id] = 'The owning component of this sketch is suppressed or blocked.'
+                            continue
+                        check_sketch_owner(args, features[:index], results)
                     from UI.model.project_to_surface import (
                         SECTION_GROUP_MODES, SurfaceProjectionReferenceLost, rebuild_surface_projection,
                         surface_projection_target_id,
@@ -3048,7 +3081,7 @@ class FeatureGraph:
                                      hasattr(result, 'solids') and result.solids()):
                     prior_key = FeatureGraph._solid_id(features, results, index)
                     guard_linked_geometry(active_links, results.get(prior_key), body_names.get(prior_key, ()),
-                                          result, body_names[feature.id])
+                                          result, body_names[feature.id], feature=feature)
                 if feature.id in exports_by_id:
                     model_dimension_values[feature.id] = {
                         alias: dimension_quantity(field, typed_scope)
@@ -3070,6 +3103,7 @@ class FeatureGraph:
 
     def rebuild(self, *, previous=None):
         features = self.features
+        self._validate_design_features(features)
         (self.results, self.blocked, self.body_names, self.link_issues,
          self.measurements, self.reviewed_touched, self.model_dimension_values,
          self.drilled_threads, self.fillet_patch_groups) = self._build(features, self.parameters, previous)
@@ -3078,6 +3112,7 @@ class FeatureGraph:
 
     def _commit(self, features, parameters):
         features = tuple(deepcopy(features))
+        self._validate_design_features(features)
         parameters = self._parameters.with_expressions(parameters)
         (results, blocked, body_names, link_issues, measurements,
          reviewed_touched, model_dimension_values, drilled_threads, fillet_patch_groups) = self._build(features, parameters, self)
@@ -3091,10 +3126,14 @@ class FeatureGraph:
         self.fillet_patch_groups = fillet_patch_groups
 
     def to_data(self):
+        from UI.model.design_intent import HYBRID_DESIGN
+
         data = {'version': 1, 'parameters': deepcopy(dict(self._parameters)),
                 'features': [dict(id=item.id, name=item.name, kind=item.kind,
                                   parameters=deepcopy(item.parameters), input_id=item.input_id,
                                   suppressed=item.suppressed) for item in self._features]}
+        if self.design_intent != HYBRID_DESIGN:
+            data['design_intent'] = self.design_intent
         if annotations := self._parameters.annotations:
             data['parameter_annotations'] = annotations
         if self._body_materials:
@@ -3103,6 +3142,8 @@ class FeatureGraph:
 
     @classmethod
     def from_data(cls, data, *, previous=None):
+        from UI.model.design_intent import HYBRID_DESIGN, validate_design_intent
+
         if not isinstance(data, dict) or data.get('version') != 1:
             raise ValueError('Unsupported feature graph format.')
         features, parameters = data.get('features'), data.get('parameters')
@@ -3120,7 +3161,9 @@ class FeatureGraph:
                 raise ValueError('Invalid feature data.')
             items.append(Feature(**deepcopy(value)))
         materials = validate_body_materials(data.get('body_materials', {}))
-        graph = cls(items, ParameterExpressions(parameters, data.get('parameter_annotations', {})), previous=previous)
+        intent = validate_design_intent(data.get('design_intent', HYBRID_DESIGN))
+        graph = cls(items, ParameterExpressions(parameters, data.get('parameter_annotations', {})),
+                    previous=previous, design_intent=intent)
         graph._body_materials = materials
         return graph
 

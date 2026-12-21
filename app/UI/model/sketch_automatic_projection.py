@@ -1,14 +1,26 @@
-"""Populate a new sketch with verified associative face boundaries."""
+"""Populate a new sketch with verified associative coplanar geometry."""
 from itertools import combinations
+from math import isfinite
 from operator import index as integer_index
 
 import build123d as cad
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+from OCP.BRepBndLib import BRepBndLib
+from OCP.Bnd import Bnd_Box
+from OCP.Standard import Standard_Failure
 
+from UI.model.component_sketch_scope import read_sketch_scope
 from UI.model.geometry_references import resolve_reference
 from UI.model.sketch_links import make_sketch_link
+from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 _MAX_AUTO_FACES = 8
 _MAX_AUTO_EDGES = 128
+_MAX_VISIBLE_SKETCH_CURVES = 512
+_MAX_NEW_SKETCH_LINKS = 64
+_PLANE_TOLERANCE = 2.e-7
+_CONTACT_TOLERANCE = 1.e-7
+_SKETCH_KINDS = ('planar_sketch', 'spatial_sketch', 'rectangle_sketch')
 
 
 def project_reference_face_edges(graph, sketch_id, plane_feature):
@@ -64,6 +76,129 @@ def project_coplanar_face_edges(graph, sketch_id, source_id, displayed_faces):
     return _project_faces(graph, sketch_id, feature.input_id, source_id, matches)
 
 
+def _coplanar_native_edge(edge, plane):
+    if not isfinite(edge.length) or edge.length <= 1.e-6:
+        return False
+    # Certify the full trimmed interval. Endpoints or sampled points cannot
+    # establish that a trimmed spline, circle, or ellipse is in the plane.
+    box = Bnd_Box()
+    local = plane.to_local_coords(edge)
+    BRepBndLib.AddOptimal_s(local.wrapped, box, False, False)
+    if box.IsVoid() or box.IsOpen():
+        return False
+    coords = box.Get()
+    return all(isfinite(value) for value in coords) and max(abs(coords[2]), abs(coords[5])) <= _PLANE_TOLERANCE
+
+
+def _open_edge_endpoints(edge):
+    if edge.is_closed:
+        return ()
+    return edge.start_point(), edge.end_point()
+
+
+def _endpoint_only_contact(left, right):
+    """Allow a native sketch chain to meet at its actual shared endpoints."""
+    a, b = _open_edge_endpoints(left), _open_edge_endpoints(right)
+    if not a or not b:
+        return False
+    shared = [point for point in a if any((point - other).length <= _CONTACT_TOLERANCE for other in b)]
+    if not shared:
+        return False
+    section = BRepAlgoAPI_Section(left.wrapped, right.wrapped, False)
+    section.SetFuzzyValue(_CONTACT_TOLERANCE)
+    section.Build()
+    if not section.IsDone() or section.Shape().IsNull():
+        return False
+    result = cad.Compound.cast(section.Shape())
+    # If two wires also overlap or cross internally, a common endpoint is
+    # insufficient evidence that the combined profile is unambiguous.
+    if result.edges() or not (vertices := result.vertices()):
+        return False
+    points = [vertex.center() for vertex in vertices]
+    return (all(any((point - endpoint).length <= _CONTACT_TOLERANCE for endpoint in shared) for point in points)
+            and all(any((point - endpoint).length <= _CONTACT_TOLERANCE for point in points) for endpoint in shared))
+
+
+def _valid_curve_layout(witnesses, already_linked):
+    for index, (source_id, edge) in enumerate(witnesses):
+        # Do not silently duplicate a B-rep boundary that was already
+        # projected by the existing face path.
+        if any(edge.distance_to(old) <= _CONTACT_TOLERANCE for old in already_linked):
+            return False
+        for other_source, other in witnesses[:index]:
+            if (edge.distance_to(other) <= _CONTACT_TOLERANCE
+                    and (source_id != other_source or not _endpoint_only_contact(edge, other))):
+                return False
+    return True
+
+
+def project_coplanar_sketch_edges(graph, sketch_id, displayed_curves):
+    """Project earlier, visible, fully coplanar named sketch curves.
+
+    References are canonical (source step, curve index) taken before entering
+    sketch mode. Off-plane and foreign-occurrence curves are ignored; an
+    ambiguous compatible set does not partially seed the new sketch.
+    """
+    feature = graph.feature_step(sketch_id)
+    sketch = graph.results.get(sketch_id)
+    if (feature is None or feature.kind != 'planar_sketch' or sketch is None or feature.parameters.get('entities')
+            or feature.parameters.get('points')):
+        return False
+    old_links = list(feature.parameters.get('links', ()))
+    old_edges = tuple(edge for _, edge in sketch.linked_edges)
+    old_keys = {key for key, _ in sketch.linked_edges}
+    if old_links and (any(link['kind'] not in ('face', 'edge') or link['operation'] != 'project' for link in old_links)
+                      or graph.link_issues.get(sketch_id)):
+        return False
+    target_owner = read_sketch_scope(feature.parameters)
+    positions = {}
+    for step in graph.features:
+        if step.id == sketch_id:
+            break
+        if step.kind in _SKETCH_KINDS and step.id in graph.results:
+            positions[step.id] = (len(positions), step)
+    try:
+        by_source = {}
+        for source_id, index in displayed_curves:
+            if source_id not in positions:
+                continue
+            index = integer_index(index)
+            if index < 0:
+                return False
+            by_source.setdefault(source_id, set()).add(index)
+        if sum(map(len, by_source.values())) > _MAX_VISIBLE_SKETCH_CURVES:
+            return False
+        witnesses, links, keys = [], [], set(old_keys)
+        for source_id in sorted(by_source, key=lambda source: positions[source][0]):
+            step = positions[source_id][1]
+            if read_sketch_scope(step.parameters) != target_owner:
+                continue
+            source = graph.results[source_id]
+            available = projectable_sketch_curves(source)
+            for index in sorted(by_source[source_id]):
+                if index >= len(available):
+                    return False
+                _, edge = available[index]
+                if not _coplanar_native_edge(edge, sketch.plane):
+                    continue
+                link, image = make_sketch_link('project', 'sketch_curve', source_id, source, index, (), sketch.plane)
+                if image.points or len(image.edges) != 1:
+                    return False
+                key, projected = image.edges[0]
+                if key in keys:
+                    return False
+                keys.add(key)
+                links.append(link)
+                witnesses.append((source_id, projected))
+                if len(links) > _MAX_NEW_SKETCH_LINKS or len(keys) > _MAX_AUTO_EDGES:
+                    return False
+        if not links or not _valid_curve_layout(witnesses, old_edges):
+            return False
+    except (ValueError, RuntimeError, TypeError, Standard_Failure):
+        return False
+    return _commit_projection(graph, feature, [*old_links, *links], keys)
+
+
 def _project_faces(graph, sketch_id, plane_id, source_id, face_indices):
     feature = graph.feature_step(sketch_id)
     sketch = graph.results.get(sketch_id)
@@ -93,15 +228,20 @@ def _project_faces(graph, sketch_id, plane_id, source_id, face_indices):
         # Leave sketch creation usable for faces without stable boundaries.
         return False
 
-    # Build separately and publish a result only when the entire boundary
+    return _commit_projection(graph, feature, links, keys)
+
+
+def _commit_projection(graph, feature, links, keys):
+    # Build separately and publish a result only when the entire set
     # replays, so users never get a random subset of projected edges.
     from UI.model.feature_graph import FeatureGraph
-    candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+
     try:
-        candidate.edit(sketch_id, parameters={**feature.parameters, 'links': links})
-    except (ValueError, RuntimeError):
+        candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+        candidate.edit(feature.id, parameters={**feature.parameters, 'links': links})
+    except (ValueError, RuntimeError, Standard_Failure):
         return False
-    rebuilt = candidate.results.get(sketch_id)
+    rebuilt = candidate.results.get(feature.id)
     if (rebuilt is None or candidate.blocked != graph.blocked or candidate.link_issues != graph.link_issues
             or len(rebuilt.linked_edges) != len(keys) or {name for name, _ in rebuilt.linked_edges} != keys):
         return False

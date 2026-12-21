@@ -550,4 +550,4 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     else:
         constraints[index] = entry
     return FeatureGraph((replace(item, parameters=feature.parameters) if item.id == feature_id else item
-                         for item in features), graph.parameters)
+                         for item in features), graph.parameters, previous=graph)

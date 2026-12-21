@@ -25,6 +25,10 @@ from UI.main.view_controls import ViewControls
 from UI.model.ActionManager import ActionManager
 from UI.model.document_view import validate_document_view
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.modeling_orientation import (
+    ORIENTED_VIEWCUBE_ARCHIVE_VERSION, equivalent_cube_front, from_world,
+    front_from_camera, standard_axes, to_world, validate_cube_front, world_up,
+)
 from UI.model.multi_view_scene import MultiViewScene
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -339,22 +343,18 @@ class ModelingOrientationTest(unittest.TestCase):
         self.assertTrue(scene.reset_from_current())
         self.assert_axes((0, -1, 0), (0, 0, 1), scene.cameras['front'])
 
-    def test_y_up_front_saved_per_tab_and_unsupported_camera_poses_stay_unchanged(self):
+    def test_y_up_cardinal_front_saved_per_tab_and_perspective_is_refused(self):
         ui = self.ui
         ui.set_standard_view('front')  # Existing tab A remains Z up/default Front.
         ui.preferences['modeling_orientation'] = 'Y up'
         self.assertTrue(ui.documents.new())
         feature = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [4, 5, 7]})
         ui.action_manager.install_parametric_graph(FeatureGraph([feature]))
-        for name in ('top', 'isometric'):
-            ui.set_standard_view(name)
-            self.assertFalse(ui.view_controls.set_current_view_as_front())
         ui.set_standard_view('right')
         ui.plotter.disable_parallel_projection()
         self.assertFalse(ui.view_controls.set_current_view_as_front())
+        self.assertFalse(ui.view_controls.set_current_view_as_top())
         ui.plotter.enable_parallel_projection()
-        ui.camera_transition.roll(1)
-        self.assertFalse(ui.view_controls.set_current_view_as_front())
         self.assertEqual(ui.action_manager.cube_front, 0)
         ui.set_standard_view('back')
         self._cube_menu_click(ui.view_controls.set_front_action)
@@ -400,3 +400,170 @@ class ModelingOrientationTest(unittest.TestCase):
         for invalid in (True, -1, 4, 1.5, '2'):
             with self.assertRaisesRegex(ValueError, 'Invalid ViewCube front direction'):
                 validate_document_view({'cube_front': invalid})
+
+
+    def test_free_orthographic_front_preserves_geometry_and_drives_cube_multiview_and_projection(self):
+        ui = self.ui
+        step = Feature.create('Asymmetric stock', 'primitive', {
+            'type': 'box', 'dimensions': [4, 5, 7], 'position': [3, 5, 9]})
+        graph = FeatureGraph([step])
+        ui.action_manager.install_parametric_graph(graph, reset_history=True)
+        part = ui.action_manager.current_part
+        outward = np.asarray((2., -4., 3.))
+        outward /= np.linalg.norm(outward)
+        right = np.cross((0., 0., 1.), outward)
+        right /= np.linalg.norm(right)
+        up = np.cross(outward, right)
+        # Roll too, so checking world Z or extracting yaw cannot pass.
+        roll = .41
+        view_up = np.cos(roll) * up + np.sin(roll) * right
+        ui.plotter.enable_parallel_projection()
+        camera = ui.plotter.camera
+        focus = np.asarray((6., 1., 5.))
+        camera.SetFocalPoint(*focus)
+        camera.SetPosition(*(focus + 40. * outward))
+        camera.SetViewUp(*view_up)
+        original = ui.camera_transition.snapshot()
+        ui.camera_transition.home_pose = dict(original)
+        ui.view_controls.named['Prior camera'] = dict(original)
+        self._cube_menu_click(ui.view_controls.set_front_action)
+        frame = ui.action_manager.cube_front
+        self.assertIsInstance(frame, tuple)
+        self.assertEqual(ui.camera_transition.snapshot(), original)
+        self.assertEqual(ui.camera_transition.home_pose, original)
+        self.assertEqual(ui.view_controls.named['Prior camera'], original)
+        self.assertIs(ui.action_manager.current_part, part)
+        self.assertIs(ui.action_manager.parametric_graph, graph)
+        self.assertFalse(ui.action_manager.graph_undo)
+        self.assertEqual(world_up('Z up'), (0, 0, 1))
+        ui.set_standard_view('front')
+        self.assert_axes(outward, view_up)
+        cube = ui.navigation_cube
+        center = QtCore.QRectF(cube.canvas).center().toPoint()
+        direction, name = cube._target_at(QtCore.QPointF(center))
+        self.assertEqual(name, 'Front')
+        np.testing.assert_allclose(direction, outward, atol=1e-8)
+        self.assertTrue(ui.camera_transition.step_face('right'))
+        next_right = np.cross(view_up, outward)
+        self.assert_axes(next_right, view_up)
+        self.assertTrue(ui.camera_transition.step_face('left'))
+        self.assert_axes(outward, view_up)
+
+        hybrid = ui.view_controls.hybrid_projection
+        hybrid.set_enabled(True)
+        self.assertTrue(camera.GetParallelProjection())
+        ui.set_standard_view('isometric')
+        hybrid.refresh()
+        self.assertFalse(camera.GetParallelProjection())
+        ui.set_standard_view('front')
+        hybrid.refresh()
+        self.assertTrue(camera.GetParallelProjection())
+        hybrid.set_enabled(False)
+        scene = ui.view_controls.viewport_scene
+        scene.set_layout('quad')
+        self.assert_axes(outward, view_up, scene.cameras['front'])
+        self.assert_axes(next_right, view_up, scene.cameras['right'])
+        self.assert_axes(view_up, -outward, scene.cameras['top'])
+        self.assertFalse(ui.view_controls.set_current_view_as_front())
+
+    def test_set_top_and_reopen_custom_cube_without_rotating_model_or_another_tab(self):
+        ui = self.ui
+        ui.set_standard_view('back')
+        ui.preferences['modeling_orientation'] = 'Y up'
+        self.assertTrue(ui.documents.new())
+        feature = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [6, 8, 11]})
+        ui.action_manager.install_parametric_graph(FeatureGraph([feature]), reset_history=True)
+        ui.plotter.enable_parallel_projection()
+        ui.set_standard_view('right')
+        ui.camera_transition.roll(1)
+        prior = ui.camera_transition.snapshot()
+        facing = -np.asarray(ui.plotter.camera.GetDirectionOfProjection())
+        screen_up = np.asarray(ui.plotter.camera.GetViewUp())
+        self._cube_menu_click(ui.view_controls.set_top_action)
+        frame = ui.action_manager.cube_front
+        self.assertIsInstance(frame, tuple)
+        self.assertEqual(ui.camera_transition.snapshot(), prior)
+        ui.set_standard_view('top')
+        self.assert_axes(facing, screen_up)
+        ui.set_standard_view('front')
+        self.assert_axes(-screen_up, facing)
+        ui.document_tabs.setCurrentIndex(0)
+        self.assertEqual(ui.action_manager.cube_front, 0)
+        self.assert_axes((0, 1, 0), (0, 0, 1))
+        ui.document_tabs.setCurrentIndex(1)
+        self.assertEqual(ui.action_manager.cube_front, frame)
+        self.assert_axes(-screen_up, facing)
+        path = self.folder / 'custom-top.fcad'
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), '')):
+            self.assertTrue(ui.documents.save())
+        with ZipFile(path) as archive:
+            manifest = json.loads(archive.read('manifest.json'))
+            self.assertEqual(manifest['version'], ORIENTED_VIEWCUBE_ARCHIVE_VERSION)
+            self.assertEqual(manifest['view']['cube_front'], [list(vector) for vector in frame])
+        ui.documents.close(1)
+        self.assertEqual(ui.document_tabs.count(), 1)
+        self.assertTrue(ui.documents.open_file(path=str(path)))
+        self.assertEqual(ui.action_manager.cube_front, frame)
+        self.assert_axes(-screen_up, facing)
+        self.assertTrue(ui.view_controls.reset_front_view())
+        self.assert_axes(-screen_up, facing)  # Reset is not a camera jump.
+        ui.set_standard_view('front')
+        self.assert_axes((0, 0, 1), (0, 1, 0))
+        self.assertAlmostEqual(ui.action_manager.current_part.volume, 528.)
+
+    def test_oriented_archive_rejects_downgrade_and_version_without_orientation(self):
+        feature = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 4, 6]})
+        graph = FeatureGraph([feature])
+        frame = ((0., -np.sqrt(.5), np.sqrt(.5)), (0., np.sqrt(.5), np.sqrt(.5)))
+        frame = tuple(tuple(float(x) for x in axis) for axis in frame)
+        valid = self.folder / 'oriented.fcad'
+        save_snapshot(valid, graph.latest_solid, [], [], feature_graph=graph, view={'cube_front': frame})
+        self.assertEqual(load_snapshot(valid, include_view=True)[-1]['cube_front'], frame)
+        for label, amend in (
+                ('downgraded', lambda m: m.update(version=28)),
+                ('not-present', lambda m: m['view'].pop('cube_front')),
+                ('nonorthogonal', lambda m: m['view'].update(cube_front=[[0., 1., 0.], [0., 1., 0.]]))):
+            with self.subTest(archive=label):
+                forged = self.folder / (label + '.fcad')
+                with ZipFile(valid) as inp, ZipFile(forged, 'w') as out:
+                    for name in inp.namelist():
+                        entry = inp.read(name)
+                        if name == 'manifest.json':
+                            data = json.loads(entry)
+                            amend(data)
+                            entry = json.dumps(data)
+                        out.writestr(name, entry)
+                with self.assertRaisesRegex(ValueError, 'ViewCube'):
+                    load_snapshot(forged)  # validation is not conditional on requesting view data
+
+
+class CameraFrameModelTest(unittest.TestCase):
+    def test_invalid_finite_axes_and_world_roundtrip(self):
+        for invalid in (
+                ((0., 0., 0.), (0., 0., 1.)), ((0., 0., 1.), (0., 0., -1.)),
+                ((1., 0., 0.), (0., float('inf'), 0.)), ((True, 0., 0.), (0., 0., 1.)),
+                ((1.e309, 0., 0.), (0., 0., 1.)), ((1., 0., 0.), [.01, 1., 0.]),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'Invalid ViewCube camera axes'):
+                validate_cube_front(invalid)
+        camera = pv.Camera()
+        camera.ParallelProjectionOn()
+        camera.SetPosition(12., -3., 9.)
+        camera.SetFocalPoint(7., 4., 2.)
+        camera.SetViewUp(2., 4., 8.)  # Deliberately skewed before orthogonalization.
+        for mode in ('Z up', 'Y up'):
+            front_frame = front_from_camera(camera, mode)
+            top_frame = front_from_camera(camera, mode, align='top')
+            self.assertIsNotNone(front_frame)
+            self.assertIsNotNone(top_frame)
+            self.assertFalse(equivalent_cube_front(front_frame, top_frame))
+            for front in (0, 1, 2, 3, front_frame, top_frame):
+                for axis in ((2., -5., 4.), (0., 1., -2.), (0., 0., 1.)):
+                    np.testing.assert_allclose(from_world(to_world(axis, mode, front), mode, front), axis, atol=1.e-10)
+            f_direction, f_up = standard_axes('front', mode, front_frame)
+            t_direction, t_up = standard_axes('top', mode, top_frame)
+            np.testing.assert_allclose(f_direction, t_direction)
+            np.testing.assert_allclose(f_up, t_up)
+            self.assertAlmostEqual(np.dot(f_direction, f_up), 0.)
+        camera.ParallelProjectionOff()
+        self.assertIsNone(front_from_camera(camera, 'Z up'))

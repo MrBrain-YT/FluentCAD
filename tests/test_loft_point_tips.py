@@ -92,6 +92,17 @@ class LoftPointTipsTest(unittest.TestCase):
         self.assertGreater(dialog.result_shape.volume, volume)
         step = dialog.candidate.features[-1]
         self.assertEqual(step.parameters['loft_point_tips']['end']['mode'], 'point_tangent')
+        saved_pick = picker.currentData()
+        dialog.tip_clear_buttons['end'].click()
+        self.assertIsNone(picker.currentData())
+        self.assertFalse(dialog.tip_clear_buttons['end'].isEnabled())
+        self.assertEqual(dialog.sections, [(rim.id, 0)])
+        self.assertIsNone(dialog.candidate)
+        self.assertFalse(dialog.ok.isEnabled())
+        picker.setCurrentIndex(picker.findData(saved_pick))
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.candidate.features[-1].parameters['loft_point_tips']['end'],
+                         step.parameters['loft_point_tips']['end'])
         self.assertIs(manager.parametric_graph, graph)
         dialog.reject()
         self.assertIs(manager.parametric_graph, graph)

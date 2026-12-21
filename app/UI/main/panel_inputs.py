@@ -1,5 +1,6 @@
 """Input prompts hosted in the viewport's fixed operation panel."""
 from PySide6 import QtCore, QtWidgets
+from shiboken6 import isValid
 
 
 class PanelInputs:
@@ -17,6 +18,12 @@ class PanelInputs:
         was_open = not owner.operation_panel.isHidden()
         previous_dialog = self.active_dialog
         panel = owner.operation_panel
+        scroll_area = getattr(owner, 'operation_scroll', None)
+        scroll = scroll_area.verticalScrollBar() if scroll_area is not None else None
+        old_scroll = scroll.value() if scroll is not None else 0
+        previous_focus = QtWidgets.QApplication.focusWidget()
+        if previous_focus is not None and not panel.isAncestorOf(previous_focus):
+            previous_focus = None
         prior_buttons = getattr(panel, 'hosted_buttons', None)
         if prior_buttons is not None:
             panel.return_buttons(prior_buttons[0])
@@ -69,6 +76,13 @@ class PanelInputs:
                 owner.operation_title.setChecked(old_expanded)
                 if hasattr(owner.operation_panel, 'queue_reposition'):
                     owner.operation_panel.queue_reposition()
+                layout.activate()
+                if scroll is not None and isValid(scroll):
+                    scroll.setValue(old_scroll)
+                if (previous_focus is not None and isValid(previous_focus)
+                        and panel.isAncestorOf(previous_focus)
+                        and previous_focus.isVisible() and previous_focus.isEnabled()):
+                    previous_focus.setFocus(QtCore.Qt.OtherFocusReason)
             else:
                 owner.operation_panel.hide()
             if palette is not None:

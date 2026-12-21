@@ -199,7 +199,7 @@ class OpenShellStitchRenderedTest(unittest.TestCase):
         output = browser._object_menu(browser.groups['Surface Bodies'].child(3))
         self.addCleanup(output.deleteLater)
         inspect, edit = ('Inspect Open Shell…', 'Edit Open Shell Stitch…')
-        self.assertEqual({item.text() for item in output.actions()}, {inspect, edit, 'Unstitch Faces as Copies…', 'Surface Body Pattern…'})
+        self.assertEqual({item.text() for item in output.actions()}, {inspect, edit, 'Unstitch Faces as Copies…', 'Surface Body Pattern…', 'Select Shell Region…'})
         actions = {item.text(): item for item in output.actions()}
         preview = 'sewn-shell-open-edge-inspection'
 

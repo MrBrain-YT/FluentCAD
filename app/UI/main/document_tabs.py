@@ -498,8 +498,37 @@ class Documents:
             return False
         return True
 
-    def new(self):
-        return self.add(Document(), reuse_blank=False)
+    def new(self, *, design_intent=None):
+        from UI.model.design_intent import HYBRID_DESIGN, validate_design_intent
+
+        value = validate_design_intent(design_intent if design_intent is not None else
+                                       getattr(self.owner, 'preferences', {}).get('default_design_intent', HYBRID_DESIGN))
+        if value == HYBRID_DESIGN:
+            return self.add(Document(), reuse_blank=False)
+        from UI.model.feature_graph import FeatureGraph
+
+        state = {'graph': FeatureGraph(design_intent=value), 'new_design': True,
+                 'history': {'undo': [], 'redo': []}}
+        return self.add(Document(state=state), reuse_blank=False)
+
+    def choose_new(self):
+        if not self.can_switch():
+            self.owner.report_status('Finish or cancel the open operation first.')
+            return False
+        from UI.main.design_type_dialog import DesignTypeDialog
+        from UI.model.design_intent import HYBRID_DESIGN
+
+        initial = getattr(self.owner, 'preferences', {}).get('default_design_intent', HYBRID_DESIGN)
+        current = self.current
+        chooser = DesignTypeDialog(self.owner, initial)
+        inputs = getattr(self.owner, 'panel_inputs', None)
+        try:
+            result = inputs.exec_dialog(chooser) if hasattr(inputs, 'exec_dialog') else chooser.exec()
+            if result != QtWidgets.QDialog.Accepted or self.current is not current or not self.can_switch():
+                return False
+            return self.new(design_intent=chooser.design_intent())
+        finally:
+            chooser.deleteLater()
 
     def _confirm_close(self, document):
         owner = self.owner

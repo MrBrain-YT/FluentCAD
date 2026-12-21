@@ -6,6 +6,7 @@ import build123d as cad
 from OCP.Standard import Standard_Failure
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.operation_fields import clear_selection_button, preview_checkbox
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.panel_inputs import run_viewport_tool
 from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
@@ -37,16 +38,21 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.step = self.editing or Feature.create(translate('Solid Sweep'), LINEAR_SOLID_SWEEP, {}, self.base_id)
         self.candidate = None
         self.last_arguments = None
+        self.last_preview_enabled = False
         self.original_actor = self.manager.plotter.actors.get('main_part')
         self.original_visible = self.original_actor.GetVisibility() if self.original_actor is not None else False
         self.setObjectName('linearSolidSweepDialog')
+        self.setProperty('anchorUnderCube', True)
         self.setWindowTitle(translate('Solid Sweep'))
         self.form = form = QtWidgets.QFormLayout(self)
 
         self.source = SweepSourcePicker(owner, graph, self.base_id, editing, translate, changed=self._source_changed)
-        form.addRow(translate('Tool Body'), self.source.body)
-        form.addRow(translate('Path source'), self.source.paths)
-        form.addRow(translate('Path curves'), self.source.curves)
+        self.body_field, self.clear_body = self._selection_row(
+            'Tool Body', self.source.body, lambda: self.source.body.setCurrentIndex(0))
+        self.path_field, self.clear_path = self._selection_row(
+            'Path source', self.source.paths, lambda: self.source.paths.setCurrentIndex(0))
+        self.curve_field, self.clear_curves = self._selection_row(
+            'Path curves', self.source.curves, self.source.curves.clearSelection)
         self.fraction = ExpressionSpinBox()
         self.fraction.setObjectName('solidSweepFraction')
         self.fraction.setDecimals(6)
@@ -78,7 +84,8 @@ class SolidSweepDialog(QtWidgets.QDialog):
         form.addRow(translate('Operation'), self.operation)
         self.target = QtWidgets.QComboBox()
         self.target.setObjectName('solidSweepTarget')
-        form.addRow(translate('Target Body'), self.target)
+        self.target_field, self.clear_target = self._selection_row(
+            'Target Body', self.target, lambda: self.target.setCurrentIndex(0))
         self._refresh_targets(prior.get('target'))
 
         information = QtWidgets.QLabel(translate(
@@ -89,6 +96,8 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.note.setWordWrap(True)
         self.note.setTextFormat(QtCore.Qt.PlainText)
         form.addRow(self.note)
+        self.show_preview = preview_checkbox(self, translate, self.update_preview)
+        form.addRow(self.show_preview)
         self.analysis = SolidPreviewAnalysisPanel(self.manager, self, translate=translate)
         form.addRow(self.analysis)
         self.viewport_pick = lambda *_: self.analysis.pick_face()
@@ -105,6 +114,30 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.reverse.toggled.connect(self.queue)
         for field in (self.direction, self.extent, self.operation, self.target):
             field.currentIndexChanged.connect(self.queue)
+
+    def _selection_row(self, label, widget, reset):
+        row = QtWidgets.QWidget(self)
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        widget.setAccessibleName(self.text(label))
+        layout.addWidget(widget, 1)
+        def clear():
+            reset()
+            self.update_preview()
+
+        button = clear_selection_button(row, self.text, label, clear)
+        button.setObjectName(widget.objectName() + 'Clear')
+        button.setEnabled(False)
+        layout.addWidget(button, 0, QtCore.Qt.AlignTop)
+        self.form.addRow(self.text(label), row)
+        return row, button
+
+    def _update_selection_buttons(self):
+        self.clear_body.setEnabled(self.source.body.currentData() is not None)
+        self.clear_path.setEnabled(self.source.paths.currentData() is not None)
+        self.clear_curves.setEnabled(bool(self.source.selected_keys()))
+        self.clear_target.setEnabled(self.target.currentData() is not None)
 
     def is_current(self):
         manager = self.manager
@@ -128,6 +161,7 @@ class SolidSweepDialog(QtWidgets.QDialog):
 
     def queue(self, *_):
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+        self._update_selection_buttons()
         self.timer.start()
 
     def _options(self):
@@ -176,38 +210,33 @@ class SolidSweepDialog(QtWidgets.QDialog):
             path = self.source.path()
         except (ValueError, RuntimeError, Standard_Failure):
             path = None
-        self.form.setRowVisible(self.source.curves, self.source.paths.currentData() in self.source.catalog)
-        self.form.setRowVisible(self.target, self.operation.currentData() is not None)
+        self._update_selection_buttons()
+        self.form.setRowVisible(self.curve_field, self.source.paths.currentData() in self.source.catalog)
+        self.form.setRowVisible(self.target_field, self.operation.currentData() is not None)
         self.form.setRowVisible(self.direction, not self.source.is_sphere())
         for widget in (self.extent, self.reverse, self.fraction):
             self.form.setRowVisible(widget, not (path and path.ring))
+        show = self.show_preview.isChecked()
+        self.form.setRowVisible(self.analysis, show)
         try:
             args = self._options()
-            if self.candidate is not None and args == self.last_arguments:
+            staged = self.candidate if args == self.last_arguments else None
+            if staged is not None and show == self.last_preview_enabled:
                 self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
                 return
             self.clear(render=False)
             self.candidate = None
-            authored = replace(self.step, parameters=args)
-            staged = (self.graph.replacing(authored) if self.editing
-                      else self.graph.inserting(len(self.graph.features), [authored]))
-            if authored.id not in staged.results or staged.blocked.keys() - self.graph.blocked.keys():
-                raise ValueError(staged.blocked.get(authored.id, 'Solid Sweep could not be rebuilt.'))
+            if staged is None:
+                authored = replace(self.step, parameters=args)
+                staged = (self.graph.replacing(authored) if self.editing
+                          else self.graph.inserting(len(self.graph.features), [authored]))
+                if authored.id not in staged.results or staged.blocked.keys() - self.graph.blocked.keys():
+                    raise ValueError(staged.blocked.get(authored.id, 'Solid Sweep could not be rebuilt.'))
             if not self.is_current():
                 raise ValueError('The source model changed. Reopen the Solid Sweep tool.')
-            # With subsequent operations, show their evaluated final state
-            # rather than suggesting the intermediate sweep is the final part.
-            aggregate = BOOLEAN in args or (self.editing is not None and staged.latest_solid_id != authored.id)
-            shown = self._display_shape(staged, authored.id, aggregate)
-            mesh = b123d_to_pro_mesh(shown)
-            actor = plotter.add_mesh(mesh, name=_PREVIEW, color='#75c6ed',
-                                     opacity=1. if aggregate else .48, pickable=False, reset_camera=False, render=False)
-            actor.UseBoundsOff()
-            self.analysis.bind(actor, mesh, shown)
-            self.analysis.refresh(render=False)
-            if aggregate and self.original_actor is not None and plotter.actors.get('main_part') is self.original_actor:
-                self.original_actor.SetVisibility(False)
-            self.candidate, self.last_arguments = staged, args
+            if show:
+                self._draw_result(staged, self.step.id, args)
+            self.candidate, self.last_arguments, self.last_preview_enabled = staged, args, show
             self.note.clear()
         except (ValueError, RuntimeError, Standard_Failure) as error:
             self.clear(render=False)
@@ -215,6 +244,21 @@ class SolidSweepDialog(QtWidgets.QDialog):
             self.candidate = None
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
         plotter.render()
+
+    def _draw_result(self, staged, authored_id, args):
+        # With subsequent operations, show their evaluated final state rather
+        # than suggesting the intermediate sweep is the final part.
+        plotter = self.manager.plotter
+        aggregate = BOOLEAN in args or (self.editing is not None and staged.latest_solid_id != authored_id)
+        shown = self._display_shape(staged, authored_id, aggregate)
+        mesh = b123d_to_pro_mesh(shown)
+        actor = plotter.add_mesh(mesh, name=_PREVIEW, color='#75c6ed', opacity=1. if aggregate else .48,
+                                 pickable=False, reset_camera=False, render=False)
+        actor.UseBoundsOff()
+        self.analysis.bind(actor, mesh, shown)
+        self.analysis.refresh(render=False)
+        if aggregate and self.original_actor is not None and plotter.actors.get('main_part') is self.original_actor:
+            self.original_actor.SetVisibility(False)
 
     def _display_shape(self, staged, authored_id, aggregate):
         if not aggregate:

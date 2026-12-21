@@ -4,11 +4,14 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.command_palette import read_palette_pins, set_palette_pins
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.design_intent import DESIGN_LABELS, DESIGN_TYPES, HYBRID_DESIGN
 from UI.main.document_recovery import DEFAULT_RECOVERY_INTERVAL, MAX_RECOVERY_INTERVAL, MIN_RECOVERY_INTERVAL
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, display_label
 from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, SCENE_LIGHTING
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, MODELING_ORIENTATIONS
+from UI.model.mouse_setup import CUSTOM_MOUSE_SETUP, MOUSE_SETUPS
 
 
 PREFERENCES = {
@@ -26,7 +29,9 @@ PREFERENCES = {
     'navigation': (
         ('cube_size', 'Navigation cube size', 142, (96, 235)),
         ('cube_auto', 'Resize navigation cube with the canvas', False, None),
+        ('mouse_setup', 'Mouse setup (pan, zoom, orbit)', CUSTOM_MOUSE_SETUP, MOUSE_SETUPS),
         ('middle_orbits', 'Middle button orbits', False, None),
+        ('component_drag', 'Component Drag', False, None),
         ('invert_zoom', 'Reverse wheel direction', False, None),
         ('zoom_speed', 'Zoom speed (%)', 120, (105, 175)),
         ('constrain_orbit', 'Keep the vertical axis upright when orbiting', False, None),
@@ -45,6 +50,7 @@ PREFERENCES = {
     ),
     'modeling': (
         ('units', 'New project length units', 'mm', tuple(LENGTH_UNITS)),
+        ('default_design_intent', 'Default document type', HYBRID_DESIGN, DESIGN_TYPES),
         ('modeling_orientation', 'Default modeling orientation (new projects)', DEFAULT_MODELING_ORIENTATION,
          MODELING_ORIENTATIONS),
         ('decimals', 'Length precision (decimal places)', 3, (0, 8)),
@@ -115,6 +121,9 @@ class PreferencesDialog(QtWidgets.QDialog):
                     self._field_tips[key] = ('Temporarily pauses anti-aliasing only when dragging is slow; '
                                              'full quality returns on release.')
                 self.fields[key] = field
+                if key == 'component_drag':
+                    self._field_tips[key] = ('Drag an independent component to move it. '
+                                             'Hold Alt to drag while this is off.')
                 if key == 'auto_project_reference_edges':
                     self._field_tips[key] = 'Adds linked boundaries when starting a sketch on a supported planar solid face.'
                 if key == 'auto_project_coplanar_geometry':
@@ -138,6 +147,8 @@ class PreferencesDialog(QtWidgets.QDialog):
             form.addRow(reset)
             tab = self.tabs.addTab(page, section.title())
             self._tab_labels[tab] = section.title(), section.title() + ' tab'
+        self.fields['mouse_setup'].currentIndexChanged.connect(self.sync_mouse_setup_fields)
+        self.sync_mouse_setup_fields()
         self.add_shortcuts()
         from UI.main.slicer_preferences import SlicerPreferencesPage
         self.slicer_page = SlicerPreferencesPage(owner)
@@ -160,6 +171,9 @@ class PreferencesDialog(QtWidgets.QDialog):
         if changed := getattr(getattr(owner, 'shell_language', None), 'changed', None):
             changed.connect(self.retranslate)
 
+    def sync_mouse_setup_fields(self, *_):
+        self.fields['middle_orbits'].setEnabled(self.fields['mouse_setup'].currentData() == CUSTOM_MOUSE_SETUP)
+
     def retranslate(self):
         translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
         self.setWindowTitle(translate('FluentCAD Preferences'))
@@ -176,14 +190,18 @@ class PreferencesDialog(QtWidgets.QDialog):
                 if isinstance(field, QtWidgets.QComboBox):
                     with QtCore.QSignalBlocker(field):
                         for index in range(field.count()):
-                            field.setItemText(index, translate(field.itemData(index)))
+                            value = field.itemData(index)
+                            field.setItemText(index, translate(DESIGN_LABELS[value] if key == 'default_design_intent' else value))
         self.fields['recovery_folder'].setPlaceholderText(translate('Default application folder'))
-        self._shortcut_table.setHorizontalHeaderLabels([translate('Command'), translate('Shortcut')])
+        self._shortcut_table.setHorizontalHeaderLabels([translate('Command'), translate('Shortcut'),
+                                                        *([translate('S palette')] if self.palette_pin_fields else [])])
+        for name, field in self.palette_pin_fields.items():
+            field.setAccessibleName(translate('Pin {command} to S palette').format(command=self.shortcut_caption(name)))
         self._shortcut_search.setPlaceholderText(translate('Find a shortcut'))
-        for name, field in self.key_fields.items():
-            field.setAccessibleName(translate(name))
-        for row, name in enumerate(self.key_fields):
-            self._shortcut_table.item(row, 0).setText(translate(name))
+        for row, (name, field) in enumerate(self.key_fields.items()):
+            caption = self.shortcut_caption(name)
+            field.setAccessibleName(caption)
+            self._shortcut_table.item(row, 0).setText(caption)
         self.filter_shortcuts(self._shortcut_table, self._shortcut_search.text())
         for role, title in ((QtWidgets.QDialogButtonBox.Ok, 'OK'), (QtWidgets.QDialogButtonBox.Cancel, 'Cancel'),
                             (QtWidgets.QDialogButtonBox.Apply, 'Apply')):
@@ -228,16 +246,30 @@ class PreferencesDialog(QtWidgets.QDialog):
             else:
                 field.setValue(value)
 
+    def shortcut_caption(self, name):
+        custom = getattr(self.owner, 'ribbon_shortcut_display', lambda _name: None)(name)
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+        return custom if isinstance(custom, str) and custom else translate(name)
+
     def add_shortcuts(self):
         page = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(page)
         search = self._shortcut_search = QtWidgets.QLineEdit()
         search.setPlaceholderText('Find a shortcut')
         layout.addWidget(search)
-        table = self._shortcut_table = QtWidgets.QTableWidget(0, 2)
-        table.setHorizontalHeaderLabels(['Command', 'Shortcut'])
+        catalog = getattr(self.owner, 'palette_shortcut_catalog', lambda: (None, {}))
+        self.palette_workspace, bindings = catalog()
+        bindings = {name: key for name, key in bindings.items() if name in self.owner.shortcut_registry}
+        pinned = read_palette_pins(self.owner.settings, self.palette_workspace) if bindings else ()
+        self.palette_pin_fields = {}
+        self.palette_pin_keys = {}
+        self.palette_pin_baseline = {}
+        table = self._shortcut_table = QtWidgets.QTableWidget(0, 3 if bindings else 2)
+        table.setHorizontalHeaderLabels(['Command', 'Shortcut', *(['S palette'] if bindings else [])])
         table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        if bindings:
+            table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         layout.addWidget(table)
         reset = QtWidgets.QPushButton('Reset shortcuts')
         layout.addWidget(reset)
@@ -254,6 +286,12 @@ class PreferencesDialog(QtWidgets.QDialog):
             field.setAccessibleName(name)
             self.key_fields[name] = field
             table.setCellWidget(row, 1, field)
+            if (key := bindings.get(name)) is not None:
+                pin = self.palette_pin_fields[name] = QtWidgets.QCheckBox()
+                pin.setChecked(key in pinned)
+                self.palette_pin_keys[name] = key
+                self.palette_pin_baseline[name] = pin.isChecked()
+                table.setCellWidget(row, 2, pin)
         search.textChanged.connect(lambda text: self.filter_shortcuts(table, text))
         reset.clicked.connect(self.reset_shortcuts)
         tab = self._shortcuts_tab = self.tabs.addTab(page, 'Shortcuts')
@@ -303,12 +341,19 @@ class PreferencesDialog(QtWidgets.QDialog):
         for name, field in self.key_fields.items():
             key = field.keySequence().toString(QtGui.QKeySequence.PortableText)
             if key and key in reverse:
-                self.message.setText(f'{key} is assigned to both {name} and {reverse[key]}.')
+                label, previous = self.shortcut_caption(name), self.shortcut_caption(reverse[key])
+                self.message.setText(f'{key} is assigned to both {label} and {previous}.')
                 return False
             if key:
                 reverse[key] = name
             keys[name] = key
         self.owner.apply_preferences(settings, keys)
+        changed = {self.palette_pin_keys[name]: field.isChecked()
+                   for name, field in self.palette_pin_fields.items()
+                   if field.isChecked() != self.palette_pin_baseline[name]}
+        if changed:
+            set_palette_pins(self.owner.settings, self.palette_workspace, changed)
+            self.palette_pin_baseline = {name: field.isChecked() for name, field in self.palette_pin_fields.items()}
         self.slicer_page.apply_transfer_policy()
         self.message.clear()
         return True

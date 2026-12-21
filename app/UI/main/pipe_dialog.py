@@ -4,6 +4,7 @@ from dataclasses import replace
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.operation_fields import clear_selection_button, preview_checkbox
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.pipe_distance_handle import PipeDistanceHandle
 from UI.main.timeline_preview import TimelinePreview
@@ -39,8 +40,10 @@ class PipeDialog(QtWidgets.QDialog):
         self.translate = translate or (lambda text: text)
         tr = self.translate
         self.setWindowTitle(tr('Edit Pipe' if editing else 'Pipe'))
+        self.setProperty('anchorUnderCube', True)
         self.manager = manager
         self.graph = manager.parametric_graph
+        self.revision = self.graph.to_data()
         self.editing = editing
         self.component_occurrence = manager.active_component_occurrence
         if editing and self.component_occurrence is not None:
@@ -109,7 +112,8 @@ class PipeDialog(QtWidgets.QDialog):
         controls.setContentsMargins(0, 0, 0, 0)
         self.use_chain = QtWidgets.QPushButton(tr('Use whole sketch'), self.path_controls)
         self.expand_tangent = QtWidgets.QPushButton(tr('Extend tangents'), self.path_controls)
-        self.clear_path = QtWidgets.QPushButton(tr('Clear'), self.path_controls)
+        self.clear_path = clear_selection_button(self.path_controls, tr, 'Path', self._clear_path)
+        self.clear_path.setObjectName('pipe-clear-path')
         controls.addWidget(self.use_chain)
         controls.addWidget(self.expand_tangent)
         controls.addWidget(self.clear_path)
@@ -167,6 +171,8 @@ class PipeDialog(QtWidgets.QDialog):
         self.message = QtWidgets.QLabel(self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        self.show_preview = preview_checkbox(self, tr, self._toggle_preview)
+        layout.addWidget(self.show_preview)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel, self)
         self.ok = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
@@ -193,7 +199,6 @@ class PipeDialog(QtWidgets.QDialog):
         self.section_path.currentIndexChanged.connect(self._select_section_path)
         self.use_chain.clicked.connect(self._whole_sketch)
         self.expand_tangent.clicked.connect(self._extend_tangent)
-        self.clear_path.clicked.connect(self._clear_path)
         for control in (self.size, self.thickness, self.percent):
             control.valueChanged.connect(self._schedule)
             control.lineEdit().textEdited.connect(self._schedule)
@@ -416,9 +421,15 @@ class PipeDialog(QtWidgets.QDialog):
                 return None
         return plane
 
+    def _toggle_preview(self):
+        if self.distance_handle.cancel():
+            return  # The handle restores its pre-drag value and refreshes.
+        self.refresh()
+
     def refresh(self):
         if self._closed:
             return
+        self.timer.stop()
         self._clear_preview()
         self.distance_handle.hide()
         self.form.setRowVisible(self.thickness, self.hollow.isChecked())
@@ -453,12 +464,13 @@ class PipeDialog(QtWidgets.QDialog):
                     raise ValueError(candidate.blocked[feature.id])
                 shape = candidate.results[feature.id]
                 new_body = params['operation'] == 'new_body'
-                preview = list(shape.solids())[-1] if new_body else shape
-                self.preview = self.manager.plotter.add_mesh(
-                    b123d_to_pro_mesh(preview), color='#1ca989', opacity=.44, pickable=False,
-                    reset_camera=False, render=False, show_edges=True)
-                if self.history_view.actor is not None and not new_body:
-                    self.history_view.actor.SetVisibility(False)
+                if self.show_preview.isChecked():
+                    preview = list(shape.solids())[-1] if new_body else shape
+                    self.preview = self.manager.plotter.add_mesh(
+                        b123d_to_pro_mesh(preview), color='#1ca989', opacity=.44, pickable=False,
+                        reset_camera=False, render=False, show_edges=True)
+                    if self.history_view.actor is not None and not new_body:
+                        self.history_view.actor.SetVisibility(False)
                 self.candidate, self.result_shape, self.feature = candidate, shape, feature
                 self.ok.setEnabled(True)
                 self.message.setText(self.translate('{count} path segment(s). Click OK to apply the pipe.').format(count=len(edges)))
@@ -468,6 +480,14 @@ class PipeDialog(QtWidgets.QDialog):
         self.manager.plotter.render()
 
     def accept(self):
+        if (self.manager.parametric_graph is not self.graph or self.graph.to_data() != self.revision
+                or self.manager.active_component_occurrence != self.component_occurrence):
+            self.timer.stop()
+            self.distance_handle.hide()
+            self._clear_preview()
+            self.message.setText(self.translate('The modeling context changed while editing the pipe.'))
+            self.manager.plotter.render()
+            return
         if self.timer.isActive():
             self.timer.stop()
             self.refresh()

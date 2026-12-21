@@ -57,18 +57,43 @@ _HEADINGS = {
 }
 
 
+def read_palette_order(settings, workspace, kind, default=()):
+    if kind not in ('pinned', 'recent'):
+        raise ValueError('Unknown command-palette list.')
+    value = settings.value(f'commands/{workspace}/{kind}', list(default))
+    if isinstance(value, str):
+        value = [value]
+    return list(dict.fromkeys(key for key in value if isinstance(key, str) and key)) if isinstance(value, list) else []
+
+
+def read_palette_pins(settings, workspace):
+    return read_palette_order(settings, workspace, 'pinned', DEFAULT_PINS.get(workspace, ()))
+
+
+def set_palette_pins(settings, workspace, changes):
+    # Merge only explicitly changed commands to avoid overwriting independent pins.
+    ordered = read_palette_pins(settings, workspace)
+    for key, pinned in changes.items():
+        if pinned and key not in ordered:
+            ordered.append(key)
+        elif not pinned and key in ordered:
+            ordered.remove(key)
+    settings.setValue(f'commands/{workspace}/pinned', ordered)
+    return ordered
+
+
 class CommandPalette(QtWidgets.QDialog):
     def __init__(self, parent, entries, settings, workspace, available, *, translate=lambda value: value):
         super().__init__(parent, QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint)
         self.settings = settings
-        self.workspace = f'commands/{workspace}'
+        self.workspace = workspace
         self.available = available
         self.translate = translate
         self.entries = entries
         self.action = None
         self.anchor = None
-        self.pinned = self.read_order('pinned', list(DEFAULT_PINS.get(workspace, ())))
-        self.recent = self.read_order('recent')
+        self.pinned = read_palette_pins(settings, workspace)
+        self.recent = read_palette_order(settings, workspace, 'recent')
         self.setObjectName('commandPalette')
         self.setWindowTitle(translate('Shortcuts'))
         self.setAccessibleName(translate('Command shortcuts'))
@@ -139,10 +164,6 @@ class CommandPalette(QtWidgets.QDialog):
         bounds = screen.availableGeometry()
         self.move(max(bounds.left(), min(anchor.x(), bounds.right() + 1 - self.width())),
                   max(bounds.top(), min(anchor.y(), bounds.bottom() + 1 - self.height())))
-
-    def read_order(self, key, default=None):
-        saved = self.settings.value(f'{self.workspace}/{key}', [] if default is None else default)
-        return saved if isinstance(saved, list) else [saved] if isinstance(saved, str) else []
 
     def rebuild_favorites(self):
         while self.grid.count():
@@ -237,11 +258,9 @@ class CommandPalette(QtWidgets.QDialog):
         self.details.setText(message)
 
     def change_pin(self, key, *, focus_search=False):
-        if key in self.pinned:
-            self.pinned.remove(key)
-        else:
-            self.pinned.append(key)
-        self.settings.setValue(f'{self.workspace}/pinned', self.pinned)
+        if key not in self.entries:
+            return
+        self.pinned = set_palette_pins(self.settings, self.workspace, {key: key not in self.pinned})
         self.rebuild_favorites()
         self.refresh()
         if focus_search:
@@ -261,6 +280,6 @@ class CommandPalette(QtWidgets.QDialog):
         if self.available(key, chosen):
             return
         self.recent = [key, *(entry for entry in self.recent if entry != key)][:12]
-        self.settings.setValue(f'{self.workspace}/recent', self.recent)
+        self.settings.setValue(f'commands/{self.workspace}/recent', self.recent)
         self.action = chosen
         self.accept()

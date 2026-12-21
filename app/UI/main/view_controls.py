@@ -27,7 +27,7 @@ from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPL
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.named_views import NamedViewDraft
 from UI.model.object_visibility import CATEGORY_LABELS
-from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, front_from_camera
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, equivalent_cube_front, front_from_camera
 from UI.model.view_projection import project_camera
 
 
@@ -203,7 +203,8 @@ class ViewControls:
             self.cube_home_options = self._add_home_commands(self.cube_menu)
             self.cube_menu.addSeparator()
             self.set_front_action = self.cube_menu.addAction('Set Current View as Front', self.set_current_view_as_front)
-            self.reset_front_action = self.cube_menu.addAction('Reset Front View', self.reset_front_view)
+            self.set_top_action = self.cube_menu.addAction('Set Current View as Top', self.set_current_view_as_top)
+            self.reset_front_action = self.cube_menu.addAction('Reset ViewCube Orientation', self.reset_front_view)
             self.cube_menu.setToolTipsVisible(True)
             self.cube_menu.addSeparator()
             presets = self.cube_menu.addMenu('ViewCube Size')
@@ -946,11 +947,12 @@ class ViewControls:
         self._sync_home_commands(self.cube_home_options)
         allowed = self._camera_commands_allowed()
         self.cube_menu.actions()[0].setEnabled(allowed)
-        picked = self._camera_front()
-        self.set_front_action.setEnabled(allowed and picked is not None and picked != self._current_front())
-        self.reset_front_action.setEnabled(allowed and self._current_front() != 0)
         translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
-        self.set_front_action.setToolTip(translate('Use an upright orthographic side view to set Front.'))
+        for action, face in ((self.set_front_action, 'front'), (self.set_top_action, 'top')):
+            picked = self._camera_front(face)
+            action.setEnabled(allowed and picked is not None and not equivalent_cube_front(picked, self._current_front()))
+            action.setToolTip(translate('Match the ViewCube to the current orthographic camera without moving geometry.'))
+        self.reset_front_action.setEnabled(allowed and self._current_front() != 0)
         cube = self.owner.navigation_cube
         selected = None if cube.automatic_size else cube.configured_size
         for size, action in self.cube_sizes.items():
@@ -959,25 +961,31 @@ class ViewControls:
     def _current_front(self):
         return getattr(self.owner.action_manager, 'cube_front', 0)
 
-    def _camera_front(self):
+    def _camera_front(self, align):
         manager = self.owner.action_manager
         if (animation := getattr(self.camera, 'animation', None)) is not None and animation.state() == QtCore.QAbstractAnimation.Running:
             return None
         return front_from_camera(self.owner.plotter.camera,
-                                 getattr(manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION))
+                                 getattr(manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION), align=align)
 
     def set_current_view_as_front(self):
+        return self._align_current_view('front', 'Current view is now Front.')
+
+    def set_current_view_as_top(self):
+        return self._align_current_view('top', 'Current view is now Top.')
+
+    def _align_current_view(self, align, message):
         if not self._camera_commands_allowed():
             return False
-        front = self._camera_front()
-        if front is None or front == self._current_front():
+        front = self._camera_front(align)
+        if front is None or equivalent_cube_front(front, self._current_front()):
             return False
-        return self._set_front(front, 'Current side view is now Front.')
+        return self._set_front(front, message)
 
     def reset_front_view(self):
         if not self._camera_commands_allowed() or not self._current_front():
             return False
-        return self._set_front(0, 'Default Front restored.')
+        return self._set_front(0, 'Default ViewCube orientation restored.')
 
     def _set_front(self, front, message):
         self.camera.stop()
@@ -1214,6 +1222,10 @@ class ViewControls:
             result['face_appearances'] = faces
         if appearances := self.owner.model_browser.body_appearance_snapshot():
             result['body_appearances'] = appearances
+        if opacities := getattr(self.owner.model_browser, 'component_opacity_snapshot', lambda: {})():
+            result['component_opacities'] = opacities
+        if origins := getattr(self.owner.model_browser, 'component_origin_snapshot', lambda: {})():
+            result['component_origins'] = origins
         if (sections := getattr(self.owner, 'section_analysis', None)) is not None and (saved := sections.snapshot()):
             result['section_analyses'] = saved
         if (mass := getattr(self.owner, 'mass_analysis', None)) is not None and (saved := mass.snapshot()):
@@ -1245,6 +1257,10 @@ class ViewControls:
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
         self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []), bind_legacy=True)
+        if setter := getattr(self.owner.model_browser, 'set_component_opacities', None):
+            setter(settings.get('component_opacities', {}))
+        if setter := getattr(self.owner.model_browser, 'set_component_origin_visibility', None):
+            setter(settings.get('component_origins', {}))
         self.owner.model_browser.set_face_appearances(settings.get('face_appearances', []))
         self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
         self.grid_preview = None

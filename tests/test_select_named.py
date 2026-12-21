@@ -59,3 +59,57 @@ class SelectNamedTest(unittest.TestCase):
         owner.panel_inputs.exec_dialog = lambda _dialog: QtWidgets.QDialog.Rejected
         select_named_command(owner, 'size')
         owner.select_project_objects.assert_not_called()
+
+    def test_exact_native_solid_extents_in_saved_frame_not_rotated_world_box(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.legacy_conversion import encode_body
+        from UI.model.user_coordinate_system import USER_FRAME
+
+        owner = self.owner()
+        axis = Feature.create('Machining XYZ', 'datum_plane', {
+            'method': USER_FRAME, 'references': [{'kind': 'coordinates', 'point': [0., 0., 0.]}],
+            'angles': [0., 0., 31.], 'offsets': [5., -4., 1.]})
+        frame = FeatureGraph([axis]).results[axis.id]
+        aligned = frame.from_local_coords(cad.Box(50.8, 6., 9.))
+        transverse = frame.from_local_coords(cad.Pos(4., 15., 0.) * cad.Box(6., 50.8, 9.))
+        stock = Feature.create('Two solids in the fixture', 'frozen_body', {
+            'brep': encode_body(cad.Part([aligned, transverse]))})
+        graph = FeatureGraph([axis, stock])
+        owner.action_manager.parametric_graph = graph
+        owner.action_manager.current_part = graph.latest_solid
+
+        def run(dialog):
+            dialog.comparison.setCurrentIndex(dialog.comparison.findData('between'))
+            dialog.first.setValue(1.999)
+            dialog.last.setValue(2.001)
+            self.assertFalse(dialog.matches)
+            dialog.frame.setCurrentIndex(dialog.frame.findData(dialog.frame.itemData(1)))
+            self.assertEqual(dialog.current_frame().identity, axis.id)
+            self.assertEqual([item.key for item in dialog.matches], [('body', 0)])
+            self.assertIn('2 × ', dialog.preview.item(0).text())
+            self.assertEqual(dialog.first.value(), 1.999)
+            dialog.axis.setCurrentIndex(1)
+            self.assertEqual([item.key for item in dialog.matches], [('body', 1)])
+            self.assertEqual(dialog.last.value(), 2.001)
+            dialog.accept()
+            return dialog.result()
+        owner.panel_inputs.exec_dialog = run
+        select_named_command(owner, 'size')
+        owner.select_project_objects.assert_called_once_with([('body', 1)])
+        self.assertIs(owner.action_manager.parametric_graph, graph)
+
+    def test_units_change_during_review_cannot_apply_result_based_on_old_units(self):
+        owner = self.owner()
+
+        def run(dialog):
+            dialog.comparison.setCurrentIndex(dialog.comparison.findData('between'))
+            dialog.first.setValue(1.75)
+            dialog.last.setValue(2.0)
+            self.assertTrue(dialog.matches)
+            dialog.accept()
+            owner.action_manager.document_units = 'mm'
+            return dialog.result()
+        owner.panel_inputs.exec_dialog = run
+        select_named_command(owner, 'size')
+        owner.select_project_objects.assert_not_called()
+        owner.report_status.assert_called_once_with('Objects or the active document changed. Open the selection tool again.')

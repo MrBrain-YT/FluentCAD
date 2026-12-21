@@ -40,6 +40,7 @@ class SceneLighting:
             self.owner = lambda: owner
         self.renderer = renderer
         self.requested = 'Off'
+        self.navigation_relief = False
         self.key = None
         self.light = None
         hook = weakref.ref(self)
@@ -88,10 +89,32 @@ class SceneLighting:
             return None
         return view, manager, metrics
 
+    def can_relieve_navigation(self, renderer):
+        if renderer is not self.renderer or self.navigation_relief:
+            return False
+        return bool((self.requested == 'Object Shadows' and renderer.GetUseShadows())
+                    or (self.requested == 'Ambient Occlusion' and renderer.GetUseSSAO()))
+
+    def suspend_for_navigation(self, renderer):
+        # Do not touch another pane or rendering pass that this controller
+        # does not own. Restore from the current requested policy, not from
+        # old flags that might be invalid after changing documents.
+        if not self.can_relieve_navigation(renderer):
+            return False
+        self.navigation_relief = True
+        self.sync()
+        return True
+
+    def resume_after_navigation(self):
+        if self.navigation_relief:
+            self.navigation_relief = False
+            self.sync()
+
     def sync(self):
         renderer = self.renderer
         owner = self.owner()
-        active = self._active_model(owner) if self.requested != 'Off' and owner is not None else None
+        active = (self._active_model(owner) if not self.navigation_relief and self.requested != 'Off'
+                  and owner is not None else None)
         mode = self.requested if active is not None else 'Off'
         if mode == 'Ambient Occlusion':
             _view, _manager, (_center, size) = active

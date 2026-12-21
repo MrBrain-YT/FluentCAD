@@ -312,6 +312,45 @@ class SweepTargetReviewTest(unittest.TestCase):
 
 
 class SweepPreviewInspectionTest(unittest.TestCase):
+    def test_preview_off_removes_analysis_and_revalidates_current_cut(self):
+        from unittest.mock import patch
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        graph, _, profile, path = scoped_sweep_graph()
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 440))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.install_parametric_graph(graph, record=False)
+        plotter.show(auto_close=False)
+        with patch.object(manager, 'selected_sketch_operation_inputs',
+                          return_value=([(profile.id, 0)], list(map(tuple, path)))):
+            dialog = SweepDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.reject)
+        dialog.operation.setCurrentIndex(dialog.operation.findData('cut'))
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        stock = plotter.actors['main_part']
+        before = dialog.edited_feature.parameters
+        volume = dialog.result_shape.volume
+        self.assertFalse(stock.GetVisibility())
+        preview = dialog.preview
+        dialog.analysis_mode.setCurrentIndex(dialog.analysis_mode.findData('zebra'))
+        self.assertGreater(preview.GetShaderProperty().GetNumberOfShaderReplacements(), 0)
+        dialog.show_preview.click()
+        self.assertTrue(stock.GetVisibility())
+        self.assertNotIn(preview, plotter.actors.values())
+        self.assertIsNone(dialog.inspection.source)
+        self.assertTrue(dialog.analysis_group.isHidden())
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.edited_feature.parameters, before)
+        self.assertAlmostEqual(dialog.result_shape.volume, volume)
+        self.assertFalse(manager.graph_undo)
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.show_preview.click()
+        self.assertFalse(stock.GetVisibility())
+        self.assertGreater(dialog.preview.GetShaderProperty().GetNumberOfShaderReplacements(), 0)
+        app.processEvents()
+
     def test_analysis_switches_native_preview_without_rebuilding_or_leaking_actors(self):
         from unittest.mock import patch
         import numpy as np

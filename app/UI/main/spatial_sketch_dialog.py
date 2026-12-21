@@ -377,7 +377,7 @@ class SpatialSketchDialog(QtWidgets.QDialog):
         else:
             features = [feature if item.id == feature.id else item for item in features]
         try:
-            candidate = FeatureGraph(features, self.graph.parameters if self.graph else {})
+            candidate = FeatureGraph(features, self.graph.parameters if self.graph else {}, previous=self.graph)
             sketch = candidate.results[feature.id]
             from UI.model.profiles import indexed_sketch_edges
             samples = [[tuple(edge.position_at(t)) for _, edge in indexed_sketch_edges(tool, (0, 0, 1))

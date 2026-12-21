@@ -255,7 +255,8 @@ class TolerantStitchRenderedTest(unittest.TestCase):
         output = browser._object_menu(browser.groups['Surface Bodies'].child(2))
         self.addCleanup(output.deleteLater)
         actions = {item.text(): item for item in output.actions()}
-        self.assertEqual(set(actions), {'Inspect Open Shell…', 'Edit Tolerant Stitch…', 'Unstitch Faces as Copies…', 'Surface Body Pattern…'})
+        self.assertEqual(set(actions), {'Inspect Open Shell…', 'Edit Tolerant Stitch…', 'Select Shell Region…',
+                                        'Unstitch Faces as Copies…', 'Surface Body Pattern…'})
         with patch.object(QtWidgets.QMessageBox, 'information') as report:
             actions['Inspect Open Shell…'].trigger()
         self.assertIn('6 open boundary', report.call_args.args[2])

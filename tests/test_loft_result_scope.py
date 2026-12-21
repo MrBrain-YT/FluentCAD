@@ -157,6 +157,54 @@ class LoftResultScopeTest(unittest.TestCase):
         self.assertIs(manager.parametric_graph, graph)
         app.processEvents()
 
+    def test_preview_switch_restores_stock_but_keeps_reviewed_cut_and_clear_is_scoped(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        graph, stock, sections = model_and_sections()
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 440))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.install_parametric_graph(graph, record=False)
+        plotter.show(auto_close=False)
+        with patch.object(manager, 'selected_sketch_operation_inputs',
+                          return_value=([(section.id, 0) for section in sections], [])):
+            dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.reject)
+        dialog.operation.setCurrentIndex(dialog.operation.findData('cut'))
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        actor = plotter.actors['main_part']
+        self.assertFalse(actor.GetVisibility())
+        preview, before = dialog.preview, dialog.candidate.features[-1].parameters
+        dialog.preview_analysis.mode.setCurrentIndex(dialog.preview_analysis.mode.findData('zebra'))
+        self.assertGreater(preview.GetShaderProperty().GetNumberOfShaderReplacements(), 0)
+        dialog.show_preview.click()
+        self.assertIsNone(dialog.preview)
+        self.assertTrue(actor.GetVisibility())
+        self.assertNotIn(preview, plotter.actors.values())
+        self.assertEqual(preview.GetShaderProperty().GetNumberOfShaderReplacements(), 0)
+        self.assertTrue(dialog.preview_analysis.isHidden())
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.candidate.features[-1].parameters, before)
+        self.assertFalse(manager.graph_undo)
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.show_preview.click()
+        self.assertFalse(actor.GetVisibility())
+        self.assertFalse(dialog.preview_analysis.isHidden())
+        self.assertGreater(dialog.preview.GetShaderProperty().GetNumberOfShaderReplacements(), 0)
+
+        dialog.clear_sections.click()
+        self.assertFalse(dialog.clear_sections.isEnabled())
+        self.assertFalse(dialog.sections)
+        self.assertEqual(dialog.order.count(), 0)
+        self.assertEqual(dialog.operation.currentData(), 'cut')
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIsNone(dialog.candidate)
+        self.assertTrue(actor.GetVisibility())
+        dialog.accept()
+        self.assertNotEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+        self.assertIs(manager.parametric_graph, graph)
+        app.processEvents()
+
     def test_native_host_routes_loft_component_creation_and_active_body_to_graph(self):
         from unittest.mock import Mock
         import test_rendered_measure as fixture_module

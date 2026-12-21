@@ -47,27 +47,101 @@ class _SurfaceScalarDialog(QtWidgets.QDialog):
         self.resize(410, self.sizeHint().height())
         self.unit, self.translate = unit, text
 
-    def accept(self):
+    def _value(self):
         raw = self.scalar.text().strip()
         try:
             float(raw.replace(',', '.'))
             raw = raw.replace(',', '.')
         except ValueError:
             pass
+        return raw if self.angular else length_expression(raw, self.unit)
+
+    def accept(self):
         try:
-            self.candidate = self.build_candidate(raw if self.angular else length_expression(raw, self.unit))
+            self.candidate = self.build_candidate(self._value())
         except (ValueError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
             return
         super().accept()
 
 
-class OffsetSurfaceDialog(_SurfaceScalarDialog):
+class _ReviewedSurfaceDistance(_SurfaceScalarDialog):
+    """Review the exact staged face without installing the draft history."""
+
+    def __init__(self, candidate, unit, source_name, initial=0, parent=None, *, preview=None, current=None, translate=None):
+        super().__init__(candidate, unit, source_name, initial, parent, translate=translate)
+        self.preview = preview
+        self.current = current or (lambda: True)
+        self.preview_button = None
+        self._key = None
+        self._shown = False
+        if preview is not None:
+            self.preview_button = QtWidgets.QPushButton(self.translate('Preview'), self.buttons)
+            self.buttons.addButton(self.preview_button, QtWidgets.QDialogButtonBox.ActionRole)
+            self.preview_button.setCheckable(True)
+            self.preview_button.toggled.connect(self._toggle_review)
+            self.scalar.textChanged.connect(self._invalidate)
+            self.finished.connect(self._review_finished)
+
+    def clear_review(self):
+        if self._shown:
+            self._shown = False
+            self.preview(None)
+
+    @QtCore.Slot(int)
+    def _review_finished(self, _result):
+        self.clear_review()
+
+    @QtCore.Slot(str)
+    def _invalidate(self, _text):
+        self._key = self.candidate = None
+        self.message.clear()
+        if self.preview_button is not None:
+            self.preview_button.setChecked(False)
+        self.clear_review()
+
+    def _update_candidate(self):
+        try:
+            if not self.current():
+                raise ValueError('The model changed while editing the surface.')
+            value = self._value()
+            if self.candidate is None or value != self._key:
+                self.candidate = self.build_candidate(value)
+                self._key = value
+        except (ValueError, RuntimeError) as exc:
+            self._key = self.candidate = None
+            self.message.setText(self.translate(str(exc)))
+            return False
+        self.message.clear()
+        return True
+
+    @QtCore.Slot(bool)
+    def _toggle_review(self, enabled):
+        if not enabled:
+            self.clear_review()
+            return
+        if self._update_candidate():
+            try:
+                self._shown = True
+                self.preview(self.candidate)
+                return
+            except (ValueError, RuntimeError) as exc:
+                self.message.setText(self.translate(str(exc)))
+        self.preview_button.setChecked(False)
+
+    def accept(self):
+        if self._update_candidate():
+            QtWidgets.QDialog.accept(self)
+        elif self.preview_button is not None:
+            self.preview_button.setChecked(False)
+
+
+class OffsetSurfaceDialog(_ReviewedSurfaceDistance):
     title = 'Offset Surface'
     description = 'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.'
 
 
-class ExtrudeSurfaceDialog(_SurfaceScalarDialog):
+class ExtrudeSurfaceDialog(_ReviewedSurfaceDistance):
     title = 'Extrude Surface'
     description = ('Positive distance follows the sketch normal; use a negative distance for the opposite side. '
                    'This creates a surface from one line segment or circular arc, not a solid.')

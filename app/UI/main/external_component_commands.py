@@ -429,6 +429,11 @@ def insert_external_component(owner):
     tr = _translate(owner)
     manager = owner.action_manager
     _, graph, part = context = _document_context(owner)
+    from UI.model.design_intent import HYBRID_DESIGN, feature_design_notice
+
+    if notice := feature_design_notice(getattr(graph, 'design_intent', HYBRID_DESIGN), EXTERNAL_KIND):
+        owner.report_status(tr(notice))
+        return False
     if (not owner._direct_model_allowed() or manager.active_component_occurrence is not None
             or graph is None and part is not None):
         owner.report_status(tr('Activate Root in a parametric design before inserting an external component.'))

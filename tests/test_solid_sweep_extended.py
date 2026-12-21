@@ -246,7 +246,76 @@ class SolidSweepReviewTest(unittest.TestCase):
         self.assertTrue(self.manager.redo_solid())
         self.assertAlmostEqual(self.manager.current_part.solids()[-1].volume, 72.)
 
-    def test_rejects_stale_document_after_successful_preview(self):
+    def test_hidden_overlay_reuses_candidate_then_commits_the_latest_edit(self):
+        def confirm(_owner, dialog):
+            self._select(dialog)
+            candidate = dialog.candidate
+            stock = self.plotter.actors['main_part']
+            dialog.show_preview.click()
+            self.assertIs(dialog.candidate, candidate)
+            self.assertNotIn('linear-solid-sweep-preview', self.plotter.actors)
+            self.assertTrue(stock.GetVisibility())
+            self.assertTrue(dialog.analysis.isHidden())
+            dialog.show_preview.click()
+            self.assertIs(dialog.candidate, candidate)
+            self.assertIn('linear-solid-sweep-preview', self.plotter.actors)
+            self.assertFalse(dialog.analysis.isHidden())
+            dialog.show_preview.click()
+            dialog.fraction.setValue(.25)
+            self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+            self.assertTrue(dialog.timer.isActive())
+            dialog.update_preview()
+            self.assertFalse(dialog.timer.isActive())
+            self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.note.text())
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            self.assertIs(self.manager.parametric_graph, self.graph)
+            return dialog.result()
+
+        with patch('UI.main.solid_sweep_linear_dialog.run_viewport_tool', confirm):
+            self.assertTrue(open_linear_solid_sweep(self.owner))
+        feature = self.manager.parametric_graph.features[-1]
+        self.assertAlmostEqual(feature.parameters['fraction'], .25)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertNotIn('linear-solid-sweep-preview', self.plotter.actors)
+
+    def test_clearing_dock_fields_keeps_unrelated_inputs_and_prevents_empty_commit(self):
+        def review(_owner, dialog):
+            self._select(dialog)
+            selected_body = dialog.source.body.currentData()
+            path = dialog.source.paths.currentData()
+            labels = dialog.source.selected_keys()
+            dialog.clear_body.click()
+            self.assertIsNone(dialog.source.body.currentData())
+            self.assertEqual(dialog.source.paths.currentData(), path)
+            self.assertEqual(dialog.source.selected_keys(), labels)
+            self.assertIsNone(dialog.candidate)
+            self.assertNotIn('linear-solid-sweep-preview', self.plotter.actors)
+            dialog.source.body.setCurrentIndex(dialog.source.body.findData(selected_body))
+            dialog.update_preview()
+            self.assertIsNotNone(dialog.candidate, dialog.note.text())
+            dialog.clear_curves.click()
+            self.assertIsNone(dialog.candidate)
+            self.assertEqual(dialog.source.paths.currentData(), path)
+            self.assertEqual(dialog.source.body.currentData(), selected_body)
+            self.assertTrue(dialog.clear_path.isEnabled())
+            self.assertFalse(dialog.clear_curves.isEnabled())
+            self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+            dialog.clear_path.click()
+            self.assertIsNone(dialog.source.paths.currentData())
+            self.assertEqual(dialog.source.body.currentData(), selected_body)
+            dialog.source.paths.setCurrentIndex(dialog.source.paths.findData(path))
+            dialog.update_preview()
+            self.assertIsNotNone(dialog.candidate, dialog.note.text())
+            self.assertEqual(dialog.source.selected_keys(), labels)
+            dialog.reject()
+            return dialog.result()
+
+        with patch('UI.main.solid_sweep_linear_dialog.run_viewport_tool', review):
+            self.assertFalse(open_linear_solid_sweep(self.owner))
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertNotIn('linear-solid-sweep-preview', self.plotter.actors)
+
         def switch(_owner, dialog):
             self._select(dialog)
             self.owner.documents.current = object()

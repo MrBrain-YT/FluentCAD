@@ -3,12 +3,14 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
+import build123d as cad
 import pyvista as pv
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
@@ -18,11 +20,22 @@ from UI.main.scene_context_menu import build_scene_context_menu
 from UI.main.seed_boundary import select_seed_boundary
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.seed_boundary import build_native_incidence, flood_faces, solid_region
+from UI.model.seed_boundary import build_native_incidence, flood_faces, native_boundary_wire, solid_region
 from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class FaceFloodTest(unittest.TestCase):
+    def test_choosing_an_annular_face_edge_expands_only_its_actual_closed_wire(self):
+        outer = cad.Wire.make_circle(5.)
+        inner = cad.Wire.make_circle(2.)
+        face = cad.Face(outer, [inner])
+        lookup = {edge: ordinal for ordinal, edge in enumerate(face.edges())}
+        ids = {int(round(edge.radius)): ordinal for edge, ordinal in lookup.items()}
+        self.assertEqual(native_boundary_wire(face, lookup, ids[2]), {ids[2]})
+        self.assertEqual(native_boundary_wire(face, lookup, ids[5]), {ids[5]})
+        with self.assertRaisesRegex(ValueError, 'uniquely closed'):
+            native_boundary_wire(face, lookup, 1000)
+
     def test_large_graph_walk_does_not_scan_every_body_for_every_face(self):
         count = 12000
         cycle = {face: {face, (face + 1) % count} for face in range(count)}
@@ -163,6 +176,110 @@ class SeedBoundaryTest(unittest.TestCase):
         self.assertFalse(manager.selected_edge_indices)
         self.assertEqual(owner.report_status.call_args.args[0], 'Faces inside boundary: 5')
 
+
+    def test_dialog_can_pick_seed_and_complete_loop_without_preselection_then_toggle_preview(self):
+        manager, owner = self.manager, self.owner
+        center = manager._body_faces[self.top].center()
+        edge = manager._body_edges[next(iter(self.edges))]
+        def pick(dialog):
+            self.assertTrue(manager.interaction_locked)
+            self.assertTrue(dialog.property('anchorUnderCube'))
+            self.assertIsNone(dialog.seed)
+            self.assertFalse(dialog.ok.isEnabled())
+            self.pick(center)
+            self.assertEqual(dialog.seed, self.top)
+            self.assertEqual(dialog.pick, 'edges')
+            self.assertFalse(manager.selected_face_ids)
+            self.assertTrue(dialog.cancel_geometry_pick())
+            self.pick(edge.position_at(.5))
+            self.assertFalse(dialog.edges)  # Esc only canceled picking.
+            dialog.boundary_input.button.click()
+            dialog.loop.click()
+            self.pick(edge.position_at(.5))
+            self.assertEqual(dialog.edges, self.edges)
+            self.assertEqual(dialog.matches, {self.top})
+            self.assertIsNotNone(dialog.result_preview)
+            self.assertFalse(dialog.result_preview.GetPickable())
+            self.assertEqual(len(dialog.input_actors), 1 + len(self.edges))
+            self.assertFalse(manager.selected_edge_indices)
+            dialog.show_preview.click()
+            self.assertIsNone(dialog.result_preview)
+            self.assertEqual(len(dialog.input_actors), 1 + len(self.edges))
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.accept()
+            return dialog.result()
+        owner.panel_inputs.exec_dialog.side_effect = pick
+        self.assertTrue(select_seed_boundary(owner))
+        self.assertEqual(manager.selected_face_ids, {self.top})
+        self.assertFalse(manager.selected_edge_indices)
+        self.assertFalse(manager.interaction_locked)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertFalse(manager.graph_undo)
+
+    def test_review_clear_boundary_and_seed_independently_and_reject_without_reselecting(self):
+        manager, owner = self.manager, self.owner
+        manager.selected_face_ids = {self.top}
+        manager.selected_edge_indices = self.edges.copy()
+        manager._highlight_selected_faces(self.top, render=False)
+        manager.redraw_selected_edges(render=False)
+        old_overlays = manager.highlight_renderer.GetActors().GetNumberOfItems()
+        def choose(dialog):
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.seed_input.clear_button.click()
+            self.assertIsNone(dialog.seed)
+            self.assertEqual(dialog.edges, self.edges)
+            self.assertEqual(dialog.edge_list.count(), len(self.edges))
+            self.assertFalse(dialog.ok.isEnabled())
+            dialog.seed_input.button.click()
+            self.pick(manager._body_faces[self.top].center())
+            self.assertTrue(dialog.ok.isEnabled())
+            remove = dialog.edge_list.item(0)
+            code = remove.data(QtCore.Qt.UserRole)
+            remove.setSelected(True)
+            dialog.remove_rows.click()
+            self.assertEqual(dialog.edges, self.edges - {code})
+            self.assertFalse(dialog.ok.isEnabled())
+            self.assertIn('open, leaks', dialog.message.text())
+            dialog.boundary_input.clear_button.click()
+            self.assertEqual(dialog.seed, self.top)
+            self.assertFalse(dialog.edges)
+            self.assertEqual(dialog.edge_list.count(), 0)
+            self.assertFalse(dialog.boundary_input.clear_button.isEnabled())
+            dialog.reject()
+            return dialog.result()
+        owner.panel_inputs.exec_dialog.side_effect = choose
+        self.assertFalse(select_seed_boundary(owner))
+        self.assertEqual(manager.selected_face_ids, {self.top})
+        self.assertEqual(manager.selected_edge_indices, self.edges)
+        self.assertEqual(manager.highlight_renderer.GetActors().GetNumberOfItems(), old_overlays)
+        self.assertFalse(manager.interaction_locked)
+        self.assertIsNone(manager.operation_scene_click)
+
+    def test_native_review_keeps_foreign_solid_out_and_checks_document_before_commit(self):
+        manager, owner = self.manager, self.owner
+        owner.documents = SimpleNamespace(current=object())
+        manager.selected_face_ids = {self.top}
+        manager.selected_edge_indices = self.edges.copy()
+        foreign = set(manager.solid_body_face_ids(1))
+        foreign_top = max(foreign, key=lambda i: manager._body_faces[i].center().Z)
+        foreign_edge_id = manager._body_face_geometry(foreign_top)[0][0]
+        def choose(dialog):
+            dialog.boundary_input.button.click()
+            self.pick(manager._body_edges[foreign_edge_id].position_at(.5))
+            self.assertEqual(dialog.edges, self.edges)
+            self.assertIn('on the seed solid', dialog.message.text())
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.accept()
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            owner.documents.current = object()
+            return dialog.result()
+        owner.panel_inputs.exec_dialog.side_effect = choose
+        self.assertFalse(select_seed_boundary(owner))
+        self.assertEqual(manager.selected_face_ids, {self.top})
+        self.assertEqual(manager.selected_edge_indices, self.edges)
+        self.assertIn('visible solid changed', owner.report_status.call_args.args[0])
+        self.assertFalse(manager.interaction_locked)
 
     def test_native_cache_reuses_only_incidence_between_canceled_boundaries_and_live_visibility(self):
         manager, owner = self.manager, self.owner

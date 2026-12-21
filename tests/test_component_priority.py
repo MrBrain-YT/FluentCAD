@@ -186,9 +186,11 @@ class ComponentPriorityTest(unittest.TestCase):
     def test_component_body_folder_expansion_search_and_leaf_interactions(self):
         browser = self.browser
         a = ('component', self.a)
-        self.assertEqual(browser.object_rows[a].childCount(), 1)
         row = browser.object_rows[a]
-        folder = row.child(0)
+        folder = browser._component_body_folder(row)
+        origin = browser._component_origin_folder(row)
+        self.assertIsNotNone(origin)
+        self.assertEqual({row.child(i) for i in range(row.childCount())}, {folder, origin})
         self.assertEqual(folder.text(0), 'Bodies')
         self.assertEqual([folder.child(i) for i in range(folder.childCount())],
                          [browser.object_rows[('body', 0)], browser.object_rows[('body', 1)]])

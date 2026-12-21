@@ -309,12 +309,14 @@ class MarkingPopup(QtWidgets.QFrame):
 
 
 class MarkingGesture(QtCore.QObject):
-    def __init__(self, viewport, build, *, enabled, has_sketch_level=lambda: False):
+    def __init__(self, viewport, build, *, enabled, has_sketch_level=lambda: False,
+                 navigation_press=lambda _event: False):
         super().__init__(viewport)
         self.viewport = viewport
         self.build = build
         self.enabled = enabled
         self.has_sketch_level = has_sketch_level
+        self.navigation_press = navigation_press
         self.stroke = None
         self.popup = None
         viewport.installEventFilter(self)
@@ -362,6 +364,9 @@ class MarkingGesture(QtCore.QObject):
                 self.open_menu(event.pos())
             return True
         if event_type == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.RightButton and self.enabled():
+            if self.navigation_press(event):
+                self.stroke = None
+                return False
             self.stroke = MarkingStroke(event.position(), max(16, QtWidgets.QApplication.startDragDistance()))
             return True
         if self.stroke is None:

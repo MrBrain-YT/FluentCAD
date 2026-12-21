@@ -3,6 +3,8 @@ import math
 
 from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
 from UI.model.body_appearance import validate_body_appearances
+from UI.model.component_opacity import validate_component_opacities
+from UI.model.component_origin_frame import validate_component_origins
 from UI.model.face_appearance import validate_face_appearances
 from UI.model.display_styles import DISPLAY_MODES
 from UI.model.canvas_environment import validate_canvas_environment
@@ -11,6 +13,7 @@ from UI.model.object_visibility import validate_hidden_categories
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, validate_cube_front, validate_modeling_orientation
 from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
 from UI.model.section_analysis import SectionBook
+from UI.model.shell_region_bookmark import SHELL_REGION_SET_KIND, ShellRegionBookmark
 from UI.model.mass_analysis import MassBook
 from UI.model.surface_analysis import SurfaceBook
 from UI.model.surface_body import validate_hidden_surface_bodies
@@ -75,7 +78,7 @@ def validate_named_view(value):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'ground_plane', 'ground_shadow', 'ground_reflection', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'face_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation', 'cube_front'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'ground_plane', 'ground_shadow', 'ground_reflection', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'face_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation', 'cube_front', 'component_opacities', 'component_origins'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     if 'modeling_orientation' in value:
@@ -159,6 +162,14 @@ def validate_document_view(value):
         increment = validate_snap_increment(value['sketch_snap_mm'])
         if increment is not None:
             result['sketch_snap_mm'] = increment
+    if 'component_origins' in value:
+        origins = validate_component_origins(value['component_origins'])
+        if origins:
+            result['component_origins'] = origins
+    if 'component_opacities' in value:
+        opacities = validate_component_opacities(value['component_opacities'])
+        if opacities:
+            result['component_opacities'] = opacities
     if 'body_appearances' in value:
         appearances = validate_body_appearances(value['body_appearances'])
         if appearances:
@@ -202,9 +213,16 @@ def validate_document_view(value):
             raise ValueError('Invalid selection set.')
         keys = []
         for entry in entries:
-            if (not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str)
-                    or type(entry[1]) not in (int, str) or len(str(entry[1])) > 180):
+            if not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str):
                 raise ValueError('Invalid object in selection set.')
-            keys.append(entry.copy())
+            kind, reference = entry
+            if kind == SHELL_REGION_SET_KIND:
+                if len(entries) != 1:
+                    raise ValueError('A shell region selection set cannot include unrelated objects.')
+                keys.append([kind, ShellRegionBookmark.from_payload(reference).to_payload()])
+            else:
+                if type(reference) not in (int, str) or len(str(reference)) > 180:
+                    raise ValueError('Invalid object in selection set.')
+                keys.append(entry.copy())
         result['sets'][name] = keys
     return result

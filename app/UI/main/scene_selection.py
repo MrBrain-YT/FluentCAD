@@ -82,12 +82,16 @@ class SelectionMarquee(QtWidgets.QWidget):
 
 
 class SceneSelectionGesture(QtCore.QObject):
-    def __init__(self, viewport, manager, *, select_other=None):
+    def __init__(self, viewport, manager, *, select_other=None, begin_component_drag=None,
+                 navigation_press=lambda _event: False):
         super().__init__(viewport)
         self.viewport = viewport
         self.manager = manager
         self.press = None
         self.dimension_drag = None
+        self.component_drag = None
+        self.begin_component_drag = begin_component_drag
+        self.navigation_press = navigation_press
         self.dragging = False
         self.points = None
         self.shape = None
@@ -109,6 +113,9 @@ class SceneSelectionGesture(QtCore.QObject):
     def cancel(self, *, render=True):
         self.hold_timer.stop()
         active = self.press is not None
+        if self.component_drag is not None:
+            self.component_drag.cancel(render=render)
+            self.component_drag = None
         if self.dimension_drag is not None:
             self.dimension_drag.cancel(render=render)
             self.dimension_drag = None
@@ -170,14 +177,20 @@ class SceneSelectionGesture(QtCore.QObject):
                     QtCore.QEvent.UngrabMouse):
             self.manager.clear_scene_hover()
             self.hold_timer.stop()
-            if kind != QtCore.QEvent.Leave:
+            if kind != QtCore.QEvent.Leave or self.component_drag is not None:
                 self.cancel()
         if kind == QtCore.QEvent.Wheel:
             self.hold_timer.stop()
-            if self.shape == 'paint':
+            if self.shape == 'paint' or self.component_drag is not None:
                 self.cancel()
             self.manager.clear_scene_hover()
         if kind == QtCore.QEvent.MouseButtonPress:
+            if self.navigation_press(event):
+                self.cancel()
+                self.manager.clear_scene_hover()
+                return False
+            if self.component_drag is not None:
+                self.cancel()
             if (event.button() == QtCore.Qt.LeftButton and self.manager.scene_selection_enabled()
                     and not getattr(self.manager, 'viewport_navigation_mode', None)):
                 if getattr(self.manager, 'sketch_editing', False):
@@ -213,6 +226,10 @@ class SceneSelectionGesture(QtCore.QObject):
             self.cancel()
             return False
         start = self.press.position().toPoint()
+        if (kind == QtCore.QEvent.MouseMove and self.component_drag is not None
+                and not event.buttons() & QtCore.Qt.LeftButton):
+            self.cancel()
+            return False
         if kind == QtCore.QEvent.MouseMove and event.buttons() & QtCore.Qt.LeftButton:
             end = self._bounded_point(event.position())
             if not self.dragging and (end - start).manhattanLength() < QtWidgets.QApplication.startDragDistance():
@@ -221,6 +238,14 @@ class SceneSelectionGesture(QtCore.QObject):
                 self.hold_timer.stop()
                 self.manager.clear_scene_hover()
                 self.dragging = True
+                if (self.begin_component_drag is not None and self.shape != 'paint'
+                        and not getattr(self.manager, 'sketch_editing', False)
+                        and self.press.modifiers() in (QtCore.Qt.NoModifier, QtCore.Qt.AltModifier)):
+                    self.component_drag = self.begin_component_drag(self._display_point(start),
+                                                                   self.press.modifiers() == QtCore.Qt.AltModifier)
+            if self.component_drag is not None:
+                self.component_drag.update(self._display_point(end))
+                return True
             if self.dimension_drag is not None:
                 self.dimension_drag.update(self._display_point(end))
                 return True
@@ -243,6 +268,11 @@ class SceneSelectionGesture(QtCore.QObject):
             press, dragging = self.press, self.dragging
             points, shape = self.points, self.shape
             end = self._bounded_point(event.position())
+            if dragging and self.component_drag is not None:
+                drag, self.component_drag = self.component_drag, None
+                self.cancel(render=False)
+                drag.commit(self._display_point(end))
+                return True
             if dragging and self.dimension_drag is not None:
                 drag, self.dimension_drag = self.dimension_drag, None
                 self.cancel(render=False)

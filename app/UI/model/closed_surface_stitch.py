@@ -18,6 +18,7 @@ CLOSED_STITCH_KIND = 'stitch_closed_solid'
 def closed_stitch_surface_ids(first_id, parameters):
     from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, MAX_CLOSED_FACES, MIN_CLOSED_FACES
     from UI.model.capped_surface_stitch import CAPPED_ROTATIONAL_STITCH
+    from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE, MIN_MANIFOLD_SOURCES, MAX_MANIFOLD_SOURCES
 
     rest = parameters.get('surface_ids')
     if 'mode' in parameters:
@@ -28,6 +29,9 @@ def closed_stitch_surface_ids(first_id, parameters):
         elif mode == CAPPED_ROTATIONAL_STITCH:
             minimum = maximum = 2
             error = 'Select one complete rotational side and two distinct circular caps.'
+        elif mode == MANIFOLD_STITCH_MODE:
+            minimum, maximum = MIN_MANIFOLD_SOURCES - 1, MAX_MANIFOLD_SOURCES - 1
+            error = 'Closed Manifold Stitch requires 2 to 24 distinct surface bodies.'
         else:
             raise ValueError('Unknown closed Stitch mode.')
         if (set(parameters) != {'surface_ids', 'base_id', 'mode'}

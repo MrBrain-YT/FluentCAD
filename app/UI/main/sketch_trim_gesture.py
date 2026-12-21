@@ -7,9 +7,10 @@ from PySide6 import QtCore
 class SketchTrimGesture(QtCore.QObject):
     STEP = 4.0  # logical pixels; smaller than the nominal viewport pick diameter
 
-    def __init__(self, view, manager, display_point):
+    def __init__(self, view, manager, display_point, *, navigation_press=lambda _event: False):
         super().__init__(view)
         self.view, self.manager, self.display_point = view, manager, display_point
+        self.navigation_press = navigation_press
         self.session = None
         self.last = None
         view.installEventFilter(self)
@@ -49,6 +50,8 @@ class SketchTrimGesture(QtCore.QObject):
         ctrl = QtCore.Qt.ControlModifier
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
             active = manager.sketch_modifier
+            if self.session is None and self.navigation_press(event):
+                return False
             if (event.button() == QtCore.Qt.LeftButton and getattr(active, 'command', None) == 'trim'
                     and manager.sketch_editing and not manager.interaction_locked
                     and not getattr(manager, 'viewport_navigation_mode', None) and not event.modifiers() & ctrl

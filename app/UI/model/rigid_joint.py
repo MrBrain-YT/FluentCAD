@@ -1,5 +1,6 @@
 """Independent rigid and constrained native poses on one assembly aggregate."""
 
+from collections import Counter
 from dataclasses import replace
 from math import cos, isfinite, radians, remainder, sin
 from types import SimpleNamespace
@@ -9,7 +10,9 @@ import build123d as cad
 from UI.model.as_built_pose import AS_BUILT_RELATIVE_POSE, capture_relative_pose, replay_relative_pose, validate_relative_pose
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, CYLINDRICAL_JOINT_KIND,
                                       BALL_JOINT_KIND, MOTION_JOINT_KINDS, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND,
-                                      RIGID_GROUP_KIND, RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection, descendant_components, valid_component_identity)
+                                      RIGID_GROUP_KIND, RIGID_JOINT_KIND, SLIDER_JOINT_KIND, EXTERNAL_KIND, DETACHED_KIND,
+                                      component_occurrence_projection, component_projection, descendant_components,
+                                      valid_component_identity)
 from UI.model.component_ground import active_grounds, grounded_descendants
 from UI.model.component_pin import require_not_pinned
 from UI.model.component_placement import _component, _members, _preceding_solid
@@ -860,6 +863,31 @@ def prepare_planar_joint(graph, moving, stationary, *, xy=(0., 0.), angle=0., li
     return base, {**args, **motion}
 
 
+def _joint_owner_members(component, features, results, names):
+    """Use exact authored ownership or a pinned external occurrence witness."""
+    birth = next((feature for feature in features if feature.id == component), None)
+    if birth is None or birth.kind not in (EXTERNAL_KIND, DETACHED_KIND):
+        record = _component(results, component)
+        return record, _members(features, results, record.definition.identity, names)
+
+    from UI.model.external_component import external_member_ids
+
+    # Imported bodies have no ComponentAssignment steps. The insertion itself
+    # supplies both the stable occurrence and each authored body ID.
+    records, _, owners = component_occurrence_projection(SimpleNamespace(features=features, results=results))
+    record = _component(records, component)
+    identity = record.occurrence.identity
+    definition = record.definition.identity
+    if (sum(entry.definition.identity == definition for entry in records.values()) != 1
+            or descendant_components(records, definition)):
+        raise ValueError('Choose an independent external occurrence without internal child components.')
+    member_ids = external_member_ids(birth)
+    counts = Counter(names)
+    if not member_ids or any(counts[key] != 1 or owners.get(key) != identity for key in member_ids):
+        raise ValueError('The joint cannot resolve every original body of the external occurrence.')
+    return record, dict.fromkeys(member_ids, birth.id)
+
+
 def _prepare_pair(graph, moving, stationary, mode, *, follow_support=False):
     start = graph.latest_solid_id
     if start is None:
@@ -881,9 +909,8 @@ def _prepare_pair(graph, moving, stationary, mode, *, follow_support=False):
                       if record.occurrence.identity == moving_occ), None)
     if component is None:
         raise ValueError('The moving occurrence is unavailable.')
-    creation = _component(graph.results, component)
+    _, members = _joint_owner_members(component, features, graph.results, graph.body_names.get(source, ()))
     require_not_pinned(features, graph.results, (moving_occ,))
-    members = _members(graph.features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     if not moving_bodies <= members.keys() or stationary_bodies & members.keys():
         raise ValueError('The selected origins no longer match the owned moving and stationary bodies.')
     if type(follow_support) is not bool or follow_support and mode not in ('revolute', 'slider'):
@@ -1107,11 +1134,11 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         first, second, first_pose, second_pose = _origins(moving, stationary, prefix, results, body_names, source)
         moving_occ, moving_bodies = _pose_owner(first)
         stationary_occ, stationary_bodies = _pose_owner(second)
-        creation = _component(results, component)
+        creation, current_members = _joint_owner_members(component, prefix, results, names)
         require_not_pinned(prefix, results, (occurrence,))
         if moving_occ != occurrence or creation.occurrence.identity != occurrence or stationary_occ == occurrence:
             raise ValueError('The joint origins no longer refer to the original moving and stationary owners.')
-        if (_members(prefix, results, creation.definition.identity, names) != members
+        if (current_members != members
                 or not moving_bodies <= members.keys() or stationary_bodies & members.keys()):
             raise ValueError('Component ownership changed. No bodies were moved.')
         parent = parent_id(feature.parameters)

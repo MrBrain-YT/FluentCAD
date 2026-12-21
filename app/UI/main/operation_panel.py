@@ -6,7 +6,7 @@ PANEL_MARGIN = 12
 
 
 def viewport_panel_geometry(parent, navigation_size, preferred_width, desired_height,
-                            minimum_width, chrome_height, useful_height, *, centered=False):
+                            minimum_width, chrome_height, useful_height):
     """Anchor a panel under the ViewCube, or alongside it on short canvases."""
     margin = PANEL_MARGIN
     nav_width, nav_height = (max(0, int(value)) for value in navigation_size)
@@ -23,8 +23,6 @@ def viewport_panel_geometry(parent, navigation_size, preferred_width, desired_he
     right = parent.width() - margin - (nav_width + margin if beside else 0)
     width = min(width, max(1, side_width)) if beside else width
     height = min(max(1, side_height if beside else below_height), desired_height)
-    if centered:
-        top = max(top, (parent.height() - height) // 2)
     return QtCore.QRect(max(0, right - width), top, width, max(1, height))
 
 
@@ -70,13 +68,11 @@ class OperationPanel(QtWidgets.QFrame):
         content_height = self.content.sizeHint().height() if expanded else 0
         footer_height = self.footer.sizeHint().height() if self.footer is not None and not self.footer.isHidden() else 0
         chrome = header + footer_height + margins.top() + margins.bottom()
-        centered = bool(self.property('verticallyCentered'))
-        desired = chrome + content_height + ((22 if centered else 8) if expanded else 0)
+        desired = chrome + content_height + (22 if expanded else 0)
         row_height = max(24, self.content.fontMetrics().height() + 8)
         geometry = viewport_panel_geometry(
             self.parentWidget(), self.navigation_size(), self.preferred_width, desired,
-            max(240, self.content.minimumSizeHint().width()), chrome, min(desired, chrome + 3 * row_height),
-            centered=centered)
+            max(240, self.content.minimumSizeHint().width()), chrome, min(desired, chrome + 3 * row_height))
         if self.geometry() != geometry:
             self.setGeometry(geometry)
         self.raise_()

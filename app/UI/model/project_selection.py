@@ -9,6 +9,7 @@ from UI.model.component_graph import component_occurrence_projection
 from UI.model.profiles import sketch_edges
 from UI.model.object_visibility import project_object_category
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.shell_face_region import OpenShellTopology
 
 
 class ProjectSelection:
@@ -20,34 +21,63 @@ class ProjectSelection:
         self.components = set()
         self.component_actors = {}
         self._component_cache = None
+        self.surface_scene = None
+        self._surface_witnesses = {}
+        self._shell_region = None
 
     def clear(self):
         for actor in self.outlines.values():
             self.manager.highlight_renderer.RemoveActor(actor)
         self.outlines.clear()
+        self._surface_witnesses.clear()
+        self._shell_region = None
         self.components.clear()
         self.refresh_component_highlights()
 
-    def component_index(self):
+    def _component_records(self):
         manager = self.manager
         graph, part = manager.parametric_graph, manager.current_part
         cached = self._component_cache
         if cached is not None and cached[0] is graph and cached[1] is part:
-            return cached[2:]
+            return cached
         by_body, members, labels = {}, defaultdict(set), {}
-        if graph is not None and part is not None and graph.latest_solid is part:
+        covered = {}
+        if graph is not None:
+            records, _, owners = component_occurrence_projection(graph)
+            labels = {record.occurrence.identity: record.definition.name for record in records.values()}
             names = graph.body_names.get(graph.latest_solid_id, ())
-            if len(names) == len(part.solids()):
-                records, _, owners = component_occurrence_projection(graph)
-                labels = {record.occurrence.identity: record.definition.name for record in records.values()}
+            if part is not None and graph.latest_solid is part and len(names) == len(part.solids()):
                 counts = Counter(names)
                 for index, name in enumerate(names):
                     identity = owners.get(name)
                     if name is not None and counts[name] == 1 and identity in labels:
                         by_body[index] = identity
                         members[identity].add(index)
-        self._component_cache = (graph, part, by_body, dict(members), labels)
-        return self._component_cache[2:]
+            # Structural components may own children without owning a body
+            # directly. Keep click targets on the exact nearest native owner,
+            # but render all descendants when a parent row is selected.
+            by_definition = defaultdict(list)
+            for record in records.values():
+                by_definition[record.definition.identity].append(record.occurrence.identity)
+            covered = {identity: set(members.get(identity, ())) for identity in labels}
+            # Parent precedes child in validated feature order. A shared
+            # definition is not positive evidence of an occurrence parent.
+            for record in reversed(tuple(records.values())):
+                occurrence = record.occurrence
+                parents = by_definition.get(occurrence.owner_definition_id, ())
+                if len(parents) == 1:
+                    covered[parents[0]].update(covered[occurrence.identity])
+        self._component_cache = (graph, part, by_body, dict(members), labels,
+                                 {key: frozenset(indices) for key, indices in covered.items()})
+        return self._component_cache
+
+    def component_index(self):
+        """Return direct pick ownership, direct members and occurrence labels."""
+        return self._component_records()[2:5]
+
+    def component_covered_body_indices(self, identity):
+        """Return directly owned and unambiguously nested bodies for highlighting."""
+        return self._component_records()[5].get(identity, frozenset())
 
     def component_at_face(self, face):
         topology = self.manager._cached_solid_topology()
@@ -69,7 +99,7 @@ class ProjectSelection:
 
     def component_mesh(self, identity):
         manager = self.manager
-        members = self.component_index()[1].get(identity)
+        members = self.component_covered_body_indices(identity)
         actor = manager.plotter.actors.get('main_part')
         if not members or actor is None or not actor.GetVisibility():
             return None
@@ -96,8 +126,77 @@ class ProjectSelection:
             if mesh is not None:
                 self.component_actors[identity] = self.manager._highlight_geometry(mesh, self.color, opacity=.55)
 
+    def surface_available(self, identity):
+        return self._displayed_surface(identity) is not None
+
+    def _displayed_surface(self, identity):
+        scene = self.surface_scene
+        return (scene.selection_source(self.manager.parametric_graph, identity)
+                if scene is not None and scene.plotter is self.manager.plotter else None)
+
+    def _select_surface(self, identity):
+        source = self._displayed_surface(identity)
+        if source is not None:
+            key = 'surface_body', identity
+            self.outlines[key] = self.manager._highlight_geometry(source.mesh, self.color, opacity=.55)
+            self._surface_witnesses[identity] = source
+
+    def select_shell_region(self, selected, topology):
+        manager = self.manager
+        if manager.sketch_editing or not manager.scene_selection_enabled():
+            return False
+        identity = selected.source.identity
+        source = self._displayed_surface(identity)
+        if not topology.current(source):
+            return False
+        mesh = topology.mesh_for(selected.faces)
+        if mesh is None or not mesh.n_cells:
+            return False
+        manager.clear_scene_selection(render=False)
+        self.outlines['surface_body', identity] = manager._highlight_geometry(mesh, self.color, opacity=.65)
+        self._surface_witnesses[identity] = source
+        self._shell_region = selected, topology
+        manager.plotter.render()
+        return True
+
+    def shell_region(self, identity=None):
+        self.prune_surface_selection()
+        if self._shell_region is None:
+            return None
+        region, _ = self._shell_region
+        return region if identity is None or region.source.identity == identity else None
+
+    def shell_region_bookmark(self):
+        region = self.shell_region()
+        return self._shell_region[1].bookmark(region) if region is not None else None
+
+    def restore_shell_region(self, bookmark):
+        source = self._displayed_surface(bookmark.shell)
+        if source is None or self.surface_scene.timeline_end is not None:
+            return False
+        topology = OpenShellTopology(source)
+        return self.select_shell_region(topology.restore(bookmark), topology)
+
+    def prune_surface_selection(self):
+        if self.surface_scene is not None and self.surface_scene.timeline_end is not None:
+            # Timeline review temporarily hides live witnesses and their
+            # highlights; only live scene changes retire a real selection.
+            return
+        for identity, source in tuple(self._surface_witnesses.items()):
+            display = self._displayed_surface(identity)
+            is_region = self._shell_region is not None and self._shell_region[0].source.identity == identity
+            if (not source.corresponds(display)
+                    or is_region and not self._shell_region[1].current(display)):
+                self._surface_witnesses.pop(identity)
+                if is_region:
+                    self._shell_region = None
+                actor = self.outlines.pop(('surface_body', identity), None)
+                if actor is not None:
+                    self.manager.highlight_renderer.RemoveActor(actor)
+
     def keys(self):
         manager = self.manager
+        self.prune_surface_selection()
         keys = set(self.outlines)
         if self.components:
             keys.update(('component', identity) for identity in self.components if identity in self.component_index()[2])
@@ -144,6 +243,8 @@ class ProjectSelection:
             elif kind == 'component':
                 if identity in self.component_index()[2]:
                     self.components.add(identity)
+            elif kind == 'surface_body':
+                self._select_surface(identity)
             elif kind in ('sketch', 'legacy_sketch'):
                 self._select_sketch(key)
             else:

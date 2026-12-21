@@ -5,6 +5,7 @@ from math import isclose
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.operation_fields import preview_checkbox
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.operation_fields import SelectionInput, compact_form, operation_heading
 from UI.main.timeline_preview import TimelinePreview
@@ -176,6 +177,8 @@ class CoilDialog(QtWidgets.QDialog):
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
         layout.addWidget(self.message)
+        self.show_preview = preview_checkbox(self, tr, self.refresh)
+        layout.addWidget(self.show_preview)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
                                                   | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.ok = self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
@@ -417,10 +420,12 @@ class CoilDialog(QtWidgets.QDialog):
                     if not visible:
                         raise ValueError('The Coil preview has no visible resulting bodies.')
                     show = cad.Part(visible)
-                if self.parent_actor is not None:
+            if self.show_preview.isChecked():
+                self.preview = plotter.add_mesh(b123d_to_pro_mesh(show, .01, .1), name='coil_preview', color='#51b4de',
+                                                opacity=.78, pickable=False, reset_camera=False, render=False)
+                if self.parent_actor is not None and (
+                        self.editing is not None or feature.parameters['operation'] != 'new_body'):
                     self.parent_actor.SetVisibility(False)
-            self.preview = plotter.add_mesh(b123d_to_pro_mesh(show, .01, .1), name='coil_preview', color='#51b4de',
-                                            opacity=.78, pickable=False, reset_camera=False, render=False)
             self.candidate, self.result_shape = candidate, result
             self.message.clear()
         except (ValueError, RuntimeError) as exc:

@@ -800,6 +800,44 @@ class WorkspaceRibbonTest(unittest.TestCase):
             self.app.sendEvent(menu, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, menu.mapToGlobal(point)))
             self.assertEqual(show.call_count, 2)
 
+    def test_operation_help_uses_distinct_diagrams_for_native_commands_in_both_languages(self):
+        from UI.main.ribbon_help import ribbon_help_html
+        from UI.main.shell_language import ShellLanguage
+
+        owner = self.workspace(width=1400)
+        language = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, language)
+        cases = {
+            'sweep': ('closed profile', 'замкнутый профиль'),
+            'linear_solid_sweep': ('tool body', 'тело-инструмент'),
+            'pipe': ('wall thickness', 'толщину стенки'),
+            'loft': ('section boundaries', 'контуры сечений'),
+            'loft_surface': ('parallel sketch planes', 'параллельных плоскостях'),
+            'ruled_surface_loft': ('two to eight', 'от двух до восьми'),
+            'sweep_surface': ('keeps its orientation', 'Ориентация сечения'),
+            'coil': ('flat spiral', 'плоской спирали'),
+            'select_by_boundary': ('world coordinates', 'мировых координатах'),
+        }
+        drawings = set()
+        for locale, language_index in (('Russian', 1), ('English', 0)):
+            language.configure(locale, True)
+            self.settle_ribbon()
+            for key, descriptions in cases.items():
+                with self.subTest(key=key, locale=locale):
+                    action = owner.command_actions[key]
+                    self.assertEqual(action.property('toolKey'), key)
+                    markup = ribbon_help_html(action, locale, 2)
+                    url = markup.split('src="', 1)[1].split('"', 1)[0]
+                    doc = QtGui.QTextDocument()
+                    doc.setHtml(markup)
+                    self.assertIn(descriptions[language_index], doc.toPlainText())
+                    self.assertIn(action.text().replace('&', ''), doc.toPlainText())
+                    image = doc.resource(QtGui.QTextDocument.ImageResource, QtCore.QUrl(url))
+                    self.assertIsInstance(image, (QtGui.QImage, QtGui.QPixmap))
+                    self.assertEqual(image.size(), QtCore.QSize(500, 240))
+                    drawings.add(url)
+        self.assertEqual(len(drawings), len(cases))
+
     def test_arc_hover_illustrations_in_nested_menus_and_on_a_pinned_tool(self):
         from unittest.mock import patch
         from UI.main.ribbon_help import ribbon_help_html

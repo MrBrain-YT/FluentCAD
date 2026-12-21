@@ -216,6 +216,33 @@ class LinkedCoilDialogTests(unittest.TestCase):
         self.assertNotIn('coil_preview', self.plotter.actors)
         self.assertFalse(self.manager.graph_undo)
 
+    def test_spiral_overlay_can_be_hidden_without_freezing_parameters(self):
+        dialog = CoilDialog(self.manager, self.window)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.reject)
+        mode = dialog.controls['coil_mode']
+        mode.setCurrentIndex(mode.findData(SPIRAL_MODE))
+        dialog.controls['turns'].setValue(1.)
+        dialog.controls['radial_pitch'].setValue(4.)
+        dialog.refresh()
+        self.assertIsNotNone(dialog.preview, dialog.message.text())
+        original = dialog.preview
+        prior_volume = dialog.result_shape.solids()[-1].volume
+        dialog.show_preview.click()
+        self.assertNotIn(original, self.plotter.actors.values())
+        self.assertIsNone(dialog.preview)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        dialog.controls['turns'].setValue(1.5)
+        dialog.refresh()
+        self.assertGreater(dialog.result_shape.solids()[-1].volume, prior_volume)
+        self.assertIsNone(dialog.preview)
+        self.assertEqual(dialog.candidate.features[-1].parameters['turns'], 1.5)
+        dialog.show_preview.click()
+        self.assertIsNotNone(dialog.preview)
+        self.assertFalse(dialog.preview.GetPickable())
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertFalse(self.manager.graph_undo)
+
     def test_pick_restores_actor_and_edit_between_dimension_modes_preserves_turn_formula(self):
         dialog = CoilDialog(self.manager, self.window)
         dialog.controls['coil_axis'].setCurrentIndex(dialog.controls['coil_axis'].findData(MODEL_COIL_AXIS))

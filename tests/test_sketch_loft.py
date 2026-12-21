@@ -716,6 +716,19 @@ class SketchLoftTest(unittest.TestCase):
         dialog.end_modes['start'].setCurrentIndex(2)
         self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         self.assertIsNotNone(dialog.preview)
+        end_ref = dialog.support_faces[dialog._rim_setting_key('end')]
+        start_ref = dialog.support_faces[dialog._rim_setting_key('start')]
+        selected_guides = tuple(dialog.guides)
+        dialog.clear_support_buttons['start'].click()
+        self.assertNotIn(dialog._rim_setting_key('start'), dialog.support_faces)
+        self.assertEqual(dialog.support_faces[dialog._rim_setting_key('end')], end_ref)
+        self.assertEqual(tuple(dialog.guides), selected_guides)
+        self.assertEqual(dialog.end_modes['start'].currentData(), 'curvature')
+        self.assertFalse(dialog.ok.isEnabled())
+        dialog.support_buttons['start'].click()
+        click((3 / math.sqrt(2), 2 / math.sqrt(2), -1))
+        self.assertEqual(dialog.support_faces[dialog._rim_setting_key('start')], start_ref)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         dialog.ok.click()
         reopened = FeatureGraph.from_data(dialog.candidate.to_data())
         loft = reopened.features[-1]

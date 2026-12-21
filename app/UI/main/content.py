@@ -121,6 +121,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
+from UI.model.parametric_surface_extension import EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND
 from UI.model.cylindrical_surface_extend import cylindrical_extend_rims, cylindrical_extension_band
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
@@ -183,9 +184,12 @@ class LayoutManager:
         self.add_workspace()
         self.add_3d_viewport()
         self.mesh_scene = MeshScene(self.plotter)
+        self.model_browser.enable_body_ownership_drag(allowed=self._direct_model_allowed,
+                                                      commit=self.commit_body_ownership_drag)
         self.model_browser.mesh_visibility_requested.connect(self.set_mesh_visibility)
         self.model_browser.mesh_group_visibility_requested.connect(self.set_mesh_group_visibility)
         self.surface_body_scene = SurfaceBodyScene(self.plotter)
+        self.action_manager.project_selection.surface_scene = self.surface_body_scene
         self.model_browser.surface_body_visibility_requested.connect(self.set_surface_body_visibility)
         self.action_manager.sketch_annotations_callback = self.model_browser.set_sketch_annotations
         self.action_manager.sketch_pointer_callback = self.sketch_precision.cursor_changed
@@ -226,16 +230,21 @@ class LayoutManager:
             pivot_shortcut_enabled=lambda: self.timeline_preview is None and not self.ribbon_session(),
         )
         self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
+        navigation_press = self.mouse_navigation.reserves_mouse_press
         self.scene_selection = SceneSelectionGesture(
             self.plotter, self.action_manager, select_other=lambda pos: show_select_other(self, pos),
+            begin_component_drag=self.begin_component_canvas_drag, navigation_press=navigation_press,
         )
         self.sketch_line_gesture = SketchLineGesture(self.plotter, self.action_manager,
-                                                     self.scene_selection._display_point)
+                                                     self.scene_selection._display_point,
+                                                     navigation_press=navigation_press)
         self.sketch_trim_gesture = SketchTrimGesture(self.plotter, self.action_manager,
-                                                     self.scene_selection._display_point)
+                                                     self.scene_selection._display_point,
+                                                     navigation_press=navigation_press)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
                                               enabled=lambda: self.timeline_preview is None,
-                                              has_sketch_level=lambda: sketch_level_available(self))
+                                              has_sketch_level=lambda: sketch_level_available(self),
+                                              navigation_press=navigation_press)
         self.action_manager_ui = ActionManagerUI(self.tool_tabs_widgets)
         self.action_manager.timeline_callback = self.refresh_timeline
         self.refresh_timeline()
@@ -278,8 +287,6 @@ class LayoutManager:
                               ('Close document tab', 'Ctrl+W', lambda: self.documents.close(self.documents.index)),
                               ('Previous document', 'Ctrl+Shift+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() - 1) % self.document_tabs.count())),
-                              ('Save Project As', 'Ctrl+Shift+S', lambda: self.documents.save(save_as=True)),
-                              ('Save Recovery Snapshot', 'Ctrl+Alt+Shift+S', self.command_actions['recovery_save'].trigger),
                               ('Next document', 'Ctrl+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() + 1) % self.document_tabs.count())),
                               ('Toggle browser', 'Ctrl+Alt+B', self.browser_toggle.toggle),
@@ -290,6 +297,7 @@ class LayoutManager:
                               ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout)):
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
+        self.register_file_save_shortcuts()
         self.recovery = DocumentRecovery(window, self.document_fingerprint, self.write_document_snapshot,
                                          self.report_status)
         self.default_recovery_directory = self.recovery.directory
@@ -301,6 +309,7 @@ class LayoutManager:
                                               self.find_timeline_feature, parent=self.timeline_widget)
         find_feature.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
         self.shortcuts.append(find_feature)
+        self.register_ribbon_command_shortcuts()
 
         self.apply_preferences(self.preferences, {}, persist=False)
 
@@ -543,8 +552,17 @@ class LayoutManager:
             action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             self.sketch_shortcuts.append(shortcut)
 
-    def register_shortcut(self, name, default, callback, *, parent=None):
-        stored = self.settings.value(f'shortcuts/{name}', default, type=str)
+    def register_file_save_shortcuts(self):
+        from UI.main.file_save_shortcuts import FILE_SAVE_ACTIONS, FILE_SAVE_DEFAULTS, file_save_bindings
+
+        for name, binding in file_save_bindings(self.settings).items():
+            action = self.command_actions[FILE_SAVE_ACTIONS[name]]
+            shortcut = self.register_shortcut(name, FILE_SAVE_DEFAULTS[name], action.trigger, binding=binding)
+            action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            self.shortcuts.append(shortcut)
+
+    def register_shortcut(self, name, default, callback, *, parent=None, binding=None):
+        stored = self.settings.value(f'shortcuts/{name}', default, type=str) if binding is None else binding
         shortcut = QtGui.QShortcut(QtGui.QKeySequence.fromString(stored, QtGui.QKeySequence.PortableText),
                                    parent if parent is not None else self.window)
         shortcut.setAutoRepeat(False)
@@ -556,7 +574,21 @@ class LayoutManager:
     def sketch_shortcut_name(action):
         return 'Sketch: ' + (action.property('shellOriginal') or action.text())
 
-    def ribbon_shortcut_binding(self, action):
+    def register_ribbon_command_shortcuts(self):
+        from UI.main.ribbon_shortcut_registry import RibbonShortcutRegistry
+
+        self.ribbon_shortcuts = RibbonShortcutRegistry(self)
+        self.ribbon_shortcuts.initialize()
+
+    def ribbon_shortcut_display(self, name):
+        registry = getattr(self, 'ribbon_shortcuts', None)
+        return registry.display_label(name) if registry is not None else None
+
+    def refresh_ribbon_shortcuts(self, *, force=False):
+        if (registry := getattr(self, 'ribbon_shortcuts', None)) is not None:
+            registry.refresh(force=force)
+
+    def ribbon_shortcut_binding(self, action, *, include_generic=True):
         registry = getattr(self, 'shortcut_registry', {})
         key = action.property('commandId')
         if not key:
@@ -573,7 +605,10 @@ class LayoutManager:
                     'rigid_joint_as_built': 'As-Built Rigid Joint'}.get(key)
         else:
             name = None
-        return name if name in registry else None
+        if name in registry:
+            return name
+        generic = getattr(self, 'ribbon_shortcuts', None) if include_generic else None
+        return generic.binding_for(action) if generic is not None else None
 
     def open_ribbon_shortcut_settings(self, name):
         if name not in getattr(self, 'shortcut_registry', {}):
@@ -593,13 +628,15 @@ class LayoutManager:
         dialog.deleteLater()
 
     def apply_shortcut_preferences(self, keys):
+        from UI.main.file_save_shortcuts import FILE_SAVE_ACTIONS
+
         for name, key in keys.items():
             shortcut, _ = self.shortcut_registry[name]
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
             if name == 'Toggle Visibility':
                 self.browser_visibility_shortcut.setKey(shortcut.key())
             action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance',
-                          'Display Mesh Face Groups': 'mesh_display_groups'}.get(name)
+                          'Display Mesh Face Groups': 'mesh_display_groups', **FILE_SAVE_ACTIONS}.get(name)
             if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
@@ -613,6 +650,8 @@ class LayoutManager:
                     if self.sketch_shortcut_name(action) == name:
                         action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             self.settings.setValue(f'shortcuts/{name}', key)
+        if (registry := getattr(self, 'ribbon_shortcuts', None)) is not None:
+            registry.refresh_labels()
 
     def apply_preferences(self, settings, keys, *, persist=True):
         self.preferences = dict(settings)
@@ -642,6 +681,7 @@ class LayoutManager:
         if precision_changed and manager.history_edit_id is not None:
             manager.render_history_sketch()
         navigation = self.mouse_navigation
+        navigation.set_mouse_setup(settings.get('mouse_setup', 'Custom'))
         navigation.middle_orbits = settings['middle_orbits']
         navigation.invert_zoom = settings['invert_zoom']
         navigation.zoom_base = settings['zoom_speed'] / 100.
@@ -692,6 +732,8 @@ class LayoutManager:
 
     def update_tool_state(self):
         manager = self.action_manager
+        self.sync_design_intent_tabs()
+        self.refresh_ribbon_shortcuts()
         if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             mesh_commands.refresh_availability()
         if manager.interaction_locked or manager.sketch_editing:
@@ -769,7 +811,21 @@ class LayoutManager:
             command.setChecked(active)
             highlight_ribbon_control(command.property('ribbonControl'), command if active else None)
 
+    def design_command_notice(self, action):
+        from UI.model.design_intent import HYBRID_DESIGN, command_design_notice
+
+        graph = getattr(self.action_manager, 'parametric_graph', None)
+        intent = graph.design_intent if isinstance(graph, FeatureGraph) else HYBRID_DESIGN
+        notice = command_design_notice(intent,
+                                       action.property('commandId'),
+                                       action.property('designWorkspace'), action.property('designRibbonGroup'))
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        return translate(notice) if notice else None
+
     def run_ribbon_command(self, action, callback, sketch):
+        if notice := self.design_command_notice(action):
+            self.report_status(notice)
+            return
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and action.property('requiresRootContext')):
             self.report_status(self._component_context_notice())
@@ -931,6 +987,8 @@ class LayoutManager:
         controls = getattr(self, 'view_controls', None)
         if (scene := getattr(controls, 'viewport_scene', None)) is not None:
             scene.cube_front = front
+        if (projection := getattr(controls, 'hybrid_projection', None)) is not None:
+            projection.queue()
 
     def _look_at_allowed(self):
         manager = self.action_manager
@@ -1050,7 +1108,19 @@ class LayoutManager:
             parameters['Selected edges'] = ', '.join(str(i + 1) for i in dialog.edge_indices)
         return parameters
 
+    def refresh_timeline_geometry(self):
+        manager = self.action_manager
+        if (getattr(self, 'timeline_preview', None) is not None
+                or getattr(self, '_timeline_scope_graph', None) is not manager.parametric_graph
+                or not hasattr(self, 'timeline_widget')):
+            manager.show_timeline_geometry()
+            return
+        identities = (item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
+                      if not item.isHidden())
+        manager.show_timeline_geometry(identity for identity in identities if isinstance(identity, str))
+
     def refresh_timeline(self):
+        self.sync_design_intent_tabs()
         if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             mesh_commands.refresh_availability()
         if getattr(self, 'timeline_preview', None) is not None:
@@ -1192,6 +1262,7 @@ class LayoutManager:
                     button.setChecked(False)
                 manager.status_callback('Finish the current operation before previewing history.')
                 return
+            manager.clear_timeline_geometry()
             self.timeline_preview = TimelinePreview(manager, surfaces=getattr(self, 'surface_body_scene', None))
         else:
             preview = self.timeline_preview
@@ -1211,6 +1282,8 @@ class LayoutManager:
                 self.timeline_widget.scrollToItem(item)
             manager.status_callback('Returned to the current model.')
         manager.interaction_locked = checked
+        if suspend := getattr(getattr(self, 'model_browser', None), 'set_component_origins_suspended', None):
+            suspend(checked)
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.refresh()
         if (mass := getattr(self, 'mass_analysis', None)) is not None:
@@ -1222,6 +1295,7 @@ class LayoutManager:
         for shortcut in self.shortcuts:
             if shortcut is not self.escape_shortcut:
                 shortcut.setEnabled(not checked)
+        self.refresh_ribbon_shortcuts(force=True)
         button.setText('Return to model' if checked else 'Preview history')
         if checked:
             self.show_history_row(max(0, self.timeline_widget.currentRow()))
@@ -1316,6 +1390,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
+        if feature.kind in (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND):
+            return None if from_preview else lambda: self.open_parametric_surface_range(edit_id=feature.id)
         if feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND):
             return None if from_preview else lambda: self.open_extend_cylinder(edit_id=feature.id)
         if feature.kind == 'tangent_slider_relationship':
@@ -1881,6 +1957,13 @@ class LayoutManager:
             return False
         self.show_scene_operation(dialog, dialog.windowTitle())
         return True
+
+    def begin_component_canvas_drag(self, pixel, alt):
+        if not alt and not self.preferences.get('component_drag', False):
+            return None
+        from UI.main.component_canvas_drag import begin_component_canvas_drag
+
+        return begin_component_canvas_drag(self, pixel)
 
     def _direct_model_allowed(self):
         manager = self.action_manager
@@ -2693,6 +2776,8 @@ class LayoutManager:
                             scope, active=getattr(manager, 'active_component_occurrence', None),
                             filter_inactive=filter_enabled, swatches=swatches,
                             revealed=getattr(self, '_timeline_revealed', None), translate=translate)
+        if not self.timeline_widget.signalsBlocked():
+            self.refresh_timeline_geometry()
 
     def collapsed_timeline_group_menu(self, row, position):
         timeline = self.timeline_widget
@@ -2914,7 +2999,9 @@ class LayoutManager:
             plane = Feature.create('Plane', 'datum_plane', {'origin': [0, 0, 0], 'normal': [0, 0, 1]})
             sketch = Feature.create('Rectangle', 'rectangle_sketch', {'width': 'width', 'height': 'height'}, plane.id)
             extrude = Feature.create('Extrude', 'extrude', {'distance': 'depth'}, sketch.id)
-            graph = FeatureGraph([plane, sketch, extrude], {'width': '10', 'height': '10', 'depth': '10'})
+            previous = manager.parametric_graph
+            graph = FeatureGraph([plane, sketch, extrude], {'width': '10', 'height': '10', 'depth': '10'},
+                                 design_intent=previous.design_intent if previous is not None else None)
             self.model_browser.reset_visibility()
             manager.install_parametric_graph(graph, reset_history=True)
             self.set_document_path(None)
@@ -3085,6 +3172,8 @@ class LayoutManager:
                     active_component_occurrence=getattr(manager, 'active_component_occurrence', None))
 
     def restore_document_state(self, state, path):
+        if (gesture := getattr(self, 'scene_selection', None)) is not None:
+            gesture.cancel(render=False)
         self._component_clipboard = None
         operation = getattr(self, 'active_operation_dialog', None)
         if isinstance(operation, (AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog)):
@@ -3099,7 +3188,7 @@ class LayoutManager:
             surface.restore(None)
         manager = self.action_manager
         manager.active_component_occurrence = None
-        fresh = state is None and path is None
+        fresh = path is None and (state is None or state.get('new_design') is True)
         state = state or {}
         view = state.get('view') or {}
         mode = (getattr(self, 'preferences', {}).get('modeling_orientation', DEFAULT_MODELING_ORIENTATION)
@@ -3130,6 +3219,8 @@ class LayoutManager:
         self.model_browser.set_component_color_cycling(False)
         self.model_browser.reset_visibility()
         self.model_browser.set_body_appearances([])
+        if setter := getattr(self.model_browser, 'set_component_opacities', None):
+            setter({})
         self.model_browser.set_face_appearances([])
         self.model_browser.set_appearance_palette([])
         manager.clear_scene_selection(render=False)
@@ -3203,6 +3294,12 @@ class LayoutManager:
         return scene.meshes if scene is not None else ()
 
     def open_mesh_import(self):
+        from UI.model.design_intent import ASSEMBLY_DESIGN, ASSEMBLY_MODEL_NOTICE
+
+        if getattr(self.action_manager.parametric_graph, 'design_intent', None) == ASSEMBLY_DESIGN:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+            self.report_status(translate(ASSEMBLY_MODEL_NOTICE))
+            return False
         if not self._direct_model_allowed():
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
@@ -3280,7 +3377,10 @@ class LayoutManager:
     def sync_surface_bodies(self):
         if (scene := getattr(self, 'surface_body_scene', None)) is None:
             return
+        selection = self.action_manager.project_selection
+        selection.surface_scene = scene
         changed = scene.sync(self.action_manager.parametric_graph)
+        selection.prune_surface_selection()
         self.model_browser.set_surface_body_rows(scene.rows)
         if changed:
             self.action_manager.refresh_camera_clipping()
@@ -3289,6 +3389,7 @@ class LayoutManager:
     def set_surface_body_visibility(self, identity, visible):
         if not self.surface_body_scene.set_visible(identity, visible):
             return False
+        self.action_manager.project_selection.prune_surface_selection()
         self.action_manager.refresh_camera_clipping()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
@@ -3331,27 +3432,40 @@ class LayoutManager:
             segment_key, initial = (editing.parameters[key] for key in ('segment_key', 'distance'))
         source = next(item for item in graph.features if item.id == source_id)
 
-        def candidate(distance):
-            params = {'segment_key': segment_key, 'distance': distance}
-            if editing is not None:
-                updated = Feature(editing.id, editing.name, EXTRUDE_SURFACE_KIND, params,
-                                  source_id, editing.suppressed)
-                return graph.replacing(updated)
-            step = Feature.create(translate('Extrude Surface'), EXTRUDE_SURFACE_KIND, params, source_id)
-            return graph.inserting(len(graph.features), [step])
+        from dataclasses import replace
+        from UI.main.signed_surface_review import SignedSurfaceReview
 
+        authored = editing or Feature.create(translate('Extrude Surface'), EXTRUDE_SURFACE_KIND, {}, source_id)
+        baseline = self._model_edit_baseline(manager, graph)
+        plotter = manager.plotter
+
+        def current():
+            return baseline() and manager.plotter is plotter
+
+        def candidate(distance):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
+            step = replace(authored, parameters={'segment_key': segment_key, 'distance': distance})
+            draft = graph.replacing(step) if editing else graph.inserting(len(graph.features), [step])
+            if not isinstance(draft.results.get(step.id), SurfaceBody):
+                raise ValueError(draft.blocked.get(step.id) or 'The surface could not be rebuilt.')
+            return draft
+
+        review = SignedSurfaceReview(plotter, authored.id, current)
         dialog = ExtrudeSurfaceDialog(candidate, manager.document_units, source.name, initial,
-                                      self.window, translate=translate)
+                                      self.window, preview=review, current=current, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
+            dialog.clear_review()
             dialog.deleteLater()
         self.report_status(translate('Exact surface updated. The sketch was not changed.'))
         return True
@@ -3563,31 +3677,57 @@ class LayoutManager:
             else:
                 step = Feature.create(translate(dialog_type.title), kind, settings, source_id)
                 draft = graph.inserting(len(features), [step])
-            return draft if loft else (draft, draft.results[step.id].face)
+            surface = draft.results.get(step.id)
+            if surface is None:
+                raise ValueError(draft.blocked.get(step.id, 'The surface has no valid result.'))
+            return draft, surface.face
 
         path_types = ('Current section', 'Replacement section') if loft else ('Current path', 'Replacement path')
         labels = [(f'{features[identity].name} ({translate(path_types[i])})' if editing else features[identity].name,
                    [identity, key]) for i, (identity, key) in enumerate(paths)]
         dialog_type = LoftSurfaceDialog if loft else (ArcSweepSurfaceDialog if arc else SweepSurfaceDialog)
-        preview_name = 'circular-sweep-preview' if arc else 'straight-surface-sweep-preview'
+        preview_name = ('two-section-loft-preview' if loft else 'circular-sweep-preview' if arc
+                        else 'straight-surface-sweep-preview')
+        preview_actor = original_hidden = None
+
         def preview(face):
-            manager.plotter.remove_actor(preview_name, render=False)
+            nonlocal preview_actor, original_hidden
+            if preview_actor is None and original_hidden is None and (face is None or not current()):
+                return
+            if preview_actor is not None:
+                manager.plotter.remove_actor(preview_actor, render=False)
+                preview_actor = None
+            if original_hidden is not None:
+                actor, visible = original_hidden
+                if manager.plotter.actors.get(f'document-surface-{editing.id}') is actor:
+                    actor.SetVisibility(visible)
+                original_hidden = None
             if face is not None and current():
                 from UI.model.ModelConverter import b123d_to_pro_mesh
-                actor = manager.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
-                                                 opacity=.7, pickable=False, reset_camera=False, render=False)
-                actor.UseBoundsOff()
+
+                preview_actor = manager.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
+                                                         opacity=.7, pickable=False, reset_camera=False, render=False)
+                preview_actor.UseBoundsOff()
+                if editing is not None:
+                    actor = manager.plotter.actors.get(f'document-surface-{editing.id}')
+                    if actor is not None and actor.GetVisibility():
+                        original_hidden = actor, actor.GetVisibility()
+                        actor.SetVisibility(False)
             manager.plotter.render()
+
         kwargs = {} if loft else {
-            'preview': preview, 'fraction': editing.parameters.get(SURFACE_PATH_FRACTION, 1.) if editing else 1.,
+            'fraction': editing.parameters.get(SURFACE_PATH_FRACTION, 1.) if editing else 1.,
             'variables': graph.values_for(editing.id if editing else None),
         }
         if arc:
             kwargs['meridian'] = bool(editing and editing.parameters.get('meridian_section'))
-        dialog = dialog_type(candidate, source.name, labels, self.window,
-                             editing=editing is not None, translate=translate, **kwargs)
+        dialog = None
         try:
-            if run_viewport_tool(self, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            dialog = dialog_type(candidate, source.name, labels, self.window, preview=preview, current=current,
+                                 editing=editing is not None, translate=translate, **kwargs)
+            result = run_viewport_tool(self, dialog)
+            preview(None)
+            if result != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
             if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
@@ -3596,9 +3736,9 @@ class LayoutManager:
                 return False
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
         finally:
-            dialog.deleteLater()
-            if not loft:
-                preview(None)
+            preview(None)
+            if dialog is not None:
+                dialog.deleteLater()
         message = ('Exact ruled Loft updated. Both source sketches were kept.' if loft else
                    'Exact circular Sweep updated. Both source sketches were kept.' if arc else
                    'Exact swept surface updated. Both source sketches were kept.')
@@ -3859,27 +3999,41 @@ class LayoutManager:
             self.report_status(translate(str(exc) or 'The offset source is missing.'))
             return False
 
-        def candidate(distance):
-            params = {**settings, 'distance': distance}
-            if editing is not None:
-                updated = Feature(editing.id, editing.name, SURFACE_KIND, params, source_id, editing.suppressed)
-                return graph.replacing(updated)
-            feature = Feature.create(translate('Offset Surface'), SURFACE_KIND, params, source_id)
-            return graph.inserting(len(features), [feature])
-
         initial = settings.get('distance', 0.)
+        from dataclasses import replace
+        from UI.main.signed_surface_review import SignedSurfaceReview
+
+        authored = editing or Feature.create(translate('Offset Surface'), SURFACE_KIND, {}, source_id)
+        baseline = self._model_edit_baseline(manager, graph)
+        plotter = manager.plotter
+
+        def current():
+            return baseline() and manager.plotter is plotter
+
+        def candidate(distance):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
+            step = replace(authored, parameters={**settings, 'distance': distance})
+            draft = graph.replacing(step) if editing else graph.inserting(len(features), [step])
+            if not isinstance(draft.results.get(step.id), SurfaceBody):
+                raise ValueError(draft.blocked.get(step.id) or 'The surface could not be rebuilt.')
+            return draft
+
+        review = SignedSurfaceReview(plotter, authored.id, current)
         dialog = OffsetSurfaceDialog(candidate, manager.document_units, source.name, initial,
-                                     self.window, translate=translate)
+                                      self.window, preview=review, current=current, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
+            dialog.clear_review()
             dialog.deleteLater()
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
@@ -4034,6 +4188,7 @@ class LayoutManager:
         from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, MIN_CLOSED_FACES, convex_planar_boundary
         from UI.model.capped_surface_stitch import (CAPPED_ROTATIONAL_STITCH, rotational_side_boundary,
                                                    rotational_disk_boundary)
+        from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
@@ -4052,6 +4207,8 @@ class LayoutManager:
                 return False
             surface_id = editing.input_id
             mode = editing.parameters.get('mode')
+            if mode == MANIFOLD_STITCH_MODE:
+                return self.open_manifold_stitch(edit_id=edit_id)
             selected = closed_stitch_surface_ids(surface_id, editing.parameters)[1:]
             base_id = editing.parameters['base_id']
             limit = next(i for i, item in enumerate(features) if item.id == edit_id)
@@ -4104,6 +4261,98 @@ class LayoutManager:
         self.report_status(translate('Watertight stitched solid updated. All original surfaces were kept.'))
         return True
 
+    def open_manifold_stitch(self, *, surface_ids=(), edit_id=None):
+        from dataclasses import replace
+
+        from UI.main.manifold_stitch_dialog import ManifoldStitchDialog
+        from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE, MIN_MANIFOLD_SOURCES
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or graph.latest_solid is not manager.current_part or manager.active_component_occurrence is not None:
+            return False
+        tr = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        baseline = self._model_edit_baseline(manager, graph)
+
+        def current():
+            return baseline() and manager.active_component_occurrence is None
+
+        editing, limit = None, len(graph.features)
+        base_id, selected = graph.latest_solid_id, tuple(surface_ids)
+        if edit_id is not None:
+            editing = graph.feature_step(edit_id)
+            if (editing is None or editing.kind != CLOSED_STITCH_KIND or edit_id not in graph.results
+                    or editing.parameters.get('mode') != MANIFOLD_STITCH_MODE):
+                return False
+            limit = next(i for i, step in enumerate(graph.features) if step.id == edit_id)
+            base_id = editing.parameters['base_id']
+            selected = closed_stitch_surface_ids(editing.input_id, editing.parameters)
+        hidden = set(getattr(getattr(self, 'surface_body_scene', None), 'hidden', ()))
+        saved = set(selected) if editing is not None else set()
+        available = [(f'{name} · {tr("Timeline")} {row}', identity)
+                     for row, identity, name, _ in graph.surface_body_steps()
+                     if row <= limit and (identity not in hidden or identity in saved)]
+        if len(available) < MIN_MANIFOLD_SOURCES:
+            self.report_status(tr('Show at least two earlier native surfaces before starting Closed Manifold Stitch.'))
+            return False
+        allowed = {identity for _, identity in available}
+
+        def review(ids):
+            if not current() or not set(ids) <= allowed:
+                raise ValueError('The model changed while editing the surface.')
+            first, *rest = ids
+            params = {'mode': MANIFOLD_STITCH_MODE, 'surface_ids': rest, 'base_id': base_id}
+            if editing is None:
+                step = Feature.create(tr('Stitch Closed Manifold Solid'), CLOSED_STITCH_KIND, params, first)
+                draft = graph.inserting(limit, [step])
+            else:
+                step = replace(editing, input_id=first, parameters=params)
+                draft = graph if step == editing else graph.replacing(step)
+            if step.id not in draft.results or draft.blocked.keys() - graph.blocked.keys():
+                raise ValueError(draft.blocked.get(step.id, 'A later operation could not rebuild after Closed Manifold Stitch.'))
+            return draft, draft.results[step.id].solids()[-1]
+
+        overlay = None
+
+        def preview(solid):
+            nonlocal overlay
+            plotter = manager.plotter
+            if overlay is None and (solid is None or not current()):
+                return
+            if overlay is not None:
+                plotter.remove_actor(overlay, render=False)
+                overlay = None
+            if solid is not None and current():
+                from UI.model.ModelConverter import b123d_to_pro_mesh
+
+                overlay = plotter.add_mesh(b123d_to_pro_mesh(solid), name='closed-manifold-stitch-preview',
+                                           color='#51bbac', opacity=.68, pickable=False, reset_camera=False, render=False)
+                overlay.UseBoundsOff()
+            plotter.render()
+
+        dialog = None
+        try:
+            dialog = ManifoldStitchDialog(self.window, available, selected, build=review, show=preview,
+                                          current=current, translate=tr)
+            accepted = self.exec_viewport_tool(dialog) == QtWidgets.QDialog.Accepted
+            preview(None)
+            if not accepted or dialog.candidate is None:
+                return False
+            if not current():
+                self.report_status(tr('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate is graph:
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            preview(None)
+            if dialog is not None:
+                dialog.deleteLater()
+        self.report_status(tr('Watertight stitched solid updated. All original surfaces were kept.'))
+        return True
+
     def open_tolerant_stitch(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -4154,19 +4403,32 @@ class LayoutManager:
             self.report_status(translate('Tolerant Stitch needs two rectangular surface bodies.'))
             return False
 
-        previews = ('tolerant-stitch-edge-first', 'tolerant-stitch-edge-second')
+        baseline_current = self._model_edit_baseline(manager, graph)
+        plotter = self.plotter
+        highlights = {}
         def highlight(first_edge, second_edge):
-            for name, edge, color in zip(previews, (first_edge, second_edge), ('#f4a62a', '#eb76ad')):
-                self.plotter.remove_actor(name, render=False)
-                if edge is not None:
-                    actor = self.plotter.add_mesh(manager.sketch_edge_mesh(edge), name=name, color=color,
-                                                  line_width=6., reset_camera=False, pickable=False, render=False)
-                    mapper = actor.GetMapper()
-                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
-                    mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
-            self.plotter.render()
+            changed = False
+            for name, edge, color in zip(('tolerant-stitch-edge-first', 'tolerant-stitch-edge-second'),
+                                          (first_edge, second_edge), ('#f4a62a', '#eb76ad')):
+                prior = highlights.pop(name, None)
+                if prior is not None and plotter.actors.get(name) is prior:
+                    plotter.remove_actor(prior, render=False)
+                    changed = True
+                if edge is None or not baseline_current() or self.plotter is not plotter:
+                    continue
+                actor = highlights[name] = plotter.add_mesh(manager.sketch_edge_mesh(edge), name=name, color=color,
+                                                            line_width=6., reset_camera=False, pickable=False, render=False)
+                actor.UseBoundsOff()
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
+                changed = True
+            if changed:
+                plotter.render()
 
         def candidate(params):
+            if not baseline_current() or self.plotter is not plotter:
+                raise ValueError('The model changed while editing the surface.')
             if editing is not None:
                 step = Feature(editing.id, editing.name, TOLERANT_OPEN_SHELL_KIND, params, surface_id, editing.suppressed)
                 draft = graph.replacing(step)
@@ -4174,19 +4436,23 @@ class LayoutManager:
                 step = Feature.create(translate('Stitch Two Faces with Gap Tolerance'), TOLERANT_OPEN_SHELL_KIND,
                                       params, surface_id)
                 draft = graph.inserting(limit, [step])
-            return draft, self._tolerant_stitch_report(draft.results[step.id], translate)
+            result = draft.results.get(step.id)
+            if not isinstance(result, SewnSurfaceBody):
+                raise ValueError(draft.blocked.get(step.id) or 'The surface could not be rebuilt.')
+            return draft, self._tolerant_stitch_report(result, translate)
 
         dialog = TolerantStitchDialog(candidate, (graph.feature_name(surface_id), first), others, initial,
                                       unit, highlight, self.window, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not baseline_current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
             highlight(None, None)
@@ -4238,7 +4504,11 @@ class LayoutManager:
             self.report_status(translate('Stitch needs two distinct single-face surface bodies.'))
             return False
 
+        baseline_current = self._model_edit_baseline(manager, graph)
+
         def candidate(second_id):
+            if not baseline_current():
+                raise ValueError('The model changed while editing the surface.')
             params = {'second_surface_id': second_id}
             if editing is not None:
                 changed = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
@@ -4249,14 +4519,15 @@ class LayoutManager:
         dialog = dialog_type(candidate, planar[surface_id][0], available, selected,
                                      self.window, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not baseline_current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
         message = ('Exact open shell updated. Both original surfaces were kept.' if kind == OPEN_SHELL_STITCH_KIND
@@ -4315,7 +4586,9 @@ class LayoutManager:
 
         options = [(translate('Face {index}: {source}').format(index=i, source=labels[identity]), identity)
                    for i, identity in enumerate(result.source_ids, 1)]
-        dialog = UnstitchSurfaceDialog(candidate, labels[surface_id], options, highlight, self.window, translate=translate)
+        selected = manager.project_selection.shell_region(surface_id)
+        dialog = UnstitchSurfaceDialog(candidate, labels[surface_id], options, highlight, self.window,
+                                       initial=selected.source_face_ids if selected is not None else (), translate=translate)
         try:
             if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -4525,6 +4798,129 @@ class LayoutManager:
                 self.plotter.remove_actor(name, render=False)
             self.plotter.render()
         self.report_status(translate('Both opposite edges extended. The original surface was kept.'))
+        return True
+
+    def open_trim_spline_range(self, *, surface_id=None):
+        return self.open_parametric_surface_range(surface_id=surface_id, trim=True)
+
+    def open_extend_spline_edge(self, *, surface_id=None):
+        return self.open_parametric_surface_range(surface_id=surface_id)
+
+    def open_parametric_surface_range(self, *, surface_id=None, edit_id=None, trim=False):
+        from dataclasses import replace
+
+        from UI.main.parametric_surface_dialog import ParametricSurfaceDialog
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.parametric_surface_extension import (
+            parametric_extension_edges, parametric_extension_strip, parametric_trim_edges,
+        )
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or manager.active_component_occurrence is not None:
+            return False
+        tr = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        current = self._model_edit_baseline(manager, graph)
+        editing = graph.feature_step(edit_id) if edit_id is not None else None
+        if edit_id is not None:
+            if (editing is None or editing.kind not in (TRIM_PARAMETRIC_SURFACE_KIND, EXTEND_PARAMETRIC_SURFACE_KIND)
+                    or edit_id not in graph.results):
+                return False
+            surface_id, trim = editing.input_id, editing.kind == TRIM_PARAMETRIC_SURFACE_KIND
+        source = graph.results.get(surface_id)
+        actor = getattr(getattr(self, 'surface_body_scene', None), 'actors', {}).get(surface_id)
+        if actor is None or not actor.GetVisibility():
+            self.report_status(tr('Show the source surface in the Browser before selecting an edge.'))
+            return False
+        try:
+            if trim:
+                parametric_trim_edges(source)
+                choices = ()
+            else:
+                choices = parametric_extension_edges(source)
+        except (ValueError, RuntimeError) as error:
+            self.report_status(tr(str(error)))
+            return False
+        kind = TRIM_PARAMETRIC_SURFACE_KIND if trim else EXTEND_PARAMETRIC_SURFACE_KIND
+        name = tr('Trim Spline Range' if trim else 'Extend Spline Trim Edge')
+
+        def still_visible():
+            return (current() and manager.active_component_occurrence is None
+                    and self.surface_body_scene.actors.get(surface_id) is actor and actor.GetVisibility())
+
+        def build(params):
+            if not still_visible():
+                raise ValueError('The model changed while editing the surface.')
+            if editing is None:
+                step = Feature.create(name, kind, params, surface_id)
+                draft = graph.inserting(len(graph.features), [step])
+            else:
+                step = replace(editing, parameters=params)
+                draft = graph if step == editing else graph.replacing(step)
+            result = draft.results.get(step.id)
+            if result is None or draft.blocked.keys() - graph.blocked.keys():
+                raise ValueError(draft.blocked.get(step.id, 'Could not rebuild the spline surface range.'))
+            face = result.face if trim else parametric_extension_strip(source, result, params['side'])
+            return draft, face
+
+        plotter = manager.plotter
+        current_face = current_edge = None
+        face_actor = edge_actor = None
+
+        def preview(face, edge):
+            nonlocal current_face, current_edge, face_actor, edge_actor
+            if (face is not None or edge is not None) and not still_visible():
+                face = edge = None
+            changed = face is not current_face or edge is not current_edge
+            if face is not current_face:
+                if face_actor is not None:
+                    plotter.remove_actor(face_actor, render=False)
+                current_face, face_actor = None, None
+                if face is not None:
+                    face_actor = plotter.add_mesh(b123d_to_pro_mesh(face), name='parametric-surface-range-preview',
+                                                  color='#5bd5bc', opacity=.7, pickable=False, reset_camera=False,
+                                                  render=False)
+                    face_actor.UseBoundsOff()
+                    mapper = face_actor.GetMapper()
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-5., -5.)
+                    current_face = face
+            if edge is not current_edge:
+                if edge_actor is not None:
+                    plotter.remove_actor(edge_actor, render=False)
+                current_edge, edge_actor = None, None
+                if edge is not None:
+                    edge_actor = plotter.add_mesh(manager.sketch_edge_mesh(edge), name='parametric-surface-edge-preview',
+                                                  color='#faa33a', line_width=5., pickable=False, reset_camera=False,
+                                                  render=False, lighting=False)
+                    edge_actor.UseBoundsOff()
+                    current_edge = edge
+            if changed:
+                plotter.render()
+
+        dialog = None
+        try:
+            dialog = ParametricSurfaceDialog(self.window, graph.feature_name(surface_id), trim=trim,
+                                             state=editing.parameters if editing else {}, choices=choices, build=build,
+                                             preview=preview, current=still_visible, units=manager.document_units,
+                                             variables=graph.values_for(edit_id), translate=tr)
+            accepted = self.exec_viewport_tool(dialog) == QtWidgets.QDialog.Accepted
+            preview(None, None)
+            if not accepted or dialog.candidate is None:
+                return False
+            if not still_visible():
+                self.report_status(tr('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate is graph:
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            preview(None, None)
+            if dialog is not None:
+                dialog.deleteLater()
+        self.report_status(tr('Spline surface range updated. The original surface was kept.'))
         return True
 
     def open_extend_sphere(self, *, surface_id):
@@ -6740,9 +7136,6 @@ class LayoutManager:
 
     def show_operation_panel(self, dialog):
         manager = getattr(self, 'action_manager', None)
-        self.operation_panel.setProperty('verticallyCentered',
-                                         not (dialog.property('anchorUnderCube')
-                                              or getattr(manager, 'sketch_editing', False)))
         language = getattr(self, 'shell_language', None)
         full_round_controls = getattr(dialog, 'full_round', None)
         if language is not None and full_round_controls is not None:
@@ -6986,7 +7379,31 @@ class LayoutManager:
         layout.addStretch(1)
         return ribbon
 
+    def sync_design_intent_tabs(self):
+        from UI.model.design_intent import ASSEMBLY_DESIGN
+
+        if not hasattr(self, 'tool_tabs') or not hasattr(self, 'tool_tabs_widgets'):
+            return
+        graph = getattr(self.action_manager, 'parametric_graph', None)
+        assembly = getattr(graph, 'design_intent', None) == ASSEMBLY_DESIGN
+        authoring = ('surface', 'mesh', 'sheet_metal', 'plastic')
+        if assembly and self.tool_tabs.currentWidget() in {self.tool_tabs_widgets.get(key) for key in (*authoring, 'form')}:
+            if (solid := self.tool_tabs_widgets.get('solid')) is not None:
+                self.tool_tabs.setCurrentWidget(solid)
+        for key in authoring:
+            if (widget := self.tool_tabs_widgets.get(key)) is not None:
+                index = self.tool_tabs.indexOf(widget)
+                if index >= 0 and self.tool_tabs.isTabVisible(index) == assembly:
+                    self.tool_tabs.setTabVisible(index, not assembly)
+
     def enter_form_workspace(self):
+        from UI.model.design_intent import ASSEMBLY_DESIGN, ASSEMBLY_MODEL_NOTICE
+
+        graph = getattr(self.action_manager, 'parametric_graph', None)
+        if getattr(graph, 'design_intent', None) == ASSEMBLY_DESIGN:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+            self.report_status(translate(ASSEMBLY_MODEL_NOTICE))
+            return False
         if not self._direct_model_allowed() or self.action_manager.active_component_occurrence is not None:
             return False
         form = self.tool_tabs_widgets['form']
@@ -7039,6 +7456,7 @@ class LayoutManager:
             if form_index >= 0 and self.tool_tabs.isTabVisible(form_index):
                 self.tool_tabs.setTabVisible(form_index, False)
         self._label_design_workspace(key == 'form')
+        self.refresh_ribbon_shortcuts()
         self.update_ribbon_height()
 
     def _label_design_workspace(self, in_form):
@@ -7120,6 +7538,7 @@ class LayoutManager:
         for shortcut, enabled in self._printing_shortcuts:
             shortcut.setEnabled(enabled)
         self._printing_shortcuts = ()
+        self.refresh_ribbon_shortcuts(force=True)
         self.workspace_switcher.setText('DESIGN')
         self.workspace_switcher.setAccessibleName('Design workspace')
         self.tool_tabs.show()
@@ -7257,6 +7676,22 @@ class LayoutManager:
                 entries.setdefault(action.property('commandId') or action.text(), action)
         return workspace, entries
 
+    def palette_shortcut_catalog(self):
+        if not all(hasattr(self, field) for field in ('tool_tabs', 'tool_tabs_widgets', 'action_manager', 'global_actions')):
+            return None, {}
+        workspace, actions = self._active_command_catalog()
+        by_binding, ambiguous = {}, set()
+        for key, action in actions.items():
+            binding = self.ribbon_shortcut_binding(action)
+            if binding is None:
+                continue
+            if binding in by_binding:
+                ambiguous.add(binding)
+            by_binding[binding] = key
+        for binding in ambiguous:
+            by_binding.pop(binding)
+        return workspace, by_binding
+
     def show_command_search(self):
         if self.action_manager.interaction_locked:
             return
@@ -7275,6 +7710,8 @@ class LayoutManager:
         palette.deleteLater()
 
     def command_unavailable(self, key, action):
+        if notice := self.design_command_notice(action):
+            return notice
         manager = self.action_manager
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         if getattr(manager, 'active_component_occurrence', None) is not None and action.property('requiresRootContext'):
@@ -7339,6 +7776,7 @@ class LayoutManager:
         self.timeline_widget.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.timeline_widget.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.timeline_widget.currentRowChanged.connect(self.navigate_timeline)
+        self.timeline_widget.itemSelectionChanged.connect(self.refresh_timeline_geometry)
         self.timeline_widget.itemClicked.connect(self.pick_extrusion_timeline_sketch)
         self.timeline_widget.itemDoubleClicked.connect(self.inspect_timeline_entry)
         self.timeline_widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
@@ -7431,6 +7869,7 @@ class LayoutManager:
     def update_timeline_controls(self):
         if not hasattr(self, 'timeline_controls'):
             return
+        self.refresh_timeline_geometry()
         row, last = self.timeline_widget.currentRow(), self.timeline_widget.count() - 1
         parametric = self.action_manager.parametric_graph is not None and last > 0
         can_preview = parametric and self.can_move_history_marker()
@@ -7772,6 +8211,9 @@ class LayoutManager:
             return self.open_shell_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sew:'):
             return self.open_shell_stitch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_select_region:'):
+            from UI.main.shell_face_region import select_shell_region
+            return select_shell_region(self, command.removeprefix('surface_body_select_region:'))
         if command.startswith('surface_body_unstitch:'):
             return self.open_unstitch_surface(command.split(':', 1)[1])
         if command.startswith('surface_body_isocurve:'):
@@ -7901,7 +8343,10 @@ class LayoutManager:
         if manager.sketch_editing:
             self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
         elif not manager.selecting_sketch_plane:
-            manager.activate_sketch_mode(use_preselection=True)
+            if manager.active_component_occurrence is None:
+                manager.activate_sketch_mode(use_preselection=True)
+            else:
+                manager.activate_sketch_mode(use_preselection=True, for_component=True)
 
     def select_project_objects(self, keys):
         if self.action_manager.project_selection.select(keys):
@@ -8095,6 +8540,10 @@ class LayoutManager:
         from UI.main.component_commands import open_new_component
         return open_new_component(self)
 
+    def commit_body_ownership_drag(self, plan, destination):
+        from UI.main.component_commands import commit_body_ownership_transfer
+        return commit_body_ownership_transfer(self, plan, destination)
+
     def transfer_component_bodies(self, key=None):
         from UI.main.component_commands import move_bodies_to_component
         return move_bodies_to_component(self, key)
@@ -8216,6 +8665,8 @@ class LayoutManager:
                 self.rename_browser_object(key, item.text(0))
             elif command == 'opacity' and key[0] == 'body':
                 self.change_body_opacity(key, opacity)
+            elif command == 'opacity' and key[0] == 'component':
+                self.change_component_opacity(key, opacity)
             elif command == 'delete':
                 self.delete_browser_object(key, item.text(0), item.checkState(0) == QtCore.Qt.Checked)
             elif command == 'edit_sketch':
@@ -8236,6 +8687,32 @@ class LayoutManager:
             QtWidgets.QMessageBox.warning(self.window, 'Project browser', str(exc))
         finally:
             browser.setEnabled(True)
+
+    def change_component_opacity(self, key, opacity=None):
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or not self._direct_model_allowed():
+            return False
+        browser = self.model_browser
+        baseline, part = browser.component_opacity_snapshot(), manager.current_part
+        selected = set(browser.selected_object_keys()) | manager.project_selection.keys()
+        targets = {identity for kind, identity in selected if kind == 'component'} if key in selected else {key[1]}
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        if opacity is None:
+            current = {browser.component_opacity(occurrence) for occurrence in targets}
+            value = next(iter(current)) if len(current) == 1 else DEFAULT_BODY_OPACITY
+            opacity, accepted = self.panel_inputs.getInt(
+                self.window, translate('Custom Opacity…'), translate('Opacity (%)'), value,
+                MIN_BODY_OPACITY, DEFAULT_BODY_OPACITY, 1)
+            if not accepted:
+                return False
+        if (manager.parametric_graph is not graph or manager.current_part is not part
+                or browser.component_opacity_snapshot() != baseline or not self._direct_model_allowed()):
+            return False
+        if browser.apply_component_opacity(targets, opacity):
+            self.report_status(translate('Component opacity set to {opacity}%.').format(opacity=opacity))
+            return True
+        return False
 
     def change_body_opacity(self, key, opacity=None):
         manager = self.action_manager
@@ -8758,7 +9235,7 @@ class LayoutManager:
         view_isometric(self.plotter, orientation)
 
     def show_scene_context_menu(self, position):
-        if (gesture := getattr(self, 'marking_gesture', None)) is not None:
+        if (gesture := getattr(self, 'marking_gesture', None)) is not None and gesture.enabled():
             gesture.open_menu(position)
 
     def edit_sketch_offset_distance(self, offset_id):
@@ -9441,9 +9918,12 @@ class LayoutManager:
         group.open_shortcut_settings = self.open_ribbon_shortcut_settings
         group.setProperty('ribbonSecondary', workspace == 'solid' and key in ('configure', 'insert', 'assemble'))
         self.add_menu_commands(group.menu, commands, sketch=sketch, ribbon=True)
+        for action in group.menu.actions():
+            action.setProperty('designWorkspace', workspace)
+            action.setProperty('designRibbonGroup', key)
         if not sketch and key in ('create', 'modify', 'construct', 'assemble'):
             for action in group.menu.actions():
-                if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus', 'extrude'):
+                if action.property('toolKey') not in ('sketch', 'box', 'cylinder', 'sphere', 'cone', 'torus', 'extrude'):
                     action.setProperty('requiresRootContext', True)
         family_by_key = {tool: family for family, tools in families for tool in tools}
         for action in group.menu.actions():
@@ -10364,6 +10844,7 @@ class LayoutManager:
             ("parametric_parameters", "Edit named parameters", self.edit_graph_parameters),
             ("parametric_convert", "Convert legacy model to parametric", convert_legacy_model),
             ("new", "New Project", lambda: self.documents.new()),
+            ("new_design_type", "New Design…", lambda: self.documents.choose_new()),
             ("save", "Save model", save_model_snapshot),
             ("save_as", "Save model as…", lambda: self.documents.save(save_as=True)),
             ("derive_to_new", "Derive to New Design…", lambda: self.run_browser_command('derive_to_new')),

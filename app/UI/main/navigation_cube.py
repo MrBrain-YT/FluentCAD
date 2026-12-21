@@ -315,11 +315,15 @@ class NavigationCube(QtWidgets.QFrame):
             self.modeling_orientation = orientation
             self._end_drag()
             self._hover(None, '')
+            self._sync_face_controls()
 
     def set_cube_front(self, front):
         if self.cube_front != front:
             self.cube_front = front
             self._end_drag()
+            self._hover(None, '')
+            self._sync_face_controls()
+            self.update()
 
     def set_cube_size(self, size, *, automatic=False):
         self.configured_size = size
@@ -358,7 +362,8 @@ class NavigationCube(QtWidgets.QFrame):
         return super().eventFilter(watched, event)
 
     def _sync_face_controls(self):
-        face = self.rotatable and is_standard_face_view(self._camera.GetDirectionOfProjection())
+        direction = from_world(self._camera.GetDirectionOfProjection(), self.modeling_orientation, self.cube_front)
+        face = self.rotatable and is_standard_face_view(direction)
         for button in self.face_controls:
             if button.isHidden() == face:
                 button.setVisible(face)

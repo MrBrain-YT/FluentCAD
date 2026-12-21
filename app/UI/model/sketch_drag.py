@@ -155,7 +155,7 @@ def add_sketch_constraint(graph, feature_id, constraint):
     params = deepcopy(feature.parameters)
     params.setdefault('constraints', []).append(deepcopy(constraint))
     return FeatureGraph((replace(item, parameters=params) if item.id == feature_id else item
-                         for item in features), graph.parameters)
+                         for item in features), graph.parameters, previous=graph)
 
 
 def remove_sketch_constraint(graph, feature_id, index):

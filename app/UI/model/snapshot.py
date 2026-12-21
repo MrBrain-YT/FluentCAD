@@ -35,6 +35,10 @@ from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
                                      has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
+from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_ARCHIVE_VERSION, MANIFOLD_STITCH_MODE
+from UI.model.parametric_surface_extension import (
+    EXTEND_PARAMETRIC_SURFACE_KIND, PARAMETRIC_SURFACE_EXTEND_VERSION, TRIM_PARAMETRIC_SURFACE_KIND,
+)
 from UI.model.cylindrical_surface_thicken import (
     CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
 )
@@ -43,6 +47,14 @@ from UI.model.sketch_text_frame import (
 )
 from UI.model.appearance_palette import has_appearance_asset_manifest, has_appearance_finish_manifest
 from UI.model.document_view import validate_document_view
+from UI.model.shell_region_bookmark import SHELL_REGION_SET_ARCHIVE_VERSION, has_shell_region_bookmarks
+from UI.model.component_opacity import COMPONENT_OPACITY_ARCHIVE_VERSION, validate_component_opacities
+from UI.model.component_origin_frame import COMPONENT_ORIGIN_ARCHIVE_VERSION, validate_component_origins
+from UI.model.component_sketch_scope import COMPONENT_SKETCH_ARCHIVE_VERSION, read_sketch_scope
+from UI.model.modeling_orientation import ORIENTED_VIEWCUBE_ARCHIVE_VERSION, validate_cube_front
+from UI.model.design_intent import (
+    ASSEMBLY_DESIGN, DESIGN_INTENT_ARCHIVE_VERSION, HYBRID_DESIGN, validate_design_intent,
+)
 from UI.model.face_appearance import validate_face_appearances
 from UI.model.surface_analysis import has_custom_zebra_manifest, has_environment_analysis_manifest
 from UI.model.sketch_fit_insert import has_sketch_fit_insert_manifest
@@ -113,7 +125,7 @@ from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, has_v45_sweep_options
 from UI.model.surface_body import SURFACE_PATH_FRACTION
-from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
+from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND, POSITION_SET_KIND, RIGID_POSITION_SET_KIND
 from UI.model.joint_center_basis import validate_body_x
@@ -176,6 +188,15 @@ def _uses_v28_data(manifest):
             or type(front) is int and front in (1, 2, 3))
 
 
+def _uses_oriented_viewcube(manifest):
+    view = manifest.get('view')
+    if not isinstance(view, dict) or 'cube_front' not in view:
+        return False
+    front = view['cube_front']
+    validate_cube_front(front)
+    return isinstance(front, (list, tuple))
+
+
 def _uses_v30_data(manifest):
     return (has_sketch_fit_insert_manifest(manifest)
             or has_component_manifest(manifest, (PATH_DIRECTION_PATTERN_KIND,)))
@@ -193,6 +214,57 @@ def _snapshot_graph_records(manifest):
     if isinstance(draft, dict):
         graphs.append(draft.get('graph'))
     return graphs
+
+
+def _snapshot_design_intent(manifest):
+    """Keep the explicit intent consistent across the main graph and its history."""
+    graphs = [record for record in _snapshot_graph_records(manifest) if isinstance(record, dict)]
+    if not any('design_intent' in record for record in graphs):
+        return HYBRID_DESIGN
+    primary = manifest.get('feature_graph')
+    if not isinstance(primary, dict):
+        raise ValueError('Typed design archives require a primary feature graph.')
+    value = validate_design_intent(primary.get('design_intent', HYBRID_DESIGN))
+    if any(validate_design_intent(record.get('design_intent', HYBRID_DESIGN)) != value for record in graphs):
+        raise ValueError('A typed design and its history must use the same design type.')
+    if value == ASSEMBLY_DESIGN and (manifest.get('meshes') or manifest.get('canvas_image')
+                                    or any(manifest.get('undo', ())) or any(manifest.get('redo', ()))):
+        raise ValueError('Assembly Design archives cannot include authored mesh, canvas, or legacy modeling history.')
+    return value
+
+
+def _uses_component_sketches(manifest):
+    return any(read_sketch_scope(args) is not None for args in _feature_records(manifest, 'planar_sketch'))
+
+
+def _uses_component_origin_visibility(manifest):
+    view = manifest.get('view')
+    return (isinstance(view, dict) and 'component_origins' in view
+            and bool(validate_component_origins(view['component_origins'])))
+
+
+def _uses_component_opacities(manifest):
+    view = manifest.get('view')
+    return (isinstance(view, dict) and 'component_opacities' in view
+            and bool(validate_component_opacities(view['component_opacities'])))
+
+
+def _uses_typed_design_capabilities(manifest):
+    if _snapshot_design_intent(manifest) != HYBRID_DESIGN:
+        return True
+    # External mover ownership is also available in Hybrid Design. An older
+    # reader would not be able to replay that relationship even in a Hybrid.
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(steps := graph.get('features'), list):
+            continue
+        external = {step.get('id') for step in steps if isinstance(step, dict)
+                    and isinstance(step.get('id'), str) and step.get('kind') in (EXTERNAL_KIND, DETACHED_KIND)}
+        if any(isinstance(step, dict) and isinstance(kind := step.get('kind'), str)
+               and kind in ASSEMBLY_JOINT_KINDS
+               and isinstance(args := step.get('parameters'), dict)
+               and isinstance(component := args.get('component'), str) and component in external for step in steps):
+            return True
+    return False
 
 
 def _uses_extended_joint_limits(manifest):
@@ -1313,7 +1385,9 @@ def _sheet_archive_version(manifest):
     return required
 
 
-_SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200, 202, 203, 208, 209, 210, 212, 213)
+_SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
+                             202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
+                             PARAMETRIC_SURFACE_EXTEND_VERSION)
 
 
 def _surface_archive_version(manifest):
@@ -1347,6 +1421,8 @@ def _surface_archive_version(manifest):
         (210, (SPHERE_EXTEND_KIND,), None),
         (212, (SOLID_TRIM_SURFACE_KIND,), None),
         (213, (UNTRIM_KIND,), lambda args: args.get('remove') == NATIVE_UNTRIM),
+        (MANIFOLD_STITCH_ARCHIVE_VERSION, (CLOSED_STITCH_KIND,), lambda args: args.get('mode') == MANIFOLD_STITCH_MODE),
+        (PARAMETRIC_SURFACE_EXTEND_VERSION, (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND), None),
     )
     by_kind = {}
     for version, kinds, accepts in reversed(introduced):
@@ -1586,6 +1662,12 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 79
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
+                              DESIGN_INTENT_ARCHIVE_VERSION if _uses_typed_design_capabilities(manifest) else 0,
+                              COMPONENT_OPACITY_ARCHIVE_VERSION if _uses_component_opacities(manifest) else 0,
+                              COMPONENT_ORIGIN_ARCHIVE_VERSION if _uses_component_origin_visibility(manifest) else 0,
+                              COMPONENT_SKETCH_ARCHIVE_VERSION if _uses_component_sketches(manifest) else 0,
+                              ORIENTED_VIEWCUBE_ARCHIVE_VERSION if _uses_oriented_viewcube(manifest) else 0,
+                              SHELL_REGION_SET_ARCHIVE_VERSION if has_shell_region_bookmarks(manifest.get('view')) else 0,
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
                               HEAL_ADVANCED_PARTITIONS_VERSION if _uses_advanced_seam_heal(manifest) else 0,
                               CONE_VECTOR_SPLIT_VERSION if _uses_cone_vector_split(manifest) else 0,
@@ -2038,6 +2120,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          HEAL_CURVED_MOUTHS_VERSION, SPLIT_FACE_TOOL_OPTIONS_VERSION,
                                                                          ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION,
                                                                          CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
+                                                                         DESIGN_INTENT_ARCHIVE_VERSION,
+                                                                         COMPONENT_OPACITY_ARCHIVE_VERSION,
+                                                                         COMPONENT_ORIGIN_ARCHIVE_VERSION,
+                                                                         COMPONENT_SKETCH_ARCHIVE_VERSION,
+                                                                         ORIENTED_VIEWCUBE_ARCHIVE_VERSION,
+                                                                         SHELL_REGION_SET_ARCHIVE_VERSION,
                                                                          CIRCULAR_CHORD_ARCHIVE,
                                                                          ARC_RADIUS_ARCHIVE,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
@@ -2092,6 +2180,27 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= SHELL_REGION_SET_ARCHIVE_VERSION
+                    and has_shell_region_bookmarks(manifest.get('view')) != (version == SHELL_REGION_SET_ARCHIVE_VERSION)):
+                raise ValueError('Invalid shell region selection set archive version.')
+            if (version <= ORIENTED_VIEWCUBE_ARCHIVE_VERSION
+                    and _uses_oriented_viewcube(manifest) != (version == ORIENTED_VIEWCUBE_ARCHIVE_VERSION)):
+                raise ValueError('Invalid oriented ViewCube archive version.')
+            component_sketches = _uses_component_sketches(manifest)
+            if (version <= COMPONENT_SKETCH_ARCHIVE_VERSION
+                    and component_sketches != (version == COMPONENT_SKETCH_ARCHIVE_VERSION)):
+                raise ValueError('Invalid component sketch ownership archive version.')
+            component_origins = _uses_component_origin_visibility(manifest)
+            if (version <= COMPONENT_ORIGIN_ARCHIVE_VERSION
+                    and component_origins != (version == COMPONENT_ORIGIN_ARCHIVE_VERSION)):
+                raise ValueError('Invalid component origin visibility archive version.')
+            component_opacity = _uses_component_opacities(manifest)
+            if (version <= COMPONENT_OPACITY_ARCHIVE_VERSION
+                    and component_opacity != (version == COMPONENT_OPACITY_ARCHIVE_VERSION)):
+                raise ValueError('Invalid component opacity archive version.')
+            typed_design = _uses_typed_design_capabilities(manifest)
+            if version <= DESIGN_INTENT_ARCHIVE_VERSION and typed_design != (version == DESIGN_INTENT_ARCHIVE_VERSION):
+                raise ValueError('Invalid design type archive version.')
             if version < CONE_VECTOR_LINK_VERSION and any(has_sketch_surface_projection_manifest(manifest,mode)
                                                            for mode in VECTOR_CONE_MODES):
                 raise ValueError('Unsupported exact cone surface projection archive data.')

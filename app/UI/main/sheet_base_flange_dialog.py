@@ -2,6 +2,7 @@
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature
@@ -182,7 +183,16 @@ def open_sheet_base_flange(owner, *, edit_id=None):
     initial = editing.parameters if editing else None
     feature_id = editing.id if editing else Feature.create(translate('Base Flange'), BASE_FLANGE_KIND, {}, source_id).id
 
+    baseline = owner._model_edit_baseline(manager, graph)
+    plotter = manager.plotter
+
+    def current():
+        return (baseline() and manager.plotter is plotter
+                and getattr(manager, 'active_component_occurrence', None) is None)
+
     def candidate(rule, orientation):
+        if not current():
+            raise ValueError('The model changed while editing the flange.')
         params = flange_parameters(profile_key, base_id, rule, orientation)
         feature = Feature(feature_id, editing.name if editing else translate('Base Flange'),
                           BASE_FLANGE_KIND, params, source_id, editing.suppressed if editing else False)
@@ -193,30 +203,32 @@ def open_sheet_base_flange(owner, *, edit_id=None):
 
     def preview(shape):
         nonlocal preview_actor
-        plotter = manager.plotter
         if preview_actor is None and shape is None:
             return
         if preview_actor is not None:
-            plotter.remove_actor(preview_actor, render=False)
+            if plotter.actors.get('sheet-base-flange-preview') is preview_actor:
+                plotter.remove_actor(preview_actor, render=False)
             preview_actor = None
-        if shape is not None:
+        if shape is not None and current():
             from UI.model.ModelConverter import b123d_to_pro_mesh
             mesh = b123d_to_pro_mesh(shape, .1, .2)
             preview_actor = plotter.add_mesh(mesh, name='sheet-base-flange-preview', pickable=False,
                                              reset_camera=False, render=False, color='#8bbdf2', opacity=.62)
+            preview_actor.UseBoundsOff()
         plotter.render()
 
     dialog = SheetBaseFlangeDialog(source.name, manager.document_units, candidate, preview,
                                   parent=owner.window, initial=initial, translate=translate)
     try:
-        if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
             return False
-        if manager.parametric_graph is not graph or graph.latest_solid is not manager.current_part:
+        if not current() or not owner._direct_model_allowed():
             owner.report_status(translate('The model changed while editing the flange.'))
             return False
         if dialog.candidate.to_data() == graph.to_data():
             return False
-        manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+            return False
     finally:
         preview(None)
         dialog.deleteLater()

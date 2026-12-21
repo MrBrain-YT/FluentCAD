@@ -1591,6 +1591,89 @@ class OperationPanelTest(unittest.TestCase):
         self.assertEqual(owner.operation_title.text(), 'Sketch')
         owner.operation_panel.close()
 
+    def test_ordinary_model_panels_dock_under_cube_and_restore_nested_editor(self):
+        from UI.main.offset_surface_dialog import OffsetSurfaceDialog
+
+        owner = LayoutManager.__new__(LayoutManager)
+        frame = QtWidgets.QFrame()
+        owner.render_container = frame
+        self.addCleanup(frame.close)
+        owner.show_scene_context_menu = Mock()
+        owner.browser_toggle = QtWidgets.QToolButton(frame)
+        owner.view_menu = QtWidgets.QMenu(frame)
+        owner.command_actions = {key: owner.view_menu.addAction(key) for key in ('fit', 'projection')}
+        with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **kw: QtWidgets.QWidget(parent)):
+            owner.add_3d_viewport()
+        frame.resize(960, 720)
+        frame.show()
+        frame.activateWindow()
+        panel = owner.operation_panel
+        footprint = [146, 152]
+        panel.navigation_size = lambda: tuple(footprint)
+        outer = QtWidgets.QDialog()
+        outer.setWindowTitle('Modeling tool')
+        form = QtWidgets.QFormLayout(outer)
+        fields = []
+        for i in range(32):
+            field = QtWidgets.QLineEdit(str(i), outer)
+            fields.append(field)
+            form.addRow(f'Parameter {i + 1}', field)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        form.addRow(buttons)
+        owner.show_operation_panel(outer)
+        panel.host_buttons(outer)
+        self.app.processEvents()
+        panel.queue_reposition()
+        fields[17].setFocus()
+        self.app.processEvents()
+        scrollbar = owner.operation_scroll.verticalScrollBar()
+        self.assertGreater(scrollbar.maximum(), 0)
+        self.assertIs(self.app.focusWidget(), fields[17])
+        scrollbar.setValue(scrollbar.maximum() // 2)
+        scroll_position = scrollbar.value()
+        self.assertGreater(scroll_position, 0)
+        self.assertEqual(panel.geometry().top(), 12 + footprint[1])
+        self.assertEqual(panel.geometry().right(), owner.viewport.width() - 13)
+
+        owner.panel_inputs = PanelInputs(owner)
+        build = Mock()
+        nested = OffsetSurfaceDialog(build, 'mm', 'Source name', .4)
+        self.addCleanup(nested.close)
+        seen = {}
+        def review():
+            try:
+                seen['parent'] = nested.parentWidget()
+                seen['outer_hidden'] = outer.isHidden()
+                seen['footer'] = nested.buttons.parentWidget()
+                seen['top'] = panel.geometry().top()
+            finally:
+                nested.reject()
+        QtCore.QTimer.singleShot(0, review)
+        self.assertEqual(owner.exec_viewport_tool(nested), QtWidgets.QDialog.Rejected)
+        build.assert_not_called()
+        self.assertEqual(seen, {'parent': owner.operation_content, 'outer_hidden': True,
+                                'footer': panel.footer, 'top': 12 + footprint[1]})
+        self.assertEqual(owner.operation_title.text(), 'Modeling tool')
+        self.assertIs(buttons.parentWidget(), panel.footer)
+        self.assertEqual(scrollbar.value(), scroll_position)
+        self.assertIs(self.app.focusWidget(), fields[17])
+
+        footprint[:] = [112, 118]
+        panel.queue_reposition()
+        self.assertEqual(panel.geometry().top(), 12 + footprint[1])
+        owner.operation_title.click()
+        self.assertTrue(owner.operation_scroll.isHidden())
+        self.assertEqual(panel.geometry().top(), 12 + footprint[1])
+        frame.resize(960, 160)
+        owner.operation_title.click()
+        self.app.processEvents()
+        panel.queue_reposition()
+        self.assertLess(panel.geometry().right(), owner.viewport.width() - footprint[0])
+        self.assertTrue(owner.viewport.rect().contains(panel.geometry()))
+        self.assertIs(buttons.parentWidget(), panel.footer)
+        self.assertTrue(panel.footer.isVisible())
+        panel.return_buttons(outer)
+
     def test_overlay_tracks_right_edge_and_collapses_to_header(self):
         viewport = QtWidgets.QWidget()
         viewport.resize(800, 600)

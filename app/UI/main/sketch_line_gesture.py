@@ -5,9 +5,10 @@ from UI.model.tools.Line import Line
 
 
 class SketchLineGesture(QtCore.QObject):
-    def __init__(self, view, manager, display_point):
+    def __init__(self, view, manager, display_point, *, navigation_press=lambda _event: False):
         super().__init__(view)
         self.view, self.manager, self.display_point = view, manager, display_point
+        self.navigation_press = navigation_press
         self.tool = None
         view.installEventFilter(self)
 
@@ -33,6 +34,8 @@ class SketchLineGesture(QtCore.QObject):
             return False
 
         active = manager.active_tool
+        if pressed and self.tool is None and self.navigation_press(event):
+            return False
         if pressed:
             if (not isinstance(active, Line) or not active.is_drawing or manager.interaction_locked
                     or not manager.sketch_editing or getattr(manager, 'viewport_navigation_mode', None)):

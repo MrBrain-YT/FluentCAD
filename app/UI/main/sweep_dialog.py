@@ -5,6 +5,7 @@ import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.operation_fields import SelectionInput, preview_checkbox
 from UI.main.sweep_preview_inspection import SweepInspection
 from UI.model.feature_graph import Feature, FeatureGraph, sketch_profile_index
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -85,15 +86,16 @@ class SweepDialog(QtWidgets.QDialog):
         self.message = QtWidgets.QLabel(self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        choose_profile = QtWidgets.QPushButton(self.translate('Select Profile'), self)
-        choose_profile.clicked.connect(self.select_profile)
+        self.section_picker = self._selection_field('Profile', self.select_profile, self.select_profile)
         profile_buttons = QtWidgets.QHBoxLayout()
-        profile_buttons.addWidget(choose_profile, 1)
+        profile_buttons.addWidget(self.section_picker, 1)
         self.face_button = QtWidgets.QPushButton(self.translate('Planar Face'), self)
         self.face_button.clicked.connect(self.toggle_face)
         self.face_button.setVisible(self.stock is not None)
         profile_buttons.addWidget(self.face_button, 1)
         layout.addLayout(profile_buttons)
+        self.path_picker = self._selection_field('Sweep Path', self.select_sketch_path, self.remove_path)
+        layout.addWidget(self.path_picker)
         self.edge_button = QtWidgets.QPushButton(self.translate('Select Solid Edge'), self)
         self.edge_button.clicked.connect(self.toggle_edge)
         self.edge_button.setVisible(bool(self.stock_edges))
@@ -112,9 +114,11 @@ class SweepDialog(QtWidgets.QDialog):
         self.tangent_button = QtWidgets.QPushButton(self.translate('Extend Path Tangents'), self)
         self.tangent_button.clicked.connect(self.extend_path)
         layout.addWidget(self.tangent_button)
-        self.guide_button = QtWidgets.QPushButton(self.translate('Select Guide Rail'), self)
-        self.guide_button.clicked.connect(self.toggle_guide)
-        layout.addWidget(self.guide_button)
+        self.rail_picker = self._selection_field('Guide Rail', self.toggle_guide, self.remove_rail)
+        self.guide_button = self.rail_picker.button
+        self.clear_rail = self.rail_picker.clear_button
+        self.clear_rail.setObjectName('sweep-clear-guide-rail')
+        layout.addWidget(self.rail_picker)
         rail_buttons = QtWidgets.QHBoxLayout()
         self.native_rail_button = QtWidgets.QPushButton(self.translate('Select Model Rail Edges'), self)
         self.native_rail_button.setObjectName('sweep-select-model-rail')
@@ -126,18 +130,11 @@ class SweepDialog(QtWidgets.QDialog):
         self.finish_rail.clicked.connect(self.finish_model_guide)
         self.finish_rail.hide()
         rail_buttons.addWidget(self.finish_rail)
-        self.clear_rail = QtWidgets.QPushButton(self.translate('Clear Rail'), self)
-        self.clear_rail.setObjectName('sweep-clear-guide-rail')
-        self.clear_rail.clicked.connect(self.remove_rail)
-        self.clear_rail.hide()
-        rail_buttons.addWidget(self.clear_rail)
         layout.addLayout(rail_buttons)
-        self.surface_button = QtWidgets.QPushButton(self.translate('Select Guide Surface'), self)
-        self.surface_button.clicked.connect(self.toggle_surface)
-        layout.addWidget(self.surface_button)
-        self.clear_surface = QtWidgets.QPushButton(self.translate('Clear Guide Surface'), self)
-        self.clear_surface.clicked.connect(self.remove_surface)
-        layout.addWidget(self.clear_surface)
+        self.surface_picker = self._selection_field('Guide Surface', self.toggle_surface, self.remove_surface)
+        self.surface_button = self.surface_picker.button
+        self.clear_surface = self.surface_picker.clear_button
+        layout.addWidget(self.surface_picker)
         form = QtWidgets.QFormLayout()
         form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
@@ -239,11 +236,14 @@ class SweepDialog(QtWidgets.QDialog):
         self.analysis_message.setWordWrap(True)
         checks.addRow(self.analysis_message)
         self.analysis_form = checks
+        self.analysis_group = analysis
         for field in (self.analysis_mode, self.analysis_curvature):
             field.currentIndexChanged.connect(self._refresh_inspection)
         for field in (self.analysis_detail, self.analysis_limit):
             field.valueChanged.connect(self._refresh_inspection)
         self._refresh_inspection(render=False)
+        self.show_preview = preview_checkbox(self, self.translate, self._refresh_preview)
+        layout.addWidget(self.show_preview)
         layout.addWidget(analysis)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel, self)
@@ -271,6 +271,36 @@ class SweepDialog(QtWidgets.QDialog):
             self._refresh_preview()
         else:
             self.select_profile()
+
+    def _selection_field(self, label, pick, clear):
+        localized = self.translate(label)
+        field = SelectionInput(localized, pick, clear)
+        field.button.setAccessibleName(self.translate('Select {field}').format(field=localized))
+        caption = self.translate('Clear {field}').format(field=localized)
+        field.clear_button.setAccessibleName(caption)
+        field.clear_button.setToolTip(caption)
+        return field
+
+    def _sync_pick_fields(self):
+        section = bool(self.profile or self.face_profile)
+        path_count = len(self.solid_path) - 1 if self.solid_chain and self.solid_path else (
+            1 if self.solid_path else len(self.path))
+        self.section_picker.set_selection(
+            self.translate('Profile selected' if section else 'Select Profile'), section,
+            picking=self.choosing_profile and not self.choosing_face)
+        self.path_picker.set_selection(
+            self.translate('Path · {count}' if path_count else 'Select Sweep Path').format(count=path_count),
+            bool(path_count), picking=self.choosing_chain or self.choosing_edge)
+        self.path_picker.button.setEnabled(section and bool(self.curves))
+        rail_label = ('Done picking rail' if self.choosing_guide else 'Guide Rail selected' if self.model_guide
+                      else 'Guide Rail · {count}' if self.guide else 'Select Guide Rail')
+        self.rail_picker.set_selection(self.translate(rail_label).format(count=len(self.guide)),
+                                       bool(self.model_guide or self.guide),
+                                       picking=self.choosing_guide or self.choosing_model_guide)
+        self.surface_picker.set_selection(
+            self.translate('Cancel surface selection' if self.choosing_surface else
+                           'Guide Surface · Change' if self.guide_surface else 'Select Guide Surface'),
+            self.guide_surface is not None, picking=self.choosing_surface)
 
     def accept(self):
         if self.manager.parametric_graph is not self.graph or self.graph.to_data() != self.revision:
@@ -437,7 +467,28 @@ class SweepDialog(QtWidgets.QDialog):
         self.rail_pending.clear()
         self.exact_round_rail.setChecked(False)
         self.scaling.setCurrentIndex(self.scaling.findData('none'))
+        if not (self.choosing_profile or self.choosing_face):
+            self._show_path()
+        self._refresh_preview()
+
+    def select_sketch_path(self):
+        if self.choosing_profile or not self.curves:
+            return
+        self.choosing_face = self.choosing_edge = self.choosing_chain = self.choosing_model_guide = False
+        self.choosing_guide = self.choosing_surface = False
+        self.chain_pending.clear()
+        self.rail_pending.clear()
         self._show_path()
+        self._refresh_preview()
+
+    def remove_path(self):
+        self.path.clear()
+        self.solid_path = None
+        self.solid_chain = False
+        self.choosing_edge = self.choosing_chain = False
+        self.chain_pending.clear()
+        if not (self.choosing_profile or self.choosing_face):
+            self._show_path()
         self._refresh_preview()
 
     def extend_path(self):
@@ -510,7 +561,8 @@ class SweepDialog(QtWidgets.QDialog):
             actor = self.manager.plotter.add_mesh(b123d_to_pro_mesh(face), color='#3498db', opacity=.48,
                                                    reset_camera=False, render=False)
             self.actors[actor] = feature_id, index
-        self.message.setText('Click a closed sketch profile in the scene.')
+        self._sync_pick_fields()
+        self.message.setText(self.translate('Click a closed sketch profile in the scene.'))
         self.manager.plotter.reset_camera_clipping_range()
         self.manager.plotter.render()
 
@@ -772,17 +824,12 @@ class SweepDialog(QtWidgets.QDialog):
 
     def _refresh_preview(self):
         self._clear_preview()
-        label = ('Done picking rail' if self.choosing_guide else
-                 'Guide Rail · {count}' if self.guide else 'Select Guide Rail')
-        self.guide_button.setText(self.translate(label).format(count=len(self.guide)))
-        self.surface_button.setText(self.translate('Cancel surface selection' if self.choosing_surface else
-                                                   'Guide Surface · Change' if self.guide_surface else 'Select Guide Surface'))
-        self.clear_surface.setVisible(self.guide_surface is not None)
+        self._sync_pick_fields()
+        self.analysis_group.setVisible(self.show_preview.isChecked())
         self.form.setRowVisible(self.certified_guide, self.guide_surface is not None)
         has_rail = bool(self.guide or self.model_guide)
         self.form.setRowVisible(self.scaling, has_rail or self.choosing_guide)
         self.form.setRowVisible(self.exact_round_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
-        self.clear_rail.setVisible(has_rail and not self.choosing_model_guide)
         # A zero twist or taper has no effect in a guided sweep. Keep a
         # nonzero value visible so an incompatible draft can be corrected.
         guided = has_rail or self.guide_surface is not None
@@ -805,6 +852,8 @@ class SweepDialog(QtWidgets.QDialog):
                                  + f' ({len(self.rail_pending)})')
         elif self.choosing_face:
             self.message.setText('Click the planar face that defines the sweep section.')
+        elif self.choosing_profile:
+            self.message.setText(self.translate('Click a closed sketch profile in the scene.'))
         elif self.choosing_chain:
             self.message.setText(self.translate('Pick connected edges on one body. Pick again to remove an edge.')
                                  + f' ({len(self.chain_pending)})')
@@ -867,17 +916,18 @@ class SweepDialog(QtWidgets.QDialog):
                         feature = replace(feature, parameters=selection)
                         candidate = self._candidate_from(feature)
                 shape = candidate.results[feature.id]
-                if selection['operation'] == 'new_body':
-                    preview = shape.solids()[-1]
-                elif scope is not None:
-                    preview = self._visible_scope_preview(candidate, shape, feature)
-                else:
-                    preview = shape
-                if preview is not None:
-                    mesh = b123d_to_pro_mesh(preview)
-                    self.preview = self.manager.plotter.add_mesh(mesh, color='#1ca989', opacity=.42,
-                                                                  pickable=False, reset_camera=False, render=False)
-                    self.inspection.bind(self.preview, mesh, preview)
+                if self.show_preview.isChecked():
+                    if selection['operation'] == 'new_body':
+                        preview = shape.solids()[-1]
+                    elif scope is not None:
+                        preview = self._visible_scope_preview(candidate, shape, feature)
+                    else:
+                        preview = shape
+                    if preview is not None:
+                        mesh = b123d_to_pro_mesh(preview)
+                        self.preview = self.manager.plotter.add_mesh(mesh, color='#1ca989', opacity=.42,
+                                                                      pickable=False, reset_camera=False, render=False)
+                        self.inspection.bind(self.preview, mesh, preview)
                 self.candidate, self.result_shape = candidate, shape
                 self.edited_feature = feature
                 self.ok.setEnabled(True)

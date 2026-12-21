@@ -4,6 +4,7 @@ import weakref
 from PySide6 import QtCore
 from shiboken6 import isValid
 
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, from_world
 from UI.model.view_projection import is_standard_face_view, project_camera
 
 
@@ -53,8 +54,10 @@ class HybridProjection(QtCore.QObject):
         # The slightly wider exit band avoids flickering while unaligned
         # input touches the edge of a mathematically exact face orientation.
         current = bool(camera.GetParallelProjection())
-        use_parallel = is_standard_face_view(camera.GetDirectionOfProjection(),
-                                             tolerance=.24 if current else .12)
+        orientation = getattr(transition.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)
+        front = getattr(transition.manager, 'cube_front', 0)
+        direction = from_world(camera.GetDirectionOfProjection(), orientation, front)
+        use_parallel = is_standard_face_view(direction, tolerance=.24 if current else .12)
         if current == use_parallel:
             return False
         width, height = self.renderer.GetSize()

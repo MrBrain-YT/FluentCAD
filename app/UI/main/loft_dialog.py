@@ -7,6 +7,7 @@ import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.operation_fields import clear_selection_button, preview_checkbox
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.loft_section_markers import LoftSectionMarkers
 from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
@@ -40,8 +41,10 @@ class LoftDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.translate = translate or (lambda text: text)
         self.setWindowTitle(self.translate('Loft'))
+        self.setProperty('anchorUnderCube', True)
         self.manager = manager
         self.graph = manager.parametric_graph
+        self.revision = self.graph.to_data()
         self.component_occurrence = getattr(manager, 'active_component_occurrence', None)
         if feature_id and self.component_occurrence is not None:
             raise ValueError('Activate Root before editing a saved Loft.')
@@ -105,6 +108,7 @@ class LoftDialog(QtWidgets.QDialog):
         self.end_rims = {}
         self.rim_highlight = []
         self.support_buttons = {}
+        self.clear_support_buttons = {}
         self.end_modes = {}
         self.guide_actors = {}
         self.actors = {}
@@ -120,6 +124,7 @@ class LoftDialog(QtWidgets.QDialog):
         self.tip_sources = self._available_points()
         self.tip_pick_side = None
         self.tip_pick_buttons = {}
+        self.tip_clear_buttons = {}
         self.tip_cloud = None
         self.tip_candidates = []
         if not profiles or len(profiles) < 2 and not self.tip_sources:
@@ -169,6 +174,9 @@ class LoftDialog(QtWidgets.QDialog):
         for button in (self.up, self.down, remove):
             button.setEnabled(False)
             controls.addWidget(button)
+        self.clear_sections = clear_selection_button(self, self.translate, 'Loft profiles', self._clear_sections)
+        self.clear_sections.setObjectName('loft-clear-profiles')
+        controls.addWidget(self.clear_sections)
         layout.addLayout(controls)
         self.face_sections = QtWidgets.QCheckBox(self.translate('Select Planar Faces'), self)
         self.face_sections.setObjectName('loft-planar-face-selection')
@@ -275,6 +283,9 @@ class LoftDialog(QtWidgets.QDialog):
         self.remove_guide.clicked.connect(self._remove_reviewed_guide)
         review_row.addWidget(self.guide_selection, 1)
         review_row.addWidget(self.remove_guide)
+        self.clear_guides = clear_selection_button(self.guide_review, self.translate, 'Loft guides', self._clear_guides)
+        self.clear_guides.setObjectName('loft-clear-guides')
+        review_row.addWidget(self.clear_guides)
         layout.addWidget(self.guide_review)
         self.grow_guide = QtWidgets.QPushButton(self.translate('Extend selected rail by tangency'), self)
         self.grow_guide.setObjectName('loft-extend-tangent-rail')
@@ -320,6 +331,13 @@ class LoftDialog(QtWidgets.QDialog):
             row.addWidget(rim)
             row.addWidget(mode)
             row.addWidget(pick)
+            clear = clear_selection_button(
+                self, self.translate, 'Loft first support face' if side == 'start' else 'Loft last support face',
+                lambda _checked=False, target=side: self._clear_support(target))
+            clear.setObjectName(f'loft-{side}-clear-support')
+            clear.setEnabled(False)
+            self.clear_support_buttons[side] = clear
+            row.addWidget(clear)
             ends.addRow(name, row)
             self.rim_choices[side] = rim
             self.end_modes[side] = mode
@@ -357,6 +375,12 @@ class LoftDialog(QtWidgets.QDialog):
             self.tip_pick_buttons[side] = pick_point
             controls.addWidget(point)
             controls.addWidget(pick_point)
+            clear_point = clear_selection_button(
+                self, self.translate, 'Loft start point' if side == 'start' else 'Loft end point',
+                lambda _checked=False, target=side: self._clear_tip(target))
+            clear_point.setObjectName(f'loft-{side}-clear-point')
+            self.tip_clear_buttons[side] = clear_point
+            controls.addWidget(clear_point)
             controls.addWidget(mode)
             controls.addWidget(weight)
             self.tip_form.addRow(self.translate(label), controls)
@@ -404,6 +428,8 @@ class LoftDialog(QtWidgets.QDialog):
                 spin.editingFinished.connect(self._refresh_preview)
         layout.addLayout(self.direction_form)
         self.preview_analysis = SolidPreviewAnalysisPanel(self.manager, self, translate=self.translate)
+        self.show_preview = preview_checkbox(self, self.translate, self._refresh_preview)
+        layout.addWidget(self.show_preview)
         layout.addWidget(self.preview_analysis)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel, self)
@@ -626,10 +652,19 @@ class LoftDialog(QtWidgets.QDialog):
                 combo.setCurrentIndex(index)
         self._refresh_preview()
 
+    def _clear_tip(self, side):
+        if self.tip_pick_side == side:
+            self._clear_point_pick()
+        combo = self.tip_widgets[side][0]
+        with QtCore.QSignalBlocker(combo):
+            combo.setCurrentIndex(0)
+        self._refresh_preview()
+
     def _tip_parameters(self):
         selections = {}
         for side, (point, mode, weight) in self.tip_widgets.items():
             reference = point.currentData()
+            self.tip_clear_buttons[side].setEnabled(reference is not None)
             mode.setVisible(bool(reference))
             weight.setVisible(bool(reference) and mode.currentData() == 'point_tangent')
             if reference is None:
@@ -791,6 +826,7 @@ class LoftDialog(QtWidgets.QDialog):
         self.up.setEnabled(row > 0)
         self.down.setEnabled(0 <= row < len(self.sections) - 1)
         remove.setEnabled(row >= 0)
+        self.clear_sections.setEnabled(bool(self.sections))
 
     def _restore_base_visibility(self):
         if self.preview_base_visibility is not None:
@@ -858,6 +894,18 @@ class LoftDialog(QtWidgets.QDialog):
         self.hidden.clear()
         self.manager.plotter.reset_camera_clipping_range()
         self.manager.plotter.render()
+
+    def accept(self):
+        if (self.manager.parametric_graph is not self.graph or self.graph.to_data() != self.revision
+                or getattr(self.manager, 'active_component_occurrence', None) != self.component_occurrence):
+            self._remove_preview()
+            self.candidate = self.result_shape = None
+            self.ok.setEnabled(False)
+            self.message.setText(self.translate('The modeling context changed while editing the Loft.'))
+            self.manager.plotter.render()
+            return
+        if self.candidate is not None and self.ok.isEnabled():
+            super().accept()
 
     def cancel_geometry_pick(self):
         if self.tip_pick_side is not None:
@@ -1043,12 +1091,24 @@ class LoftDialog(QtWidgets.QDialog):
         kind, index = self._selected_guide_key()
         self.guide_review.setVisible(picking and kind is not None)
         self.remove_guide.setEnabled(kind is not None)
+        self.clear_guides.setEnabled(bool(self.model_guides if model else self.guides or self.guide_chains))
         if model:
             can_extend = kind == 'model' and len(self.model_guides[index]) == 1
         else:
             can_extend = kind == 'sketch' and self.guide_mode.currentData() == 'rails'
         self.grow_guide.setVisible(picking and (model or self.guide_mode.currentData() == 'rails'))
         self.grow_guide.setEnabled(can_extend)
+
+    def _clear_guides(self):
+        # The source picker changes which field is reviewed, not which other
+        # rails participate in the feature.
+        if self.guide_source.currentData() == 'model':
+            self._set_model_guides([])
+        else:
+            self.guides.clear()
+            self.guide_chains.clear()
+            self._show_guides(self.choose_guides.isChecked())
+            self._refresh_preview()
 
     def _remove_reviewed_guide(self):
         kind, index = self._selected_guide_key()
@@ -1379,6 +1439,7 @@ class LoftDialog(QtWidgets.QDialog):
         pick = self.support_buttons[side]
         pick.setEnabled(selected and value is not None)
         pick.setText('Change Face' if value is not None and key in self.support_faces else 'Pick Face')
+        self.clear_support_buttons[side].setEnabled(selected and value is not None and key in self.support_faces)
 
     def _sync_rims(self):
         for side, level in (('start', 0), ('end', -1)):
@@ -1459,11 +1520,37 @@ class LoftDialog(QtWidgets.QDialog):
                              f'on the {"first" if side == "start" else "last"} section.')
         self.manager.plotter.render()
 
+    def _clear_support(self, side):
+        self.support_faces.pop(self._rim_setting_key(side), None)
+        if self.support_side == side:
+            self.support_side = None
+        self._clear_rim_highlight()
+        self._show_rim_settings(side)
+        self._refresh_preview()
+
     def _apply_support(self, side, reference):
         self.support_faces[self._rim_setting_key(side)] = reference
         self.support_side = None
         self._clear_rim_highlight()
         self._show_rim_settings(side)
+        self._refresh_preview()
+
+    def _clear_sections(self):
+        if not self.sections:
+            return
+        if self.adding_profile:
+            with QtCore.QSignalBlocker(self.add_profile_button):
+                self.add_profile_button.setChecked(False)
+            self.adding_profile = False
+        for selection in self.sections:
+            self.profile_actors[selection].GetProperty().SetColor(.20, .60, .86)
+        self.sections.clear()
+        self.corner_refs.clear()
+        self.support_faces.clear()
+        self.rim_modes.clear()
+        self._refresh_face_visibility()
+        self.order.clear()
+        self._sync_corner_picker()
         self._refresh_preview()
 
     def remove_section(self, row):
@@ -1530,7 +1617,9 @@ class LoftDialog(QtWidgets.QDialog):
     def _refresh_preview(self):
         dropped = self._sync_section_pairs()
         self._sync_rims()
+        self.clear_sections.setEnabled(bool(self.sections))
         self._remove_preview()
+        self.preview_analysis.setVisible(self.show_preview.isChecked())
         self.candidate = self.result_shape = None
         self.ok.setEnabled(False)
         selected_operation = self.operation.currentData()
@@ -1613,15 +1702,16 @@ class LoftDialog(QtWidgets.QDialog):
                     params.setdefault('rim_ends', {}).setdefault(side, {})[rim] = {
                         'mode': mode, 'face': self.support_faces[key]}
                 shape, prefix, feature_id, candidate, rebuild_error = self._rebuild_preview(params)
-                preview = shape.solids()[-1] if params['operation'] == 'new_body' else shape
-                if scope is not None:
-                    preview = self._scope_preview(prefix, shape, feature_id)
-                if preview is not None:
-                    mesh = b123d_to_pro_mesh(preview)
-                    self.preview = self.manager.plotter.add_mesh(
-                        mesh, color='#1ca989', opacity=.42,
-                        pickable=False, reset_camera=False, render=False)
-                    self.preview_analysis.bind(self.preview, mesh, preview)
+                if self.show_preview.isChecked():
+                    preview = shape.solids()[-1] if params['operation'] == 'new_body' else shape
+                    if scope is not None:
+                        preview = self._scope_preview(prefix, shape, feature_id)
+                    if preview is not None:
+                        mesh = b123d_to_pro_mesh(preview)
+                        self.preview = self.manager.plotter.add_mesh(
+                            mesh, color='#1ca989', opacity=.42,
+                            pickable=False, reset_camera=False, render=False)
+                        self.preview_analysis.bind(self.preview, mesh, preview)
                 if rebuild_error is not None:
                     self.message.setText(f'A later feature could not rebuild. {rebuild_error}')
                 else:
