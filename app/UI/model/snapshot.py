@@ -53,6 +53,7 @@ from UI.model.planar_image_pattern import has_face_image_pattern
 from UI.model.cylindrical_appearance_pattern import CYLINDER_PATTERN_ARCHIVE_VERSION, has_cylinder_pattern_manifest
 from UI.model.section_analysis import SECTION_SUPPORT_ARCHIVE_VERSION, has_section_support_manifest
 from UI.model.round_appearance_pattern import ROUND_PATTERN_ARCHIVE_VERSION, has_new_round_pattern_manifest
+from UI.model.toroidal_surface_tools import TOROIDAL_SPLIT_TOOL, TORUS_SURFACE_ARCHIVE_VERSION
 from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
 from UI.model.body_pattern import BODY_PATTERN_KINDS, BODY_PATTERN_OPTIONS
@@ -725,6 +726,23 @@ def _uses_round_surface(manifest):
     return has_component_manifest(manifest, (ROUND_THICKEN_KIND, SPHERE_OFFSET_KIND))
 
 
+def _uses_toroidal_surface(manifest):
+    from UI.model.surface_body import TORUS_EXTEND_KIND, TORUS_OFFSET_KIND, TORUS_SECTOR_KIND, TORUS_THICKEN_KIND
+
+    from UI.model.split_body_mixed import MIXED_BODY_SPLIT
+
+    if has_component_manifest(manifest, (TORUS_EXTEND_KIND, TORUS_OFFSET_KIND, TORUS_SECTOR_KIND, TORUS_THICKEN_KIND)):
+        return True
+    for args in _feature_records(manifest, 'split_body'):
+        if TOROIDAL_SPLIT_TOOL in args:
+            return True
+        mixed = args.get(MIXED_BODY_SPLIT)
+        marks = mixed.get('marks') if isinstance(mixed, dict) else None
+        if isinstance(marks, list) and any(isinstance(mark, dict) and mark.get('kind') == 'torus' for mark in marks):
+            return True
+    return False
+
+
 def _uses_advanced_tap(manifest):
     from UI.model.tapped_hole import TAP_SPAN
 
@@ -1263,6 +1281,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               CYLINDER_PATTERN_ARCHIVE_VERSION if has_cylinder_pattern_manifest(manifest) else 0,
                               SECTION_SUPPORT_ARCHIVE_VERSION if has_section_support_manifest(manifest) else 0,
                               ROUND_PATTERN_ARCHIVE_VERSION if has_new_round_pattern_manifest(manifest) else 0,
+                              TORUS_SURFACE_ARCHIVE_VERSION if _uses_toroidal_surface(manifest) else 0,
                               _SOLID_SWEEP_ARCHIVE_VERSION if _legacy_solid_sweep_version(manifest) else 0,
                               _FULL_REVOLUTION_ARCHIVE_VERSION if _uses_full_revolution(manifest) else 0,
                               _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION
@@ -1640,6 +1659,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          CYLINDER_PATTERN_ARCHIVE_VERSION,
                                                                          SECTION_SUPPORT_ARCHIVE_VERSION,
                                                                          ROUND_PATTERN_ARCHIVE_VERSION,
+                                                                         TORUS_SURFACE_ARCHIVE_VERSION,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          _FULL_REVOLUTION_ARCHIVE_VERSION,
                                                                          _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION,
@@ -1817,6 +1837,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SECTION_SUPPORT_ARCHIVE_VERSION
                     and has_section_support_manifest(manifest) != (version == SECTION_SUPPORT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid linked section support data version.')
+            if (version <= TORUS_SURFACE_ARCHIVE_VERSION
+                    and _uses_toroidal_surface(manifest) != (version == TORUS_SURFACE_ARCHIVE_VERSION)):
+                raise ValueError('Invalid toroidal surface feature data version.')
             if (version <= ROUND_PATTERN_ARCHIVE_VERSION
                     and has_new_round_pattern_manifest(manifest) != (version == ROUND_PATTERN_ARCHIVE_VERSION)):
                 raise ValueError('Invalid round face texture data version.')

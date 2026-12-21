@@ -858,6 +858,18 @@ class FeatureGraph:
                     from UI.model.conical_surface_offset import rebuild_conical_offset
                     result = rebuild_conical_offset(source, feature.input_id, args,
                                                      body_names.get(feature.input_id, ()), number)
+                elif feature.kind in ('offset_toroidal_surface', 'extract_toroidal_sector', 'extend_toroidal_surface'):
+                    from UI.model.toroidal_surface_tools import (
+                        rebuild_toroidal_extension, rebuild_toroidal_offset, rebuild_toroidal_sector,
+                    )
+
+                    if feature.kind == 'extend_toroidal_surface':
+                        result = rebuild_toroidal_extension(source, args, number)
+                    else:
+                        rebuild_torus = (rebuild_toroidal_offset if feature.kind == 'offset_toroidal_surface'
+                                         else rebuild_toroidal_sector)
+                        result = rebuild_torus(source, feature.input_id, args,
+                                               body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'offset_spherical_surface':
                     from UI.model.round_surface_thicken import rebuild_spherical_offset
 
@@ -1408,7 +1420,7 @@ class FeatureGraph:
                                args.get('mode'), stitch_closed_rectangular_solid)
                     sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
-                elif feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_cylindrical_surface',
+                elif feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_cylindrical_surface',
                                       'thicken_cylindrical_surface_symmetric',
                                       'thicken_cylindrical_surface_cut'):
                     from UI.model.solid_operations import combine_solid
@@ -1428,7 +1440,7 @@ class FeatureGraph:
                     if cylindrical and not cylindrical_cut and set(args) != required:
                         raise ValueError('Symmetric Cylindrical Thicken supports only New Body.' if symmetric_cylinder
                                          else 'Cylindrical Thicken supports only one-sided New Body.')
-                    if feature.kind == 'thicken_round_surface':
+                    if feature.kind in ('thicken_round_surface', 'thicken_toroidal_surface'):
                         from UI.model.round_surface_thicken import round_thicken_cut_target
 
                         target = round_thicken_cut_target(args)
@@ -1447,12 +1459,16 @@ class FeatureGraph:
                     if cylindrical:
                         tool = cylindrical_thicken(source, number(args['thickness']), symmetric=symmetric_cylinder,
                                                    sector=sector)
-                    elif feature.kind == 'thicken_round_surface':
+                    elif feature.kind in ('thicken_round_surface', 'thicken_toroidal_surface'):
                         from UI.model.round_surface_thicken import round_thicken, round_thicken_feature_source
 
                         surface = round_thicken_feature_source(source, feature.input_id,
                                                                body_names.get(feature.input_id, ()), args)
-                        tool = round_thicken(surface, number(args['thickness']), symmetric=args['symmetric'])
+                        if feature.kind == 'thicken_toroidal_surface':
+                            from UI.model.toroidal_surface_tools import toroidal_thicken
+                            tool = toroidal_thicken(surface, number(args['thickness'], 'length'), symmetric=args['symmetric'])
+                        else:
+                            tool = round_thicken(surface, number(args['thickness']), symmetric=args['symmetric'])
                     else:
                         tool = planar_thicken(source, number(args['thickness']), args['symmetric'])
                     base = results.get(base_id)
@@ -2696,8 +2712,11 @@ class FeatureGraph:
                     tool = split_tool_geometry(surface_tool, source, feature.input_id, names, results)
                     if 'analytic_tool' in args and args['analytic_tool'] is not True:
                         raise ValueError('Invalid stored analytic splitting tool mode.')
+                    if 'toroidal_tool' in args and args['toroidal_tool'] is not True:
+                        raise ValueError('Invalid stored toroidal splitting tool mode.')
                     result = split_body_with_surface(source, target, tool, extend=args.get('extend_tool', False),
-                                                     analytic_tool=args.get('analytic_tool', False))
+                                                     analytic_tool=args.get('analytic_tool', False),
+                                                     toroidal_tool=args.get('toroidal_tool', False))
                 elif feature.kind == 'split_body':
                     from UI.model.split_body import split_body, splitting_plane
 
@@ -3035,7 +3054,7 @@ class FeatureGraph:
             if output_names.count(name) == 1:
                 parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'stitch_closed_solid', 'thicken_cylindrical_surface',
                                                                    'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut',
-                                                                   'thicken_round_surface')
+                                                                   'thicken_round_surface', 'thicken_toroidal_surface')
                              else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())
                 output = self.results[feature.id].solids()[output_names.index(name)]

@@ -14,6 +14,7 @@ from UI.model.geometry_references import make_reference
 from UI.model.round_surface_support import ANALYTIC_SPLITTING_TYPES, ANALYTIC_SPLIT_TOOL, extend_round_split_tool
 from UI.model.split_body import split_body, splitting_plane
 from UI.model.split_body_surface import extended_cylinder_tool, split_body_with_surface, split_tool_geometry
+from UI.model.toroidal_surface_tools import TOROIDAL_SPLIT_TOOL, extend_toroidal_split_tool
 from UI.model.transforms import body_index_for_face
 
 
@@ -62,7 +63,7 @@ class SplitBodyDialog(ExtrudeDialog):
                 self.plane.addItem(name, {'kind': 'surface', 'feature_id': identity})
         self.plane.addItem(self.text('Solid face'), 'face')
         self.extend = QtWidgets.QCheckBox(self.text('Extend Splitting Tool'))
-        self.extend.setToolTip(self.text('Extend a planar, cylindrical, conical or spherical face beyond its trimmed edges.'))
+        self.extend.setToolTip(self.text('Extend a planar, cylindrical, conical, spherical or toroidal face beyond its trimmed edges.'))
         self.face_button = QtWidgets.QPushButton()
         self.face_button.clicked.connect(lambda: self.pick('face'))
         self.offset = ExpressionSpinBox()
@@ -196,7 +197,10 @@ class SplitBodyDialog(ExtrudeDialog):
         if self.use_surface_tool(selection):
             tool = self._surface(selection)
             analytic = self._analytic_tool(tool)
-            if analytic:
+            toroidal = self._toroidal_tool(tool)
+            if toroidal and self.extend.isChecked():
+                self.preview_surface = extend_toroidal_split_tool(tool)
+            elif analytic:
                 self.preview_surface = extend_round_split_tool(tool, self.bodies[self.target])
             elif self.extend.isChecked() and isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.PLANE:
                 self.preview_plane = cad.Plane(tool)
@@ -205,7 +209,7 @@ class SplitBodyDialog(ExtrudeDialog):
             else:
                 self.preview_surface = tool
             result = split_body_with_surface(self.source, self.target, tool, extend=self.extend.isChecked(),
-                                             analytic_tool=analytic)
+                                             analytic_tool=analytic, toroidal_tool=toroidal)
         else:
             self.preview_plane = splitting_plane(selection, self.offset.value(), self.source, self.source_id,
                                                  self.body_names, self.prefix.results if self.prefix is not None else None)
@@ -219,13 +223,20 @@ class SplitBodyDialog(ExtrudeDialog):
         return (self.extend.isChecked() and isinstance(tool, cad.Face)
                 and tool.geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE))
 
+    @staticmethod
+    def _toroidal_tool(tool):
+        return isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.TORUS
+
     def feature_parameters(self, names):
         target = solid_body_reference(self.bodies, names, self.target)
         selection = self.plane_selection()
         if self.use_surface_tool(selection):
             args = {'target': target, 'surface_tool': selection, 'extend_tool': self.extend.isChecked()}
-            if self._analytic_tool(self._surface(selection)):
+            tool = self._surface(selection)
+            if self._analytic_tool(tool):
                 args[ANALYTIC_SPLIT_TOOL] = True
+            elif self._toroidal_tool(tool):
+                args[TOROIDAL_SPLIT_TOOL] = True
             return args
         value = self.offset.stored_expression()
         return {'target': target, 'plane': selection, 'offset': self.offset.value() if value is None else value}
@@ -244,7 +255,7 @@ class SplitBodyDialog(ExtrudeDialog):
                 face = self._surface(selection)
             except ValueError:
                 pass
-        extendable = isinstance(face, cad.Face) and face.geom_type in ANALYTIC_SPLITTING_TYPES
+        extendable = isinstance(face, cad.Face) and face.geom_type in (ANALYTIC_SPLITTING_TYPES | {cad.GeomType.TORUS})
         self.extend.setEnabled(extendable)
         if face is not None and not extendable:
             with QtCore.QSignalBlocker(self.extend):

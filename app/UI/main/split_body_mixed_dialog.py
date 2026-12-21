@@ -21,7 +21,7 @@ from UI.model.surface_body import SurfaceBody
 from UI.model.transforms import body_index_for_face
 
 
-_SUPPORTED = {cad.GeomType.PLANE, *ROUND_SUPPORT_TYPES}
+_SUPPORTED = {cad.GeomType.PLANE, cad.GeomType.TORUS, *ROUND_SUPPORT_TYPES}
 _COLORS = ('#63c5ef', '#e7aa69', '#85d0a6', '#bc9dea', '#debfe1', '#69cacc', '#e8b3c6', '#b7c77f')
 _PICK_FACE = 'pick-face'
 

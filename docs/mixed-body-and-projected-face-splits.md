@@ -5,7 +5,7 @@
 Open **Solid → Modify → Split Body with Multiple Tools**. Choose the target,
 then add two to six tools from the list or pick a face of a different solid
 in the canvas. A tool can be an earlier work plane, a single analytic
-surface, or a planar, cylindrical, conical or spherical face. The tools
+surface, or a planar, cylindrical, conical, spherical or regular toroidal face. The tools
 are applied together, not as separate Boolean operations in list order.
 
 - **Extend Splitting Tool** uses the analytic support past the original
@@ -34,8 +34,9 @@ be reviewed rather than silently changing the selection.
 The current scope is one target, up to 24 nondegenerate pieces and
 the analytic supports above. A folded shell, an arbitrary freeform
 surface, or tricky seam arrangements can be outside this scope.
-No change is made to the existing single-tool and all-plane commands.
-The new multi-tool record uses archive capability 253.
+The all-plane command is unchanged. The mixed record uses archive capability 253,
+or 265 when it includes a toroidal tool. The single-tool command also supports
+regular toroidal faces; see [toroidal surface tools](toroidal-surface-tools.md).
 
 ## Split Face with projected edges
 

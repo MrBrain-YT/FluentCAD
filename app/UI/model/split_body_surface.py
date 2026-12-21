@@ -41,7 +41,10 @@ def extended_cylinder_tool(face, original):
     return face
 
 
-def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False):
+def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False, toroidal_tool=False):
+    if (type(toroidal_tool) is not bool or toroidal_tool and (
+            analytic_tool or not isinstance(tool, cad.Face) or tool.geom_type != cad.GeomType.TORUS)):
+        raise ValueError('Toroidal Split Body needs one exact ring torus face.')
     if (type(analytic_tool) is not bool or analytic_tool and
             (not extend or not isinstance(tool, cad.Face) or tool.geom_type not in (cad.GeomType.CONE, cad.GeomType.SPHERE))):
         raise ValueError('Analytic extension requires a conical or spherical splitting face.')
@@ -51,7 +54,14 @@ def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=F
     if type(index) is not int or not 0 <= index < len(bodies):
         raise ValueError('Select the body to split.')
     original = bodies[index]
-    if extend:
+    if toroidal_tool:
+        from UI.model.toroidal_surface_tools import extend_toroidal_split_tool, toroidal_trim
+
+        if extend:
+            tool = extend_toroidal_split_tool(tool)
+        else:
+            toroidal_trim(tool)
+    elif extend:
         if isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.PLANE:
             return split_body(shape, index, cad.Plane(tool))
         if analytic_tool:

@@ -1099,6 +1099,76 @@ _RU = {
     'An offset surface did not produce an independent face.': 'Смещение не создало отдельную грань.',
     '{count} independent offset surface(s) ready.': 'Готово отдельных смещённых поверхностей: {count}.',
     'Separate offset surfaces created. The source geometry was kept.': 'Созданы отдельные смещённые поверхности. Исходная геометрия сохранена.',
+    'Offset Toroidal Surface': 'Смещение тороидальной поверхности',
+    'Offset Toroidal Surface…': 'Смещение тороидальной поверхности…',
+    'Edit Toroidal Offset…': 'Изменить смещение тора…',
+    'Divide Toroidal Surface': 'Разделить поверхность тора',
+    'Divide Toroidal Surface…': 'Разделить поверхность тора…',
+    'Sectors around ring': 'Секторы по кольцу', 'Sectors around tube': 'Секторы по сечению',
+    'Toroidal sector {ring}.{tube}': 'Сектор тора {ring}.{tube}',
+    '{count} exact toroidal sectors ready.': 'Готово точных секторов: {count}.',
+    '{count} toroidal sectors added; the source was kept.': 'Добавлено секторов: {count}. Исходная поверхность сохранена.',
+    'The sectors cover the original face exactly. Each remains editable, and one Undo removes all of them.':
+        'Секторы точно покрывают исходную грань. Каждый можно редактировать, а отменить все можно одним действием.',
+    'Choose 1–8 sectors in each toroidal direction.': 'Выберите от 1 до 8 секторов в каждом направлении.',
+    'Choose between 2 and 16 toroidal sectors in total.': 'Всего должно быть от 2 до 16 секторов тора.',
+    'The reviewed sectors did not preserve the original toroidal area.':
+        'Сумма площадей секторов не совпала с площадью исходной поверхности.',
+    'Extract Toroidal Sector': 'Выделить сектор тора',
+    'Extract Toroidal Sector…': 'Выделить сектор тора…',
+    'Edit Toroidal Sector…': 'Изменить сектор тора…',
+    'Extend Toroidal Edges': 'Продлить края тора',
+    'Extend Toroidal Edges…': 'Продлить края тора…',
+    'Edit Toroidal Extension…': 'Изменить продление тора…',
+    'Thicken Toroidal Surface': 'Утолщить тороидальную поверхность',
+    'Toroidal': 'Тороидальная',
+    'Extend a planar, cylindrical, conical, spherical or toroidal face beyond its trimmed edges.':
+        'Продлить плоскую, цилиндрическую, коническую, сферическую или тороидальную грань за её границы.',
+    'Toroidal Split Body needs one exact ring torus face.': 'Для разделения нужна точная грань кольцевого тора.',
+    'The extension is too short to verify a distinct toroidal trim.':
+        'Продление слишком мало для надёжного построения новой границы.',
+
+    'Ring start': 'Начало по кольцу', 'Ring sweep': 'Угол по кольцу',
+    'Tube start': 'Начало по сечению', 'Tube sweep': 'Угол по сечению',
+    'First meridian': 'Первый меридиан', 'Last meridian': 'Последний меридиан',
+    'First parallel': 'Первая параллель', 'Last parallel': 'Последняя параллель',
+    'Ring sweep: {u:.3f}° · tube sweep: {v:.3f}° · area: {area:.5g} {unit}²':
+        'По кольцу: {u:.3f}° · по сечению: {v:.3f}° · площадь: {area:.5g} {unit}²',
+    'Angles start at the source boundaries. The original face stays unchanged.':
+        'Углы отсчитываются от границ исходной поверхности. Исходная грань не меняется.',
+    'Extend open edges independently. Ring distances are measured at the midpoint of the original tube arc.':
+        'Продлевайте открытые края независимо. Расстояние по кольцу отсчитывается на середине исходной дуги сечения.',
+    'Offset along the face normal by changing the tube radius. The ring radius and exact angular bounds stay fixed.':
+        'Смещение по нормали меняет радиус сечения. Радиус кольца и угловые границы сохраняются.',
+    'Create an exact wall between two concentric toroidal skins. Positive thickness follows the source normal. '
+    'Cut keeps the source and other bodies.':
+        'Толщина строится между двумя концентрическими поверхностями тора. Положительное значение следует по нормали. '
+        'Вырез не меняет исходную поверхность и соседние тела.',
+    'Activate the root component of a parametric solid to edit toroidal surfaces.':
+        'Активируйте корневой компонент параметрической модели для изменения тороидальных поверхностей.',
+    'Choose a regular ring torus bounded by native parallels and meridians, without holes.':
+        'Выберите кольцевой тор с границами по параллелям и меридианам, без отверстий.',
+    'Choose a regular toroidal surface body.': 'Выберите обычную тороидальную поверхность.',
+    'Select one regular toroidal face of the solid.': 'Выберите тороидальную грань твёрдого тела.',
+    'Select one visible toroidal face of the current solid.': 'Выберите видимую тороидальную грань текущего тела.',
+    'Select one toroidal surface body in the Browser.': 'Выберите одну тороидальную поверхность в дереве модели.',
+    'A closed torus has no open edge. Extract a toroidal sector first.':
+        'У замкнутого тора нет открытого края. Сначала выделите сектор.',
+    'Choose one actual open edge of the toroidal patch, not a closed seam.':
+        'Выберите открытый край тороидального участка, а не замкнутый шов.',
+    'Enable at least one toroidal edge to extend.': 'Отметьте хотя бы один край для продления.',
+    'This extension would pass the opposite edge and overlap the surface.':
+        'Продление пересечёт противоположный край и приведёт к наложению поверхности.',
+    'The selected angles must stay within the original open toroidal patch.':
+        'Углы должны оставаться внутри исходного открытого сектора тора.',
+    'Use a start from 0° to less than 360° and a positive sweep up to 360°.':
+        'Задайте начало от 0° до 360° (не включая 360°) и положительный угол не больше 360°.',
+    'The toroidal offset would shrink the tube to zero or pinch the ring hole.':
+        'Смещение схлопнет сечение или пережмёт отверстие в кольце.',
+    'Exact toroidal offset updated. The source was kept.': 'Точное смещение тора обновлено. Исходная поверхность сохранена.',
+    'Exact toroidal extension updated. The source was kept.': 'Продление тора обновлено. Исходная поверхность сохранена.',
+    'Exact toroidal sector created. The source was kept.': 'Сектор тора создан. Исходная поверхность сохранена.',
+    'Enter a valid distance or angle for every active row.': 'Введите допустимое расстояние или угол в каждой активной строке.',
     'Offset Spherical Surface': 'Смещение сферической поверхности',
     'Offset Spherical Surface…': 'Сместить сферическую поверхность…',
     'Edit Spherical Offset…': 'Изменить смещение сферы…',

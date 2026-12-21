@@ -7,7 +7,8 @@ from UI.model.conical_surface_offset import conical_sector, conical_solid_refere
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.round_surface_thicken import spherical_offset_source, spherical_solid_reference
-from UI.model.surface_body import (CONE_OFFSET_KIND, CYLINDER_OFFSET_KIND, SPHERE_OFFSET_KIND,
+from UI.model.toroidal_surface_tools import toroidal_solid_reference, toroidal_trim
+from UI.model.surface_body import (CONE_OFFSET_KIND, CYLINDER_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND,
                                    SURFACE_KIND, SurfaceBody, planar_face_reference)
 
 MAX_OFFSET_SOURCES = 12
@@ -17,6 +18,7 @@ _BUILDERS = {
     cad.GeomType.CYLINDER: (CYLINDER_OFFSET_KIND, 'Cylindrical', cylindrical_rectangle, cylindrical_solid_reference),
     cad.GeomType.CONE: (CONE_OFFSET_KIND, 'Conical', conical_sector, conical_solid_reference),
     cad.GeomType.SPHERE: (SPHERE_OFFSET_KIND, 'Spherical', spherical_offset_source, spherical_solid_reference),
+    cad.GeomType.TORUS: (TORUS_OFFSET_KIND, 'Toroidal', toroidal_trim, toroidal_solid_reference),
 }
 
 
@@ -41,7 +43,7 @@ def _spec(face):
         raise ValueError('The selected source surface is invalid.')
     spec = _BUILDERS.get(face.geom_type)
     if spec is None:
-        raise ValueError('Choose planar, cylindrical, conical or spherical faces for this offset.')
+        raise ValueError('Choose planar, cylindrical, conical, spherical or toroidal faces for this offset.')
     return spec
 
 

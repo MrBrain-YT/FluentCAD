@@ -70,7 +70,7 @@ from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDi
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.extend_opposite_dialog import ExtendOppositeDialog
-from UI.main.offset_surface_dialog import (ConicalExtendDialog, ConicalOffsetDialog, RoundThickenDialog, SphericalOffsetDialog, SphericalExtendDialog, CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
+from UI.main.offset_surface_dialog import (ConicalExtendDialog, ConicalOffsetDialog, RoundThickenDialog, SphericalOffsetDialog, ToroidalOffsetDialog, ToroidalThickenDialog, SphericalExtendDialog, CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -128,7 +128,8 @@ from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, 
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
-                                   ROUND_THICKEN_KIND, SPHERE_OFFSET_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
+                                   ROUND_THICKEN_KIND, SPHERE_OFFSET_KIND, THICKEN_KIND, TORUS_OFFSET_KIND, TORUS_SECTOR_KIND,
+                                   TORUS_EXTEND_KIND, TORUS_THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, interior_patch_two_ids, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
@@ -1336,13 +1337,19 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
         if feature.kind == SPHERE_OFFSET_KIND:
             return None if from_preview else lambda: self.open_spherical_offset(edit_id=feature.id)
+        if feature.kind == TORUS_OFFSET_KIND:
+            return None if from_preview else lambda: self.open_toroidal_offset(edit_id=feature.id)
+        if feature.kind == TORUS_SECTOR_KIND:
+            return None if from_preview else lambda: self.open_toroidal_sector(edit_id=feature.id)
+        if feature.kind == TORUS_EXTEND_KIND:
+            return None if from_preview else lambda: self.open_toroidal_extension(edit_id=feature.id)
         if feature.kind == CONE_OFFSET_KIND:
             return None if from_preview else lambda: self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
-        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
@@ -2485,6 +2492,12 @@ class LayoutManager:
             return self.open_extrude_surface(edit_id=feature.id)
         if feature.kind == SPHERE_OFFSET_KIND:
             return self.open_spherical_offset(edit_id=feature.id)
+        if feature.kind == TORUS_OFFSET_KIND:
+            return self.open_toroidal_offset(edit_id=feature.id)
+        if feature.kind == TORUS_SECTOR_KIND:
+            return self.open_toroidal_sector(edit_id=feature.id)
+        if feature.kind == TORUS_EXTEND_KIND:
+            return self.open_toroidal_extension(edit_id=feature.id)
         if feature.kind == CONE_OFFSET_KIND:
             return self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
@@ -2503,7 +2516,7 @@ class LayoutManager:
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
             return self.open_point_along_path(editing=feature)
-        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature,
@@ -3645,9 +3658,25 @@ class LayoutManager:
     def open_spherical_offset(self, *, surface_id=None, edit_id=None):
         return self._open_analytic_side_offset(surface_id, edit_id, support='sphere')
 
+    def open_toroidal_offset(self, *, surface_id=None, edit_id=None):
+        return self._open_analytic_side_offset(surface_id, edit_id, support='torus')
+
+    def open_toroidal_sector(self, *, surface_id=None, edit_id=None):
+        from UI.main.toroidal_surface_commands import open_toroidal_patch_tool
+        return open_toroidal_patch_tool(self, surface_id=surface_id, edit_id=edit_id, sector=True)
+
+    def open_toroidal_subdivision(self, *, surface_id):
+        from UI.main.toroidal_subdivision_dialog import open_toroidal_subdivision
+        return open_toroidal_subdivision(self, surface_id=surface_id)
+
+    def open_toroidal_extension(self, *, surface_id=None, edit_id=None):
+        from UI.main.toroidal_surface_commands import open_toroidal_patch_tool
+        return open_toroidal_patch_tool(self, surface_id=surface_id, edit_id=edit_id)
+
     def _open_analytic_side_offset(self, surface_id, edit_id, *, support):
         from UI.model.conical_surface_offset import conical_sector, conical_solid_reference
         from UI.model.round_surface_thicken import spherical_offset_source, spherical_solid_reference
+        from UI.model.toroidal_surface_tools import toroidal_solid_reference, toroidal_trim
 
         choices = {
             'cylinder': (CYLINDER_OFFSET_KIND, CylindricalOffsetDialog, cylindrical_rectangle,
@@ -3659,6 +3688,9 @@ class LayoutManager:
             'sphere': (SPHERE_OFFSET_KIND, SphericalOffsetDialog, spherical_offset_source, spherical_solid_reference,
                        'Select one spherical face of the solid.', 'spherical-offset-preview',
                        'Exact spherical offset updated. The source was kept.'),
+            'torus': (TORUS_OFFSET_KIND, ToroidalOffsetDialog, toroidal_trim, toroidal_solid_reference,
+                      'Select one regular toroidal face of the solid.', 'toroidal-offset-preview',
+                      'Exact toroidal offset updated. The source was kept.'),
         }
         kind, dialog_type, inspect_side, prepare_reference, pick_message, preview_name, status = choices[support]
         if not self._direct_model_allowed():
@@ -4982,7 +5014,7 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS)), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
@@ -4993,7 +5025,12 @@ class LayoutManager:
         direct = editing.parameters if editing is not None else {}
         if editing is None and surface_id is None:
             try:
-                surface_id, ref = round_thicken_solid_reference(graph, manager.selected_face_id)
+                from UI.model.toroidal_surface_tools import toroidal_solid_reference
+                index = manager.selected_face_id
+                faces = graph.latest_solid.faces() if graph.latest_solid is not None else ()
+                factory = (toroidal_solid_reference if type(index) is int and 0 <= index < len(faces)
+                           and faces[index].geom_type == GeomType.TORUS else round_thicken_solid_reference)
+                surface_id, ref = factory(graph, index)
                 direct = {'face': ref}
             except (ValueError, RuntimeError) as exc:
                 self.report_status(translate(str(exc)))
@@ -5015,7 +5052,8 @@ class LayoutManager:
             return False
 
         geometry = graph.results[surface_id].face.geom_type
-        round_support = (editing.kind == ROUND_THICKEN_KIND if editing else geometry in (GeomType.CONE, GeomType.SPHERE))
+        round_support = (editing.kind in (ROUND_THICKEN_KIND, TORUS_THICKEN_KIND) if editing else
+                         geometry in (GeomType.CONE, GeomType.SPHERE, GeomType.TORUS))
         if (round_support or editing is not None and editing.kind in CYLINDRICAL_THICKEN_KINDS
                 or editing is None and geometry == GeomType.CYLINDER):
             return self._open_radial_thicken(graph, source, editing, translate, round_support=round_support)
@@ -5074,15 +5112,18 @@ class LayoutManager:
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.cylindrical_surface_thicken import CYLINDRICAL_SECTOR_THICKEN
         from UI.model.round_surface_thicken import round_thicken_source
+        from UI.model.toroidal_surface_tools import toroidal_trim
+        from build123d import GeomType
 
         manager = self.action_manager
         current = self._model_edit_baseline(manager, graph)
         plotter = self.plotter
         try:
             surface = direct_face[1] if direct_face is not None else graph.results[source.id]
+            torus = isinstance(surface, SurfaceBody) and surface.face.geom_type == GeomType.TORUS
             if round_support:
                 sector = False
-                round_thicken_source(surface)
+                toroidal_trim(surface.face) if torus else round_thicken_source(surface)
             else:
                 sector = (editing.parameters.get(CYLINDRICAL_SECTOR_THICKEN) is True if editing is not None
                           else not cylindrical_rectangle(surface.face)[2])
@@ -5103,14 +5144,15 @@ class LayoutManager:
                 custom = labels.get(index, {}).get('name')
                 targets.append((identity, f'{custom} ({default})' if custom else default))
         editing_cut = editing is not None and 'target_body' in editing.parameters
-        support_label = 'Thicken Round Surface' if round_support else 'Thicken Cylindrical Surface'
+        support_label = ('Thicken Toroidal Surface' if torus else 'Thicken Round Surface' if round_support
+                         else 'Thicken Cylindrical Surface')
 
         def candidate(thickness, symmetric, target):
             if not current():
                 raise ValueError('The model changed while editing the surface.')
             parameters = {'base_id': base_id, 'thickness': thickness}
             if round_support:
-                kind = ROUND_THICKEN_KIND
+                kind = TORUS_THICKEN_KIND if torus else ROUND_THICKEN_KIND
                 parameters['symmetric'] = symmetric
                 if direct_face is not None:
                     parameters['face'] = direct_face[0]
@@ -5183,7 +5225,7 @@ class LayoutManager:
             plotter.render()
 
         initial = editing.parameters['thickness'] if editing is not None else LENGTH_UNITS[manager.document_units]
-        dialog_type = RoundThickenDialog if round_support else CylindricalThickenDialog
+        dialog_type = ToroidalThickenDialog if torus else RoundThickenDialog if round_support else CylindricalThickenDialog
         symmetric = bool(editing and (editing.parameters.get('symmetric') if round_support
                                       else editing.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND))
         dialog = dialog_type(candidate, manager.document_units, source.name, initial, self.window,
@@ -7612,6 +7654,20 @@ class LayoutManager:
             return self.open_selective_untrim(command.split(':', 1)[1], native=True)
         if command.startswith('surface_body_untrim:'):
             return self.untrim_surface_body(command.split(':', 1)[1])
+        if command.startswith('surface_body_offset_torus:'):
+            return self.open_toroidal_offset(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_torus_offset:'):
+            return self.open_toroidal_offset(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_torus_sector:'):
+            return self.open_toroidal_sector(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_torus_sector:'):
+            return self.open_toroidal_sector(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_divide_torus:'):
+            return self.open_toroidal_subdivision(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_extend_torus:'):
+            return self.open_toroidal_extension(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_extend_torus:'):
+            return self.open_toroidal_extension(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset_sphere:'):
             return self.open_spherical_offset(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sphere_offset:'):

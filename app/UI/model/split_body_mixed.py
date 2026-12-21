@@ -4,6 +4,7 @@ import math
 
 import build123d as cad
 from OCP.BOPAlgo import BOPAlgo_Splitter
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.Standard import Standard_Failure
@@ -16,6 +17,7 @@ from UI.model.round_surface_support import ROUND_SUPPORT_TYPES, axial_bounds, ba
 from UI.model.split_body import splitting_plane
 from UI.model.split_body_surface import split_tool_geometry
 from UI.model.transforms import body_index_for_face
+from UI.model.toroidal_surface_tools import extend_toroidal_split_tool, toroidal_trim
 
 
 MIXED_BODY_SPLIT = 'split_supports'
@@ -24,6 +26,39 @@ MAX_MIXED_CELLS = 24
 MIN_CELL_VOLUME = 1.e-8
 _MAX_SCALE = 1.e6
 _PARALLEL = 1.e-8
+
+
+@dataclass(frozen=True)
+class _TorusSupport:
+    center: cad.Vector
+    axis: cad.Vector
+    major: float
+    minor: float
+    kind = cad.GeomType.TORUS
+
+
+def _toroidal_support(face):
+    if face.geom_type != cad.GeomType.TORUS or not face.is_valid:
+        raise ValueError('Choose one valid toroidal splitting face.')
+    torus = BRepAdaptor_Surface(face.wrapped, True).Torus()
+    major, minor = torus.MajorRadius(), torus.MinorRadius()
+    if not 1.e-7 < minor < major - 1.e-7:
+        raise ValueError('Choose a regular ring torus for the splitting tool.')
+    return _TorusSupport(cad.Vector(torus.Location().Coord()),
+                         cad.Vector(torus.Axis().Direction().Coord()), major, minor)
+
+
+def _toroidal_classifier(face, extend):
+    trim = toroidal_trim(face)
+    support = _toroidal_support(face)
+    x = cad.Vector(trim.model.Position().XDirection().Coord())
+    volume = cad.Solid.make_torus(support.major, support.minor,
+                                  cad.Plane(support.center, x_dir=x, z_dir=support.axis))
+    expected = 2. * (math.pi * support.minor) ** 2 * support.major
+    if (not volume.is_valid or not math.isclose(volume.volume, expected, rel_tol=1.e-8, abs_tol=1.e-8)
+            or len(volume.solids()) != 1):
+        raise ValueError('Could not build a closed toroidal side classifier for the tool.')
+    return SplitTool(extend_toroidal_split_tool(face) if extend else face, support, volume)
 
 
 @dataclass(frozen=True)
@@ -130,6 +165,9 @@ def _same_support(first, second, tol):
         return a.z_dir.cross(b.z_dir).length <= _PARALLEL and abs((a.origin - b.origin).dot(a.z_dir)) <= tol
     if first.kind == 'sphere':
         return (a.center - b.center).length <= tol and abs(a.base_radius - b.base_radius) <= tol
+    if first.kind == 'torus':
+        return ((a.center - b.center).length <= tol and a.axis.cross(b.axis).length <= _PARALLEL
+                and abs(a.major - b.major) <= tol and abs(a.minor - b.minor) <= tol)
     if first.kind == 'cylinder':
         return (a.axis.cross(b.axis).length <= _PARALLEL and (a.center - b.center).cross(a.axis).length <= tol
                 and abs(a.base_radius - b.base_radius) <= tol)
@@ -180,7 +218,7 @@ def _prepare_tools(stock, source_id, names, original, target, rows, results, num
                 raise ValueError('Pick a splitting face on a different body from the target.')
         geometry = split_tool_geometry(selection, stock, source_id, names, results)
         if not isinstance(geometry, cad.Face) or not geometry.is_valid:
-            raise ValueError('Use a single planar, cylindrical, conical or spherical face as a splitting tool.')
+            raise ValueError('Use a single planar, cylindrical, conical, spherical or toroidal face as a splitting tool.')
         if geometry.geom_type == cad.GeomType.PLANE:
             plane = cad.Plane(geometry)
             plane = cad.Plane(plane.origin + plane.z_dir * offset, x_dir=plane.x_dir, z_dir=plane.z_dir)
@@ -190,8 +228,12 @@ def _prepare_tools(stock, source_id, names, original, target, rows, results, num
             if offset != 0.:
                 raise ValueError('Only planar splitting tools can use a distance offset.')
             prepared.append(_round_classifier(geometry, original, extend))
+        elif geometry.geom_type == cad.GeomType.TORUS:
+            if offset != 0.:
+                raise ValueError('Only planar splitting tools can use a distance offset.')
+            prepared.append(_toroidal_classifier(geometry, extend))
         else:
-            raise ValueError('The selected support is not planar, cylindrical, conical or spherical.')
+            raise ValueError('The selected support is not planar, cylindrical, conical, spherical or toroidal.')
     return tuple(prepared)
 
 
@@ -240,7 +282,7 @@ def _is_on_support(face, tool, tol):
     try:
         # Very small cone/sphere trims may be degenerate at their theoretical
         # poles. They are not acceptable witnesses, but do not change the side.
-        actual = SplitTool(face, support_of(face))
+        actual = SplitTool(face, _toroidal_support(face) if tool.kind == 'torus' else support_of(face))
         return _same_support(actual, tool, tol)
     except ValueError:
         return False
@@ -332,7 +374,7 @@ def rebuild_mixed_split(stock, source_id, names, args, results, number):
                     or any(type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1.00000001 for x in n)
                     or abs(math.hypot(*n) - 1.) > 1.e-8):
                 raise ValueError('Invalid saved splitting-tool side directions.')
-        elif mark['kind'] not in ('cylinder', 'sphere') or mark['direction'] is not None:
+        elif mark['kind'] not in ('cylinder', 'sphere', 'torus') or mark['direction'] is not None:
             raise ValueError('Invalid saved splitting-tool side directions.')
     target = resolve_solid_body_reference(args['target'], stock.solids(), names)
     saved = prepare_mixed_partition(stock, source_id, names, target, rows, results, number)

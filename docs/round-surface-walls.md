@@ -36,6 +36,8 @@ solids stay in place.
 
 New recipes request snapshot version 259 in active history or Undo/Redo.
 Projects not using these recipes retain their previous version requirements.
+For ring torus support and its separate versioning, see
+[toroidal surface tools](toroidal-surface-tools.md).
 
 ## Several separate offsets in one review
 

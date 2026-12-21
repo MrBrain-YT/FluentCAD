@@ -30,7 +30,7 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
@@ -46,6 +46,9 @@ _SURFACE_EDIT_COMMANDS = {
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
     CONE_OFFSET_KIND: ('Edit Conical Offset…', 'edit_cone_offset'),
     SPHERE_OFFSET_KIND: ('Edit Spherical Offset…', 'edit_sphere_offset'),
+    TORUS_OFFSET_KIND: ('Edit Toroidal Offset…', 'edit_torus_offset'),
+    TORUS_EXTEND_KIND: ('Edit Toroidal Extension…', 'edit_extend_torus'),
+    TORUS_SECTOR_KIND: ('Edit Toroidal Sector…', 'edit_torus_sector'),
     CONE_EXTEND_KIND: ('Edit Conical Extension…', 'edit_extend_cylinder'),
     SPHERE_EXTEND_KIND: ('Edit Spherical Extension…', 'edit_extend_cylinder'),
     CYLINDER_EXTEND_KIND: ('Edit Cylindrical Extension…', 'edit_extend_cylinder'),
@@ -567,6 +570,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     entries = [('Offset Cylindrical Surface…', 'offset_cylinder'),
                                ('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken'),
                                ('Isocurve Analysis…', 'isocurve')]
+            elif face is not None and face.geom_type == GeomType.TORUS:
+                from UI.model.toroidal_surface_tools import toroidal_trim
+
+                entries = []
+                try:
+                    trim = toroidal_trim(face)
+                except (ValueError, RuntimeError):
+                    pass
+                else:
+                    entries.extend([('Extract Toroidal Sector…', 'torus_sector'),
+                                    ('Divide Toroidal Surface…', 'divide_torus'),
+                                    ('Offset Toroidal Surface…', 'offset_torus'),
+                                    ('Thicken…', 'thicken'), ('Isocurve Analysis…', 'isocurve')])
+                    if trim.edge_sides:
+                        entries.append(('Extend Toroidal Edges…', 'extend_torus'))
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
                 if face.geom_type == GeomType.CONE:

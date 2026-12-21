@@ -227,6 +227,12 @@ class SphericalOffsetDialog(CylindricalOffsetDialog):
         self.setProperty('anchorUnderCube', True)
 
 
+class ToroidalOffsetDialog(SphericalOffsetDialog):
+    title = 'Offset Toroidal Surface'
+    description = ('Offset along the face normal by changing the tube radius. '
+                   'The ring radius and exact angular bounds stay fixed.')
+
+
 class CylindricalThickenDialog(CylindricalOffsetDialog):
     allow_symmetric_cut = False
     title = 'Thicken Cylindrical Surface'
@@ -288,6 +294,12 @@ class RoundThickenDialog(CylindricalThickenDialog):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.setProperty('anchorUnderCube', True)
+
+
+class ToroidalThickenDialog(RoundThickenDialog):
+    title = 'Thicken Toroidal Surface'
+    description = ('Create an exact wall between two concentric toroidal skins. '
+                   'Positive thickness follows the source normal. Cut keeps the source and other bodies.')
 
 
 class CylindricalExtendDialog(CylindricalOffsetDialog):

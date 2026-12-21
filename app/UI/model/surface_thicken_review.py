@@ -14,7 +14,8 @@ from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_SECTOR_THICKEN, CY
                                                  cylindrical_thicken_source)
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.round_surface_thicken import round_thicken_source
-from UI.model.surface_body import ROUND_THICKEN_KIND, THICKEN_KIND, SurfaceBody
+from UI.model.surface_body import ROUND_THICKEN_KIND, THICKEN_KIND, TORUS_THICKEN_KIND, SurfaceBody
+from UI.model.toroidal_surface_tools import toroidal_trim
 
 MAX_THICKEN_SOURCES = 12
 
@@ -36,7 +37,7 @@ class ThickenSource:
             if self.sector:
                 args[CYLINDRICAL_SECTOR_THICKEN] = True
         else:
-            kind = THICKEN_KIND if self.geometry == 'Planar' else ROUND_THICKEN_KIND
+            kind = {'Planar': THICKEN_KIND, 'Toroidal': TORUS_THICKEN_KIND}.get(self.geometry, ROUND_THICKEN_KIND)
             args['symmetric'] = symmetric
         return Feature.create(name, kind, args, self.source_id)
 
@@ -66,8 +67,11 @@ def thicken_sources(graph, surface_ids):
         elif face.geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE):
             geometry = 'Conical' if face.geom_type == cad.GeomType.CONE else 'Spherical'
             round_thicken_source(source)
+        elif face.geom_type == cad.GeomType.TORUS:
+            geometry = 'Toroidal'
+            toroidal_trim(face)
         else:
-            raise ValueError('Choose planar, cylindrical, conical or spherical surfaces for this thickness review.')
+            raise ValueError('Choose planar, cylindrical, conical, spherical or toroidal surfaces for this thickness review.')
         plans.append(ThickenSource(identity, graph.feature_name(identity), geometry, face, sector))
     return tuple(plans)
 
