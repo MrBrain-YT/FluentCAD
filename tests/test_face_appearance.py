@@ -47,8 +47,12 @@ class FaceIdentityTest(unittest.TestCase):
         self.assertEqual(native.edit(painted, {top}, None), draft)
         self.assertEqual(native.resolve(native.edit_pattern(painted, {top}, None)), {top: BLUE})
         self.assertEqual(native.edit_pattern(draft, {top}, None), [])
-        with self.assertRaisesRegex(ValueError, 'flat face'):
-            native.edit_pattern([], {top, side}, pattern)
+        mixed = native.resolve_styles(native.edit_pattern([], {top, side}, pattern))
+        self.assertEqual(mixed[top]['pattern'], pattern)
+        self.assertEqual(mixed[side]['pattern'], {**pattern, 'mapping': 'cylinder'})
+        sphere = cad.Sphere(3)
+        with self.assertRaisesRegex(ValueError, 'flat or regular cylindrical face'):
+            index(sphere, ['sphere']).edit_pattern([], {0}, pattern)
         with self.assertRaises(ValueError):
             validate_face_appearances([{**draft[0], 'finish': {'roughness': 1, 'metalness': 2}}])
         with tempfile.TemporaryDirectory() as directory:

@@ -5,6 +5,7 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.appearance_finish import DEFAULT_FINISH
+from UI.model.cylindrical_appearance_pattern import CylinderPatternFrame, effective_cylinder_pattern
 from UI.model.planar_appearance_pattern import MAX_PATTERN_TILES, plan_pattern_sampling, sample_planar_pattern
 
 
@@ -19,6 +20,7 @@ class _PatternTile:
     plan: object
     settings: dict
     finish: tuple
+    periodic_x: float | None = None
 
     @property
     def size(self):
@@ -71,11 +73,16 @@ def _orm_rgb(settings):
     return 255, (roughness * 255 + 50) // 100, (metalness * 255 + 50) // 100
 
 
-def _display_layer(mesh, points, tile_ids):
-    """Each conflicting (point, atlas tile) pair gets an additional vertex."""
-    tile_count = int(np.max(tile_ids)) + 1
-    pair_keys, inverse = np.unique(points.ravel() * tile_count + np.repeat(tile_ids, 3), return_inverse=True)
-    ids, tiles = divmod(pair_keys, tile_count)
+def _display_layer(mesh, points, tile_ids, seam=None):
+    """Duplicate display vertices by point/tile/seam; keep all triangle IDs."""
+    stride = 2 if seam is not None else 1
+    tile_count = (int(np.max(tile_ids)) + 1) * stride
+    keys = points.ravel() * tile_count + stride * np.repeat(tile_ids, 3)
+    if seam is not None:
+        keys += seam.ravel()
+    pair_keys, inverse = np.unique(keys, return_inverse=True)
+    ids, corner_styles = divmod(pair_keys, tile_count)
+    tiles, seam_side = divmod(corner_styles, stride)
     _, first = np.unique(ids, return_index=True)
     extra = np.ones(len(pair_keys), dtype=bool)
     extra[first] = False
@@ -97,19 +104,19 @@ def _display_layer(mesh, points, tile_ids):
         layer.GetFieldData().ShallowCopy(mesh.GetFieldData())
     else:
         layer = mesh.copy(deep=False)
-    return layer, ids, tiles, remapped
+    return layer, ids, tiles, remapped, seam_side.astype(bool, copy=False)
 
 
 def build_planar_pattern_layer(mesh, finishes, patterns):
     """Return display mesh and aligned ORM/albedo maps, or no texture layer.
 
-    patterns: per-face (model-space PlanarPatternFrame, validated settings).
+    patterns: per-face (native planar/cylinder coordinates, validated settings).
     Cell IDs are stable even where ray picking sees a projected face.
     """
     if not patterns or not mesh.n_cells:
         return mesh, None, None
     if not isinstance(mesh, pv.PolyData) or not mesh.is_all_triangles:
-        raise ValueError('A planar pattern requires a triangulated solid.')
+        raise ValueError('A face pattern requires a triangulated solid.')
     faces = np.asarray(mesh.cell_data['face_id'])
     points = mesh.faces.reshape((-1, 4))[:, 1:].astype(np.intp, copy=False)
     coords = np.asarray(mesh.points)
@@ -124,19 +131,30 @@ def build_planar_pattern_layer(mesh, finishes, patterns):
     neutral = sorted(({finishes.get(i, DEFAULT_FINISH) for i in present - set(use)} |
                       {DEFAULT_FINISH}))
     neutral_index = {finish: i for i, finish in enumerate(neutral)}
-    projection = []
+    projection, seam = [], None
     for face in use:
         frame, settings = patterns[face]
-        vs = np.unique(points[faces == face])
-        plan = plan_pattern_sampling(frame.project(coords[vs]), settings)
-        projection.append(_PatternTile(face, frame, plan, settings, finishes.get(face, DEFAULT_FINISH)))
+        selected = faces == face
+        periodic_x = None
+        if isinstance(frame, CylinderPatternFrame):
+            settings, periodic_x = effective_cylinder_pattern(frame, settings)
+            branches = frame.seam_branches(coords[points[selected]])
+            if branches.any():
+                if seam is None:
+                    seam = np.zeros_like(points, dtype=bool)
+                seam[selected] = branches
+            domain = frame.extent_samples
+        else:
+            domain = frame.project(coords[np.unique(points[selected])])
+        plan = plan_pattern_sampling(domain, settings)
+        projection.append(_PatternTile(face, frame, plan, settings, finishes.get(face, DEFAULT_FINISH), periodic_x))
     index_for_face = {tile.face: i for i, tile in enumerate(projection, len(neutral))}
     tile_ids = np.array([index_for_face[face] if face in index_for_face else
                          neutral_index[finishes.get(face, DEFAULT_FINISH)] for face in unique_faces],
                         dtype=np.intp)[indices]
     dimensions = [(3, 3)] * len(neutral) + [tile.size for tile in projection]
     (width,height), slots = _pack(dimensions)
-    layer, source, which, dest = _display_layer(mesh, points, tile_ids)
+    layer, source, which, dest, seam_side = _display_layer(mesh, points, tile_ids, seam)
     uv = np.zeros((layer.n_points, 2), dtype=np.float32)
     albedo = np.full((height,width,3), 255, dtype=np.uint8)
     orm = np.empty((height,width,3), dtype=np.uint8)
@@ -151,9 +169,11 @@ def build_planar_pattern_layer(mesh, finishes, patterns):
             finish = neutral[i]
         else:
             tile = projection[i-len(neutral)]
-            xy = tile.frame.project(coords[source[mask]])
+            xyz = coords[source[mask]]
+            xy = (tile.frame.project(xyz, seam_side[mask]) if isinstance(tile.frame, CylinderPatternFrame)
+                  else tile.frame.project(xyz))
             uv[dest[mask]] = (tile.plan.local_pixels(xy) + (x,y)) / (width,height)
-            sample = sample_planar_pattern(tile.plan, tile.settings)
+            sample = sample_planar_pattern(tile.plan, tile.settings, periodic_x=tile.periodic_x)
             albedo[y:y+h, x:x+w] = sample[..., None] if sample.ndim == 2 else sample
             finish = tile.finish
         orm[y:y+h,x:x+w] = _orm_rgb(finish)

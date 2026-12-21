@@ -50,6 +50,7 @@ from UI.model.sketch_fit_curvature import has_fit_curvature_manifest
 from UI.model.surface_analysis import has_mean_curvature_manifest
 from UI.model.body_material import has_material_base_color
 from UI.model.planar_image_pattern import has_face_image_pattern
+from UI.model.cylindrical_appearance_pattern import CYLINDER_PATTERN_ARCHIVE_VERSION, has_cylinder_pattern_manifest
 from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
 from UI.model.body_pattern import BODY_PATTERN_KINDS, BODY_PATTERN_OPTIONS
@@ -1257,6 +1258,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _MATERIAL_COLOR_ARCHIVE_VERSION
                               if has_material_base_color(_snapshot_graph_records(manifest)) else 0,
                               _FACE_IMAGE_ARCHIVE_VERSION if has_face_image_pattern(manifest) else 0,
+                              CYLINDER_PATTERN_ARCHIVE_VERSION if has_cylinder_pattern_manifest(manifest) else 0,
                               _SOLID_SWEEP_ARCHIVE_VERSION if _legacy_solid_sweep_version(manifest) else 0,
                               _FULL_REVOLUTION_ARCHIVE_VERSION if _uses_full_revolution(manifest) else 0,
                               _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION
@@ -1631,6 +1633,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _NESTED_ASSEMBLY_ARCHIVE_VERSION,
                                                                          _MATERIAL_COLOR_ARCHIVE_VERSION,
                                                                          _FACE_IMAGE_ARCHIVE_VERSION,
+                                                                         CYLINDER_PATTERN_ARCHIVE_VERSION,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          _FULL_REVOLUTION_ARCHIVE_VERSION,
                                                                          _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION,
@@ -1802,6 +1805,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _FACE_IMAGE_ARCHIVE_VERSION
                     and has_face_image_pattern(manifest) != (version == _FACE_IMAGE_ARCHIVE_VERSION)):
                 raise ValueError('Invalid planar face image data version.')
+            if (version <= CYLINDER_PATTERN_ARCHIVE_VERSION
+                    and has_cylinder_pattern_manifest(manifest) != (version == CYLINDER_PATTERN_ARCHIVE_VERSION)):
+                raise ValueError('Invalid cylindrical face texture data version.')
             colored_material = has_material_base_color(_snapshot_graph_records(manifest))
             if (version <= _MATERIAL_COLOR_ARCHIVE_VERSION
                     and colored_material != (version == _MATERIAL_COLOR_ARCHIVE_VERSION)):

@@ -245,28 +245,48 @@ class FaceAppearanceIndex:
     def resolve(self, entries):
         return {index: entry['color'] for index, entry in self.resolve_styles(entries).items() if 'color' in entry}
 
-    def pattern_frame(self, index):
+    def pattern_frame(self, index, pattern=None):
+        from UI.model.cylindrical_appearance_pattern import CYLINDER_MAPPING, cylinder_pattern_frame
+
         if self.key(index) is None:
-            raise ValueError('Select an unambiguous flat face on a modeled solid.')
-        return planar_pattern_frame(self._faces[index], self.bodies[self.owners[index]])
+            raise ValueError('Select an unambiguous flat or regular cylindrical face on a modeled solid.')
+        face, body = self._faces[index], self.bodies[self.owners[index]]
+        if face.geom_type == cad.GeomType.CYLINDER:
+            if pattern is not None and pattern.get('mapping') != CYLINDER_MAPPING:
+                raise ValueError('The saved planar texture does not match the selected cylindrical face.')
+            return cylinder_pattern_frame(face, body)
+        if pattern is not None and pattern.get('mapping') is not None:
+            raise ValueError('The saved cylindrical wrap does not match the selected face.')
+        return planar_pattern_frame(face, body)
 
     def edit_pattern(self, entries, targets, pattern):
         if not targets:
             raise ValueError('Select at least one face.')
         pattern = None if pattern is None else validate_planar_pattern(pattern)
-        keys = set()
+        from UI.model.cylindrical_appearance_pattern import (
+            CYLINDER_MAPPING, CylinderPatternFrame, effective_cylinder_pattern,
+        )
+
+        keys = {}
         for index in targets:
-            if pattern is not None:
-                self.pattern_frame(index)
+            frame = self.pattern_frame(index) if pattern is not None else None
             key = self.key(index)
             if key is None:
-                raise ValueError('Select an unambiguous flat face on a modeled solid.')
-            keys.add(key)
+                raise ValueError('Select an unambiguous flat or regular cylindrical face on a modeled solid.')
+            cylinder = isinstance(frame, CylinderPatternFrame)
+            if pattern is not None and ('repeat_count' in pattern or 'across_seam' in pattern):
+                if not cylinder:
+                    raise ValueError('Seamless wrap settings require a complete cylindrical side.')
+                effective_cylinder_pattern(frame, pattern)
+            keys[key] = cylinder
         result = {(entry['body'], entry['face']): entry.copy() for entry in entries}
         for body, face in sorted(keys):
             key = body, face
             if pattern is not None:
-                result.setdefault(key, {'body': body, 'face': face})['pattern'] = pattern
+                mapped = {name: value for name, value in pattern.items() if name != 'mapping'}
+                if keys[key]:
+                    mapped['mapping'] = CYLINDER_MAPPING
+                result.setdefault(key, {'body': body, 'face': face})['pattern'] = mapped
             elif key in result:
                 result[key].pop('pattern', None)
                 if 'color' not in result[key]:

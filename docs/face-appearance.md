@@ -92,8 +92,52 @@ color and finish.
 
 Patterns are resolved against the same exact face identity as face colors
 and move with the body. If an edit removes or changes the referenced face,
-the stored pattern does not jump to a neighboring face. Cylindrical faces and
-external images are not supported. To bound rendering memory, use up to 32
+the stored pattern does not jump to a neighboring face. For cylindrical wrap and embedded images, see below.
+To bound rendering memory, use up to 32
 patterned faces and increase pitch if a very dense texture is rejected.
 A design containing a pattern uses .fcad v79. The patterns do not change the
 solid, mass, or exported manufacturing geometry.
+
+## Images and patterns on cylindrical faces
+
+**Appearance → Faces → Image Texture** and **Set face pattern** can use a flat
+face, a complete regular cylindrical side, or a cylindrical sector bounded
+by two circular rims and straight axial edges. This includes the inner wall
+of a regular bore. A hole cut into a cylinder wall, a cone, an arbitrary
+trimmed surface, or a cylinder whose exact identity cannot be resolved is
+not wrapped. Select a simpler supported face instead. Planar textures and
+older patterns still use their original plane coordinates.
+
+For a cylindrical face the chart is in physical model units: horizontal
+distance is arc length around the cylinder and vertical distance runs along
+its axis. The native seam of a full cylinder, or the two sides of a
+sector, form the chart boundaries. The chart centre is the zero-offset
+position. Move an image with **Image Offset X/Y** or drag its miniature
+preview; use **Image Width** and **Image Rotation** to set its scale and angle
+on that unwrapped rectangle. The texture stretches only as prescribed by
+these controls: the solid dimensions and saved faces are unchanged. The
+preview's crosshair marks the zero-offset positioning reference.
+
+A complete band offers two additional options:
+
+- **Wrap image across seam** (single image): put the image at the seam
+  using the horizontal offset, and the same image continues on the other
+  side. A rotated image is allowed as long as its developed width is less
+  than one circumference. There is no overlap or second copy stored.
+- **Fit repeats around full circumference** (repeated image or procedural
+  pattern): specify 1–96 repeats. The width or pitch is derived from the
+  actual circumference for each selected face. Rotation is zero in this
+  mode; turn it off to use an arbitrary rotation or physically fixed width.
+  Repeated images retain their aspect ratio.
+
+The full-cylinder seam is split only in the display mesh's UV coordinates.
+The model mesh retains its native face and cell identity for selection,
+measurements and downstream geometry. With arbitrary placement a visible
+color change at the seam may be intentional; no triangle smears the
+texture across the circumference. **Preview on Face** adds the texture to
+the reversible Appearance draft. **Done** keeps it, **Cancel** restores the
+original surface, and **Remove pattern** preserves color, finish, opacity
+and physical material. The PNG pixels of an imported image are embedded,
+without its local path or metadata. Cylinder mapping requires archive
+format 262; planar-only documents keep the versions they already used.
+All of this is viewport appearance, not an exported manufacturing texture.

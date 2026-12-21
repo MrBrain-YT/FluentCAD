@@ -164,11 +164,15 @@ def _sample_rows(pixels, u, v, *, repeat):
             + b * ((1 - a) * pixels[bottom, left] + a * pixels[bottom, right]))
 
 
-def sample_image_albedo(x, y, settings):
+def sample_image_albedo(x, y, settings, *, periodic_x=None):
     """Use body-local transform and multiply neutral albedo outside a decal."""
     image, source = embedded_face_image(settings['image'])
     height_mm = settings['width_mm'] * image.height / image.width
     x = np.asarray(x, dtype=np.float64) - settings['offset_x_mm']
+    if periodic_x is not None:
+        if not math.isfinite(periodic_x) or periodic_x <= 0. or settings['placement'] != 'decal':
+            raise ValueError('Invalid cylindrical period for a single image.')
+        x = (x + .5 * periodic_x) % periodic_x - .5 * periodic_x
     y = np.asarray(y, dtype=np.float64) - settings['offset_y_mm']
     angle = math.radians(settings['angle_deg'])
     cosine, sine = math.cos(angle), math.sin(angle)
@@ -186,8 +190,14 @@ def sample_image_albedo(x, y, settings):
     return output
 
 
-def has_face_image_pattern(manifest):
+def face_pattern_records(manifest):
     view = manifest.get('view')
     rows = view.get('face_appearances') if isinstance(view, dict) else None
-    return isinstance(rows, list) and any(isinstance(row, dict) and isinstance(pattern := row.get('pattern'), dict)
-                                         and pattern.get('kind') == 'image' for row in rows)
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict) and isinstance(pattern := row.get('pattern'), dict):
+                yield pattern
+
+
+def has_face_image_pattern(manifest):
+    return any(pattern.get('kind') == 'image' for pattern in face_pattern_records(manifest))

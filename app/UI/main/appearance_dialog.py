@@ -5,8 +5,10 @@ import pyvista as pv
 from UI.main.appearance_favorites import AppearanceFavorites, favorite_key
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
 from UI.main.face_image_editor import FaceImageEditor
+from UI.main.face_pattern_editor import FacePatternEditor
 from UI.model.appearance_finish import FINISH_KEYS, finish_key
 from UI.model.appearance_draft_history import AppearanceDraftHistory
+from UI.model.cylindrical_appearance_pattern import CylinderPatternFrame
 from UI.model.appearance_identity import validate_swatch_id
 from UI.model.appearance_palette import (
     new_swatch_id, remove_appearance_asset, remove_appearance_swatch, replace_applied_color,
@@ -133,7 +135,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.selected_swatch = None
         self.selected_finish = None
         self.selected_default = False
-        self.setWindowTitle('Appearance')
+        self.setWindowTitle(self.translate('Appearance'))
+        self.setProperty('anchorUnderCube', True)
         self._build_ui()
         self._populate_library()
         self._update_design()
@@ -197,22 +200,31 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.clear_faces.toggled.connect(self._refresh_reset)
         layout.addWidget(self.clear_faces)
 
-        pattern_row = QtWidgets.QHBoxLayout()
-        self.pattern_button = QtWidgets.QPushButton(self.translate('Set planar pattern…'))
+        pattern_row = QtWidgets.QGridLayout()
+        self.pattern_button = QtWidgets.QPushButton(self.translate('Pattern…'))
+        self.pattern_button.setToolTip(self.translate('Set face pattern…'))
         self.pattern_button.clicked.connect(self._edit_pattern)
         self.remove_pattern_button = QtWidgets.QPushButton(self.translate('Remove pattern'))
         self.remove_pattern_button.clicked.connect(lambda: self._preview_pattern(None))
-        pattern_row.addWidget(self.pattern_button, 1)
-        self.image_pattern_button = QtWidgets.QPushButton(self.translate('Image Texture…'))
+        self.image_pattern_button = QtWidgets.QPushButton(self.translate('Image…'))
+        self.image_pattern_button.setToolTip(self.translate('Image Texture…'))
         self.image_pattern_button.clicked.connect(self._edit_image_pattern)
-        pattern_row.addWidget(self.image_pattern_button, 1)
-        pattern_row.addWidget(self.remove_pattern_button)
+        pattern_row.addWidget(self.pattern_button, 0, 0)
+        pattern_row.addWidget(self.image_pattern_button, 0, 1)
+        pattern_row.addWidget(self.remove_pattern_button, 1, 0, 1, 2)
+        pattern_row.setColumnStretch(0, 1)
+        pattern_row.setColumnStretch(1, 1)
         layout.addLayout(pattern_row)
         self.image_pattern_editor = FaceImageEditor(self.manager.document_units, self, translate=self.translate)
         self.image_pattern_editor.accepted.connect(self._apply_image_pattern)
         self.image_pattern_editor.cancelled.connect(self.image_pattern_editor.hide)
         self.image_pattern_editor.hide()
         layout.addWidget(self.image_pattern_editor)
+        self.pattern_editor = FacePatternEditor(self.manager.document_units, self, translate=self.translate)
+        self.pattern_editor.accepted.connect(self._apply_procedural_pattern)
+        self.pattern_editor.cancelled.connect(self.pattern_editor.hide)
+        self.pattern_editor.hide()
+        layout.addWidget(self.pattern_editor)
 
         design_heading = QtWidgets.QHBoxLayout()
         design_heading.addWidget(QtWidgets.QLabel('In This Design'), 1)
@@ -264,9 +276,13 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.message.hide()
         layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        self.undo_preview = self.buttons.addButton(self.translate('Undo Preview'), QtWidgets.QDialogButtonBox.ActionRole)
-        self.redo_preview = self.buttons.addButton(self.translate('Redo Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.undo_preview = self.buttons.addButton('↶', QtWidgets.QDialogButtonBox.ActionRole)
+        self.redo_preview = self.buttons.addButton('↷', QtWidgets.QDialogButtonBox.ActionRole)
         for button, redo in ((self.undo_preview, False), (self.redo_preview, True)):
+            action = self.translate('Redo Preview' if redo else 'Undo Preview')
+            button.setToolTip(action)
+            button.setAccessibleName(action)
+            button.setMaximumWidth(42)
             button.setAutoDefault(False)
             button.clicked.connect(lambda _checked=False, forward=redo: self.step_preview(redo=forward))
         self._sync_preview_history()
@@ -358,8 +374,9 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.pattern_button.setEnabled(bool(self.targets))
         self.image_pattern_button.setVisible(self._face_mode)
         self.image_pattern_button.setEnabled(bool(self.targets))
-        if not self._face_mode or self.image_pattern_editor.review_targets != self.targets:
-            self.image_pattern_editor.hide()
+        for editor in (self.image_pattern_editor, self.pattern_editor):
+            if not self._face_mode or editor.review_targets != self.targets:
+                editor.hide()
         styles = self.browser.face_appearance_index(self.bodies).resolve_styles(self.faces) if self._face_mode else {}
         self.remove_pattern_button.setEnabled(any('pattern' in styles.get(index, {}) for index in self.targets))
 
@@ -399,6 +416,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             else:
                 self._choose_color_source(asset['color'], identity=self.selected_swatch)
         self.image_pattern_editor.hide()
+        self.pattern_editor.hide()
         self._update_design()
         self._refresh_reset()
         self._sync_preview_history()
@@ -419,7 +437,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             draft = index.edit_pattern(self.faces, targets, pattern)
             if pattern is not None:
                 self.browser.preflight_face_patterns(draft)
-        except ValueError as error:
+        except (ValueError, RuntimeError) as error:
             self._status(str(error))
             return False
         if draft != self.faces and not self._record_preview(faces=draft):
@@ -428,24 +446,29 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._status(self.browser.appearance_pattern_warning or 'Pattern preview. Select Done to keep it.')
         return True
 
-    def _edit_image_pattern(self):
+    def _pattern_inputs(self):
         if not self._current_scene() or not self._face_mode or not self.targets:
-            return False
+            raise ValueError('Select visible faces in the current view.')
         if any(self._body_from_face(face) is None for face in self.targets):
-            self._status('Select visible faces in the current view.')
-            return False
+            raise ValueError('Select visible faces in the current view.')
+        index = self.browser.face_appearance_index(self.bodies)
+        frames = [index.pattern_frame(face) for face in sorted(self.targets)]
+        charts = [frame for frame in frames if isinstance(frame, CylinderPatternFrame)]
+        chart = min(charts, key=lambda frame: frame.width) if len(charts) == len(frames) else None
+        styles = index.resolve_styles(self.faces)
+        selected = [styles.get(face, {}).get('pattern') for face in sorted(self.targets)]
+        seed = selected[0] if all(pattern == selected[0] for pattern in selected) else None
+        extent = min(self.part.faces()[face].bounding_box().diagonal for face in self.targets)
+        return seed, extent, chart, bool(chart and all(frame.full for frame in charts))
+
+    def _edit_image_pattern(self):
         try:
-            index = self.browser.face_appearance_index(self.bodies)
-            for face in self.targets:
-                index.pattern_frame(face)
-            styles = index.resolve_styles(self.faces)
-            selected = [styles.get(face, {}).get('pattern') for face in sorted(self.targets)]
-            seed = selected[0] if all(pattern == selected[0] for pattern in selected) else None
-            extent = min(self.part.faces()[face].bounding_box().diagonal for face in self.targets)
-            self.image_pattern_editor.restart(seed, self.targets, extent)
+            seed, extent, chart, full_selection = self._pattern_inputs()
+            self.image_pattern_editor.restart(seed, self.targets, extent, chart=chart, full_selection=full_selection)
         except (ValueError, RuntimeError) as error:
             self._status(str(error))
             return False
+        self.pattern_editor.hide()
         self.image_pattern_editor.show()
         return True
 
@@ -461,63 +484,24 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def _edit_pattern(self):
         try:
-            index = self.browser.face_appearance_index(self.bodies)
-            for face in self.targets:
-                index.pattern_frame(face)
-        except ValueError as error:
+            seed, extent, chart, full_selection = self._pattern_inputs()
+            self.pattern_editor.restart(seed, self.targets, extent, chart=chart, full_selection=full_selection)
+        except (ValueError, RuntimeError) as error:
             self._status(str(error))
-            return
-        existing = index.resolve_styles(self.faces)
-        values = [existing.get(face, {}).get('pattern') for face in sorted(self.targets)]
-        seed = (values[0] if values and all(value == values[0] for value in values) else None)
-        if seed is None or seed['kind'] == 'image':
-            seed = {'kind': 'stripes', 'pitch_mm': 4, 'angle_deg': 0, 'strength': 60}
-        dialog = QtWidgets.QDialog(self)
-        dialog.setWindowTitle(self.translate('Set planar pattern…'))
-        form = QtWidgets.QFormLayout(dialog)
-        kind = QtWidgets.QComboBox(dialog)
-        kind.addItem(self.translate('Stripes'), 'stripes')
-        kind.addItem(self.translate('Grid pattern'), 'grid')
-        kind.setCurrentIndex(kind.findData(seed['kind']))
-        form.addRow(self.translate('Pattern'), kind)
-        pitch = QtWidgets.QDoubleSpinBox(dialog)
-        pitch.setDecimals(3)
-        pitch.setRange(.05, 1000.)
-        pitch.setValue(seed['pitch_mm'])
-        pitch.setSuffix(' mm')
-        form.addRow(self.translate('Pattern pitch'), pitch)
-        angle = QtWidgets.QDoubleSpinBox(dialog)
-        angle.setRange(-180., 180.)
-        angle.setValue(seed['angle_deg'])
-        angle.setSuffix('°')
-        form.addRow(self.translate('Pattern angle'), angle)
-        strength = QtWidgets.QSpinBox(dialog)
-        strength.setRange(1, 100)
-        strength.setValue(seed['strength'])
-        strength.setSuffix('%')
-        form.addRow(self.translate('Pattern contrast'), strength)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        feedback = QtWidgets.QLabel(dialog)
-        feedback.setWordWrap(True)
-        feedback.setTextFormat(QtCore.Qt.PlainText)
-        feedback.hide()
-        form.addRow(feedback)
-        form.addRow(buttons)
+            return False
+        self.image_pattern_editor.hide()
+        self.pattern_editor.show()
+        return True
 
-        def apply():
-            # Apply only into the outer dialog's draft so Cancel can restore the model.
-            if self._preview_pattern({'kind': kind.currentData(), 'pitch_mm': pitch.value(),
-                                      'angle_deg': angle.value(), 'strength': strength.value()}):
-                dialog.accept()
-            else:
-                feedback.setText(self.message.text())
-                feedback.show()
-
-        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(self.translate('Apply'))
-        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText(self.translate('Cancel'))
-        buttons.accepted.connect(apply)
-        buttons.rejected.connect(dialog.reject)
-        dialog.exec_()
+    def _apply_procedural_pattern(self, pattern):
+        if self.pattern_editor.review_targets != self.targets:
+            self.pattern_editor.set_error('The selected faces changed. Reopen Face Pattern.')
+            return False
+        if not self._preview_pattern(pattern):
+            self.pattern_editor.set_error(self.message.text())
+            return False
+        self.pattern_editor.hide()
+        return True
 
     def _change_scope(self, index):
         if self._face_mode:

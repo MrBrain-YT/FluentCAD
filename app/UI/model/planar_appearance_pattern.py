@@ -14,6 +14,21 @@ MAX_PATTERN_AXIS_PX = 1024
 
 
 def validate_planar_pattern(value):
+    """Validate pattern pixels/parameters and the optional analytic mapping."""
+    if isinstance(value, dict) and 'mapping' in value:
+        from UI.model.cylindrical_appearance_pattern import CYLINDER_MAPPING, validate_wrap_options
+
+        if value['mapping'] != CYLINDER_MAPPING:
+            raise ValueError('Invalid face texture mapping.')
+        extras = {'mapping', 'repeat_count', 'across_seam'}
+        plain = {key: setting for key, setting in value.items() if key not in extras}
+        verified = {**_validate_unmapped_pattern(plain), **{key: value[key] for key in extras & value.keys()}}
+        validate_wrap_options(verified)
+        return verified
+    return _validate_unmapped_pattern(value)
+
+
+def _validate_unmapped_pattern(value):
     """The texture is procedural; never load paths or user scripts."""
     if isinstance(value, dict) and value.get('kind') == 'image':
         from UI.model.planar_image_pattern import validate_image_pattern
@@ -111,7 +126,7 @@ def plan_pattern_sampling(uv, pattern, *, max_axis=MAX_PATTERN_AXIS_PX):
     return PatternSampling(tuple(lower), tuple(upper), tuple(max(2, math.ceil(a)) for a in raw))
 
 
-def sample_planar_pattern(plan, settings):
+def sample_planar_pattern(plan, settings, *, periodic_x=None):
     """Sample a grayscale albedo motif, including color-safe tile gutters."""
     width, height = plan.padded_shape
     x = (np.arange(width) - TILE_PADDING + .5) / plan.resolution[0]
@@ -121,7 +136,7 @@ def sample_planar_pattern(plan, settings):
     if settings['kind'] == 'image':
         from UI.model.planar_image_pattern import sample_image_albedo
 
-        return sample_image_albedo(x, y, settings)
+        return sample_image_albedo(x, y, settings, periodic_x=periodic_x)
     rad = math.radians(settings['angle_deg'])
     k = math.tau / settings['pitch_mm']
     c, s = math.cos(rad), math.sin(rad)

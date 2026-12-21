@@ -2684,7 +2684,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     @staticmethod
     def _resolved_patterns(index, styles):
-        return {face: (index.pattern_frame(face), style['pattern'])
+        return {face: (index.pattern_frame(face, style['pattern']), style['pattern'])
                 for face, style in styles.items() if 'pattern' in style}
 
     def preflight_face_patterns(self, faces):
