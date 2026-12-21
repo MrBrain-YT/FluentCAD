@@ -136,6 +136,7 @@ class FusionShortcutsTest(unittest.TestCase):
         owner.command_actions = {key: QtGui.QAction(self.window)
                                  for key in ('extrude', 'hole', 'press_pull', 'inspect', 'fit')}
         owner.show_command_search = Mock()
+        owner.mesh_commands = Mock()
         owner.register_design_shortcuts()
         self.window.activateWindow()
         owner.plotter.setFocus()
@@ -146,6 +147,12 @@ class FusionShortcutsTest(unittest.TestCase):
         QtTest.QTest.keyClicks(field, 'size')
         self.assertEqual(field.text(), 'size')
         owner.show_command_search.assert_called_once_with()
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key_F, QtCore.Qt.ShiftModifier)
+        owner.mesh_commands.toggle_group_display.assert_not_called()
+        owner.plotter.setFocus()
+        self.app.processEvents()
+        QtTest.QTest.keyClick(owner.plotter, QtCore.Qt.Key_F, QtCore.Qt.ShiftModifier)
+        owner.mesh_commands.toggle_group_display.assert_called_once_with()
 
     def test_sketch_popup_uses_active_mode_not_visible_ribbon_tab(self):
         owner = LayoutManager.__new__(LayoutManager)

@@ -317,6 +317,7 @@ class LayoutManager:
                     ('Fillet', 'F', self.open_model_fillet),
                     ('Move / Copy', 'M', self.open_move_copy),
                     ('Appearance', 'A', self.open_appearance),
+                    ('Display Mesh Face Groups', 'Shift+F', lambda: self.mesh_commands.toggle_group_display()),
                     ('Component Color Cycling', 'Shift+N', lambda: self.view_controls.toggle_component_color_cycling()),
                     ('As-Built Rigid Joint', 'Shift+J', self.shortcut_as_built_joint),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
@@ -327,9 +328,11 @@ class LayoutManager:
                     ('Paint Selection', '3', lambda: self.use_selection_shape('paint'))]
         for name, key, callback in bindings:
             shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
-            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+            shortcut.setContext(QtCore.Qt.WidgetShortcut if name == 'Display Mesh Face Groups'
+                                else QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
-            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance'}.get(name)
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance',
+                          'Display Mesh Face Groups': 'mesh_display_groups'}.get(name)
             if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
@@ -566,6 +569,7 @@ class LayoutManager:
             name = {'extrude': 'Extrude', 'hole': 'Hole', 'press_pull': 'Press Pull',
                     'fillet_selected': 'Fillet', 'appearance': 'Appearance', 'inspect': 'Measure',
                     'fit': 'Fit', 'compute_all': 'Compute All',
+                    'mesh_display_groups': 'Display Mesh Face Groups',
                     'rigid_joint_as_built': 'As-Built Rigid Joint'}.get(key)
         else:
             name = None
@@ -594,7 +598,8 @@ class LayoutManager:
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
             if name == 'Toggle Visibility':
                 self.browser_visibility_shortcut.setKey(shortcut.key())
-            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance'}.get(name)
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance',
+                          'Display Mesh Face Groups': 'mesh_display_groups'}.get(name)
             if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
@@ -6384,6 +6389,7 @@ class LayoutManager:
         from UI.main.face_edit_dialog import FaceEditDialog
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
         from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
+        from UI.main.mesh_group_inspection_dialog import MeshGroupInspectionDialog
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
         from UI.main.reinforcement_dialog import ReinforcementDialog
 
@@ -6391,7 +6397,7 @@ class LayoutManager:
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
                 and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog)) and dialog.component_occurrence is not None)
                 and not isinstance(dialog, (PrimitiveDialog, AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
-                                            IsocurveDialog, CombineFaceGroupsDialog))):
+                                            IsocurveDialog, CombineFaceGroupsDialog, MeshGroupInspectionDialog))):
             dialog.reject()
             dialog.deleteLater()
             self.report_status(self._component_context_notice())
@@ -6416,7 +6422,7 @@ class LayoutManager:
                                     and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
                                     and manager.current_part is not None)
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
-        scene_pick = scene_pick or isinstance(dialog, (SpatialSketchDialog, CombineFaceGroupsDialog, PlaneAlongPathDialog))
+        scene_pick = scene_pick or isinstance(dialog, (SpatialSketchDialog, CombineFaceGroupsDialog, MeshGroupInspectionDialog, PlaneAlongPathDialog))
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,

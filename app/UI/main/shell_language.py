@@ -1752,6 +1752,74 @@ _RU = {
     'No safe reduction was found. The original mesh was kept.': 'Безопасно упростить сетку не удалось. Оригинал сохранён.',
     'Reduction changed the open boundary or created invalid triangles.': 'Упрощение изменило контур или создало некорректные треугольники.',
     'Reduced mesh: {before} → {after} faces. Original kept.': 'Сетка упрощена: {before} → {after} граней. Оригинал сохранён.',
+    'Display Mesh Face Groups': 'Показать цвета групп граней',
+    'Inspect Mesh Face Groups': 'Анализ групп граней',
+    'Inspect Mesh Face Groups…': 'Анализ групп граней…',
+    'Mesh face group colors on.': 'Цвета групп граней включены.',
+    'Mesh face group colors off.': 'Цвета групп граней выключены.',
+    'Show a grouped mesh with up to 200,000 triangles.': 'Покажите сетку с группами и не более 200 000 треугольников.',
+    'Inspect a grouped mesh with up to 200,000 triangles.': 'Для анализа нужна сетка с группами и не более 200 000 треугольников.',
+    'Click a group in the mesh or in the table. Only indexed mesh edges are compared.':
+        'Выберите группу на сетке или в таблице. Анализ учитывает рёбра по индексам вершин.',
+    'Area ({unit}²)': 'Площадь ({unit}²)',
+    'Open rim ({unit})': 'Открытый край ({unit})',
+    'Shared rim ({unit})': 'Стык групп ({unit})',
+    'Nonmanifold': 'Немногообразные',
+    'Winding': 'Обход граней',
+    'Group': 'Группа',
+    'Open rim': 'Край',
+    'Shared rim': 'Стык',
+    'Clear Group': 'Снять выбор',
+    'Create Group Sketch': 'Эскиз группы',
+    'Create an independent editable sketch from one planar group.':
+        'Создать независимый редактируемый эскиз по контуру одной плоской группы.',
+    'Mesh group {number}: {name}': 'Группа сетки {number}: {name}',
+    'Mesh Group Plane': 'Плоскость группы сетки',
+    'Activate the root component before creating a group sketch.': 'Активируйте корневой компонент перед созданием эскиза.',
+    'Convert the snapshot to parametric mode before creating a group sketch.':
+        'Переведите модель в параметрический режим перед созданием эскиза.',
+    'The model changed. No group sketch was created.': 'Модель изменилась. Эскиз группы не создан.',
+    'Group sketch added. The original mesh stayed unchanged.': 'Эскиз группы создан, исходная сетка не изменена.',
+    'The face group has too many edges for a sketch.': 'В группе слишком много рёбер для эскиза.',
+    'Repair the flagged edges before creating a group sketch.': 'Исправьте отмеченные рёбра перед созданием эскиза.',
+    'Choose a face group with closed planar boundaries.': 'Выберите группу с замкнутыми плоскими контурами.',
+    'The group boundaries touch or branch at a vertex.': 'Контуры группы касаются или ветвятся в вершине.',
+    'The face group has no usable planar area.': 'У группы нет подходящей плоской области.',
+    'Choose a planar face group. A curved group is not projected into a sketch.':
+        'Выберите плоскую группу. Криволинейная группа не проецируется на плоскость.',
+    'The face group contains flat or reversed triangles.': 'В группе есть вырожденные или перевёрнутые треугольники.',
+    'A group boundary edge is shorter than the geometric tolerance.': 'Ребро контура короче геометрического допуска.',
+    'Separate coincident group boundaries before creating a sketch.': 'Разделите совпадающие контуры перед созданием эскиза.',
+    'The group sketch exceeds 128 straight segments.': 'Контур группы содержит более 128 отрезков.',
+    'The projected group boundaries overlap or touch.': 'Контуры группы пересекаются или касаются.',
+    'A group boundary encloses no usable planar area.': 'Контур группы не образует пригодную плоскую область.',
+    'The group boundaries do not enclose the same area as its triangles.':
+        'Площадь внутри контуров не совпадает с площадью треугольников.',
+    'Creating the group sketch would change the existing solid.': 'Создание эскиза изменило бы существующее тело.',
+    'The group could not be reproduced as editable CAD sketch regions.':
+        'Не удалось воспроизвести области группы как редактируемые профили.',
+    'Group CSV…': 'В CSV…',
+    'Only flagged groups': 'Только группы с ошибками',
+    '{shown} of {total} groups': 'Групп: {shown} из {total}',
+    ('Group {group}: {faces} faces, {area} {unit}². Open: {open} {unit}; shared: {shared} {unit}. '
+     'Nonmanifold: {nonmanifold}; winding: {winding}.'):
+        ('Группа {group}: граней {faces}, площадь {area} {unit}². Край: {open} {unit}; стык: {shared} {unit}. '
+         'Немногообразных рёбер: {nonmanifold}; ошибок обхода: {winding}.'),
+    'Export Mesh Group CSV': 'Экспорт групп граней в CSV',
+    'Replace Mesh Group CSV?': 'Заменить CSV групп граней?',
+    'Replace the selected mesh group CSV file?': 'Заменить выбранный CSV с группами граней?',
+    'Saved mesh group CSV: {name}': 'Таблица групп сохранена: {name}',
+
+    'The source mesh changed or is no longer visible. Close this analysis.':
+        'Исходная сетка изменилась или скрыта. Закройте анализ.',
+    'Select a group to see its rims and topology warnings.':
+        'Выберите группу, чтобы увидеть её границы и особенности сетки.',
+    'Too many rim edges to draw. The highlight and the table still apply.':
+        'Слишком много рёбер для показа. Подсветка группы и таблица доступны.',
+    'No open rim, shared rim or flagged edge in this group.':
+        'В этой группе нет открытых краёв, стыков или ошибок обхода.',
+    'Amber: open rim. Cyan: shared rim. Red: nonmanifold edge or inconsistent winding.':
+        'Янтарный: открытый край. Голубой: стык групп. Красный: более двух граней на ребре или одинаковый обход.',
     'Mesh Properties…': 'Свойства сетки…', 'Repair Mesh as Copy…': 'Исправить сетку в копии…',
     'Move Mesh as Copy…': 'Переместить сетку с копированием…',
     'Export Mesh Body as OBJ…': 'Экспорт сетки в OBJ…',

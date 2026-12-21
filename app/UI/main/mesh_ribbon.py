@@ -28,6 +28,7 @@ from UI.model.document_mesh_shells import (MAX_SHELL_SOURCE_TRIANGLES, orient_cl
                                            remove_small_shells_copy, reverse_mesh_copy, separate_mesh_copy)
 from UI.model.mesh_surface_error import MAX_CERTIFIED_TRIANGLES
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
+from UI.model.mesh_group_inspection import MAX_INSPECTION_TRIANGLES, inspect_face_groups
 from UI.model.document_mesh_groups import (combine_face_groups, copy_mesh_group_region, generate_face_groups,
                                            split_face_group)
 from UI.model.document_mesh_hole_fill import (MAX_FILL_TRIANGLES, erase_fill_mesh_group_copy,
@@ -237,7 +238,7 @@ class TessellateBodyDialog(QtWidgets.QDialog):
 class MeshCommands:
     SOLID_COMMANDS = frozenset(('tessellate_body', 'save_as_mesh'))
     SOURCE_COMMANDS = frozenset((
-        'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
+        'mesh_properties_ribbon', 'mesh_inspect_groups', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
         'mesh_combine_face_groups', 'mesh_split_face_group', 'mesh_extract_face_groups',
         'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
         'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic', 'mesh_export_obj', 'mesh_section_sketch',
@@ -298,6 +299,8 @@ class MeshCommands:
             if len(selected_ids) != 1 or len(matching) != 1:
                 return self.text('Select exactly one mesh in the Browser.')
             meshes = matching
+        if key == 'mesh_inspect_groups' and not any(self.group_inspection_eligible(mesh) for mesh in meshes):
+            return self.text('Show a grouped mesh with up to 200,000 triangles.')
         if key == 'mesh_separate':
             if total_meshes > MAX_MESHES - 2:
                 return self.text('Separating this mesh would exceed the document mesh limit.')
@@ -392,6 +395,119 @@ class MeshCommands:
     def properties(self):
         selected = self.choose('Mesh Properties')
         return False if selected is None else self.owner.show_mesh_properties(selected[2].identity)
+
+    @staticmethod
+    def group_inspection_eligible(mesh):
+        return (mesh.visible and bool(mesh.face_groups)
+                and mesh.geometry.triangle_count <= MAX_INSPECTION_TRIANGLES)
+
+    def toggle_group_display(self):
+        owner = self.owner
+        scene = getattr(owner, 'mesh_scene', None)
+        if scene is None or not owner._direct_model_allowed():
+            return False
+        try:
+            scene.set_face_group_display(not scene.show_face_groups)
+        except RuntimeError as exc:
+            owner.report_status(str(exc))
+            return False
+        owner.report_status(self.text('Mesh face group colors on.' if scene.show_face_groups
+                                      else 'Mesh face group colors off.'))
+        return True
+
+    def inspect_groups(self):
+        from UI.main.mesh_group_inspection_dialog import MeshGroupInspectionDialog
+        from UI.model.mesh_group_profiles import prepare_planar_group_sketch
+
+        selected = self.choose('Inspect Mesh Face Groups')
+        if selected is None:
+            return False
+        scene, _, mesh = selected
+        owner = self.owner
+        if not self.group_inspection_eligible(mesh):
+            owner.report_status(self.text('Show a grouped mesh with up to 200,000 triangles.'))
+            return False
+        manager = owner.action_manager
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        original_actor = scene.actors.get(mesh.identity)
+        try:
+            report = inspect_face_groups(mesh)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+
+        def current():
+            return (owner.mesh_scene is scene and owner.action_manager is manager
+                    and getattr(getattr(owner, 'documents', None), 'current', None) is document
+                    and scene.find(mesh.identity) is mesh and scene.actors.get(mesh.identity) is original_actor)
+
+        def pick():
+            return (scene.pick_face_group(mesh.identity, owner.plotter.iren.get_event_position())
+                    if current() else None)
+
+        def preview(group, outline):
+            if not current():
+                return False
+            try:
+                scene.preview_face_groups(mesh.identity, () if group is None else (group,), render=False)
+                scene.show_group_outline(mesh, outline)
+            except RuntimeError as exc:
+                owner.report_status(str(exc))
+                return False
+            return True
+
+        def create_sketch(group, dialog):
+            graph, part = manager.parametric_graph, manager.current_part
+            revision = graph.to_data() if graph is not None else None
+
+            def same_graph():
+                return (manager.parametric_graph is graph and manager.current_part is part
+                        and (graph is None or graph.to_data() == revision)
+                        and manager.active_component_occurrence is None)
+
+            def refuse(error):
+                dialog.legend.setText(self.text(str(error)))
+                return False
+
+            if not current():
+                return refuse('The source mesh changed or is no longer visible. Close this analysis.')
+            if manager.active_component_occurrence is not None:
+                return refuse('Activate the root component before creating a group sketch.')
+            if graph is None and part is not None:
+                return refuse('Convert the snapshot to parametric mode before creating a group sketch.')
+            name = self.text('Mesh group {number}: {name}').format(number=group + 1, name=mesh.name)
+            try:
+                candidate, sketch_id, initial = prepare_planar_group_sketch(
+                    graph, mesh, report, group, name, self.text('Mesh Group Plane'))
+            except (ValueError, RuntimeError) as exc:
+                return refuse(exc)
+            dialog.reject()
+            if not current() or not same_graph() or not owner._direct_model_allowed():
+                owner.report_status(self.text('The model changed. No group sketch was created.'))
+                return False
+            try:
+                manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True, initial_undo=initial)
+                manager.show_parametric_profiles(sketch_id, append=True)
+            except (ValueError, RuntimeError) as exc:
+                owner.report_status(self.text(str(exc)))
+                return False
+            owner.report_status(self.text('Group sketch added. The original mesh stayed unchanged.'))
+            return True
+
+        dialog = MeshGroupInspectionDialog(owner.window, mesh.name, report, manager.document_units,
+                                           self.text, pick=pick, preview=preview, owner=owner, current=current,
+                                           create_sketch=create_sketch)
+        owner.show_scene_operation(dialog, dialog.windowTitle())
+
+        def clean(_result):
+            scene.clear_group_outline()
+            if owner.mesh_scene is scene:
+                if scene.actors.get(mesh.identity) is original_actor and scene.find(mesh.identity) is mesh:
+                    scene.preview_face_groups(mesh.identity, (), render=False)
+                owner.plotter.render()
+
+        dialog.finished.connect(clean)
+        return True
 
     def repair(self):
         selected = self.choose('Repair Mesh as Copy')
@@ -1622,6 +1738,10 @@ def create_mesh_tab(owner):
             ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
             ('tessellate_body', 'Tessellate Solid as Mesh…', commands.tessellate, 'tessellate_body'),
             ('mesh_section_sketch', 'Create Mesh Section Sketch…', commands.section_sketch, 'mesh_section_sketch'),
+        )),
+        ('inspect', 'Inspect', (
+            ('mesh_display_groups', 'Display Mesh Face Groups', commands.toggle_group_display, 'mesh_generate_face_groups'),
+            ('mesh_inspect_groups', 'Inspect Mesh Face Groups…', commands.inspect_groups, 'inspect_body'),
         )),
         ('prepare', 'Prepare', (
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),

@@ -12,6 +12,7 @@ from vtkmodules.vtkRenderingCore import vtkCamera, vtkCellPicker, vtkProp, vtkRe
 
 from UI.model.document_mesh import mesh_document
 from UI.model.mesh_diagnostics import diagnose_mesh
+from UI.model.mesh_group_inspection import INTERFACE, NONMANIFOLD, OPEN, WINDING
 
 
 _FACE_GROUP_PALETTE = np.asarray([
@@ -33,7 +34,7 @@ def _mesh_actor_name(identity):
     return f'document-mesh-{identity}'
 
 
-def _stage_mesh_actor(mesh):
+def _stage_mesh_actor(mesh, *, group_colors=True):
     faces = mesh.geometry.faces
     cells = np.empty((len(faces), 4), dtype=np.int64)
     cells[:, 0], cells[:, 1:] = 3, faces
@@ -42,15 +43,13 @@ def _stage_mesh_actor(mesh):
     data = pv.PolyData(mesh.geometry.points.copy(), cells)
     mapper = pv.DataSetMapper(dataset=data)
     actor = pv.Actor(mapper=mapper)
+    actor.prop.color = '#92bba8'
     if mesh.face_groups:
         data.cell_data['FaceGroupColor'] = _FACE_GROUP_PALETTE[mesh.group_labels % len(_FACE_GROUP_PALETTE)]
         mapper.SetScalarModeToUseCellFieldData()
         mapper.SelectColorArray('FaceGroupColor')
         mapper.SetColorModeToDirectScalars()
-        mapper.ScalarVisibilityOn()
-    else:
-        mapper.ScalarVisibilityOff()
-        actor.prop.color = '#92bba8'
+    mapper.SetScalarVisibility(bool(mesh.face_groups and group_colors))
     actor.SetVisibility(False)
     actor.SetPickable(False)
     return actor
@@ -59,6 +58,8 @@ def _stage_mesh_actor(mesh):
 class MeshScene:
     def __init__(self, plotter):
         self.plotter = plotter
+        self.show_face_groups = True
+        self._group_outline_actors = ()
         self.meshes = ()
         self.actors = {}
         self._reports = {}
@@ -113,7 +114,7 @@ class MeshScene:
             for key, mesh in wanted.items():
                 if key not in replacements:
                     continue
-                actor = _stage_mesh_actor(mesh)
+                actor = _stage_mesh_actor(mesh, group_colors=self.show_face_groups)
                 pending[key] = actor  # remember the prop even if add raises after registration
                 prior = self.actors.get(key)
                 self.plotter.add_actor(actor, name=f'mesh-scene-transaction-stage-{stamp}-{key}', render=False,
@@ -208,7 +209,28 @@ class MeshScene:
         finally:
             actor.SetPickable(previous)
 
-    def preview_face_groups(self, identity, selected):
+    def set_face_group_display(self, visible):
+        """Switch the baseline display without replacing mesh actors or document data."""
+        visible = bool(visible)
+        if self.show_face_groups == visible:
+            return False
+        affected = [(self.actors[mesh.identity].GetMapper(),
+                     self.actors[mesh.identity].GetMapper().GetScalarVisibility())
+                    for mesh in self.meshes if mesh.face_groups]
+        before = self.show_face_groups
+        try:
+            self.show_face_groups = visible
+            for mapper, _ in affected:
+                mapper.SetScalarVisibility(visible)
+            self.plotter.render()
+        except Exception as exc:
+            self.show_face_groups = before
+            for mapper, previous in affected:
+                mapper.SetScalarVisibility(previous)
+            raise MeshSceneUpdateError(f'Mesh face group display rejected: {exc}') from exc
+        return True
+
+    def preview_face_groups(self, identity, selected, *, render=True):
         mesh = self.find(identity)
         actor = self.actors.get(identity)
         if mesh is None or actor is None or not mesh.face_groups:
@@ -228,7 +250,49 @@ class MeshScene:
             colors[marked] = (255, 215, 83)
         field.Modified()
         data.GetCellData().Modified()
-        self.plotter.render()
+        actor.GetMapper().SetScalarVisibility(bool(selected) or self.show_face_groups)
+        if render:
+            self.plotter.render()
+
+    def show_group_outline(self, mesh=None, outline=None):
+        """Replace transient non-pickable lines without touching the source actor."""
+        self.clear_group_outline()
+        if mesh is None or outline is None or self.find(mesh.identity) is not mesh or not mesh.visible:
+            self.plotter.render()
+            return
+        edges, flags = outline
+        faults = (flags & (NONMANIFOLD | WINDING)) != 0
+        try:
+            for mask, color in ((~faults & ((flags & OPEN) != 0), '#ffbd52'),
+                                (~faults & ((flags & INTERFACE) != 0), '#57dfff'),
+                                (faults, '#ff6a72')):
+                segments = mesh.geometry.points[edges[mask]].reshape(-1, 3)
+                if not len(segments):
+                    continue
+                cells = np.arange(len(segments), dtype=np.int64).reshape(-1, 2)
+                lines = np.column_stack((np.full(len(cells), 2, dtype=np.int64), cells)).ravel()
+                mapper = pv.DataSetMapper(dataset=pv.PolyData(segments, lines=lines))
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1., -3.)
+                actor = pv.Actor(mapper=mapper)
+                actor.prop.color = color
+                actor.prop.line_width = 4.
+                actor.prop.lighting = False
+                actor.SetUseBounds(False)
+                self._group_outline_actors += (actor,)
+                self.plotter.add_actor(actor, name='mesh-group-outline-' + uuid4().hex,
+                                       pickable=False, render=False, reset_camera=False, remove_existing_actor=False)
+            self.plotter.render()
+        except Exception:
+            self.clear_group_outline()
+            raise
+
+    def clear_group_outline(self):
+        renderer = self.plotter.renderer
+        for actor in self._group_outline_actors:
+            if renderer.HasViewProp(actor):
+                vtkRenderer.RemoveViewProp(renderer, actor)
+        self._group_outline_actors = ()
 
     @contextmanager
     def review_group_result(self, source, geometry, labels, group, *, other_sources=()):

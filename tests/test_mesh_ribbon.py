@@ -728,12 +728,13 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertEqual(ribbon.property('workspaceKey'), 'mesh')
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
-                         ['Create', 'Prepare', 'Modify', 'Export'])
+                         ['Create', 'Inspect', 'Prepare', 'Modify', 'Export'])
         exposed = [key for group in groups for key in group.buttons]
         self.assertEqual(len(exposed), len(set(exposed)))
-        self.assertEqual(len(exposed), 30)
+        self.assertEqual(len(exposed), 32)
         self.assertTrue({'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_fit_analytic_tube',
-                         'mesh_erase_fill_group', 'mesh_export_obj', 'mesh_convert_prismatic'} <= set(exposed))
+                         'mesh_erase_fill_group', 'mesh_export_obj', 'mesh_convert_prismatic',
+                         'mesh_display_groups', 'mesh_inspect_groups'} <= set(exposed))
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]
@@ -752,7 +753,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
 
         for accept in (False, True):
             QtCore.QTimer.singleShot(0, lambda active=accept: edit(active))
-            groups[2].buttons['mesh_move_ribbon'].click()
+            next(group.buttons['mesh_move_ribbon'] for group in groups if 'mesh_move_ribbon' in group.buttons).click()
             if errors:
                 raise errors[0]
             if not accept:
@@ -772,7 +773,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
             obj = Path(directory) / 'as-indexed.obj'
             with patch.object(QtWidgets.QInputDialog, 'getItem', return_value=(f'2. {copy.name}', True)), \
                     patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(obj), '')):
-                groups[3].buttons['mesh_export_obj'].click()
+                next(group.buttons['mesh_export_obj'] for group in groups if 'mesh_export_obj' in group.buttons).click()
             self.assertEqual(read_mesh(obj).geometry.pack(), copy.geometry.pack())
             path = Path(directory) / 'test.fcad'
             save_snapshot(path, None, [], [], meshes=owner.mesh_scene.meshes)
