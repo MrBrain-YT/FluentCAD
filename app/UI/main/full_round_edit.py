@@ -8,6 +8,7 @@ from UI.main.operation_fields import compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.full_round_fillet import EXTENDED_ROUND, full_round_references, preview_full_round_sets
+from UI.model.full_round_tapered import TAPERED_FULL_ROUND, tapered_selection
 from UI.model.geometry_references import make_reference, resolve_reference
 
 _ROLES = ('center','side_one','side_two')
@@ -42,6 +43,8 @@ def reselect_full_round(graph, feature, groups):
     settings = {'full_round_sets': refs, EXTENDED_ROUND: True} if len(refs) > 1 else {'full_round': refs[0]}
     if len(refs) == 1 and needs_cap:
         settings.update(full_round_cap=True, **{EXTENDED_ROUND: True})
+    if tapered_selection(source,groups):
+        settings[TAPERED_FULL_ROUND] = True
     candidate = graph.replacing(replace(feature, parameters=settings))
     if feature.id not in candidate.results:
         raise ValueError(candidate.blocked.get(feature.id, 'Could not rebuild Full Round.'))

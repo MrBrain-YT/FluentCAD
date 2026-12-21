@@ -1,0 +1,84 @@
+"""Atomic groups of target faces with independent splitting settings."""
+
+from collections import defaultdict
+
+from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+
+from UI.model.round_surface_support import ANALYTIC_CLOSEST
+from UI.model.split_face import apply_face_patches, prepare_face_patches, split_face_tools
+from UI.model.split_face_projected_edges import CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT
+
+
+SPLIT_FACE_GROUPS = 'split_face_groups'
+SPLIT_FACE_GROUPS_VERSION = 284
+MAX_GROUPS = 12
+MAX_GROUP_FACES = 32
+MAX_GROUP_TOOLS = 64
+_FLAGS = (ANALYTIC_CLOSEST, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,
+          'split_reverse_vector', CONE_VECTOR_SPLIT)
+_FIELDS = frozenset(('faces', 'tools', 'split_projection', 'split_axis', *_FLAGS))
+
+
+def _validate_groups(rows, *, minimum=2):
+    if not isinstance(rows, (tuple, list)) or not minimum <= len(rows) <= MAX_GROUPS:
+        raise ValueError(f'Choose {minimum}–{MAX_GROUPS} reviewed Split Face groups.')
+    faces = tools = 0
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) - _FIELDS or not {'faces', 'tools'} <= set(row)
+                or not isinstance(row['faces'], list) or not row['faces'] or any(
+                    not isinstance(target, dict) or target.get('kind') != 'face' for target in row['faces'])
+                or any(row[key] is not True for key in _FLAGS if key in row)):
+            raise ValueError('Invalid reviewed Split Face group settings.')
+        faces += len(row['faces'])
+        tools += len(split_face_tools(row))
+    if faces > MAX_GROUP_FACES or tools > MAX_GROUP_TOOLS:
+        raise ValueError(f'Review at most {MAX_GROUP_FACES} target faces and {MAX_GROUP_TOOLS} tools across all groups.')
+    return rows
+
+
+def group_dependencies(args):
+    """List dependencies without materializing geometry, including named directions."""
+    rows = args.get(SPLIT_FACE_GROUPS, [])
+    if not isinstance(rows, (tuple, list)):
+        return ()
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        tools = row.get('tools', ())
+        if isinstance(tools, (tuple, list)):
+            ids.update(tool['feature_id'] for tool in tools
+                       if isinstance(tool, dict) and isinstance(tool.get('feature_id'), str))
+        if isinstance(axis := row.get('split_axis'), dict) and isinstance(axis.get('feature_id'), str):
+            ids.add(axis['feature_id'])
+    return tuple(sorted(ids))
+
+
+def group_options(row):
+    return {'projection': row.get('split_projection', 'sketch_normal'), 'axis_selection': row.get('split_axis'),
+            'analytic_closest': row.get(ANALYTIC_CLOSEST, False),
+            'exact_projected': row.get(EXACT_SPLIT_PROJECTION, False),
+            'extended_projected': row.get(EXTENDED_ROUND_SPLIT, False),
+            'reverse_vector': row.get('split_reverse_vector', False), 'clip_planar': row.get(CLIP_PLANAR_SPLIT, False),
+            'clip_axial': row.get(CLIP_AXIAL_SPLIT, False), 'cone_lines':row.get(CONE_VECTOR_SPLIT,False)}
+
+
+def review_split_face_groups(source, source_id, names, rows, results, *, draft=False, number=None, include_patches=False):
+    rows = _validate_groups(rows, minimum=1 if draft else 2)
+    patches, seams = defaultdict(dict), []
+    for group_number, row in enumerate(rows, 1):
+        options = group_options(row)
+        if (options['extended_projected'] or options['clip_planar']) and not options['exact_projected']:
+            raise ValueError(f'Split group {group_number}: extended and clipped projections need exact edges.')
+        try:
+            result, group_seams = prepare_face_patches(source, row['faces'], row['tools'], source_id=source_id,
+                                                        names=names, results=results, number=number, **options)
+        except ValueError as exc:
+            raise ValueError(f'Split group {group_number}: {exc}') from exc
+        for owner, additions in result.items():
+            if patches[owner].keys() & additions.keys():
+                raise ValueError('A target face may belong to only one split group.')
+            patches[owner].update(additions)
+        seams.extend(group_seams)
+    reviewed = apply_face_patches(source, patches), tuple(seams)
+    return (*reviewed,patches) if include_patches else reviewed

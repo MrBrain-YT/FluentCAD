@@ -15,9 +15,10 @@ from UI.model.feature_graph import Feature
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.offset_face_sets import MAX_OFFSET_SETS, load_offset_sets, pack_offset_sets, set_members
 from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
+from UI.model.advanced_solid_offsets import PRISMATIC_OFFSET_PROFILE
 
 
-_SUPPORTED = {cad.GeomType.PLANE, *ROUND_SUPPORT_TYPES}
+_SUPPORTED = {cad.GeomType.PLANE,cad.GeomType.TORUS,*ROUND_SUPPORT_TYPES}
 
 
 @dataclass
@@ -103,6 +104,10 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.chain.setToolTip(tr('Include smoothly connected faces in the same solid.'))
         form.addRow('', self.chain)
 
+        self.advanced = QtWidgets.QCheckBox(tr('Preserve pierced prismatic profile'))
+        self.advanced.setToolTip(tr('Offset planar side walls and end caps while keeping untouched through openings.'))
+        self.advanced.setChecked(bool(editing and editing.parameters.get(PRISMATIC_OFFSET_PROFILE)))
+        form.addRow('',self.advanced)
         self.show_result = QtWidgets.QCheckBox(tr('Preview Result'))
         self.show_result.setChecked(True)
         form.addRow('', self.show_result)
@@ -125,6 +130,7 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.distance.valueChanged.connect(self.changed)
         self.distance.editingFinished.connect(self.changed)
         self.chain.toggled.connect(self.changed)
+        self.advanced.toggled.connect(self.changed)
         self.show_result.toggled.connect(self.preview_toggled)
         self._load_set()
         self.review()
@@ -302,7 +308,10 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
                     mesh = self.manager._face_mesh(members, self.input_actor)
                     self.highlights.append(self.manager._highlight_geometry(mesh, tint, opacity=opacity))
             args = pack_offset_sets(self.source, self.source_id, self.names,
-                                    [(sorted(g.seeds), g.distance, g.chain) for g in self.groups])
+                                    [(sorted(g.seeds),g.distance,g.chain) for g in self.groups],
+                                    prismatic=self.advanced.isChecked(), advanced=any(
+                                        self.topology.faces[i].geom_type==cad.GeomType.TORUS
+                                        for group in self.groups for i in group.seeds))
             feature = replace(self.feature, parameters=args)
             if self.editing is None:
                 candidate = self.graph.inserting(len(self.graph.features), [feature])
@@ -325,7 +334,7 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self._render()
 
     def _records(self):
-        return tuple((tuple(sorted(group.seeds)), group.distance, group.chain) for group in self.groups)
+        return self.advanced.isChecked(),tuple((tuple(sorted(group.seeds)),group.distance,group.chain) for group in self.groups)
 
     def accept(self):
         self.distance.interpretText()

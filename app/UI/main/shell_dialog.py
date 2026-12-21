@@ -8,15 +8,20 @@ from vtkmodules.vtkRenderingCore import vtkCamera
 
 from UI.main.body_coloring import BodyTopology
 from UI.main.extrude_dialog import ExtrudeDialog
+from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import OperationType, SelectionInput, compact_form
 from UI.main.icons import tool_icon
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.body_visibility import solid_body_reference
+from UI.model.convex_shell_walls import SHELL_FACE_WALLS, convex_walls
+from UI.model.round_shell_walls import ROUND_SHELL_WALLS, round_stock
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
-from UI.model.shell_operation import MAX_SHELL_TARGETS, SHELL_TARGETS, shell_batch, shell_body, shell_targets
+from UI.model.shell_operation import (
+    MAX_SHELL_TARGETS, SHELL_TARGETS, shell_batch, shell_body, shell_face_wall_indices, shell_targets,
+)
 
 
 class ShellDialog(ExtrudeDialog):
@@ -38,6 +43,10 @@ class ShellDialog(ExtrudeDialog):
         self.history_preview = self.handle = self.candidate = self.result_shape = None
         self.scopes = {}
         self.overrides = {}
+        self.face_walls = {}
+        self.face_wall_actor = None
+        self._eligible_walls = {}
+        self._round_bodies = set()
         self.override_original = None
         self.target = None
         self.original_values = {}
@@ -49,6 +58,11 @@ class ShellDialog(ExtrudeDialog):
             if SHELL_TARGETS in saved:
                 self.overrides.update((i, dict(row['wall']))
                                       for (i, _), row in zip(targets, saved[SHELL_TARGETS], strict=True) if 'wall' in row)
+                for (i, _), row in zip(targets, saved[SHELL_TARGETS], strict=True):
+                    if SHELL_FACE_WALLS in row:
+                        self.face_walls[i] = {index:(wall['inside'],wall['outside']) for index, wall in
+                                              shell_face_wall_indices(self.source, row[SHELL_FACE_WALLS],
+                                                                      self.source_id, self.body_names)}
         else:
             selected = sorted(set(manager.selected_face_ids) | {manager.selected_face_id})
             for index in selected:
@@ -87,7 +101,7 @@ class ShellDialog(ExtrudeDialog):
         self.direction = QtWidgets.QComboBox()
         for label, key in (('Inside', 'inside'), ('Outside', 'outside'), ('Both', 'both')):
             self.direction.addItem(translate(label), key)
-        self.variables = self.graph.values_for(editing.id) if editing else {}
+        self.variables = self.graph.values_for(editing.id if editing else None) if self.graph else {}
         thickness = saved.get('thickness', -1.)
         outside = saved.get('outside', 0.)
         numeric = lambda value: evaluate_expression(value, self.variables) if isinstance(value, str) else value
@@ -126,6 +140,25 @@ class ShellDialog(ExtrudeDialog):
         self.body_mode.currentIndexChanged.connect(self.update_override)
         self.body_inside.valueChanged.connect(self.update_override)
         self.body_outside.valueChanged.connect(self.update_override)
+        self.face_wall_group = QtWidgets.QGroupBox(translate('Independent Wall Thickness'))
+        wall_layout = QtWidgets.QGridLayout(self.face_wall_group)
+        self.wall_face = QtWidgets.QComboBox()
+        self.wall_face.setAccessibleName(translate('Retained wall face'))
+        self.wall_face.currentIndexChanged.connect(self.load_face_wall)
+        wall_layout.addWidget(self.wall_face, 0, 0, 1, 2)
+        self.wall_inside = self.wall_field()
+        self.wall_outside = self.wall_field()
+        wall_layout.addWidget(QtWidgets.QLabel(translate('Inside Thickness')), 1, 0)
+        wall_layout.addWidget(self.wall_inside, 1, 1)
+        wall_layout.addWidget(QtWidgets.QLabel(translate('Outside Thickness')), 2, 0)
+        wall_layout.addWidget(self.wall_outside, 2, 1)
+        self.set_wall = QtWidgets.QPushButton(translate('Set wall thickness'))
+        self.remove_wall = QtWidgets.QPushButton(translate('Use default thickness'))
+        self.set_wall.clicked.connect(self.set_wall_thickness)
+        self.remove_wall.clicked.connect(self.restore_wall_thickness)
+        wall_layout.addWidget(self.set_wall, 3, 0)
+        wall_layout.addWidget(self.remove_wall, 3, 1)
+        self.form.addRow(self.face_wall_group)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -138,6 +171,7 @@ class ShellDialog(ExtrudeDialog):
         layout.addLayout(self.form)
         layout.addWidget(self.message)
         layout.addWidget(self.buttons)
+        self.finished.connect(self.clear_face_wall_actor)
         self.finished.connect(self.clear_preview)
         if self.browser is not None:
             self.browser.body_target_picker = self.browser_pick
@@ -162,7 +196,7 @@ class ShellDialog(ExtrudeDialog):
                 and feature.input_id in graph.results and bool(graph.body_names.get(feature.input_id)))
 
     def set_document_units(self, unit):
-        for control in (self.inside, self.outside, self.body_inside, self.body_outside):
+        for control in (self.inside, self.outside, self.body_inside, self.body_outside, self.wall_inside, self.wall_outside):
             control.set_length_unit(unit)
 
     def preview_body(self):
@@ -198,6 +232,7 @@ class ShellDialog(ExtrudeDialog):
             self.target = item.data(QtCore.Qt.UserRole)
             self.load_override()
             self.refresh_override_rows()
+            self.refresh_face_walls()
             if self.handle is not None:
                 self.handle.sync(render=False)
                 self.manager.plotter.render()
@@ -216,6 +251,106 @@ class ShellDialog(ExtrudeDialog):
         self.body_outside.setValue(value if mode == 'outside' else outside if mode == 'both' else 1.)
         self.override_original = (mode, self.body_inside.value(), self.body_outside.value(), raw)
         del blockers
+
+    def wall_field(self):
+        field = ExpressionSpinBox()
+        field.setDecimals(5)
+        field.setRange(0., 1.e6)
+        field.setKeyboardTracking(False)
+        field.set_length_unit(self.manager.document_units)
+        field.load_parameter(0., self.variables)
+        return field
+
+    def _candidate_wall_indices(self):
+        if self.target not in self.scopes or self.graph is None:
+            return ()
+        if self.target not in self._eligible_walls:
+            try:
+                convex_walls(self.bodies[self.target])
+            except (ValueError, RuntimeError):
+                try:
+                    round_stock(self.bodies[self.target])
+                except (ValueError,RuntimeError):
+                    self._eligible_walls[self.target] = ()
+                else:
+                    self._round_bodies.add(self.target)
+                    self._eligible_walls[self.target] = tuple(
+                        i for i in range(len(self.faces)) if self.topology.owners[i] == self.target)
+            else:
+                self._eligible_walls[self.target] = tuple(
+                    i for i in range(len(self.faces)) if self.topology.owners[i] == self.target)
+        return tuple(i for i in self._eligible_walls[self.target] if i not in self.openings)
+
+    def refresh_face_walls(self):
+        choices = self._candidate_wall_indices()
+        chosen = self.wall_face.currentData()
+        overrides = self.face_walls.get(self.target, {})
+        tr = self.translate
+        self.form.setRowVisible(self.face_wall_group, bool(choices or overrides))
+        self.set_wall.setEnabled(bool(choices) and self.rounded.group.checkedId() != 1)
+        with QtCore.QSignalBlocker(self.wall_face):
+            self.wall_face.clear()
+            self.wall_face.addItem(tr('Select a retained wall'), None)
+            for i in choices:
+                n = tuple(self.faces[i].normal_at())
+                label = tr('Face {index} · normal {normal}').format(
+                    index=i+1, normal=', '.join(f'{axis:.3g}' for axis in n))
+                if i in overrides:
+                    label += ' · ' + tr('Separate thickness')
+                self.wall_face.addItem(label, i)
+            self.wall_face.setCurrentIndex(max(0, self.wall_face.findData(chosen)))
+        self.load_face_wall()
+
+    def clear_face_wall_actor(self, *_):
+        if self.face_wall_actor is not None:
+            self.manager.highlight_renderer.RemoveActor(self.face_wall_actor)
+            self.face_wall_actor = None
+
+    def load_face_wall(self, *_):
+        self.clear_face_wall_actor()
+        index = self.wall_face.currentData()
+        override = self.face_walls.get(self.target, {}).get(index)
+        mode = self.body_mode.currentData() if self.target in self.overrides else self.direction.currentData()
+        default_inside = self.body_inside if self.target in self.overrides else self.inside
+        default_outside = self.body_outside if self.target in self.overrides else self.outside
+        values = override or (default_inside.value() if mode != 'outside' else 0.,
+                              default_outside.value() if mode != 'inside' else 0.)
+        for field, value in zip((self.wall_inside, self.wall_outside), values, strict=True):
+            with QtCore.QSignalBlocker(field):
+                field.load_parameter(value, self.variables)
+        self.set_wall.setEnabled(index is not None and self.rounded.group.checkedId() != 1)
+        self.remove_wall.setEnabled(override is not None)
+        if index is not None and not self.picking_geometry:
+            from UI.model.ModelConverter import b123d_to_pro_mesh
+
+            self.face_wall_actor = self.manager._highlight_geometry(
+                b123d_to_pro_mesh(self.faces[index], .025, .16), '#41c9ae', opacity=.35)
+            self.manager.plotter.render()
+
+    def set_wall_thickness(self):
+        index = self.wall_face.currentData()
+        if index not in self._candidate_wall_indices() or self.rounded.group.checkedId() == 1:
+            return
+        values = []
+        for field in (self.wall_inside, self.wall_outside):
+            if not field.apply_input(field.lineEdit().text(), formatted=True):
+                self.message.setText(self.translate('Enter valid independent Shell wall distances.'))
+                return
+            expression = field.stored_expression()
+            values.append(field.value() if expression is None else expression)
+        if self.wall_inside.value()+self.wall_outside.value() <= 1.e-6:
+            self.message.setText(self.translate('Each retained wall needs a positive inside or outside thickness.'))
+            return
+        self.face_walls.setdefault(self.target, {})[index] = tuple(values)
+        self.update_preview()
+
+    def restore_wall_thickness(self):
+        overrides = self.face_walls.get(self.target)
+        if overrides and self.wall_face.currentData() in overrides:
+            overrides.pop(self.wall_face.currentData())
+            if not overrides:
+                self.face_walls.pop(self.target)
+            self.update_preview()
 
     def refresh_override_rows(self):
         available = self.multiple.isChecked() and self.target is not None
@@ -253,6 +388,7 @@ class ShellDialog(ExtrudeDialog):
     def remove_current_scope(self):
         self.scopes.pop(self.target, None)
         self.overrides.pop(self.target, None)
+        self.face_walls.pop(self.target, None)
         self.target = next(iter(self.scopes), None)
         if self.target is None:
             self.picking_geometry = True
@@ -283,6 +419,7 @@ class ShellDialog(ExtrudeDialog):
             requested[target] = self.scopes.get(target, [])
         self.scopes = requested
         self.overrides = {target: wall for target, wall in self.overrides.items() if target in requested}
+        self.face_walls = {target: walls for target, walls in self.face_walls.items() if target in requested}
         if self.target not in requested:
             self.target = next(iter(requested), None)
         self.picking_geometry = self.target is None
@@ -308,12 +445,14 @@ class ShellDialog(ExtrudeDialog):
             return
         self.target, self.scopes = target, {target: []}
         self.overrides.clear()
+        self.face_walls.clear()
         self.picking_geometry = False
         self.update_preview()
 
     def clear_selection(self):
         self.target, self.scopes = None, {}
         self.overrides.clear()
+        self.face_walls.clear()
         self.picking_geometry = True
         self.update_preview()
 
@@ -341,11 +480,14 @@ class ShellDialog(ExtrudeDialog):
         elif target not in self.scopes and len(self.scopes) >= MAX_SHELL_TARGETS:
             self.message.setText(self.translate('Select one to twelve distinct bodies for Shell.'))
             return
+        if index in self.face_walls.get(target, {}):
+            self.message.setText(self.translate('Remove the separate thickness before making this wall an opening.'))
+            return
         self.target = target
         openings = self.scopes.setdefault(target, [])
         if index in openings:
             openings.remove(index)
-            if not openings and not self.multiple.isChecked():
+            if not openings and not self.multiple.isChecked() and target not in self.face_walls:
                 self.scopes.clear()
                 self.target = None
                 self.picking_geometry = True
@@ -354,7 +496,7 @@ class ShellDialog(ExtrudeDialog):
         self.update_preview()
 
     def operation_handle_available(self):
-        return self.target is not None and self.target not in self.overrides and not self.picking_geometry
+        return self.target is not None and self.target not in self.overrides and self.target not in self.face_walls and not self.picking_geometry
 
     def operation_handle_frame(self, axis='X'):
         a = self.openings[0] if self.openings else None
@@ -385,11 +527,26 @@ class ShellDialog(ExtrudeDialog):
                  'faces': [make_reference(self.source_id, self.source, 'face', i, self.body_names, body_frame=True)
                            for i in openings]}
                 for target, openings in sorted(self.scopes.items())]
-        if self.multiple.isChecked() or self.overrides:
+        if self.multiple.isChecked() or self.overrides or self.face_walls:
             for index, row in zip(sorted(self.scopes), rows, strict=True):
                 if index in self.overrides:
                     row['wall'] = self.overrides[index]
+                if index in self.face_walls:
+                    row[SHELL_FACE_WALLS] = [{
+                        'face': make_reference(self.source_id, self.source, 'face', face_index,
+                                               self.body_names, body_frame=True),
+                        'inside': distances[0], 'outside': distances[1],
+                    } for face_index, distances in sorted(self.face_walls[index].items())]
             params[SHELL_TARGETS] = rows
+            for index in sorted(self.face_walls):
+                if index not in self._eligible_walls:  # Editing a batch may open on a different body.
+                    try:
+                        round_stock(self.bodies[index])
+                    except (ValueError,RuntimeError):
+                        continue
+                    self._round_bodies.add(index)
+            if set(self.face_walls).intersection(self._round_bodies):
+                params[ROUND_SHELL_WALLS] = True
         else:
             target, = rows
             params.update(target)
@@ -461,6 +618,7 @@ class ShellDialog(ExtrudeDialog):
         self.show_browser_target()
         self.load_override()
         self.refresh_override_rows()
+        self.refresh_face_walls()
         mode = self.direction.currentData()
         for field, visible in ((self.inside, mode != 'outside'), (self.outside, mode != 'inside')):
             self.form.setRowVisible(field, visible)

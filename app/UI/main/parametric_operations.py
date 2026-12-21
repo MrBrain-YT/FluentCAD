@@ -51,6 +51,7 @@ def commit_parametric_operation(manager, dialog):
         kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), **axis}
     elif kind == 'fillet_selected' and getattr(dialog, 'full_round', None) is not None and dialog.uses_full_round():
         from UI.model.full_round_fillet import EXTENDED_ROUND, full_round_references
+        from UI.model.full_round_tapered import TAPERED_FULL_ROUND, tapered_selection
 
         kind = 'fillet'
         groups = tuple(tuple(group) for group in dialog.full_round.sets)
@@ -63,6 +64,8 @@ def commit_parametric_operation(manager, dialog):
             observed = getattr(dialog, '_full_round_cache', None)
             if observed is not None and observed[1] == groups and observed[3]:
                 params.update(full_round_cap=True, **{EXTENDED_ROUND: True})
+        if tapered_selection(shape,groups):
+            params[TAPERED_FULL_ROUND] = True
     elif kind == 'fillet_selected' and getattr(dialog, 'rule_fillet', None) is not None and dialog.uses_rule_fillet():
         from UI.model.rule_fillet import MIXED_RULE_FACES
 

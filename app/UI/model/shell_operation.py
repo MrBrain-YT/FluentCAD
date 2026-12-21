@@ -8,6 +8,8 @@ from OCP.StdFail import StdFail_NotDone
 
 from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.geometry_references import resolve_reference
+from UI.model.convex_shell_walls import MAX_CONVEX_WALLS, SHELL_FACE_WALLS, independent_wall_shell
+from UI.model.round_shell_walls import ROUND_SHELL_WALLS, independent_round_shell, round_stock
 from UI.model.transforms import apply_to_body, body_index_for_face
 
 SHELL_JOINS = {'sharp': cad.Kind.INTERSECTION, 'rounded': cad.Kind.ARC}
@@ -44,8 +46,9 @@ def shell_targets(shape, args, source_id, names):
         raise ValueError('Select one to twelve distinct bodies for Shell.')
     result, targets = [], set()
     for row in rows:
-        if (not isinstance(row, dict) or set(row) not in ({'target', 'faces'}, {'target', 'faces', 'wall'}) or
-                not isinstance(row['faces'], list) or len(row['faces']) > MAX_SHELL_OPENINGS):
+        if (not isinstance(row, dict) or set(row)-{'target', 'faces', 'wall', SHELL_FACE_WALLS}
+                or not {'target', 'faces'}.issubset(row)
+                or not isinstance(row['faces'], list) or len(row['faces']) > MAX_SHELL_OPENINGS):
             raise ValueError('Invalid shell body or opening selection.')
         if 'wall' in row and (not isinstance(row['wall'], dict) or set(row['wall']) != {'thickness', 'outside'}):
             raise ValueError('Enter valid independent shell thicknesses for this body.')
@@ -110,7 +113,7 @@ def shell_body(shape, body_index, face_indices, thickness, outside=0., *, join='
     return apply_to_body(shape, body_index, lambda _: updated)
 
 
-def shell_batch(shape, targets, thickness, outside=0., *, join='sharp', overrides=None):
+def shell_batch(shape, targets, thickness, outside=0., *, join='sharp', overrides=None, face_walls=None, round_walls=False):
     original = tuple(shape.solids())
     requested = tuple(targets)
     if not 1 <= len(requested) <= MAX_SHELL_TARGETS or len({index for index, _ in requested}) != len(requested):
@@ -118,16 +121,39 @@ def shell_batch(shape, targets, thickness, outside=0., *, join='sharp', override
     overrides = {} if overrides is None else overrides
     if not set(overrides).issubset({index for index, _ in requested}):
         raise ValueError('An independent shell thickness refers to a body outside the batch.')
+    face_walls = {} if face_walls is None else face_walls
+    if not set(face_walls).issubset({index for index, _ in requested}):
+        raise ValueError('An independent wall refers to a body outside the batch.')
+    if face_walls and join != 'sharp':
+        raise ValueError('Independent Shell walls require Sharp Offset.')
     replacements = {}
+    used_round = False
     for index, faces in requested:
         # Resolve all openings against the same immutable input, so cap
         # disappearance on one body cannot change another body's face index.
         try:
             inner, outer = overrides.get(index, (thickness, outside))
-            replacements[index] = _shell_solid(shape, index, faces, inner, outer, join=join)
+            if index in face_walls:
+                original_faces = shape.faces()
+                openings = [original_faces[i] for i in faces]
+                use_round = False
+                if round_walls:
+                    try:
+                        round_stock(original[index])
+                    except ValueError:
+                        pass
+                    else:
+                        use_round = True
+                shell = independent_round_shell if use_round else independent_wall_shell
+                used_round |= use_round
+                replacements[index] = shell(original[index], openings, inner, outer, face_walls[index])
+            else:
+                replacements[index] = _shell_solid(shape, index, faces, inner, outer, join=join)
         except ValueError as exc:
             detail = f'Body {index + 1}: {exc}' if type(index) is int and index >= 0 else str(exc)
             raise ValueError(detail) from exc
+    if round_walls and not used_round:
+        raise ValueError('The reviewed independent Round Shell target no longer has a complete round support.')
     result = cad.Part([replacements.get(i, body) for i, body in enumerate(original)])
     if not result.is_valid or len(result.solids()) != len(original):
         raise ValueError('Shell did not preserve the separate bodies.')
@@ -140,9 +166,36 @@ def rebuild_shell(shape, args, source_id, names, number):
     targets = shell_targets(shape, args, source_id, names)
     thickness, outside = number(args['thickness']), number(args.get('outside', 0))
     join = args.get('join', 'rounded')
+    round_walls = args.get(ROUND_SHELL_WALLS,False)
+    if ROUND_SHELL_WALLS in args and (round_walls is not True or SHELL_TARGETS not in args):
+        raise ValueError('Invalid independent Round Shell wall settings.')
+    if SHELL_FACE_WALLS in args:
+        raise ValueError('Independent walls must be stored under their reviewed Shell body.')
     if SHELL_TARGETS in args:
         overrides = {index: (number(row['wall']['thickness']), number(row['wall']['outside']))
                      for (index, _), row in zip(targets, args[SHELL_TARGETS], strict=True) if 'wall' in row}
-        return shell_batch(shape, targets, thickness, outside, join=join, overrides=overrides)
+        per_face = {index: shell_face_walls(shape, row[SHELL_FACE_WALLS], source_id, names, number)
+                    for (index, _), row in zip(targets, args[SHELL_TARGETS], strict=True) if SHELL_FACE_WALLS in row}
+        return shell_batch(shape, targets, thickness, outside, join=join, overrides=overrides, face_walls=per_face, round_walls=round_walls)
     (target, openings), = targets
     return shell_body(shape, target, openings, thickness, outside, join=join)
+
+def shell_face_wall_indices(source, rows, source_id, names):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CONVEX_WALLS:
+        raise ValueError('Choose valid independent Shell walls.')
+    found = set()
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'face', 'inside', 'outside'}
+                or not isinstance(row['face'], dict) or row['face'].get('kind') != 'face'):
+            raise ValueError('Choose valid independent Shell wall distances.')
+        index = resolve_reference(row['face'], source, source_id, body_names=names)
+        if index is None or index in found:
+            raise ValueError('The reviewed wall is missing or ambiguous.')
+        found.add(index)
+        yield index, row
+
+
+def shell_face_walls(source, rows, source_id, names, number):
+    faces = source.faces()
+    return [(faces[index], number(row['inside'], 'length'), number(row['outside'], 'length'))
+            for index, row in shell_face_wall_indices(source, rows, source_id, names)]

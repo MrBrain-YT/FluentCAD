@@ -1,6 +1,7 @@
 """Close only explicitly selected through openings in a proven uniform prism."""
 
 from dataclasses import dataclass
+from itertools import combinations
 import math
 
 import build123d as cad
@@ -97,7 +98,7 @@ def _profile(body, faces, first, second, tolerance):
     return PrismaticStock(body, tuple(faces), (first, second), tuple(lower_groups), normal, height, tolerance)
 
 
-def verified_uniform_prism(body, selected):
+def verified_uniform_prism(body, selected, *, side_walls=False):
     """Return one oriented isolated stock and indices of the original picks."""
     if not body.is_valid or len(body.shells()) != 1 or not 1 <= len(selected) <= _MAX_FACES:
         raise ValueError('Choose complete through-opening walls or the end caps of one solid.')
@@ -121,15 +122,37 @@ def verified_uniform_prism(body, selected):
         faces.append(hits[0])
     caps = [i for i, face in enumerate(faces) if face.geom_type == cad.GeomType.PLANE
             and 1 <= len(face.inner_wires()) <= _MAX_OPENINGS]
+    tol = max(1.e-7, 1.e-9 * stock.bounding_box().size.length)
+    if side_walls and not caps:
+        # A non-pierced candidate must identify exactly one extrusion axis
+        # from the unsplit caps and selected original wall supports.
+        candidates = [i for i, face in enumerate(faces)
+                      if i not in wanted and face.geom_type == cad.GeomType.PLANE and not face.inner_wires()]
+        if len(candidates) > 24:
+            raise ValueError('Too many candidate cap faces to identify a unique extrusion axis.')
+        proofs = []
+        for first, second in combinations(candidates, 2):
+            try:
+                option = _profile(stock, faces, first, second, tol)
+                if option is None:
+                    option = _profile(stock, faces, second, first, tol)
+            except ValueError:
+                continue
+            if option is not None:
+                proofs.append(option)
+        if len(proofs) != 1:
+            raise ValueError('The selected walls do not identify one unique uniform extrusion axis.')
+        return proofs[0], wanted
     if len(caps) != 2:
         raise ValueError('Healing through openings requires exactly two matching pierced caps.')
-    tol = max(1.e-7, 1.e-9 * stock.bounding_box().size.length)
     first, second = sorted(caps, key=lambda i: tuple(faces[i].center()))
     proof = _profile(stock, faces, first, second, tol)
     if proof is None:
         proof = _profile(stock, faces, second, first, tol)
     if proof is None:
         raise ValueError('The solid is not one uniform extrusion with complete through openings.')
+    if side_walls and wanted.intersection(proof.cap_indices):
+        raise ValueError('Choose side walls of the extrusion, not its end caps.')
     return proof, wanted
 
 

@@ -1,10 +1,12 @@
 """Body picking and reversible preview for the Combine command."""
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from UI.main.extrude_dialog import ExtrudeDialog
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import resolve_solid_body_reference, solid_body_reference
 from UI.model.combine_bodies import combine_bodies
+from UI.model.combine_body_batch import COMBINE_BODY_BATCH, pack_combine_batch, prepare_combine_batch
+from UI.model.combine_body_groups import COMBINE_BODY_GROUPS, MAX_GROUPS, review_combine_groups
 from UI.model.feature_graph import FeatureGraph
 from UI.model.transforms import body_index_for_face
 
@@ -12,10 +14,13 @@ from UI.model.transforms import body_index_for_face
 class CombineDialog(ExtrudeDialog):
     kind = 'combine'
 
-    def __init__(self, manager, parent=None, *, feature_id=None):
+    def __init__(self, manager, parent=None, *, feature_id=None, translate=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager = manager
         self.graph = manager.parametric_graph
+        self.features = self.graph.features if self.graph is not None else ()
+        self.current_part = manager.current_part
+        self.translate = translate or str
         self.feature_id = feature_id
         self.candidate = None
         self.input_actor = None
@@ -23,14 +28,25 @@ class CombineDialog(ExtrudeDialog):
         params = self._read_feature() if feature_id is not None else None
         self.source = self.graph.results[self.input_id] if params is not None else manager.current_part
         self.bodies = list(self.source.solids())
+        self.groups = list(params.get(COMBINE_BODY_GROUPS, ())) if params else []
+        self.editing_group = None
+        self.group_candidate_ok = False
+        self.batch_targets = set()
+        self.reviewed_batch = None
         if params is None:
             self.target = manager.selected_body_index()
             self.tools = {body_index_for_face(self.source, face) for face in manager.selected_face_ids}
             self.tools.difference_update((None, self.target))
+        elif self.groups:
+            self.target, self.tools = None, set()
         else:
-            self.target = self.resolve_pick(params['target'])
+            if COMBINE_BODY_BATCH in params:
+                self.batch_targets = {self.resolve_pick(reference) for reference in params[COMBINE_BODY_BATCH]}
+                self.target = min(self.batch_targets)
+            else:
+                self.target = self.resolve_pick(params['target'])
             self.tools = {self.resolve_pick(reference) for reference in params['tools']}
-        self.pick_mode = 'target' if self.target is None else 'tools' if not self.tools else None
+        self.pick_mode = None if self.groups else 'target' if self.target is None else 'tools' if not self.tools else None
         self.result_shape = self.handle = None
         self.controls = {}
         self.highlights = []
@@ -44,11 +60,16 @@ class CombineDialog(ExtrudeDialog):
         for label in ('Join', 'Cut', 'Intersect'):
             self.operation.addItem(label, label.lower())
         self.keep_tools = QtWidgets.QCheckBox('Keep tools')
+        self.batch = QtWidgets.QCheckBox(self.translate('Shared tools on several targets'))
+        self.batch.setChecked(bool(self.batch_targets))
+        self.review_rows = QtWidgets.QListWidget()
+        self.review_rows.setAccessibleName(self.translate('Target result volumes'))
+        self.review_rows.setMaximumHeight(100)
         self.new_component = QtWidgets.QCheckBox('New Component')
         self.new_component.setVisible(params is None and self.graph is not None)
         self.component_name = QtWidgets.QLineEdit()
         self.component_name.setPlaceholderText('Combine Component')
-        if params is not None:
+        if params is not None and not self.groups:
             self.operation.setCurrentIndex(self.operation.findData(params['operation']))
             self.keep_tools.setChecked(params.get('keep_tools', False))
         self.operation.currentIndexChanged.connect(self.request_preview)
@@ -64,15 +85,154 @@ class CombineDialog(ExtrudeDialog):
         self.form = form = QtWidgets.QFormLayout()
         form.addRow('Target body', self.target_button)
         form.addRow('Tool bodies', self.tools_button)
+        form.addRow(self.batch)
         form.addRow('Operation', self.operation)
         form.addRow(self.keep_tools)
         form.addRow(self.new_component)
         form.addRow('Name', self.component_name)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.review_rows)
+        self.group_box = QtWidgets.QWidget()
+        groups_layout = QtWidgets.QGridLayout(self.group_box)
+        groups_layout.setContentsMargins(0, 0, 0, 0)
+        self.group_list = QtWidgets.QListWidget()
+        self.group_list.setAccessibleName(self.translate('Reviewed Combine groups'))
+        self.group_list.setMaximumHeight(80)
+        groups_layout.addWidget(self.group_list, 0, 0, 1, 2)
+        self.pin_group = QtWidgets.QPushButton(self.translate('Add Combine group'))
+        self.edit_group = QtWidgets.QPushButton(self.translate('Edit group'))
+        self.remove_group = QtWidgets.QPushButton(self.translate('Remove group'))
+        self.discard_group = QtWidgets.QPushButton(self.translate('Discard group edits'))
+        for i, button in enumerate((self.pin_group, self.edit_group, self.remove_group, self.discard_group)):
+            groups_layout.addWidget(button, 1+i//2, i%2)
+        layout.addWidget(self.group_box)
+        self.pin_group.clicked.connect(self._pin_group)
+        self.edit_group.clicked.connect(self._edit_group)
+        self.remove_group.clicked.connect(self._remove_group)
+        self.discard_group.clicked.connect(self._discard_group_edits)
+        self.group_list.currentRowChanged.connect(self._sync_group_controls)
         layout.addWidget(self.message)
         layout.addWidget(self.buttons)
         self.finished.connect(self.clear_preview)
+        self.batch.toggled.connect(self.batch_changed)
+        self._sync_batch_options()
+        self._refresh_group_list()
+        self.update_preview()
+
+    def _active_names(self):
+        if self.graph is None:
+            return ()
+        return (self.input_names if self.feature_id is not None else
+                self.graph.body_names.get(self.graph.latest_solid_id, ()))
+
+    def _group_pending(self):
+        return self.target is not None or bool(self.tools) or self.editing_group is not None
+
+    def _group_rows(self, working=None):
+        rows = list(self.groups)
+        if working is not None:
+            if self.editing_group is None:
+                rows.append(working)
+            else:
+                rows[self.editing_group] = working
+        return rows
+
+    def _refresh_group_list(self, row=0):
+        names = self._active_names()
+        with QtCore.QSignalBlocker(self.group_list):
+            self.group_list.clear()
+            for recipe in self.groups:
+                index = resolve_solid_body_reference(recipe['target'], self.bodies, names)
+                operation = self.translate(recipe['operation'].title())
+                self.group_list.addItem(self.translate('Body {index} · {operation} · Tools: {tools}').format(
+                    index=index+1, operation=operation, tools=len(recipe['tools'])))
+            self.group_list.setCurrentRow(min(row, self.group_list.count()-1))
+        self._sync_group_controls()
+
+    def _sync_group_controls(self, *_):
+        group_mode = bool(self.groups)
+        selected = self.group_list.currentRow() >= 0
+        self.group_box.setVisible(self.graph is not None and not self.batch.isChecked() and (group_mode or len(self.bodies) >= 3))
+        for widget in (self.group_list, self.edit_group, self.remove_group):
+            widget.setVisible(group_mode)
+        self.discard_group.setVisible(group_mode and self._group_pending())
+        self.edit_group.setEnabled(selected and not self._group_pending())
+        self.remove_group.setEnabled(selected and self.editing_group is None)
+        self.pin_group.setEnabled(self.group_candidate_ok and
+                                  (self.editing_group is not None or len(self.groups) < MAX_GROUPS))
+        self.pin_group.setText(self.translate('Replace Combine group' if self.editing_group is not None else 'Add Combine group'))
+
+    def _pin_group(self):
+        if not self.group_candidate_ok or self.batch.isChecked():
+            return
+        names = self._active_names()
+        try:
+            rows = self._group_rows(self._working_parameters(names))
+            review_combine_groups(self.source, names, rows, draft=True)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(self.translate(str(exc)))
+            return
+        row = self.editing_group if self.editing_group is not None else len(rows)-1
+        self.groups = rows
+        self._reset_work()
+        self._refresh_group_list(row)
+        self.update_preview()
+
+    def _edit_group(self):
+        row = self.group_list.currentRow()
+        if not 0 <= row < len(self.groups) or self._group_pending():
+            return
+        recipe = self.groups[row]
+        names = self._active_names()
+        self.target = resolve_solid_body_reference(recipe['target'], self.bodies, names)
+        self.tools = {resolve_solid_body_reference(ref, self.bodies, names) for ref in recipe['tools']}
+        self.editing_group = row
+        with QtCore.QSignalBlocker(self.operation), QtCore.QSignalBlocker(self.keep_tools):
+            self.operation.setCurrentIndex(self.operation.findData(recipe['operation']))
+            self.keep_tools.setChecked(recipe['keep_tools'])
+        self.pick_mode = None
+        self.update_preview()
+
+    def _remove_group(self):
+        row = self.group_list.currentRow()
+        if self.editing_group is None and 0 <= row < len(self.groups):
+            self.groups.pop(row)
+            self._refresh_group_list(row)
+            self.update_preview()
+
+    def _reset_work(self):
+        self.target = None
+        self.tools.clear()
+        self.editing_group = None
+        self.pick_mode = None
+        self.group_candidate_ok = False
+
+    def _discard_group_edits(self):
+        self._reset_work()
+        self.update_preview()
+
+    def _sync_batch_options(self):
+        enabled = self.batch.isChecked()
+        join_index = self.operation.findData('join')
+        self.operation.model().item(join_index).setEnabled(not enabled)
+        if enabled and self.operation.currentData() == 'join':
+            with QtCore.QSignalBlocker(self.operation):
+                self.operation.setCurrentIndex(self.operation.findData('cut'))
+        if enabled and self.new_component.isChecked():
+            with QtCore.QSignalBlocker(self.new_component):
+                self.new_component.setChecked(False)
+
+    def batch_changed(self, enabled):
+        if enabled:
+            if self.target is not None:
+                self.batch_targets.add(self.target)
+            self.tools.difference_update(self.batch_targets)
+            self.pick_mode = 'target'
+        else:
+            self.target = min(self.batch_targets) if self.batch_targets else None
+            self.pick_mode = None if self.target is not None and self.tools else 'target'
+        self._sync_batch_options()
         self.update_preview()
 
     def _read_feature(self):
@@ -94,6 +254,8 @@ class CombineDialog(ExtrudeDialog):
 
     def pick_instruction(self):
         if self.pick_mode == 'target':
+            if self.batch.isChecked():
+                return self.translate('Click each target body, then click the target control again.')
             return 'Click the body to modify.'
         return 'Click a tool body. Ctrl-click adds or removes more tools.'
 
@@ -105,25 +267,51 @@ class CombineDialog(ExtrudeDialog):
         if index is None:
             return
         if self.pick_mode == 'target':
-            self.target = index
-            self.tools.discard(index)
-            self.pick_mode = None if self.tools else 'tools'
-        elif index != self.target:
+            if self.batch.isChecked():
+                self.batch_targets.symmetric_difference_update((index,))
+                self.tools.discard(index)
+            else:
+                self.target = index
+                self.tools.discard(index)
+                self.pick_mode = None if self.tools else 'tools'
+        elif index not in (self.batch_targets if self.batch.isChecked() else {self.target}):
             self.tools.symmetric_difference_update((index,))
             if not self.manager.control_modifier_active():
                 self.pick_mode = None
         self.update_preview()
 
     def build_shape(self):
-        if self.target is None:
+        if self.groups:
+            self._require_current_graph()
+            ready = self.target is not None and bool(self.tools)
+            names = self._active_names()
+            work = self._working_parameters(names) if ready else None
+            self.reviewed_batch = review_combine_groups(self.source, names, self._group_rows(work), draft=True)
+            self.group_candidate_ok = ready
+            if self.feature_id is not None and not self._group_pending() and len(self.groups) >= 2:
+                candidate = FeatureGraph.from_data(self.graph.to_data())
+                candidate.edit(self.feature_id, parameters=self.feature_parameters(names))
+                self.candidate = candidate
+                return candidate.results[self.feature_id]
+            return self.reviewed_batch.shape
+        batch = self.batch.isChecked()
+        if not batch and self.target is None:
             raise ValueError('Select a target body.')
         if not self.tools:
             raise ValueError('Select one or more tool bodies.')
+        if batch:
+            self._require_current_graph()
+            names = (self.input_names if self.feature_id is not None else
+                     self.graph.body_names.get(self.graph.latest_solid_id, ()))
+            self.reviewed_batch = prepare_combine_batch(self.source, names, self.batch_targets, self.tools,
+                                                        self.operation.currentData(), self.keep_tools.isChecked())
         if self.feature_id is not None:
             candidate = FeatureGraph.from_data(self.graph.to_data())
             candidate.edit(self.feature_id, parameters=self.feature_parameters(self.input_names))
             self.candidate = candidate
             return candidate.results[self.feature_id]
+        if batch:
+            return self.reviewed_batch.shape
         if self.new_component.isChecked():
             from UI.model.combine_component import install_combined_component
 
@@ -134,7 +322,23 @@ class CombineDialog(ExtrudeDialog):
         return combine_bodies(self.source, self.target, sorted(self.tools),
                               self.operation.currentData(), self.keep_tools.isChecked())
 
+    def _require_current_graph(self):
+        if (self.graph is None or self.graph is not self.manager.parametric_graph
+                or self.manager.current_part is not self.current_part or self.graph.features != self.features):
+            raise ValueError('The source model changed. Reopen reviewed Combine.')
+
     def feature_parameters(self, names):
+        if self.groups:
+            self._require_current_graph()
+            if len(self.groups) < 2 or self._group_pending():
+                raise ValueError('Add at least two groups and finish the current group before applying.')
+            return {COMBINE_BODY_GROUPS: list(self.groups)}
+        return self._working_parameters(names)
+
+    def _working_parameters(self, names):
+        if self.batch.isChecked():
+            return pack_combine_batch(self.source, names, self.batch_targets, self.tools,
+                                      self.operation.currentData(), self.keep_tools.isChecked())
         target = solid_body_reference(self.bodies, names, self.target)
         tools = [solid_body_reference(self.bodies, names, index) for index in sorted(self.tools)]
         return dict(target=target, tools=tools, operation=self.operation.currentData(),
@@ -142,23 +346,49 @@ class CombineDialog(ExtrudeDialog):
 
     def update_preview(self, *args):
         self.candidate = None
-        self.form.setRowVisible(self.new_component, self.feature_id is None and self.graph is not None)
+        self.reviewed_batch = None
+        self.group_candidate_ok = False
+        self.review_rows.clear()
+        self.review_rows.hide()
+        batch = self.batch.isChecked()
+        self.form.setRowVisible(self.batch, self.graph is not None and len(self.bodies) >= 3 and not self.groups)
+        self.form.setRowVisible(self.new_component, self.feature_id is None and self.graph is not None and not batch and not self.groups)
         self.form.setRowVisible(self.component_name, self.new_component.isChecked())
-        self.target_button.setText('Select in scene' if self.target is None else f'Body {self.target + 1}')
+        self.target_button.setText(self.translate('{count} target bodies').format(count=len(self.batch_targets))
+                                   if batch else 'Select in scene' if self.target is None else f'Body {self.target + 1}')
         self.tools_button.setText(f'{len(self.tools)} selected' if self.tools else 'Select in scene')
         self.picking_geometry = self.pick_mode is not None
         self._clear_highlights()
-        self._update_common_preview()
+        self._update_common_preview(discard_stale=True)
+        if self.groups and (self._group_pending() or len(self.groups) < 2):
+            self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+            if self.result_shape is not None and not self.picking_geometry:
+                self.message.setText(self.translate('Add at least two groups and finish the current group before applying.'))
+        elif not batch and not self.groups and self.target is not None and self.tools and self.result_shape is not None:
+            self.group_candidate_ok = not self.new_component.isChecked()
+        if self.reviewed_batch is not None and self.result_shape is not None:
+            for entry in self.reviewed_batch.entries:
+                self.review_rows.addItem(self.translate('Body {index} · {before} → {after} mm³').format(
+                    index=entry.index+1, before=f'{entry.original_volume:.5g}', after=f'{entry.result_volume:.5g}'))
+            self.review_rows.show()
+        self._sync_group_controls()
         if self.feature_id is not None:
             self._show_edit_input(self.result_shape is None)
         if self.picking_geometry:
             selected = [(index, '#38b6ab') for index in sorted(self.tools)]
-            if self.target is not None:
+            if batch:
+                selected.extend((i, '#63acff') for i in sorted(self.batch_targets))
+            elif self.target is not None:
                 selected.append((self.target, '#63acff'))
             for index, color in selected:
                 mesh = b123d_to_pro_mesh(self.bodies[index], .01, .1)
                 self.highlights.append(self.manager._highlight_geometry(mesh, color, opacity=.55))
         self._finish_preview()
+
+    def accept(self):
+        if self.groups and (len(self.groups) < 2 or self._group_pending()):
+            return
+        super().accept()
 
     def _show_edit_input(self, visible):
         plotter = self.manager.plotter

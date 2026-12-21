@@ -31,6 +31,8 @@ from UI.model.sketch_intersection_groups import (
     group_section_pieces, section_topology_record, validate_section_topology,
 )
 
+from UI.model.cone_line_projection import VECTOR_CONE_MODES, project_line_along_vector_to_cone
+
 PROJECT_SURFACE = 'project_surface'
 PARALLEL_CURVE_MODES = ('normal_curve', 'vector_curve')
 ANALYTIC_INTERSECTION_MODES = ('intersection', 'intersection_cylinder', 'intersection_sphere', 'intersection_cone')
@@ -47,7 +49,7 @@ INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GRO
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
 PLANAR_CLOSEST = 'closest_planar'
 VECTOR_SPHERE_MODES = (*FULL_VECTOR_SPHERE_MODES, *VECTOR_PATCH_SPHERE_MODES)
-VECTOR_ROUND_MODES = (*VECTOR_CYLINDER_MODES, *VECTOR_SPHERE_MODES)
+VECTOR_ROUND_MODES = (*VECTOR_CYLINDER_MODES, *VECTOR_SPHERE_MODES, *VECTOR_CONE_MODES)
 VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES)
 ADVANCED_SURFACE_SKETCH_MODES = (*CURTAIN_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST, SKETCH_PAIR,
                                  *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
@@ -900,6 +902,8 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
             raise ValueError('Cylindrical Along Vector requires a cylindrical face.')
         result, _ = project_line_along_vector_to_cylinder(
             source, face, _direction(link['vector']), expected_mode=mode)
+    elif mode in VECTOR_CONE_MODES:
+        result = project_line_along_vector_to_cone(source,face,_direction(link['vector']),expected_mode=mode)
     elif mode in VECTOR_PATCH_SPHERE_MODES:
         result, _ = vector_on_sphere_patch(source, face, _direction(link['vector']), expected_mode=mode)
     elif mode in FULL_VECTOR_SPHERE_MODES:
@@ -965,13 +969,13 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     if closest:
         accepted.update(_CIRCULAR_CLOSEST_TARGET_MODES)
     if vector is not None:
-        accepted.update((cad.GeomType.CYLINDER, cad.GeomType.SPHERE))
+        accepted.update((cad.GeomType.CYLINDER,cad.GeomType.SPHERE,cad.GeomType.CONE))
     if intersection:
         accepted.update(_CURTAIN_TARGET_MODES)
     if not 0 <= face_index < len(target_shape.faces()) or target_shape.faces()[face_index].geom_type not in accepted:
         raise ValueError('Select a planar, cylindrical, spherical, conical or toroidal solid face for Closest Point.' if closest
                          else 'Select a planar, cylindrical, spherical, conical or toroidal solid face for Intersection Curve.'
-                         if intersection else 'Along Vector supports planes, regular cylindrical sides and regular spherical faces.'
+                         if intersection else 'Along Vector supports planes and regular cylindrical, conical and spherical faces.'
                          if vector is not None else 'Select an actual planar solid face.')
     face = target_shape.faces()[face_index]
     target_kind = face.geom_type
@@ -1007,6 +1011,8 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             mode = CYLINDER_PATCH_CIRCLE_CLOSEST
         elif curved and target_kind == cad.GeomType.CONE and not conical_sector(face)[4]:
             mode = CONE_PATCH_CIRCLE_CLOSEST
+    elif target_kind==cad.GeomType.CONE:
+        _,mode = project_line_along_vector_to_cone(source,face,_direction(vector),with_mode=True)
     elif target_kind in (cad.GeomType.CYLINDER, cad.GeomType.SPHERE):
         if target_kind == cad.GeomType.CYLINDER:
             projector = project_line_along_vector_to_cylinder

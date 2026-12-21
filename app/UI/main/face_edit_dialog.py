@@ -10,13 +10,22 @@ from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.coordinated_face_replacement import COORDINATED_REPLACEMENT, HEAL_THROUGH_OPENINGS
+from UI.model.dual_prismatic_caps import DUAL_CAP_REPLACEMENT
+from UI.model.transforms import body_index_for_face
 from UI.model.face_edit_feature import FACE_EDIT_KINDS, ORIGIN_REPLACEMENTS, replacement_geometry, replacement_sets, resolve_face_targets
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference
 from UI.model.heal_face_partitions import HEAL_PARTITIONS
+from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS
+from UI.model.heal_blind_pockets import HEAL_BLIND_POCKETS, HEAL_CURVED_MOUTHS
 from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS
+from UI.model.move_face_groups import (
+    MAX_MOVE_GROUPS, MOTION_VECTORS, MOVE_FACE_GROUPS, MOVE_OPENING_GROUPS, move_group_records,
+)
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT
+from UI.model.prismatic_side_walls import PRISMATIC_SIDE_WALLS
+from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT
 from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ANALYTIC_SPLITTING_TYPES, ROUND_SUPPORT_TYPES
 from UI.model.surface_body import SurfaceBody
 
@@ -55,7 +64,7 @@ class FaceEditDialog(QtWidgets.QDialog):
         if editing and self.replacing:
             coordinated = saved.get(COORDINATED_REPLACEMENT, False) is True
             for row in replacement_sets(saved):
-                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated)
+                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated or DUAL_CAP_REPLACEMENT in saved or PRISMATIC_SIDE_WALLS in saved)
                 replacement = row['replacement']
                 if coordinated and replacement is not None:
                     try:
@@ -66,18 +75,28 @@ class FaceEditDialog(QtWidgets.QDialog):
                         self.review_required = True
                 self.face_sets.append({'seeds': targets, 'replacement': replacement,
                                        'extend': row['extend_replacement'], 'tangent': False,
-                                       'prismatic': row.get(PRISMATIC_REPLACEMENT, False)})
+                                       'prismatic': row.get(PRISMATIC_REPLACEMENT, False) or row.get(TILTED_CAP_REPLACEMENT, False)})
+            self.seeds = self.face_sets[0]['seeds']
+        elif editing and self.moving and MOVE_FACE_GROUPS in saved:
+            for row in move_group_records(saved):
+                targets = self._reopen_target_set(row['target_faces'], pinned=True)
+                self.face_sets.append({'seeds': targets, 'tangent': False,
+                                       'motion': {key:row[key] for key in MOTION_VECTORS}})
             self.seeds = self.face_sets[0]['seeds']
         elif editing:
             self.seeds = self._reopen_target_set(saved.get('target_faces'),
                                                 pinned=any(saved.get(flag) is True for flag in
-                                                           (HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS)))
+                                                           (HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,
+                                                            HEAL_BLIND_POCKETS,PRISMATIC_SIDE_WALLS,HEAL_ADVANCED_PARTITIONS)))
         else:
             self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
             self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
+        if self.moving and not self.face_sets:
+            self.face_sets = [{'seeds':self.seeds, 'tangent':False,
+                               'motion':{key:saved[key] for key in MOTION_VECTORS if key in saved}}]
         if self.replacing and not self.face_sets:
             self.face_sets = [{'seeds': self.seeds, 'replacement': None, 'extend': False, 'tangent': True, 'prismatic': False}]
-        active = self.face_sets[0] if self.replacing else {}
+        active = self.face_sets[0] if self.replacing or self.moving else {}
         self.role = 'targets' if not self.seeds else None
         self.replacement_face = None
         self.history_widget = None
@@ -109,12 +128,14 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.coordinated.setToolTip(tr('Rebuild round walls and parallel ends together, including cylindrical holes in a uniform extrusion.'))
         form.addRow('', self.coordinated)
         form.setRowVisible(self.coordinated, self.replacing)
-        self.set_list = EdgeSetList('Replace Face', 'Replacement', self, entity='face')
+        self.set_list = EdgeSetList(tr('Move Faces' if self.moving else 'Replace Face'),
+                                    tr('Transform' if self.moving else 'Replacement'), self, entity='face',
+                                    translate=tr, row_label=lambda i,n: tr('{index}: {count} faces').format(index=i,count=n))
         self.set_list.selection_changed.connect(self.select_set)
         self.set_list.added.connect(self.add_set)
         self.set_list.removed.connect(self.remove_set)
         form.addRow(self.set_list)
-        form.setRowVisible(self.set_list, self.replacing)
+        form.setRowVisible(self.set_list, self.replacing or self.moving)
         self.targets = SelectionInput(tr('solid faces'), self.toggle_targets, self.clear_targets)
         form.addRow(tr('Faces to Move' if self.moving else 'Target Faces' if self.replacing else 'Faces to Remove'), self.targets)
         self.tangent = QtWidgets.QCheckBox(tr('Tangent Chain'))
@@ -149,22 +170,42 @@ class FaceEditDialog(QtWidgets.QDialog):
         form.addRow('', self.extend)
         self.prismatic = QtWidgets.QCheckBox(tr('Preserve Prismatic Openings'))
         self.prismatic.setChecked(active.get('prismatic', False))
-        self.prismatic.setToolTip(tr('Move a planar cap to a parallel plane and keep its extruded walls and holes.'))
+        self.prismatic.setToolTip(tr('Replace a planar cap while keeping its extruded walls and holes.'))
         form.addRow('', self.prismatic)
         form.setRowVisible(self.prismatic, self.replacing)
+        self.prismatic_sides = QtWidgets.QCheckBox(tr('Edit prismatic side walls'))
+        self.prismatic_sides.setChecked(saved.get(PRISMATIC_SIDE_WALLS,False) is True)
+        self.prismatic_sides.setToolTip(tr('Keep the original extrusion depth and unchanged openings while editing straight side walls.'))
+        form.addRow('',self.prismatic_sides)
+        form.setRowVisible(self.prismatic_sides,self.replacing or self.moving)
         self.heal_partitions = QtWidgets.QCheckBox(tr('Remove Selected Seams'))
         self.heal_partitions.setChecked(bool(saved.get(HEAL_PARTITIONS, False)))
         self.heal_partitions.setToolTip(tr('Merge adjacent selected regions on the same surface without changing the solid volume.'))
         form.addRow('', self.heal_partitions)
         form.setRowVisible(self.heal_partitions, self.healing)
+        self.heal_advanced_seams = QtWidgets.QCheckBox(tr('Include toroidal and exact spline seams'))
+        self.heal_advanced_seams.setToolTip(tr('Merge only adjacent patches with matching native support and orientation.'))
+        self.heal_advanced_seams.setChecked(saved.get(HEAL_ADVANCED_PARTITIONS,False) is True)
+        form.addRow('',self.heal_advanced_seams)
+        form.setRowVisible(self.heal_advanced_seams,self.healing and self.heal_partitions.isChecked())
         self.heal_openings = QtWidgets.QCheckBox(tr('Close Complete Through Openings'))
         self.heal_openings.setChecked(saved.get(HEAL_THROUGH_OPENINGS, False) is True)
         self.heal_openings.setToolTip(tr('Select all walls of each through opening to close. Other openings are kept.'))
         form.addRow('', self.heal_openings)
         form.setRowVisible(self.heal_openings, self.healing)
+        self.heal_blind = QtWidgets.QCheckBox(tr('Close Complete Blind Pockets'))
+        self.heal_blind.setChecked(saved.get(HEAL_BLIND_POCKETS, False) is True)
+        self.heal_blind.setToolTip(tr('Select all walls and the floor of a blind pocket, not its mouth face.'))
+        form.addRow('', self.heal_blind)
+        form.setRowVisible(self.heal_blind, self.healing)
 
+        self.heal_curved = QtWidgets.QCheckBox(tr('Allow curved pocket mouths'))
+        self.heal_curved.setToolTip(tr('Recover native cylindrical, conical, spherical or toroidal mouth patches without replacing nearby walls.'))
+        self.heal_curved.setChecked(saved.get(HEAL_CURVED_MOUTHS,False) is True)
+        form.addRow('',self.heal_curved)
+        form.setRowVisible(self.heal_curved,self.healing and self.heal_blind.isChecked())
         self.move_openings = QtWidgets.QCheckBox(tr('Move Complete Through Openings'))
-        self.move_openings.setChecked(saved.get(MOVE_THROUGH_OPENINGS, False) is True)
+        self.move_openings.setChecked(saved.get(MOVE_THROUGH_OPENINGS, False) is True or MOVE_OPENING_GROUPS in saved)
         self.move_openings.setToolTip(tr('Move all walls of each picked opening together in the cap plane.'))
         form.addRow('', self.move_openings)
         form.setRowVisible(self.move_openings, self.moving)
@@ -176,7 +217,7 @@ class FaceEditDialog(QtWidgets.QDialog):
             fields = QtWidgets.QHBoxLayout(row)
             fields.setContentsMargins(0, 0, 0, 0)
             fields.setSpacing(3)
-            values = saved.get(key, self._center_pivot() if key == 'pivot' else (0., 0., 0.))
+            values = active['motion'].get(key, self._center_pivot() if key == 'pivot' else (0., 0., 0.))
             variables = self.prefix.values_for()
             controls = []
             for axis, value in zip('XYZ', values, strict=True):
@@ -186,11 +227,11 @@ class FaceEditDialog(QtWidgets.QDialog):
                 field.setDecimals(5)
                 limit = 360. if key == 'rotation' else 1e7
                 field.setRange(-limit, limit)
-                field.load_parameter(value, variables)
                 if key == 'rotation':
                     field.setSuffix('°')
                 else:
                     field.set_length_unit(manager.document_units)
+                field.load_parameter(value, variables)
                 field.valueChanged.connect(self.refresh)
                 field.editingFinished.connect(self.refresh)
                 fields.addWidget(field)
@@ -222,8 +263,12 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.prismatic.toggled.connect(self.refresh)
         self.coordinated.toggled.connect(self.refresh)
         self.heal_partitions.toggled.connect(self.healing_mode_changed)
+        self.heal_advanced_seams.toggled.connect(self.refresh)
         self.heal_openings.toggled.connect(self.healing_mode_changed)
+        self.heal_blind.toggled.connect(self.healing_mode_changed)
+        self.heal_curved.toggled.connect(self.refresh)
         self.move_openings.toggled.connect(self.refresh)
+        self.prismatic_sides.toggled.connect(self.prismatic_sides_changed)
         self.replacement.currentIndexChanged.connect(self.replacement_changed)
         self.result_preview.toggled.connect(self.refresh)
         self.refresh()
@@ -239,12 +284,20 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.review_required = True
             return set()
 
+    def prismatic_sides_changed(self, enabled):
+        if enabled:
+            for field in (self.coordinated,self.move_openings,self.prismatic):
+                with QtCore.QSignalBlocker(field):
+                    field.setChecked(False)
+        self.refresh()
+
     def healing_mode_changed(self, checked):
         if checked:
             sender = self.sender()
-            other = self.heal_openings if sender is self.heal_partitions else self.heal_partitions
-            with QtCore.QSignalBlocker(other):
-                other.setChecked(False)
+            for other in (self.heal_openings, self.heal_partitions, self.heal_blind):
+                if other is not sender:
+                    with QtCore.QSignalBlocker(other):
+                        other.setChecked(False)
         self.refresh()
 
     def _save_active_set(self):
@@ -252,16 +305,36 @@ class FaceEditDialog(QtWidgets.QDialog):
             active = self.face_sets[self.active_set]
             active.update(replacement=self.replacement_record(), extend=self.extend.isChecked(),
                           tangent=self.tangent.isChecked(), prismatic=self.prismatic.isChecked())
+        elif self.moving:
+            group = self.face_sets[self.active_set]
+            group.update(motion=self._motion_parameters(), tangent=self.tangent.isChecked())
+
+    def _motion_parameters(self):
+        return {key: [expression if (expression := field.stored_expression()) is not None else field.value()
+                      for field in fields] for key, fields in self.motion.items()}
 
     def _group_indices(self, group):
         return self.topology.chain(group['seeds']) if group['tangent'] else tuple(sorted(group['seeds']))
 
     def select_set(self, index, *, save=True):
+        if not 0 <= index < len(self.face_sets):
+            return
         if save:
             self._save_active_set()
         self.active_set = index
         active = self.face_sets[index]
         self.seeds = active['seeds']
+        if self.moving:
+            with QtCore.QSignalBlocker(self.tangent):
+                self.tangent.setChecked(active['tangent'])
+            for key, fields in self.motion.items():
+                values = active['motion'].get(key, self._center_pivot() if key == 'pivot' else (0., 0., 0.))
+                for field, value in zip(fields, values, strict=True):
+                    with QtCore.QSignalBlocker(field):
+                        field.load_parameter(value, field.variables)
+            self.role = 'targets' if not self.seeds else None
+            self.refresh()
+            return
         reference = active['replacement']
         self.replacement_face = reference if reference and reference.get('kind') == 'face' else None
         with (QtCore.QSignalBlocker(self.replacement), QtCore.QSignalBlocker(self.extend),
@@ -276,6 +349,15 @@ class FaceEditDialog(QtWidgets.QDialog):
 
     def add_set(self):
         self._save_active_set()
+        if self.moving:
+            existing = next((i for i, group in enumerate(self.face_sets) if not group['seeds']), len(self.face_sets))
+            if existing == len(self.face_sets):
+                if existing >= MAX_MOVE_GROUPS:
+                    self.message.setText(self.translate('Use no more than twelve move groups.'))
+                    return
+                self.face_sets.append({'seeds':set(), 'motion':{}, 'tangent':False})
+            self.select_set(existing, save=False)
+            return
         existing = next((i for i, group in enumerate(self.face_sets)
                          if not group['seeds'] or group['replacement'] is None), len(self.face_sets))
         if existing == len(self.face_sets):
@@ -358,42 +440,81 @@ class FaceEditDialog(QtWidgets.QDialog):
     def parameters(self):
         if self.replacing:
             self._save_active_set()
-            coordinated = self.coordinated.isChecked()
+            walls = self.prismatic_sides.isChecked()
+            coordinated = self.coordinated.isChecked() and not walls
             pairs = []
+            prism_owners = {}
             for group in self.face_sets:
                 indices = self._group_indices(group)
-                targets = self._target_references(indices, pinned=coordinated)
+                if group['prismatic'] and len(indices) == 1:
+                    owner = body_index_for_face(self.source, indices[0])
+                    prism_owners[owner] = prism_owners.get(owner, 0) + 1
+            dual = not (coordinated or walls) and any(count == 2 for count in prism_owners.values())
+            for group in self.face_sets:
+                indices = self._group_indices(group)
                 if group['replacement'] is None:
                     raise ValueError('Choose a supported replacement face, surface or plane for each set.')
-                selected = self._replacement_for_mode(group['replacement'], coordinated)
+                selected = self._replacement_for_mode(group['replacement'], coordinated or walls)
                 geometry, _owner = replacement_geometry(selected, self.source, self.source_id,
-                                                        self.names, self.prefix.results, pinned=coordinated)
+                                                        self.names, self.prefix.results, pinned=coordinated or walls)
+                replacement_normal = (geometry.z_dir if isinstance(geometry, cad.Plane) else geometry.normal_at()
+                                      if isinstance(geometry, cad.Face) and geometry.geom_type == cad.GeomType.PLANE else None)
+                tilted = (not (coordinated or walls) and group['prismatic'] and len(indices) == 1 and replacement_normal is not None
+                          and self.topology.faces[indices[0]].geom_type == cad.GeomType.PLANE
+                          and replacement_normal.cross(self.topology.faces[indices[0]].normal_at()).length > 1.e-9)
+                if tilted or dual:
+                    selected = self._replacement_for_mode(selected, True)
+                targets = self._target_references(indices, pinned=coordinated or tilted or dual or walls)
                 record = {'target_faces': targets, 'replacement': selected, 'extend_replacement': group['extend']}
-                if not coordinated:
+                if not (coordinated or walls):
                     if group['prismatic']:
-                        record[PRISMATIC_REPLACEMENT] = True
+                        record[TILTED_CAP_REPLACEMENT if tilted else PRISMATIC_REPLACEMENT] = True
                     elif isinstance(geometry, cad.Face) and geometry.geom_type in ROUND_SUPPORT_TYPES:
                         if (geometry.geom_type != cad.GeomType.CYLINDER or
                                 any(self.topology.faces[i].geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE)
                                     for i in indices)):
                             record[ANALYTIC_REPLACEMENT] = True
                 pairs.append(record)
+            if walls:
+                return {'replacement_sets':pairs,PRISMATIC_SIDE_WALLS:True}
             if coordinated:
                 return {'replacement_sets': pairs, COORDINATED_REPLACEMENT: True}
+            if dual:
+                return {'replacement_sets':pairs, DUAL_CAP_REPLACEMENT:True}
             return pairs[0] if len(pairs) == 1 else {'replacement_sets': pairs}
+        if self.moving and len(self.face_sets) > 1:
+            self._save_active_set()
+            result = {MOVE_FACE_GROUPS: [
+                {'target_faces':self._target_references(self._group_indices(group), pinned=True), **group['motion']}
+                for group in self.face_sets]}
+            if self.prismatic_sides.isChecked():
+                result[PRISMATIC_SIDE_WALLS] = True
+            elif self.move_openings.isChecked():
+                result[MOVE_OPENING_GROUPS] = True
+            return result
         close_openings = self.healing and self.heal_openings.isChecked()
+        close_blind = self.healing and self.heal_blind.isChecked()
         move_openings = self.moving and self.move_openings.isChecked()
-        params = {'target_faces': self._target_references(self.indices(), pinned=close_openings or move_openings)}
+        walls = self.moving and self.prismatic_sides.isChecked()
+        advanced_seams = self.healing and self.heal_partitions.isChecked() and self.heal_advanced_seams.isChecked()
+        params = {'target_faces':self._target_references(self.indices(),
+                   pinned=close_openings or move_openings or close_blind or walls or advanced_seams)}
+        if walls:
+            params[PRISMATIC_SIDE_WALLS] = True
         if move_openings:
             params[MOVE_THROUGH_OPENINGS] = True
         if close_openings:
             params[HEAL_THROUGH_OPENINGS] = True
+        elif close_blind:
+            params[HEAL_BLIND_POCKETS] = True
+            if self.heal_curved.isChecked():
+                params[HEAL_CURVED_MOUTHS] = True
         elif self.healing and self.heal_partitions.isChecked():
             params[HEAL_PARTITIONS] = True
+            if advanced_seams:
+                params[HEAL_ADVANCED_PARTITIONS] = True
         if self.moving:
-            for key, fields in self.motion.items():
-                params[key] = [expression if (expression := field.stored_expression()) is not None else field.value()
-                               for field in fields]
+            params.update(self._motion_parameters())
         return params
 
     def scene_click(self):
@@ -455,17 +576,28 @@ class FaceEditDialog(QtWidgets.QDialog):
         self._clear_preview()
         self.candidate = self.result_shape = None
         self.ok.setEnabled(False)
-        coordinated = self.replacing and self.coordinated.isChecked()
+        walls = not self.healing and self.prismatic_sides.isChecked()
+        coordinated = self.replacing and self.coordinated.isChecked() and not walls
         close_openings = self.healing and self.heal_openings.isChecked()
+        close_blind = self.healing and self.heal_blind.isChecked()
         move_openings = self.moving and self.move_openings.isChecked()
+        grouped_move = self.moving and len(self.face_sets) > 1
         self.form.setRowVisible(self.replacement, self.replacing)
-        self.form.setRowVisible(self.prismatic, self.replacing and not coordinated)
+        self.form.setRowVisible(self.heal_curved,close_blind)
+        self.form.setRowVisible(self.heal_advanced_seams,self.healing and self.heal_partitions.isChecked())
+        self.form.setRowVisible(self.coordinated,self.replacing and not walls)
+        self.form.setRowVisible(self.move_openings,self.moving and not walls)
+        self.form.setRowVisible(self.prismatic, self.replacing and not (coordinated or walls))
         if self.review_required:
             self.hint.setText(tr('A saved face reference is missing. Reselect the empty sets before confirming.'))
         else:
             self.hint.setText(tr('Use one replacement set for each complete wall or entire cap.')
                               if coordinated else tr('Select every side wall of each opening, without selecting its caps.')
-                              if close_openings or move_openings else self.default_hint)
+                              if close_openings or move_openings else
+                              tr('Select all walls and the floor of a blind pocket, not its mouth face.')
+                              if close_blind else tr('Each move group acts on the original geometry. Review all groups before applying.')
+                              if grouped_move else tr('Choose straight side walls, not the end caps.')
+                              if walls else self.default_hint)
         face_mode = self.replacing and self.replacement.currentData() == 'pick_face'
         self.form.setRowVisible(self.pick_face, face_mode)
         self.form.setRowVisible(self.extend, self.replacing and not (
@@ -475,6 +607,10 @@ class FaceEditDialog(QtWidgets.QDialog):
             if self.replacing:
                 self.set_list.show_rows([(len(self._group_indices(group)), tr('Replace'),
                                           tr('Chosen') if group['replacement'] else tr('Choose'))
+                                         for group in self.face_sets], self.active_set)
+            elif self.moving:
+                self.set_list.show_rows([(len(self._group_indices(group)), tr('Move'),
+                                          tr('Chosen') if group['seeds'] else tr('Choose'))
                                          for group in self.face_sets], self.active_set)
             indices = self.indices()
             self.targets.set_selection(f'{len(indices)} {tr("selected")}' if indices else tr('Select'),
@@ -494,7 +630,7 @@ class FaceEditDialog(QtWidgets.QDialog):
                          self.graph.inserting(len(self.graph.features), [feature]))
             if feature.id not in candidate.results:
                 raise ValueError(candidate.blocked.get(feature.id, 'Face edit did not produce a valid solid.'))
-            if coordinated or close_openings or move_openings:
+            if coordinated or close_openings or move_openings or grouped_move or walls or DUAL_CAP_REPLACEMENT in feature.parameters:
                 newly_blocked = candidate.blocked.keys() - self.graph.blocked.keys()
                 if newly_blocked:
                     raise ValueError('This face edit would block a downstream operation.')
@@ -504,7 +640,7 @@ class FaceEditDialog(QtWidgets.QDialog):
                            if name not in self.hidden]
                 if not visible:
                     raise ValueError('No edited body is visible.')
-                preview_only = (coordinated or close_openings or move_openings) and self.role is None
+                preview_only = (coordinated or close_openings or move_openings or grouped_move or walls) and self.role is None
                 if self.input_actor is not None:
                     if preview_only:
                         self.input_actor.SetVisibility(False)

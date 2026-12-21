@@ -6,6 +6,7 @@ import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 
 from UI.model.surface_operations import _validate
 
@@ -121,7 +122,12 @@ def prepare_annular_round(solid, cap, walls):
     return Cut(band, chips, loss)
 
 
-def cut_independent_bands(solid, cuts):
+def cut_independent_bands(solid, cuts, *, isolate=False):
+    if isolate:
+        copy = BRepBuilderAPI_Copy(solid.wrapped,True,False)
+        if not copy.IsDone() or copy.Shape().IsNull():
+            raise ValueError('Could not isolate the original Full Round solid.')
+        solid = cad.Solid(copy.Shape())
     chips, bands = [], []
     for cut in cuts:
         for previous in bands:

@@ -1,4 +1,5 @@
 """Pick faces and splitting tools without modifying the current document."""
+from contextlib import ExitStack
 from dataclasses import replace
 
 import build123d as cad
@@ -8,14 +9,29 @@ from PySide6 import QtCore, QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCamera
 
 from UI.main.timeline_preview import TimelinePreview
+from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.model.boundary_fill_tool_options import BOUNDARY_TOOL_OPTIONS, MAX_OFFSET, tool_identity
+from UI.model.expressions import evaluate_expression
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.feature_graph import FeatureGraph, RebuildError
+from UI.model.edge_selection import face_edge_indices, nearest_screen_edge
+from UI.model.feature_graph import RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
 from UI.model.round_surface_support import ANALYTIC_CLOSEST, ROUND_SUPPORT_TYPES
-from UI.model.split_face import split_face, split_face_selections, split_face_tools, splitting_sketch
+from UI.model.split_face import (
+    apply_face_patches, prepare_face_patches, split_face_selections, split_face_tools, splitting_sketch,
+)
+from UI.model.document_units import LENGTH_UNITS
+from UI.model.split_face_review import patch_reviews
+from UI.model.split_face_groups import MAX_GROUPS, SPLIT_FACE_GROUPS, group_options, review_split_face_groups
+from UI.model.split_face_native_edge import NATIVE_EDGE_KINDS
 from UI.model.split_body_surface import split_tool_geometry
-from UI.model.split_face_projected_edges import EXACT_SPLIT_PROJECTION
+from UI.model.split_face_analytic_rays import AXIAL_SPLIT_TARGETS
+from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+from UI.model.split_face_projected_edges import (
+    CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, NATIVE_SPLIT_EDGE,
+    uses_extended_round_projection,
+)
 from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 from UI.model.transforms import body_index_for_face
 
@@ -35,9 +51,10 @@ def _curve_mesh(edges):
 class SplitFaceDialog(QtWidgets.QDialog):
     kind = 'split_face'
 
-    def __init__(self, manager, parent=None, *, feature_id=None):
+    def __init__(self, manager, parent=None, *, feature_id=None, translate=None):
         super().__init__(parent)
         self.setWindowTitle('Edit Split Face' if feature_id is not None else 'Split Face')
+        self.text = translate or str
         self.manager = manager
         self.current_part = manager.current_part
         self.graph = manager.parametric_graph
@@ -50,14 +67,18 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.source_id = self.graph.latest_solid_id if self.graph is not None else None
         self.source = self.current_part
         saved = self._read_feature() if feature_id is not None else None
+        self.groups = list((saved or {}).get(SPLIT_FACE_GROUPS, ()))
+        self.editing_group = None
+        self.work_valid = False
         self.names = self.graph.body_names.get(self.source_id, ()) if self.graph is not None else ()
         self.results = {feature.id: self.graph.results[feature.id] for feature in self.source_features
                         if feature.id in self.graph.results}
-        self.face_indices = (set(manager.selected_face_ids) if saved is None else {
+        self.face_indices = (set() if self.groups else set(manager.selected_face_ids) if saved is None else {
             resolve_operation_geometry(selection, self.source, self.source_id, self.names)[0]
             for selection in split_face_selections(saved)})
-        self.selected_tools = list(split_face_tools(saved)) if saved is not None else []
+        self.selected_tools = list(split_face_tools(saved)) if saved is not None and not self.groups else []
         self.pick_mode = None
+        self.variables = self.graph.values_for(feature_id) if self.graph else {}
         self.result_shape = None
         self.tool_actors = {}
         self.highlights = []
@@ -76,21 +97,28 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.face_button.clicked.connect(lambda: self.pick('face'))
         self.tool_kind = QtWidgets.QComboBox()
         if self.sketches:
-            self.tool_kind.addItem('Sketch', 'sketch')
-        self.tool_kind.addItem('Plane', 'plane')
+            self.tool_kind.addItem(self.text('Sketch'),'sketch')
+        self.tool_kind.addItem(self.text('Plane'),'plane')
         if len(self.source.solids()) > 1:
-            self.tool_kind.addItem('Face', 'face')
+            self.tool_kind.addItem(self.text('Face'),'face')
+            self.tool_kind.addItem(self.text('Solid edge'),NATIVE_SPLIT_EDGE)
         if self.tool_options['surface']:
-            self.tool_kind.addItem('Surface', 'surface')
+            self.tool_kind.addItem(self.text('Surface'),'surface')
         self.projection = QtWidgets.QComboBox()
         for title, key in (('Sketch Normal', 'sketch_normal'), ('Closest Point', 'closest'), ('Along Vector', 'vector')):
-            self.projection.addItem(title, key)
+            self.projection.addItem(self.text(title),key)
         self.projection.setCurrentIndex(max(0, self.projection.findData((saved or {}).get('split_projection', 'sketch_normal'))))
-        self.exact_projected = QtWidgets.QCheckBox('Split with projected edges')
+        self.exact_projected = QtWidgets.QCheckBox(self.text('Split with projected edges'))
         self.exact_projected.setChecked(bool((saved or {}).get(EXACT_SPLIT_PROJECTION)))
         self.exact_projected.setToolTip('Keep the entire curves on the selected face. Along Vector uses the first forward hit.')
-        self.reverse_vector = QtWidgets.QCheckBox('Reverse projection vector')
+        self.clip_planar = QtWidgets.QCheckBox(self.text('Clip curves to face boundaries'))
+        self.clip_planar.setChecked(bool((saved or {}).get(CLIP_PLANAR_SPLIT) or (saved or {}).get(CLIP_AXIAL_SPLIT)))
+        self.clip_planar.setToolTip(self.text('Clip at planar boundaries or at the radial sides of an axial circular cut.'))
+        self.reverse_vector = QtWidgets.QCheckBox(self.text('Reverse projection vector'))
         self.reverse_vector.setChecked(bool((saved or {}).get('split_reverse_vector')))
+        self.cone_lines = QtWidgets.QCheckBox(self.text('Exact cone line projection'))
+        self.cone_lines.setToolTip(self.text('Project a straight source in the chosen direction onto one exact cone section.'))
+        self.cone_lines.setChecked(bool((saved or {}).get(CONE_VECTOR_SPLIT)))
         self.vector = QtWidgets.QComboBox()
         for axis in 'XYZ':
             self.vector.addItem(axis, {'kind': 'world', 'axis': axis})
@@ -117,29 +145,82 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.tool_button.clicked.connect(lambda: self.pick('tool'))
         self.tool_list = QtWidgets.QListWidget()
         self.tool_list.setFixedHeight(72)
-        self.remove_tool_button = QtWidgets.QPushButton('Remove selected tool')
+        self.remove_tool_button = QtWidgets.QPushButton(self.text('Remove selected tool'))
         self.remove_tool_button.clicked.connect(self._remove_tool)
         self.tool_list.currentRowChanged.connect(lambda row: self.remove_tool_button.setEnabled(row >= 0))
+        settings = QtWidgets.QWidget()
+        settings_layout = QtWidgets.QGridLayout(settings)
+        settings_layout.setContentsMargins(0,0,0,0)
+        self.adjusted_tool_settings = settings
+        self.adjusted_tool_offset = ExpressionSpinBox()
+        self.adjusted_tool_offset.setDecimals(5)
+        self.adjusted_tool_offset.setRange(-MAX_OFFSET,MAX_OFFSET)
+        self.adjusted_tool_offset.setKeyboardTracking(False)
+        self.adjusted_tool_offset.set_length_unit(manager.document_units)
+        self.adjusted_tool_offset.setAccessibleName(self.text('Signed tool offset'))
+        self.adjusted_tool_extend = QtWidgets.QCheckBox(self.text('Extend Splitting Tool'))
+        self.apply_adjusted_tool = QtWidgets.QPushButton(self.text('Set tool options'))
+        self.apply_adjusted_tool.clicked.connect(self._set_adjusted_tool)
+        settings_layout.addWidget(QtWidgets.QLabel(self.text('Signed tool offset')),0,0)
+        settings_layout.addWidget(self.adjusted_tool_offset,0,1)
+        settings_layout.addWidget(self.adjusted_tool_extend,1,0,1,2)
+        settings_layout.addWidget(self.apply_adjusted_tool,2,0,1,2)
+        self.tool_list.currentRowChanged.connect(self._load_adjusted_tool)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
+        self.group_panel = QtWidgets.QWidget()
+        group_layout = QtWidgets.QVBoxLayout(self.group_panel)
+        group_layout.setContentsMargins(0, 0, 0, 0)
+        self.group_list = QtWidgets.QListWidget()
+        self.group_list.setAccessibleName(self.text('Reviewed split groups'))
+        self.group_list.setMaximumHeight(76)
+        group_layout.addWidget(self.group_list)
+        actions = QtWidgets.QGridLayout()
+        self.pin_group = QtWidgets.QPushButton(self.text('Add split group'))
+        self.edit_group = QtWidgets.QPushButton(self.text('Edit group'))
+        self.remove_group = QtWidgets.QPushButton(self.text('Remove group'))
+        self.cancel_group = QtWidgets.QPushButton(self.text('Discard group edits'))
+        for i, action in enumerate((self.pin_group, self.edit_group, self.remove_group, self.cancel_group)):
+            actions.addWidget(action, i//2, i%2)
+        group_layout.addLayout(actions)
+        self.pin_group.clicked.connect(self._pin_group)
+        self.edit_group.clicked.connect(self._edit_group)
+        self.remove_group.clicked.connect(self._remove_group)
+        self.cancel_group.clicked.connect(self._discard_group_edits)
+        self.group_list.currentRowChanged.connect(self._sync_group_controls)
+        self.patch_summary = QtWidgets.QTreeWidget()
+        self.patch_summary.setAccessibleName(self.text('Reviewed Split Face regions'))
+        self.patch_summary.setHeaderLabels([self.text('Region'),self.text('Area'),self.text('New seam length')])
+        self.patch_summary.setRootIsDecorated(True)
+        self.patch_summary.setMaximumHeight(125)
+        self.patch_summary.setUniformRowHeights(True)
+        self.patch_summary.currentItemChanged.connect(self._pick_patch_preview)
+        self.patch_actor = None
+        self.working_highlight = None
+        self.reviewed_patches = ()
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
         self.form = QtWidgets.QFormLayout()
-        self.form.addRow('Faces to split', self.face_button)
-        self.form.addRow('Tool type', self.tool_kind)
+        self.form.addRow(self.text('Faces to split'), self.face_button)
+        self.form.addRow(self.text('Tool type'), self.tool_kind)
         self.setProperty('anchorUnderCube', True)
-        self.form.addRow('Projection', self.projection)
+        self.form.addRow(self.text('Projection'), self.projection)
         self.form.addRow('', self.exact_projected)
+        self.form.addRow('', self.clip_planar)
         self.form.addRow('', self.reverse_vector)
-        self.form.addRow('Direction', self.vector)
-        self.form.addRow('Add from list', self.tool_choices)
+        self.form.addRow('',self.cone_lines)
+        self.form.addRow(self.text('Direction'), self.vector)
+        self.form.addRow(self.text('Add from list'), self.tool_choices)
         self.form.addRow(self.tool_button)
-        self.form.addRow('Selected tools', self.tool_list)
+        self.form.addRow(self.text('Selected tools'), self.tool_list)
         self.form.addRow(self.remove_tool_button)
+        self.form.addRow('',self.adjusted_tool_settings)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(self.form)
+        layout.addWidget(self.group_panel)
+        layout.addWidget(self.patch_summary)
         layout.addWidget(self.message)
         layout.addWidget(self.buttons)
 
@@ -149,6 +230,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 self.tool_kind.setCurrentIndex(kind)
         self._populate_tools()
         self._refresh_tool_list()
+        self._refresh_group_list()
 
         self.main_actor = manager.plotter.actors.get('main_part')
         self.selection_actor = manager.highlight_actor
@@ -163,7 +245,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         elif self.selection_visible:
             self.selection_actor.SetVisibility(False)
         self.body_opacity = self.main_actor.GetProperty().GetOpacity() if self.main_actor is not None else 1.
-        if not self.face_indices:
+        if self.groups:
+            self.pick_mode = None
+        elif not self.face_indices:
             self.pick_mode = 'face'
         elif not self.selected_tools:
             self.pick_mode = 'tool'
@@ -171,7 +255,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.projection.currentIndexChanged.connect(self.update_preview)
         self.vector.currentIndexChanged.connect(self.update_preview)
         self.exact_projected.toggled.connect(self.update_preview)
+        self.clip_planar.toggled.connect(self.update_preview)
         self.reverse_vector.toggled.connect(self.update_preview)
+        self.cone_lines.toggled.connect(self.update_preview)
         self.tool_choices.currentIndexChanged.connect(self._add_tool_from_list)
         self.finished.connect(self.clear_preview)
         self.update_preview()
@@ -214,6 +300,10 @@ class SplitFaceDialog(QtWidgets.QDialog):
     def _change_tool_kind(self):
         self._hide_tools()
         self._populate_tools()
+        if self.tool_kind.currentData() == NATIVE_SPLIT_EDGE:
+            if self.projection.currentData() == 'sketch_normal':
+                self.projection.setCurrentIndex(self.projection.findData('closest'))
+            self.exact_projected.setChecked(True)
         if self.pick_mode != 'face':
             self.pick_mode = 'tool'
         self.update_preview()
@@ -222,18 +312,25 @@ class SplitFaceDialog(QtWidgets.QDialog):
         kind = self.tool_kind.currentData()
         with QtCore.QSignalBlocker(self.tool_choices):
             self.tool_choices.clear()
-            self.tool_choices.addItem('Choose a tool', None)
+            self.tool_choices.addItem(self.text('Choose a tool'),None)
             for label, selection in self.tool_options.get(kind, ()):
                 self.tool_choices.addItem(label, selection)
-        self.form.setRowVisible(self.tool_choices, kind != 'face')
+        self.form.setRowVisible(self.tool_choices, kind not in ('face', NATIVE_SPLIT_EDGE))
         self.tool_choices.setEnabled(self.tool_choices.count() > 1)
 
     def _tool_label(self, tool):
+        tool = tool_identity(tool)
         kind = tool['kind']
         if kind == 'face':
             index = self._tool_face_index(tool)
             owner = body_index_for_face(self.source, index)
             return f'Body {owner + 1} · Face {index + 1}' if owner is not None else 'Face (unavailable)'
+        if kind == NATIVE_SPLIT_EDGE:
+            try:
+                index, _ = resolve_operation_geometry(dict(tool, kind='edge'), self.source, self.source_id, self.names)
+            except ValueError:
+                return 'Solid edge (unavailable)'
+            return f'Solid edge {index + 1}'
         label = next((name for name, selection in self.tool_options[kind] if selection == tool), None)
         if label is not None:
             return f'{kind.title()} · {label}'
@@ -243,7 +340,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
 
     def _tool_face_index(self, tool):
         try:
-            return resolve_operation_geometry(tool, self.source, self.source_id, self.names)[0]
+            return resolve_operation_geometry(tool_identity(tool), self.source, self.source_id, self.names)[0]
         except ValueError:
             return None
 
@@ -252,17 +349,61 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 and (index := self._tool_face_index(tool)) is not None}
 
     def _refresh_tool_list(self, row=0):
-        self.tool_list.clear()
-        self.tool_list.addItems([self._tool_label(tool) for tool in self.selected_tools])
-        current = min(row, self.tool_list.count() - 1)
-        self.tool_list.setCurrentRow(current)
-        self.remove_tool_button.setEnabled(current >= 0)
+        with QtCore.QSignalBlocker(self.tool_list):
+            self.tool_list.clear()
+            for tool in self.selected_tools:
+                name = self._tool_label(tool)
+                options = tool.get(BOUNDARY_TOOL_OPTIONS)
+                if options is not None:
+                    name += ' · '+self.text('Offset: {distance}').format(distance=options['offset'])
+                    if options['extend']:
+                        name += ' · '+self.text('Extended')
+                self.tool_list.addItem(name)
+            current = min(row,self.tool_list.count()-1)
+            self.tool_list.setCurrentRow(current)
+        self.remove_tool_button.setEnabled(current>=0)
+        self._load_adjusted_tool(current)
+
+    def _number(self,value,dimension):
+        return evaluate_expression(value,self.variables,expected=dimension)
+
+    def _load_adjusted_tool(self,index):
+        tool = self.selected_tools[index] if 0<=index<len(self.selected_tools) else {}
+        show = bool(self.graph is not None and tool.get('kind') in ('plane','face','surface'))
+        self.form.setRowVisible(self.adjusted_tool_settings,show)
+        if show:
+            options = tool.get(BOUNDARY_TOOL_OPTIONS,{})
+            self.adjusted_tool_extend.setEnabled(tool['kind']!='plane')
+            self.adjusted_tool_extend.setChecked(options.get('extend',False))
+            self.adjusted_tool_offset.load_parameter(options.get('offset',0.),self.variables)
+
+    def _set_adjusted_tool(self):
+        index = self.tool_list.currentRow()
+        if not 0<=index<len(self.selected_tools):
+            return
+        old = self.selected_tools[index]
+        if old.get('kind') not in ('face','surface','plane'):
+            return
+        field = self.adjusted_tool_offset
+        if not field.apply_input(field.lineEdit().text(),formatted=True):
+            self.message.setText(self.text('Enter a valid signed tool offset.'))
+            return
+        expression = field.stored_expression()
+        offset = field.value() if expression is None else expression
+        extend = self.adjusted_tool_extend.isEnabled() and self.adjusted_tool_extend.isChecked()
+        record = tool_identity(old)
+        if extend or offset!=0.:
+            record[BOUNDARY_TOOL_OPTIONS] = {'extend':extend,'offset':offset}
+        if record!=old:
+            self.selected_tools[index] = record
+            self._refresh_tool_list(index)
+            self.update_preview()
 
     def _add_tool_from_list(self):
         tool = self.tool_choices.currentData()
         with QtCore.QSignalBlocker(self.tool_choices):
             self.tool_choices.setCurrentIndex(0)
-        if tool is not None and tool not in self.selected_tools:
+        if tool is not None and all(tool_identity(record)!=tool for record in self.selected_tools):
             self.selected_tools.append(tool)
             self._refresh_tool_list(len(self.selected_tools) - 1)
             self.update_preview()
@@ -330,10 +471,36 @@ class SplitFaceDialog(QtWidgets.QDialog):
         elif self.pick_mode == 'tool':
             if self.tool_kind.currentData() == 'face':
                 self._pick_tool_face()
+            elif self.tool_kind.currentData() == NATIVE_SPLIT_EDGE:
+                self._pick_native_edge()
             else:
                 hit = self.manager._pick_actor(self.tool_actors, tolerance=.007)
                 if hit is not None:
                     self._toggle_tool(self.tool_actors[hit.GetActor()])
+
+    def _pick_native_edge(self):
+        face, _ = self.manager._get_face_under_mouse(self.main_actor)
+        edges, candidates = face_edge_indices(self.source, face)
+        if not candidates:
+            return
+        renderer = self.manager.plotter.renderer
+
+        def display(point):
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            return renderer.GetDisplayPoint()
+
+        index = nearest_screen_edge(edges, (i for i in candidates if edges[i].geom_type in NATIVE_EDGE_KINDS),
+                                    self.manager.plotter.iren.get_event_position(), display)
+        if index is None:
+            return
+        try:
+            selection = ({'kind': NATIVE_SPLIT_EDGE, 'index': index} if self.source_id is None else
+                         {'kind': NATIVE_SPLIT_EDGE, 'reference': make_reference(
+                             self.source_id, self.source, 'edge', index, self.names, body_frame=True)})
+            self._toggle_tool(selection)
+        except ValueError as exc:
+            self.message.setText(str(exc))
 
     def _pick_tool_face(self):
         face, _ = self.manager._get_face_under_mouse(self.main_actor)
@@ -354,8 +521,10 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self.message.setText(str(exc))
 
     def _toggle_tool(self, tool):
-        if tool in self.selected_tools:
-            row = self.selected_tools.index(tool)
+        identity = tool_identity(tool)
+        prior = [tool_identity(record) for record in self.selected_tools]
+        if identity in prior:
+            row = prior.index(identity)
             self.selected_tools.pop(row)
         else:
             row = len(self.selected_tools)
@@ -369,17 +538,131 @@ class SplitFaceDialog(QtWidgets.QDialog):
         reference = make_reference(self.source_id, self.source, 'face', index, names, body_frame=True)
         return {'kind': 'face', 'reference': reference}
 
+    def _refresh_group_list(self, row=0):
+        with QtCore.QSignalBlocker(self.group_list):
+            self.group_list.clear()
+            for i, recipe in enumerate(self.groups, 1):
+                self.group_list.addItem(self.text('Group {index} · Faces: {faces} · Tools: {tools}').format(
+                    index=i, faces=len(recipe['faces']), tools=len(recipe['tools'])))
+            self.group_list.setCurrentRow(min(row, self.group_list.count()-1))
+        self._sync_group_controls()
+
+    def _sync_group_controls(self, *_):
+        can_select = self.group_list.currentRow() >= 0 and self.editing_group is None
+        self.group_list.setVisible(bool(self.groups))
+        self.edit_group.setVisible(bool(self.groups))
+        self.remove_group.setVisible(bool(self.groups))
+        self.edit_group.setEnabled(can_select and not (self.face_indices or self.selected_tools))
+        self.remove_group.setEnabled(can_select)
+        self.cancel_group.setVisible(bool(self.groups) and bool(self.face_indices or self.selected_tools or self.editing_group is not None))
+        self.pin_group.setEnabled(self.work_valid and (self.editing_group is not None or len(self.groups) < MAX_GROUPS))
+        self.pin_group.setText(self.text('Replace split group' if self.editing_group is not None else 'Add split group'))
+
+    def _staged_rows(self, working=None):
+        rows = list(self.groups)
+        if working is not None:
+            if self.editing_group is None:
+                rows.append(working)
+            else:
+                rows[self.editing_group] = working
+        return rows
+
+    def _load_work(self, recipe=None):
+        self.pick_mode = None
+        self.work_valid = False
+        self.face_indices = set() if recipe is None else {
+            resolve_operation_geometry(selection, self.source, self.source_id, self.names)[0]
+            for selection in recipe['faces']}
+        self.selected_tools = [] if recipe is None else list(recipe['tools'])
+        options = group_options(recipe or {})
+        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines)
+        with ExitStack() as stack:
+            for control in controls:
+                stack.enter_context(QtCore.QSignalBlocker(control))
+            self.projection.setCurrentIndex(self.projection.findData(options['projection']))
+            axis = options['axis_selection']
+            if axis is not None and self.vector.findData(axis) < 0:
+                self.vector.addItem('Saved straight edge or axis', axis)
+            self.vector.setCurrentIndex(max(0, self.vector.findData(axis)))
+            self.exact_projected.setChecked(options['exact_projected'])
+            self.clip_planar.setChecked(options['clip_planar'] or options['clip_axial'])
+            self.reverse_vector.setChecked(options['reverse_vector'])
+            self.cone_lines.setChecked(options['cone_lines'])
+            if self.selected_tools:
+                index = self.tool_kind.findData(self.selected_tools[0]['kind'])
+                if index >= 0:
+                    self.tool_kind.setCurrentIndex(index)
+        self._populate_tools()
+        self._refresh_tool_list()
+
+    def _pin_group(self):
+        if not self.work_valid:
+            return
+        try:
+            rows = self._staged_rows(self._working_parameters(self.names))
+            review_split_face_groups(self.source, self.source_id, self.names, rows, self.results, draft=True, number=self._number)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(str(exc))
+            return
+        row = self.editing_group if self.editing_group is not None else len(rows)-1
+        self.groups = rows
+        self.editing_group = None
+        self._load_work()
+        self._refresh_group_list(row)
+        self.update_preview()
+
+    def _edit_group(self):
+        row = self.group_list.currentRow()
+        if not 0 <= row < len(self.groups) or self.face_indices or self.selected_tools:
+            return
+        try:
+            self._load_work(self.groups[row])
+        except ValueError as exc:
+            self.message.setText(str(exc))
+            return
+        self.editing_group = row
+        self.update_preview()
+
+    def _remove_group(self):
+        row = self.group_list.currentRow()
+        if self.editing_group is None and 0 <= row < len(self.groups):
+            self.groups.pop(row)
+            self._refresh_group_list(row)
+            self.update_preview()
+
+    def _discard_group_edits(self):
+        self.editing_group = None
+        self._load_work()
+        self.update_preview()
+
     def feature_parameters(self, names):
+        if self.groups:
+            if self.face_indices or self.selected_tools or self.editing_group is not None:
+                raise ValueError('Add the current split group or discard its edits before applying.')
+            if self.manager.parametric_graph is not self.graph or self.manager.current_part is not self.current_part:
+                raise ValueError('The model changed. Reopen Split Face to refresh the selection.')
+            return self.groups[0] if len(self.groups) == 1 else {SPLIT_FACE_GROUPS: list(self.groups)}
+        return self._working_parameters(names)
+
+    def _working_parameters(self, names):
         if self.manager.current_part is not self.current_part or self.manager.parametric_graph is not self.graph:
             raise ValueError('The model changed. Reopen Split Face to refresh the selection.')
         faces = [self._face_selection(index, names) for index in sorted(self.face_indices)]
         result = {'faces': faces, 'tools': list(self.selected_tools)}
-        if any(tool['kind'] == 'sketch' for tool in self.selected_tools):
+        if any(tool['kind'] in ('sketch', NATIVE_SPLIT_EDGE) for tool in self.selected_tools):
             mode = self.projection.currentData()
             if mode != 'sketch_normal':
                 result['split_projection'] = mode
             if mode != 'sketch_normal' and self.exact_projected.isChecked():
                 result[EXACT_SPLIT_PROJECTION] = True
+                if any(uses_extended_round_projection(self.source.faces()[i], mode) for i in self.face_indices):
+                    result[EXTENDED_ROUND_SPLIT] = True
+                if self.cone_lines.isChecked() and self._cone_targets():
+                    result[CONE_VECTOR_SPLIT] = True
+                elif self.clip_planar.isChecked() and self._planar_targets():
+                    result[CLIP_PLANAR_SPLIT] = True
+                elif self.clip_planar.isChecked() and self._axial_targets():
+                    result[CLIP_AXIAL_SPLIT] = True
             elif mode == 'closest' and any(self.source.faces()[i].geom_type in ROUND_SUPPORT_TYPES for i in self.face_indices):
                 result[ANALYTIC_CLOSEST] = True
             if mode == 'vector':
@@ -388,29 +671,108 @@ class SplitFaceDialog(QtWidgets.QDialog):
                     result['split_reverse_vector'] = True
         return result
 
+    def _cone_targets(self):
+        faces = self.source.faces()
+        return (bool(self.face_indices) and self.projection.currentData()=='vector'
+                and all(faces[i].geom_type==cad.GeomType.CONE for i in self.face_indices))
+
+    def _planar_targets(self):
+        faces = self.source.faces()
+        return bool(self.face_indices) and all(faces[i].geom_type == cad.GeomType.PLANE for i in self.face_indices)
+
+    def _axial_targets(self):
+        faces = self.source.faces()
+        return (bool(self.face_indices) and self.projection.currentData() == 'vector'
+                and all(faces[i].geom_type in AXIAL_SPLIT_TARGETS for i in self.face_indices))
+
+    def _clear_patch_actor(self):
+        if self.patch_actor is not None:
+            self.manager.highlight_renderer.RemoveActor(self.patch_actor)
+            self.patch_actor = None
+
+    def _pick_patch_preview(self,item,_previous):
+        self._clear_patch_actor()
+        if item is not None:
+            entry = item.data(0,QtCore.Qt.UserRole)
+            if entry is not None:
+                group,region = entry
+                if group<len(self.reviewed_patches) and region<len(self.reviewed_patches[group].patches):
+                    face = self.reviewed_patches[group].patches[region]
+                    span = face.bounding_box().size.length
+                    tolerance = min(.015,max(1.e-6,span*.0005))
+                    mesh = b123d_to_pro_mesh(face,tolerance,.14)
+                    # Original and partitioned faces use different chords
+                    # on curved supports. Lift only the preview mesh above
+                    # both tessellations, leaving native geometry untouched.
+                    normals = mesh.point_data.get('Normals')
+                    if normals is not None and len(normals)==mesh.n_points:
+                        mesh.points = np.asarray(mesh.points,dtype=float)+np.asarray(normals)*(tolerance*3.)
+                    self.patch_actor = self.manager._highlight_geometry(mesh,'#38d3a9',opacity=.55)
+        if self.working_highlight is not None:
+            self.working_highlight.SetVisibility(self.patch_actor is None)
+        self.manager.plotter.render()
+
+    def _present_patch_review(self,replacement_map):
+        tr = self.text
+        chosen = self.patch_summary.currentItem()
+        previous = chosen.data(0,QtCore.Qt.UserRole) if chosen is not None else None
+        self._clear_patch_actor()
+        with QtCore.QSignalBlocker(self.patch_summary):
+            self.patch_summary.clear()
+            self.reviewed_patches = tuple(patch_reviews(replacement_map))
+            self.patch_summary.setVisible(bool(self.reviewed_patches))
+            unit = self.manager.document_units
+            factor = LENGTH_UNITS[unit]
+            source_faces = tuple(self.source.faces())
+            for i,review in enumerate(self.reviewed_patches):
+                source = next((idx+1 for idx,face in enumerate(source_faces) if face.is_same(review.original)),i+1)
+                row = QtWidgets.QTreeWidgetItem(self.patch_summary,[
+                    tr('Face {index}').format(index=source),
+                    f'{sum(review.areas)/factor**2:.5g} {unit}²',
+                    f'{review.seam_length/factor:.5g} {unit}'])
+                for j,area in enumerate(review.areas):
+                    item = QtWidgets.QTreeWidgetItem(row,[tr('Region {index}').format(index=j+1),
+                                                           f'{area/factor**2:.5g} {unit}²',''])
+                    item.setData(0,QtCore.Qt.UserRole,(i,j))
+                    if previous is not None and tuple(previous)==(i,j):
+                        self.patch_summary.setCurrentItem(item)
+                if len(self.reviewed_patches)==1 or previous is not None and previous[0]==i:
+                    row.setExpanded(True)
+
     def _clear_highlights(self):
         for actor in self.highlights:
             self.manager.highlight_renderer.RemoveActor(actor)
         self.highlights.clear()
+        self.working_highlight = None
 
     def update_preview(self):
         manager = self.manager
         self._clear_highlights()
         self.result_shape = None
+        self._clear_patch_actor()
+        self.patch_summary.hide()
+        self.work_valid = False
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
         count = len(self.face_indices)
         selecting = self.pick_mode == 'face'
-        self.face_button.setText(f'{count} selected · Done' if selecting else f'{count} selected · Pick faces')
+        template = self.text('{count} selected · Done' if selecting else '{count} selected · Pick faces')
+        self.face_button.setText(template.format(count=count))
         picking = self.pick_mode == 'tool'
         picking_surfaces = picking and self.tool_kind.currentData() == 'face'
-        sketch_modes = self.tool_kind.currentData() == 'sketch' or any(tool['kind'] == 'sketch' for tool in self.selected_tools)
+        picking_edges = picking and self.tool_kind.currentData() == NATIVE_SPLIT_EDGE
+        curve_kinds = ('sketch', NATIVE_SPLIT_EDGE)
+        sketch_modes = self.tool_kind.currentData() in curve_kinds or any(tool['kind'] in curve_kinds for tool in self.selected_tools)
         self.form.setRowVisible(self.projection, sketch_modes)
         self.form.setRowVisible(self.vector, sketch_modes and self.projection.currentData() == 'vector')
         self.form.setRowVisible(self.exact_projected, sketch_modes and self.projection.currentData() != 'sketch_normal')
+        self.form.setRowVisible(self.clip_planar, sketch_modes and self.projection.currentData() != 'sketch_normal'
+                                and self.exact_projected.isChecked() and (self._planar_targets() or self._axial_targets()))
+        self.form.setRowVisible(self.cone_lines,sketch_modes and self.exact_projected.isChecked() and self._cone_targets())
+        self.clip_planar.setEnabled(not (self.cone_lines.isChecked() and self._cone_targets()))
         self.form.setRowVisible(self.reverse_vector, sketch_modes and self.projection.currentData() == 'vector'
                                 and self.exact_projected.isChecked())
-        show_tool_actors = picking and not picking_surfaces
-        self.tool_button.setText('Finish picking' if picking else 'Pick tools in scene')
+        show_tool_actors = picking and not picking_surfaces and not picking_edges
+        self.tool_button.setText(self.text('Finish picking' if picking else 'Pick tools in scene'))
         if self.main_actor is not None:
             self.main_actor.GetProperty().SetOpacity(min(.3, self.body_opacity) if show_tool_actors else self.body_opacity)
         if show_tool_actors and not self.tool_actors:
@@ -419,53 +781,91 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self._hide_tools()
         self._style_tools()
         if self.face_indices:
-            self.highlights.append(manager._highlight_geometry(
-                manager._face_mesh(self.face_indices, self.main_actor), '#63acff', opacity=.32))
+            self.working_highlight = manager._highlight_geometry(
+                manager._face_mesh(self.face_indices,self.main_actor),'#63acff',opacity=.32)
+            self.highlights.append(self.working_highlight)
+        pinned = set()
+        for recipe in self.groups:
+            for selection in recipe['faces']:
+                try:
+                    i, _ = resolve_operation_geometry(selection, self.source, self.source_id, self.names)
+                except ValueError:
+                    continue
+                if i not in self.face_indices:
+                    pinned.add(i)
+        if pinned:
+            self.highlights.append(manager._highlight_geometry(manager._face_mesh(pinned, self.main_actor),
+                                                                '#728efd', opacity=.24))
         tool_faces = self._tool_faces()
         if tool_faces:
             self.highlights.append(manager._highlight_geometry(
                 manager._face_mesh(tool_faces, self.main_actor), '#54e6ad', opacity=.45))
+        source_edges = []
+        for tool in self.selected_tools:
+            if tool['kind'] == NATIVE_SPLIT_EDGE:
+                try:
+                    _, edge = resolve_operation_geometry(dict(tool, kind='edge'), self.source, self.source_id, self.names)
+                except ValueError:
+                    continue
+                source_edges.append(edge)
+        if source_edges:
+            self.highlights.append(manager._highlight_geometry(_curve_mesh(source_edges), '#54e6ad', width=3))
         if selecting:
             hint = 'Click faces to add or remove them.'
         elif picking_surfaces:
             hint = 'Click faces on other bodies to add or remove them.'
+        elif picking_edges:
+            hint = 'Click a straight edge, conic or planar spline on another body.'
         elif picking:
             hint = f'Click {self.tool_kind.currentText().lower()}s to add or remove them.'
+        elif self.groups and not (self.face_indices or self.selected_tools):
+            hint = 'Apply reviewed groups or select faces for another group.'
         elif not self.face_indices:
             hint = 'Choose one or more faces to split.'
         elif not self.selected_tools:
             hint = 'Pick splitting tools in the scene, or add sketches and planes from the list.'
         else:
             hint = 'Click OK to divide the selected faces.'
-        self.message.setText(hint)
-        if self.face_indices and self.selected_tools:
+        self.message.setText(self.text(hint))
+        working = bool(self.face_indices and self.selected_tools)
+        pending = bool(self.face_indices or self.selected_tools or self.editing_group is not None)
+        if working or self.groups:
             try:
-                params = self.feature_parameters(self.names)
-                self.result_shape, seams = split_face(self.source, params['faces'], params['tools'],
-                                                      source_id=self.source_id, names=self.names, results=self.results,
-                                                      projection=params.get('split_projection', 'sketch_normal'),
-                                                      axis_selection=params.get('split_axis'),
-                                                      analytic_closest=params.get(ANALYTIC_CLOSEST, False),
-                                                      exact_projected=params.get(EXACT_SPLIT_PROJECTION, False),
-                                                      reverse_vector=params.get('split_reverse_vector', False))
+                params = self._working_parameters(self.names) if working else None
+                if self.groups:
+                    self.result_shape,seams,patches = review_split_face_groups(self.source,self.source_id,self.names,
+                        self._staged_rows(params),self.results,draft=True,number=self._number,include_patches=True)
+                else:
+                    patches,seams = prepare_face_patches(self.source,params['faces'],params['tools'],
+                        source_id=self.source_id,names=self.names,results=self.results,number=self._number,**group_options(params))
+                    self.result_shape = apply_face_patches(self.source,patches)
+                try:
+                    self._present_patch_review(patches)
+                except ValueError:
+                    # Optional measurement must not invalidate a proven solid.
+                    self.patch_summary.hide()
+                    self.reviewed_patches = ()
                 if seams:
                     self.highlights.append(manager._highlight_geometry(_curve_mesh(seams), '#f3b842', width=4))
-                self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
+                self.work_valid = working
+                self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(not self.groups or not pending)
+                if self.groups and working:
+                    self.message.setText(self.text('Add the current split group or discard its edits before applying.'))
             except (ValueError, RuntimeError) as exc:
                 self.message.setText(f'{exc}\n{hint}' if selecting or picking else str(exc))
+        self._sync_group_controls()
         manager.refresh_camera_clipping()
         manager.plotter.render()
 
     def accept(self):
-        if self.result_shape is None:
+        if self.result_shape is None or not self.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled():
             return
         if self.feature_id is not None:
             try:
                 params = self.feature_parameters(self.names)
-                self.candidate = FeatureGraph([
-                    replace(feature, parameters=params) if feature.id == self.feature_id else feature
-                    for feature in self.features
-                ], self.graph.parameters)
+                existing = next(feature for feature in self.features if feature.id == self.feature_id)
+                self.candidate = (self.graph if params == existing.parameters
+                                  else self.graph.replacing(replace(existing, parameters=params)))
             except RebuildError as exc:
                 prefix = 'A later feature could not rebuild. ' if exc.feature_id != self.feature_id else ''
                 self.message.setText(prefix + str(exc))
@@ -476,6 +876,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         super().accept()
 
     def clear_preview(self, *args):
+        self._clear_patch_actor()
         self._hide_tools()
         self._clear_highlights()
         if self.main_actor is not None:

@@ -11,7 +11,11 @@ from OCP.Standard import Standard_Failure
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.profiles import sketch_edges
+from UI.model.split_face_native_edge import native_edge_tool
+from UI.model.split_face_projected_edges import NATIVE_SPLIT_EDGE
 from UI.model.transforms import body_index_for_face
+from UI.model.boundary_fill_tool_options import BOUNDARY_TOOL_OPTIONS, tool_identity
+from UI.model.split_face_tool_options import prepare_split_face_tool, prove_adjusted_seams, validate_split_face_tools
 
 
 def split_face_selections(parameters):
@@ -24,9 +28,10 @@ def split_face_selections(parameters):
 def split_face_tools(parameters):
     tools = parameters.get('tools', [parameters['tool']] if 'tool' in parameters else [])
     if (not isinstance(tools, list) or not tools
-            or any(not isinstance(tool, dict) or tool.get('kind') not in ('face', 'sketch', 'plane', 'surface') for tool in tools)):
-        raise ValueError('Select one or more splitting faces, sketches, planes or surfaces.')
-    return tools
+            or any(not isinstance(tool, dict)
+                   or tool.get('kind') not in ('face', 'sketch', 'plane', 'surface', NATIVE_SPLIT_EDGE) for tool in tools)):
+        raise ValueError('Select one or more splitting faces, sketches, planes, surfaces or solid edges.')
+    return validate_split_face_tools(tools)
 
 
 def splitting_sketch(sketch):
@@ -44,6 +49,15 @@ def splitting_sketch(sketch):
 
 
 def _splitting_geometry(tool, source, source_id, names, results, target_bodies):
+    if tool.get('kind') == NATIVE_SPLIT_EDGE:
+        if set(tool) not in ({'kind', 'reference'}, {'kind', 'index'}):
+            raise ValueError('Choose a reviewed solid edge as the splitting source.')
+        _, edge = resolve_operation_geometry(dict(tool, kind='edge'), source, source_id, names)
+        owners = {i for i, body in enumerate(source.solids()) if any(edge.is_same(item) for item in body.edges())}
+        if len(owners) != 1 or owners & target_bodies:
+            raise ValueError('Choose a splitting edge on a different body from the faces being split.')
+        frame, curve = native_edge_tool(edge)
+        return frame, (curve,)
     if tool.get('kind') == 'face':
         index, face = resolve_operation_geometry(tool, source, source_id, names)
         owner = body_index_for_face(source, index)
@@ -137,7 +151,19 @@ def _replace_faces(body, replacements):
 
 def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None,
                projection='sketch_normal', axis_selection=None, analytic_closest=False,
-               exact_projected=False, reverse_vector=False):
+               exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
+               clip_axial=False, number=None, cone_lines=False):
+    replacements, seams = prepare_face_patches(source, face_selections, tools, source_id=source_id,
+        names=names, results=results, projection=projection, axis_selection=axis_selection,
+        analytic_closest=analytic_closest, exact_projected=exact_projected, reverse_vector=reverse_vector,
+        extended_projected=extended_projected, clip_planar=clip_planar, clip_axial=clip_axial, number=number, cone_lines=cone_lines)
+    return apply_face_patches(source, replacements), seams
+
+
+def prepare_face_patches(source, face_selections, tools, *, source_id=None, names=None, results=None,
+                         projection='sketch_normal', axis_selection=None, analytic_closest=False,
+                         exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
+                         clip_axial=False, number=None, cone_lines=False):
     if source is None or not hasattr(source, 'solids') or not source.solids():
         raise ValueError('Split Face requires a solid.')
     if isinstance(face_selections, dict):
@@ -148,6 +174,7 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
         tools = [tools]
     if not tools:
         raise ValueError('Select one or more splitting faces, sketches, planes or surfaces.')
+    validate_split_face_tools(tools)
     if projection not in ('sketch_normal', 'closest', 'vector') or (axis_selection is not None) != (projection == 'vector'):
         raise ValueError('Choose a supported Split Face projection.')
     if (type(exact_projected) is not bool or type(reverse_vector) is not bool
@@ -156,8 +183,16 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
         raise ValueError('Choose a supported projected-edge split and vector direction.')
     if type(analytic_closest) is not bool or analytic_closest and projection != 'closest':
         raise ValueError('Analytic closest-point rings require the Closest Point projection mode.')
-    if projection != 'sketch_normal' and not any(tool.get('kind') == 'sketch' for tool in tools):
-        raise ValueError('Projection modes require a splitting sketch.')
+    if type(clip_planar) is not bool or clip_planar and not exact_projected:
+        raise ValueError('Planar clipping requires exact projected edges.')
+    if type(clip_axial) is not bool or clip_axial and (clip_planar or not exact_projected or not extended_projected):
+        raise ValueError('Axial clipping requires exact round projection without planar clipping.')
+    if type(cone_lines) is not bool or cone_lines and (projection!='vector' or not exact_projected or clip_axial or clip_planar):
+        raise ValueError('Exact cone line projection needs Along Vector without axial-circle or planar clipping.')
+    if any(tool.get('kind') == NATIVE_SPLIT_EDGE for tool in tools) and not exact_projected:
+        raise ValueError('Solid edge tools need exact Closest Point or Along Vector projection.')
+    if projection != 'sketch_normal' and not any(tool.get('kind') in ('sketch', NATIVE_SPLIT_EDGE) for tool in tools):
+        raise ValueError('Projection modes require a splitting sketch or solid edge.')
 
     targets = {}
     for selection in face_selections:
@@ -171,7 +206,6 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
 
     seams = []
     replacements = defaultdict(dict)
-    bodies = list(source.solids())
     target_bodies = {owner for _, owner in targets.values()}
     results = results or {}
     vector = split_face_direction(axis_selection, source, source_id, names, results) if projection == 'vector' else None
@@ -184,7 +218,12 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
     if analytic_closest and not any(face.geom_type in ROUND_SUPPORT_TYPES for face, _ in targets.values()):
         raise ValueError('Analytic closest-point rings require a supported round target face.')
     try:
-        geometry = [_splitting_geometry(tool, source, source_id, names, results, target_bodies) for tool in tools]
+        bodies = tuple(source.solids()[i] for i in sorted(target_bodies))
+        if any(BOUNDARY_TOOL_OPTIONS in tool for tool in tools) and (exact_projected or analytic_closest):
+            raise ValueError('Use native sheet adjustment in a separate split group from exact edge projections.')
+        geometry = [prepare_split_face_tool(tool,
+                    _splitting_geometry(tool_identity(tool),source,source_id,names,results,target_bodies),bodies,number)
+                    for tool in tools]
         for index, (face, owner) in targets.items():
             splitter = BOPAlgo_Splitter()
             splitter.SetNonDestructive(True)
@@ -192,8 +231,11 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
             # Intersect all tools with the original face in one pass so crossing
             # cuts share the same vertices and are preserved in the resulting patches.
             witnesses = projected = ()
+            adjusted = []
             if exact_projected:
-                projected = projected_split_cutters(face, geometry, projection, vector)
+                projected = projected_split_cutters(face, geometry, projection, vector, extended=extended_projected,
+                    clip_planar=clip_planar, clip_axial=clip_axial,
+                    native_ellipse=any(tool['kind'] == NATIVE_SPLIT_EDGE for tool in tools), cone_lines=cone_lines)
                 for edge in projected:
                     splitter.AddTool(edge.wrapped)
             elif analytic_closest and face.geom_type in ROUND_SUPPORT_TYPES:
@@ -203,9 +245,11 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
                 for cutter in cutters:
                     splitter.AddTool(cutter.wrapped)
             else:
-                for surface, edges in geometry:
-                    for cutter in _cutters(face, surface, edges, projection, vector):
+                for tool,(surface,edges) in zip(tools,geometry,strict=True):
+                    for cutter in _cutters(face,surface,edges,projection,vector):
                         splitter.AddTool(cutter.wrapped)
+                        if BOUNDARY_TOOL_OPTIONS in tool:
+                            adjusted.append(cutter)
             splitter.Perform()
             if splitter.HasErrors():
                 raise ValueError(f'Could not divide face {index + 1} with the selected tools.')
@@ -218,11 +262,23 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
             if witnesses:
                 verify_round_split(face, patches, witnesses, internals)
             if projected:
-                verify_projected_split(face, patches, projected, internals, splitter)
+                internals = verify_projected_split(face, patches, projected, internals, splitter)
+            prove_adjusted_seams(face,adjusted,internals)
             seams.extend(internals)
             replacements[owner][face] = patches
+    except Standard_Failure as exc:
+        raise ValueError('Could not rebuild a closed solid from the divided faces.') from exc
+    return replacements, tuple(seams)
+
+
+def apply_face_patches(source, replacements):
+    bodies = list(source.solids())
+    try:
         for owner, patches in replacements.items():
             bodies[owner] = _replace_faces(bodies[owner], patches)
     except Standard_Failure as exc:
         raise ValueError('Could not rebuild a closed solid from the divided faces.') from exc
-    return cad.Part(bodies), tuple(seams)
+    result = cad.Part(bodies)
+    if not result.is_valid or len(result.solids()) != len(bodies):
+        raise ValueError('The split did not preserve the separate solids.')
+    return result

@@ -16,8 +16,14 @@ from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
 from UI.model.split_body_mixed import (
     MAX_MIXED_TOOLS, MIXED_BODY_SPLIT, pack_mixed_split, pinned_split_face, prepare_mixed_partition,
 )
+from UI.model.split_body_mixed_batch import (
+    MixedBatch, mixed_batch_used, pack_mixed_batch, prepare_mixed_batch, saved_batch_targets,
+)
+from UI.model.split_body_native_partition import (
+    native_piece_volume, native_review_used, pack_native_partition, prepare_native_batch, prepare_native_partition,
+)
 from UI.model.split_body_surface import split_tool_geometry
-from UI.model.surface_body import SurfaceBody
+from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 from UI.model.transforms import body_index_for_face
 
 
@@ -50,8 +56,13 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         self.variables = self.prefix.values_for()
         self.start = editing or Feature.create('Split Body with Multiple Tools', 'split_body', {}, self.source_id)
         saved = self.start.parameters.get(MIXED_BODY_SPLIT, {})
+        saved_batch = (saved_batch_targets(self.source, self.names, saved)
+                       if editing and mixed_batch_used(editing.parameters) else {})
         self.tools = list(saved.get('tools', []))
+        self.native_review = native_review_used(self.start.parameters)
         self.kept = set(saved['keep']) if 'keep' in saved and saved['keep'] != saved['pieces'] else None
+        if saved_batch:
+            self.kept = {(index, key) for index, row in saved_batch.items() for key in row['keep']}
         self._picked_face = None
         self._picking = False
         self._closed = False
@@ -72,16 +83,36 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         self.target = QtWidgets.QComboBox()
         self.target.setObjectName('mixedSplitTarget')
         self.target.addItem(tr('Select a target body'), None)
+        self.batch_mode = QtWidgets.QCheckBox(tr('Split several bodies'))
+        self.batch_mode.setChecked(bool(saved_batch))
+        self.targets = QtWidgets.QListWidget()
+        self.targets.setAccessibleName(tr('Target bodies to split'))
+        self.targets.setMaximumHeight(82)
         for i, name in enumerate(self.names):
             if name in self.hidden and not editing:
                 continue
             browser_row = getattr(getattr(owner, 'model_browser', None), 'object_rows', {}).get(name)
             caption = browser_row.text(0) if browser_row is not None else f'{tr("Body")} {i+1}'
             self.target.addItem(caption, i)
-        chosen = (resolve_solid_body_reference(editing.parameters['target'], self.bodies, self.names) if editing else
+            item = QtWidgets.QListWidgetItem(caption)
+            item.setData(QtCore.Qt.UserRole, i)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.Checked if i in saved_batch else QtCore.Qt.Unchecked)
+            self.targets.addItem(item)
+        chosen = (min(saved_batch) if saved_batch else
+                  resolve_solid_body_reference(editing.parameters['target'], self.bodies, self.names) if editing else
                   manager.selected_body_index() if len(self.bodies) != 1 else 0)
         self.target.setCurrentIndex(max(0, self.target.findData(chosen)))
+        self.batch_mode.setEnabled(self.targets.count() > 1)
         form.addRow(tr('Body to split'), self.target)
+        if self.targets.count() > 1:
+            form.addRow('', self.batch_mode)
+        form.addRow(tr('Target bodies to split'), self.targets)
+        self.target_form = form
+        self.finite_mode = QtWidgets.QCheckBox(tr('Finite native sheets'))
+        self.finite_mode.setToolTip(tr('Keep the original sheet trims, including exact curved and stitched sheets.'))
+        self.finite_mode.setChecked(self.native_review)
+        form.addRow('',self.finite_mode)
 
         self.catalog = QtWidgets.QComboBox(objectName='mixedSplitTools')
         self.catalog.addItem(tr('Choose a splitting tool'), None)
@@ -91,8 +122,10 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             result = self.prefix.results.get(step.id)
             if isinstance(result, cad.Plane):
                 self.catalog.addItem(step.name, {'kind': 'plane', 'feature_id': step.id})
-            elif isinstance(result, SurfaceBody) and result.face.geom_type in _SUPPORTED:
-                self.catalog.addItem(step.name, {'kind': 'surface', 'feature_id': step.id})
+            elif isinstance(result, (SurfaceBody,SewnSurfaceBody)):
+                self.catalog.addItem(step.name, {'kind':'surface','feature_id':step.id})
+                if isinstance(result,SewnSurfaceBody) or result.face.geom_type not in _SUPPORTED:
+                    self.catalog.setItemData(self.catalog.count()-1, True, QtCore.Qt.UserRole+1)
         self.catalog.addItem(tr('Pick a Solid Face'), _PICK_FACE)
         form.addRow(tr('Splitting tool'), self.catalog)
         self.pick_face = QtWidgets.QPushButton(tr('Pick face in scene'))
@@ -142,12 +175,45 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         self.tool_list.currentRowChanged.connect(self.load_tool)
         self.piece_list.itemChanged.connect(self.keep_changed)
         self.catalog.currentIndexChanged.connect(self.tool_changed)
-        self.target.currentIndexChanged.connect(self.review)
+        self.target.currentIndexChanged.connect(self.targets_changed)
+        self.targets.itemChanged.connect(self.targets_changed)
+        self.batch_mode.toggled.connect(self.targets_changed)
+        self.finite_mode.toggled.connect(self.finite_mode_changed)
         self.show_excluded.toggled.connect(lambda _: self.update_preview())
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.finished.connect(self.cleanup)
+        self.sync_native_catalog()
         self.refresh_tool_list()
+        self.sync_controls()
+        self.sync_targets()
+        self.review()
+
+    def selected_targets(self):
+        if not self.batch_mode.isChecked():
+            data = self.target.currentData()
+            return () if data is None else (data,)
+        return tuple(self.targets.item(i).data(QtCore.Qt.UserRole) for i in range(self.targets.count())
+                     if self.targets.item(i).checkState() == QtCore.Qt.Checked)
+
+    def sync_targets(self):
+        batch = self.batch_mode.isChecked()
+        self.target_form.setRowVisible(self.target, not batch)
+        self.target_form.setRowVisible(self.targets, batch)
+
+    def targets_changed(self, *_):
+        self.kept = None
+        self.sync_targets()
+        self.review()
+
+    def sync_native_catalog(self):
+        for i in range(self.catalog.count()):
+            if self.catalog.itemData(i,QtCore.Qt.UserRole+1):
+                self.catalog.model().item(i).setEnabled(self.finite_mode.isChecked())
+
+    def finite_mode_changed(self, *_):
+        self.kept = None
+        self.sync_native_catalog()
         self.sync_controls()
         self.review()
 
@@ -169,17 +235,19 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         except (ValueError, RuntimeError):
             geometry = None
         forced = isinstance(selection, dict) and selection['kind'] == 'plane'
-        self.extend.setEnabled(geometry is not None and not forced)
-        if forced:
-            self.extend.setChecked(True)
+        native = self.finite_mode.isChecked()
+        extendable = isinstance(geometry,cad.Face) and geometry.geom_type in _SUPPORTED
+        compatible = forced or extendable or native and isinstance(geometry,(cad.Face,cad.Shell))
+        self.extend.setEnabled(extendable and not forced)
+        if forced or geometry is not None and not extendable:
+            self.extend.setChecked(forced)
         face_mode = self.catalog.currentData() == _PICK_FACE
         self.pick_face.setVisible(face_mode)
         self.pick_face.setText(self.text('Pick face in scene' if self._picked_face is None else 'Pick another face'))
-        self.offset.setEnabled(isinstance(geometry, cad.Plane)
-                               or isinstance(geometry, cad.Face) and geometry.geom_type == cad.GeomType.PLANE)
+        self.offset.setEnabled(forced or extendable and (native or geometry.geom_type == cad.GeomType.PLANE))
         chosen = 0 <= self.tool_list.currentRow() < len(self.tools)
-        self.add.setEnabled(geometry is not None and len(self.tools) < MAX_MIXED_TOOLS)
-        self.replace.setEnabled(geometry is not None and chosen)
+        self.add.setEnabled(compatible and len(self.tools) < MAX_MIXED_TOOLS)
+        self.replace.setEnabled(compatible and chosen)
         self.remove.setEnabled(chosen)
 
     def tool_changed(self):
@@ -201,10 +269,10 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             return
         face = self.source.faces()[index]
         local = body_index_for_face(self.source, index)
-        if local in (None, self.target.currentData()) or self.names[local] in self.hidden:
+        if local is None or local in self.selected_targets() or self.names[local] in self.hidden:
             self.note.setText(self.text('Pick a visible face on another body, not the target.'))
             return
-        if face.geom_type not in _SUPPORTED:
+        if face.geom_type not in _SUPPORTED and not self.finite_mode.isChecked():
             self.note.setText(self.text('Choose a planar, cylindrical, conical or spherical face.'))
             return
         try:
@@ -266,6 +334,7 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             i = len(self.tools) - 1
         else:
             return False
+        self.kept = None
         self.refresh_tool_list(i)
         self.review()
         return True
@@ -274,6 +343,7 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         i = self.tool_list.currentRow()
         if 0 <= i < len(self.tools):
             del self.tools[i]
+            self.kept = None
             self.refresh_tool_list(min(i, len(self.tools) - 1))
             self.review()
 
@@ -289,15 +359,28 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             try:
                 if not self.current():
                     raise ValueError('The model changed. Reopen this tool.')
-                target = self.target.currentData()
-                if target is None:
+                targets = self.selected_targets()
+                if not targets:
                     raise ValueError('Select the body to split.')
-                if len(self.tools) < 2:
+                native = self.finite_mode.isChecked()
+                batch = self.batch_mode.isChecked()
+                if (batch or native) and not self.tools:
+                    raise ValueError('Add at least one splitting tool.')
+                if not (batch or native) and len(self.tools) < 2:
                     raise ValueError('Add at least two splitting tools.')
-                self.partition = prepare_mixed_partition(self.source, self.source_id, self.names, target,
-                                                         self.tools, self.prefix.results, self._number)
+                if batch:
+                    prepare = prepare_native_batch if native else prepare_mixed_batch
+                    target = targets
+                else:
+                    prepare = prepare_native_partition if native else prepare_mixed_partition
+                    target = targets[0]
+                self.partition = prepare(self.source, self.source_id, self.names, target,
+                                         self.tools, self.prefix.results, self._number)
                 for i, (key, body) in enumerate(self.partition.cells, 1):
-                    label = self.text('Piece {index} · {volume} mm³').format(index=i, volume=f'{body.volume:.4g}')
+                    volume = native_piece_volume(body) if native else body.volume
+                    label = self.text('Piece {index} · {volume} mm³').format(index=i, volume=f'{volume:.4g}')
+                    if isinstance(self.partition, MixedBatch):
+                        label = f'{self.text("Body")} {key[0]+1} · {label}'
                     item = QtWidgets.QListWidgetItem(label)
                     item.setData(QtCore.Qt.UserRole, key)
                     item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -331,10 +414,29 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             return
         self._clear()
         selection = set(self.selection())
-        self.ok.setEnabled(bool(selection))
+        ready = bool(selection)
+        if isinstance(self.partition, MixedBatch):
+            try:
+                self.partition.selected_rows(selection)
+            except ValueError as exc:
+                ready = False
+                self.note.setText(self.text(str(exc)))
+            else:
+                self.note.setText(self.text('Choose which reviewed pieces to keep.'))
+        self.ok.setEnabled(ready)
         if self.partition is not None:
             if self.original_actor is not None:
                 self.original_actor.GetProperty().SetOpacity(min(.18, self.original_opacity))
+            if isinstance(self.partition, MixedBatch):
+                # The original actor is faded for review, including bodies
+                # not selected for cutting. Keep the latter readable without
+                # adding any extra pick target on top of the original actor.
+                uncut = [body for i, body in enumerate(self.bodies)
+                         if i not in self.selected_targets() and self.names[i] not in self.hidden]
+                if uncut:
+                    self.preview_actors.append(self.manager.plotter.add_mesh(
+                        b123d_to_pro_mesh(cad.Part(uncut), .025, .16), color='#8b9caf', opacity=.65,
+                        show_edges=True, pickable=False, reset_camera=False, render=False))
             for i, (key, shape) in enumerate(self.partition.cells):
                 keep = key in selection
                 if keep or self.show_excluded.isChecked():
@@ -345,10 +447,12 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         self.manager.plotter.render()
 
     def accept(self):
-        if not self.current() or self.partition is None or not self.selection():
+        if not self.current() or self.partition is None or not self.ok.isEnabled():
             return
         try:
-            args = pack_mixed_split(self.partition, self.tools, self.names, self.selection())
+            pack = (pack_native_partition if self.finite_mode.isChecked()
+                    else pack_mixed_batch if isinstance(self.partition, MixedBatch) else pack_mixed_split)
+            args = pack(self.partition, self.tools, self.names, self.selection())
             feature = replace(self.start, parameters=args)
             candidate = (self.graph.inserting(len(self.graph.features), [feature]) if self.editing is None else
                          self.graph if args == self.editing.parameters else self.graph.replacing(feature))

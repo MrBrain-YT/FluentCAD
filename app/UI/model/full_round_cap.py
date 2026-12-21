@@ -107,7 +107,7 @@ def _planar_cap_cut(shape, indices):
     return solid, Cut(box, tuple(waste.solids()), expected_loss)
 
 
-def prepare_round_cap(shape, indices, *, extended=False):
+def prepare_round_cap(shape, indices, *, extended=False, tapered=False):
     if extended and len(indices) == 3 and len(set(indices)) == 3:
         faces = list(shape.faces())
         if all(type(i) is int and 0 <= i < len(faces) for i in indices):
@@ -123,14 +123,17 @@ def prepare_round_cap(shape, indices, *, extended=False):
                 return solid, prepare_annular_round(solid, cap, walls)
             if all(f.geom_type == cad.GeomType.PLANE for f in (cap, *walls)):
                 from UI.model.full_round_oblique import prepare_oblique_round
+                from UI.model.full_round_tapered import prepare_tapered_round, tapered_selection
 
+                if tapered and tapered_selection(shape,(indices,)):
+                    return solid, prepare_tapered_round(solid, cap, walls)
                 return solid, prepare_oblique_round(solid, cap, walls)
     return _planar_cap_cut(shape, indices)
 
 
-def full_round_cap(shape, indices, *, extended=False):
+def full_round_cap(shape, indices, *, extended=False, tapered=False):
     from UI.model.full_round_annulus import cut_independent_bands
 
-    solid, cut = prepare_round_cap(shape, indices, extended=extended)
-    rounded = cut_independent_bands(solid, [cut])
+    solid, cut = prepare_round_cap(shape, indices, extended=extended, tapered=tapered)
+    rounded = cut_independent_bands(solid, [cut], isolate=tapered)
     return _validate(cad.Part([rounded if member.is_same(solid) else member for member in shape.solids()]))

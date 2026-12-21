@@ -80,7 +80,7 @@ def full_round_fillet(shape, indices):
     return cad.Part(list(result.solids()))
 
 
-def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=False, extended=False):
+def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=False, extended=False, tapered=False):
     if not isinstance(config, dict) or set(config) != set(_ROLES):
         raise ValueError('Invalid Full Round settings.')
     if any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in config.values()):
@@ -89,11 +89,11 @@ def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=F
     if use_cap:
         from UI.model.full_round_cap import full_round_cap
 
-        return full_round_cap(shape, indices, extended=extended)
+        return full_round_cap(shape, indices, extended=extended, tapered=tapered)
     return full_round_fillet(shape, indices)
 
 
-def preview_full_round(shape, indices, *, extended=True):
+def preview_full_round(shape, indices, *, extended=True, tapered=True):
     try:
         return full_round_fillet(shape, indices), False
     except ValueError:
@@ -102,7 +102,7 @@ def preview_full_round(shape, indices, *, extended=True):
 
     from UI.model.full_round_cap import full_round_cap
 
-    return full_round_cap(shape, indices, extended=extended), True
+    return full_round_cap(shape, indices, extended=extended, tapered=tapered), True
 
 
 def full_round_references(indices, reference):
@@ -110,10 +110,10 @@ def full_round_references(indices, reference):
 
 
 
-def preview_full_round_sets(shape, groups, *, extended=True):
+def preview_full_round_sets(shape, groups, *, extended=True, tapered=True):
     """Build separated rounding bands together, preserving untouched bodies."""
     if len(groups) == 1:
-        return preview_full_round(shape, groups[0], extended=extended)
+        return preview_full_round(shape, groups[0], extended=extended, tapered=tapered)
     if not groups or len(groups) > 40 or any(len(group) != 3 or None in group for group in groups):
         raise ValueError('Select a center and both sides for every Full Round set.')
     from UI.model.full_round_annulus import cut_independent_bands
@@ -139,20 +139,20 @@ def preview_full_round_sets(shape, groups, *, extended=True):
     for owner, groups in by_owner.items():
         stock = cad.Part([originals[owner]])
         if len(groups) == 1:
-            result, _ = preview_full_round(stock, groups[0], extended=extended)
+            result, _ = preview_full_round(stock, groups[0], extended=extended, tapered=tapered)
             rounds[owner], = result.solids()
         elif not extended:
             raise ValueError('Use a different solid body for each legacy Full Round set.')
         else:
-            cuts = [prepare_round_cap(stock, group, extended=True)[1] for group in groups]
-            rounds[owner] = cut_independent_bands(originals[owner], cuts)
+            cuts = [prepare_round_cap(stock, group, extended=True, tapered=tapered)[1] for group in groups]
+            rounds[owner] = cut_independent_bands(originals[owner], cuts, isolate=tapered)
     combined = cad.Part([rounds.get(i, original) for i, original in enumerate(originals)])
     if not combined.is_valid:
         raise ValueError('The Full Round sets did not leave valid solid bodies.')
     return combined, True
 
 
-def rebuild_full_round_sets(shape, settings, source_id, body_names, *, extended=False):
+def rebuild_full_round_sets(shape, settings, source_id, body_names, *, extended=False, tapered=False):
     if not isinstance(settings, list) or not 2 <= len(settings) <= 40:
         raise ValueError('Choose two or more Full Round sets.')
     groups = []
@@ -162,4 +162,4 @@ def rebuild_full_round_sets(shape, settings, source_id, body_names, *, extended=
             raise ValueError('Each Full Round set requires three saved face references.')
         groups.append(tuple(resolve_reference(config[role], shape, source_id, body_names=body_names)
                             for role in _ROLES))
-    return preview_full_round_sets(shape, groups, extended=extended)[0]
+    return preview_full_round_sets(shape, groups, extended=extended, tapered=tapered)[0]

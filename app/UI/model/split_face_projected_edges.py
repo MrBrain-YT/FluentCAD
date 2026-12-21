@@ -2,6 +2,8 @@
 import math
 
 import build123d as cad
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopoDS import TopoDS
 
@@ -9,34 +11,84 @@ from UI.model.project_to_surface import (
     closest_projection_of_circle, closest_projection_on_cone, closest_projection_on_sphere,
 )
 from UI.model.sketch_cylinder_closest import closest_projection_of_oblique_segment
-from UI.model.sketch_round_vector import project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere
+from UI.model.sketch_round_vector import (
+    complete_sphere, project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere,
+)
 from UI.model.sketch_surface_intersections import project_curve_to_plane
+from UI.model.sketch_trimmed_round_closest import closest_on_torus, vector_on_sphere_patch
+from UI.model.split_face_analytic_rays import AXIAL_SPLIT_TARGETS, axial_split_circle, axial_split_circle_parts
+from UI.model.cone_line_projection import project_line_along_vector_to_cone
 
 
 EXACT_SPLIT_PROJECTION = 'split_projected_edges'
+EXTENDED_ROUND_SPLIT = 'split_round_projection_v2'
+EXTENDED_ROUND_SPLIT_VERSION = 280
+NATIVE_EDGE_SPLIT_VERSION = 281
+NATIVE_SPLIT_EDGE = 'native_edge'
+CLIP_PLANAR_SPLIT = 'split_clip_planar_projection'
+CLIP_PLANAR_SPLIT_VERSION = 282
+CLIP_AXIAL_SPLIT = 'split_clip_axial_projection'
+CLIP_AXIAL_SPLIT_VERSION = 285
 MAX_PROJECTED_SPLIT_EDGES = 32
 
 
-def projected_split_cutters(face, geometry, projection, vector):
+def uses_extended_round_projection(face, projection):
+    return (projection == 'closest' and face.geom_type == cad.GeomType.TORUS
+            or projection == 'vector' and face.geom_type in AXIAL_SPLIT_TARGETS)
+
+
+def projected_split_cutters(face, geometry, projection, vector, *, extended=True, clip_planar=False, clip_axial=False,
+                            native_ellipse=False, cone_lines=False):
     """Project the entire source, not a bidirectional curtain or a fitted mesh."""
     if projection not in ('closest', 'vector') or any(edges is None for _plane, edges in geometry):
         raise ValueError('Projected Edge Split Face needs only sketch tools in Closest Point or Along Vector mode.')
     count = sum(len(edges) for _, edges in geometry)
     if not 1 <= count <= MAX_PROJECTED_SPLIT_EDGES:
         raise ValueError(f'Use between one and {MAX_PROJECTED_SPLIT_EDGES} sketch edges for a projected split.')
+    if clip_planar and face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Clipping projected edges to face boundaries requires planar target faces.')
+    if clip_axial and (projection != 'vector' or face.geom_type not in AXIAL_SPLIT_TARGETS):
+        raise ValueError('Axial clipping requires Along Vector on cones, spheres or ring tori.')
     result = []
     for plane, edges in geometry:
         for edge in edges:
+            if clip_axial:
+                result.extend(axial_split_circle_parts(edge, face, vector, clip=True))
+                if len(result) > MAX_PROJECTED_SPLIT_EDGES:
+                    raise ValueError(f'Clipping produced more than {MAX_PROJECTED_SPLIT_EDGES} cut pieces.')
+                continue
             if face.geom_type == cad.GeomType.PLANE:
                 direction = face.normal_at() if projection == 'closest' else vector
-                projected = project_curve_to_plane(edge, tuple(plane.z_dir), face, direction, forward=projection == 'vector')
+                if clip_planar:
+                    result.extend(project_curve_to_plane(edge, tuple(plane.z_dir), face, direction,
+                                                         forward=projection == 'vector', clip=True, all_pieces=True,
+                                                         preserve_ellipse=native_ellipse))
+                    if len(result) > MAX_PROJECTED_SPLIT_EDGES:
+                        raise ValueError(f'Clipping produced more than {MAX_PROJECTED_SPLIT_EDGES} cut pieces.')
+                    continue
+                projected = project_curve_to_plane(edge, tuple(plane.z_dir), face, direction,
+                                                   forward=projection == 'vector', preserve_ellipse=native_ellipse)
             elif projection == 'vector':
-                if face.geom_type == cad.GeomType.CYLINDER:
+                if extended and edge.geom_type == cad.GeomType.CIRCLE and face.geom_type in AXIAL_SPLIT_TARGETS:
+                    projected = axial_split_circle(edge, face, vector)
+                elif cone_lines and edge.geom_type==cad.GeomType.LINE and face.geom_type==cad.GeomType.CONE:
+                    projected = project_line_along_vector_to_cone(edge,face,vector)
+                elif face.geom_type == cad.GeomType.CYLINDER:
                     projected, _ = project_line_along_vector_to_cylinder(edge, face, vector)
                 elif face.geom_type == cad.GeomType.SPHERE:
-                    projected, _ = project_line_along_vector_to_sphere(edge, face, vector)
+                    if extended:
+                        try:
+                            complete_sphere(face)
+                        except ValueError:
+                            projected, _ = vector_on_sphere_patch(edge, face, vector)
+                        else:
+                            projected, _ = project_line_along_vector_to_sphere(edge, face, vector)
+                    else:
+                        projected, _ = project_line_along_vector_to_sphere(edge, face, vector)
                 else:
-                    raise ValueError('Round Along Vector splits support regular cylinders and complete spheres.')
+                    raise ValueError('Choose a straight source for a cylinder or sphere, or an axial circular source for a cone, sphere or torus.')
+            elif extended and face.geom_type == cad.GeomType.TORUS:
+                projected = closest_on_torus(edge, face, circle=edge.geom_type == cad.GeomType.CIRCLE)
             elif edge.geom_type == cad.GeomType.CIRCLE:
                 projected = closest_projection_of_circle(edge, face)
             elif face.geom_type == cad.GeomType.CYLINDER:
@@ -46,7 +98,7 @@ def projected_split_cutters(face, geometry, projection, vector):
             elif face.geom_type == cad.GeomType.SPHERE:
                 projected = closest_projection_on_sphere(edge, face)
             else:
-                raise ValueError('Projected splits support planar, cylindrical, conical and spherical faces.')
+                raise ValueError('Projected splits support planar, cylindrical, conical, spherical and toroidal faces.')
             if not projected.is_valid or projected.length <= 1.e-6:
                 raise ValueError('A projected splitting edge is invalid or collapsed.')
             result.append(projected)
@@ -57,9 +109,21 @@ def verify_projected_split(original, patches, witnesses, internal, splitter):
     """Each authored cut must survive in kernel history, not just near a seam."""
     size = original.bounding_box().size.length
     tolerance = max(2.e-6, 1.e-9 * size)
-    if (any(face.geom_type != original.geom_type or not face.is_valid for face in patches)
-            or not math.isclose(sum(face.area for face in patches), original.area, rel_tol=5.e-8, abs_tol=tolerance**2)):
+    def area(face):
+        props = GProp_GProps()
+        error = BRepGProp.SurfaceProperties_s(face.wrapped, props, 1.e-10)
+        if not math.isfinite(error) or not 0 <= error <= 1.e-8:
+            raise ValueError('Could not verify the area of a split face.')
+        return props.Mass()
+
+    if any(face.geom_type != original.geom_type or not face.is_valid for face in patches):
         raise ValueError('The projected cuts did not preserve the original face exactly.')
+    if not math.isclose(sum(face.area for face in patches), original.area, rel_tol=5.e-8, abs_tol=tolerance**2):
+        # Default kernel quadrature can disagree across the two orientations
+        # of a trimmed rational spline. Verify with a tighter adaptive pass
+        # rather than loosening the area conservation threshold.
+        if not math.isclose(sum(map(area, patches)), area(original), rel_tol=5.e-8, abs_tol=tolerance**2):
+            raise ValueError('The projected cuts did not preserve the original face exactly.')
     claimed = set()
     for witness in witnesses:
         history = tuple(cad.Edge(TopoDS.Edge_s(item)) for item in splitter.Modified(witness.wrapped)
@@ -71,3 +135,6 @@ def verify_projected_split(original, patches, witnesses, internal, splitter):
                             rel_tol=5.e-8, abs_tol=tolerance):
             raise ValueError('The complete projected cut did not become an internal seam.')
         claimed.update(kept)
+    # Periodic faces can contribute their original parameter seam to the
+    # splitter's internal edges. Report only newly authored tool edges.
+    return tuple(edge for i, edge in enumerate(internal) if i in claimed)

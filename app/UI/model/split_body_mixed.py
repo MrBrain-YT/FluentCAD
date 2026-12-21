@@ -129,9 +129,10 @@ def pinned_split_face(source, source_id, names, index):
     return {'kind': 'face', 'reference': reference}
 
 
-def _review_rows(rows):
-    if not isinstance(rows, (tuple, list)) or not 2 <= len(rows) <= MAX_MIXED_TOOLS:
-        raise ValueError(f'Use 2–{MAX_MIXED_TOOLS} plane or surface tools for one mixed split.')
+def _review_rows(rows, *, allow_single=False):
+    minimum = 1 if allow_single else 2
+    if not isinstance(rows, (tuple, list)) or not minimum <= len(rows) <= MAX_MIXED_TOOLS:
+        raise ValueError(f'Use {minimum}–{MAX_MIXED_TOOLS} plane or surface tools for one mixed split.')
     for row in rows:
         if (not isinstance(row, dict) or set(row) != {'tool', 'extend', 'offset'}
                 or type(row['extend']) is not bool or type(row['offset']) not in (int, float, str)
@@ -200,7 +201,7 @@ def _round_classifier(face, original, extend):
 def _prepare_tools(stock, source_id, names, original, target, rows, results, number):
     prepared = []
     corners = _corners(original.bounding_box())
-    for row in _review_rows(rows):
+    for row in rows:
         selection, extend = row['tool'], row['extend']
         kind = selection['kind']
         offset = number(row['offset'], 'length')
@@ -288,7 +289,8 @@ def _is_on_support(face, tool, tol):
         return False
 
 
-def prepare_mixed_partition(stock, source_id, names, target, rows, results, number):
+def prepare_mixed_partition(stock, source_id, names, target, rows, results, number, *, allow_single=False):
+    rows = _review_rows(rows, allow_single=allow_single)
     bodies = tuple(stock.solids()) if stock is not None else ()
     if (type(target) is not int or not 0 <= target < len(bodies) or not bodies[target].is_valid
             or not math.isfinite(bodies[target].volume) or bodies[target].volume <= MIN_CELL_VOLUME):
@@ -358,6 +360,14 @@ def rebuild_mixed_split(stock, source_id, names, args, results, number):
             or set(entry) != {'tools', 'pieces', 'keep', 'marks'}):
         raise ValueError('Invalid reviewed mixed Split Body settings.')
     rows = _review_rows(entry['tools'])
+    target = resolve_solid_body_reference(args['target'], stock.solids(), names)
+    partition, kept = review_saved_mixed_partition(stock, source_id, names, target, rows, entry, results, number)
+    result, selected = partition.commit(kept)
+    return partition, result, selected
+
+
+def review_saved_mixed_partition(stock, source_id, names, target, rows, entry, results, number, *, allow_single=False):
+    """Verify one persistent review against the immutable input body list."""
     expected = _validate_keys(entry['pieces'], width=len(rows))
     kept = _validate_keys(entry['keep'], width=len(rows))
     if len(expected) < 2 or set(kept) - set(expected):
@@ -376,13 +386,12 @@ def rebuild_mixed_split(stock, source_id, names, args, results, number):
                 raise ValueError('Invalid saved splitting-tool side directions.')
         elif mark['kind'] not in ('cylinder', 'sphere', 'torus') or mark['direction'] is not None:
             raise ValueError('Invalid saved splitting-tool side directions.')
-    target = resolve_solid_body_reference(args['target'], stock.solids(), names)
-    saved = prepare_mixed_partition(stock, source_id, names, target, rows, results, number)
+    saved = prepare_mixed_partition(stock, source_id, names, target, rows, results, number,
+                                    allow_single=allow_single)
     for tool, previous in zip(saved.tools, marks, strict=True):
         direction = tool.mark()['direction']
         if tool.kind != previous['kind'] or direction is not None and cad.Vector(direction).dot(cad.Vector(previous['direction'])) <= 1.e-7:
             raise ValueError('A splitting tool changed type or reversed its reviewed side. Review the split again.')
     if saved.signatures != expected:
         raise ValueError('The tools now produce different pieces. Review the split again.')
-    result, selected = saved.commit(kept)
-    return saved, result, selected
+    return saved, kept

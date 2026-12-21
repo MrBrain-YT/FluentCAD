@@ -67,6 +67,39 @@ from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
 from UI.model.hole_planar_limit import PLANAR_HOLE_LIMIT_ARCHIVE, uses_planar_hole_options
 from UI.model.rule_fillet import MIXED_RULE_ARCHIVE, mixed_rule_used
+from UI.model.split_body_mixed_batch import MIXED_BATCH_VERSION, mixed_batch_used
+from UI.model.split_face_groups import SPLIT_FACE_GROUPS, SPLIT_FACE_GROUPS_VERSION
+from UI.model.heal_blind_pockets import (
+    HEAL_BLIND_POCKETS, HEAL_BLIND_POCKETS_VERSION, HEAL_CURVED_MOUTHS, HEAL_CURVED_MOUTHS_VERSION,
+)
+from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT, TILTED_CAP_REPLACEMENT_VERSION
+from UI.model.combine_body_batch import COMBINE_BODY_BATCH, COMBINE_BODY_BATCH_VERSION
+from UI.model.combine_body_groups import COMBINE_BODY_GROUPS, COMBINE_BODY_GROUPS_VERSION
+from UI.model.boundary_fill_analytic import BOUNDARY_ANALYTIC_REVIEW, BOUNDARY_ANALYTIC_VERSION
+from UI.model.boundary_fill_tool_options import BOUNDARY_TOOL_OPTIONS, BOUNDARY_TOOL_OPTIONS_VERSION
+from UI.model.convex_shell_walls import SHELL_FACE_WALLS, SHELL_FACE_WALLS_VERSION
+from UI.model.move_face_groups import (
+    MOVE_FACE_GROUPS, MOVE_FACE_GROUPS_VERSION, MOVE_OPENING_GROUPS, MOVE_OPENING_GROUPS_VERSION,
+)
+from UI.model.dual_prismatic_caps import DUAL_CAP_REPLACEMENT, DUAL_CAP_REPLACEMENT_VERSION
+from UI.model.split_body_native_partition import NATIVE_SPLIT_REVIEW_VERSION, native_review_used
+from UI.model.prismatic_side_walls import PRISMATIC_SIDE_WALLS, PRISMATIC_SIDE_WALLS_VERSION
+from UI.model.full_round_tapered import TAPERED_FULL_ROUND_VERSION, tapered_full_round_used
+from UI.model.draft_face_angles import DRAFT_FACE_ANGLES, DRAFT_FACE_ANGLES_VERSION
+from UI.model.round_shell_walls import ROUND_SHELL_WALLS, ROUND_SHELL_WALLS_VERSION
+from UI.model.draft_round_pair import ROUND_PAIR_ANGLES, ROUND_PAIR_ANGLES_VERSION
+from UI.model.boundary_fill_groups import BOUNDARY_FILL_GROUPS, BOUNDARY_FILL_GROUPS_VERSION
+from UI.model.split_face_tool_options import SPLIT_FACE_TOOL_OPTIONS_VERSION
+from UI.model.advanced_solid_offsets import ADVANCED_SOLID_OFFSETS, ADVANCED_SOLID_OFFSETS_VERSION
+from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS, HEAL_ADVANCED_PARTITIONS_VERSION
+from UI.model.cone_line_projection import (
+    CONE_VECTOR_LINK_VERSION,CONE_VECTOR_SPLIT,CONE_VECTOR_SPLIT_VERSION,VECTOR_CONE_MODES,
+)
+from UI.model.split_face_projected_edges import (
+    CLIP_AXIAL_SPLIT, CLIP_AXIAL_SPLIT_VERSION, CLIP_PLANAR_SPLIT, CLIP_PLANAR_SPLIT_VERSION,
+    EXTENDED_ROUND_SPLIT, EXTENDED_ROUND_SPLIT_VERSION,
+    NATIVE_EDGE_SPLIT_VERSION, NATIVE_SPLIT_EDGE,
+)
 from UI.model.fillet_chord import CIRCULAR_CHORD_ARCHIVE, circular_chord_used
 from UI.model.fillet_radius_law import ARC_RADIUS_ARCHIVE, arc_radius_archive_used
 from UI.model.circular_chamfer import CIRCULAR_CHAMFER_ARCHIVE, circular_chamfer_used
@@ -667,6 +700,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (251, ADVANCED_SURFACE_SKETCH_MODES),
     (261, SECTION_GROUP_MODES),
     (ROUND_PATCH_PROJECTION_VERSION, NEW_ROUND_PATCH_ARCHIVE_MODES),
+    (CONE_VECTOR_LINK_VERSION,VECTOR_CONE_MODES),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
@@ -967,6 +1001,153 @@ def _uses_projected_face_split(manifest):
 
     return any(EXACT_SPLIT_PROJECTION in args or 'split_reverse_vector' in args
                for args in _feature_records(manifest, 'split_face'))
+
+
+def _uses_extended_round_split(manifest):
+    return any(EXTENDED_ROUND_SPLIT in args for args in _feature_records(manifest, 'split_face'))
+
+
+def _uses_clipped_planar_split(manifest):
+    return any(CLIP_PLANAR_SPLIT in args for args in _feature_records(manifest, 'split_face'))
+
+
+def _uses_mixed_batch_split(manifest):
+    return any(mixed_batch_used(args) for args in _feature_records(manifest, 'split_body'))
+
+
+def _uses_split_face_groups(manifest):
+    return any(SPLIT_FACE_GROUPS in args for args in _feature_records(manifest, 'split_face'))
+
+
+def _uses_clipped_axial_split(manifest):
+    for args in _feature_records(manifest, 'split_face'):
+        if CLIP_AXIAL_SPLIT in args:
+            return True
+        groups = args.get(SPLIT_FACE_GROUPS)
+        if isinstance(groups, list) and any(isinstance(row, dict) and CLIP_AXIAL_SPLIT in row for row in groups):
+            return True
+    return False
+
+
+def _uses_blind_pocket_heal(manifest):
+    return any(HEAL_BLIND_POCKETS in args for args in _feature_records(manifest, 'delete_face_heal'))
+
+
+def _uses_tilted_cap_replacement(manifest):
+    for args in _feature_records(manifest, 'replace_face'):
+        rows = args.get('replacement_sets', [args])
+        if isinstance(rows, list) and any(isinstance(row, dict) and TILTED_CAP_REPLACEMENT in row for row in rows):
+            return True
+    return False
+
+
+def _uses_combine_body_batch(manifest):
+    return any(COMBINE_BODY_BATCH in args for args in _feature_records(manifest, 'combine'))
+
+
+def _uses_combine_body_groups(manifest):
+    return any(COMBINE_BODY_GROUPS in args for args in _feature_records(manifest, 'combine'))
+
+
+def _uses_dual_prismatic_caps(manifest):
+    return any(DUAL_CAP_REPLACEMENT in args for args in _feature_records(manifest, 'replace_face'))
+
+
+def _uses_advanced_seam_heal(manifest):
+    return any(HEAL_ADVANCED_PARTITIONS in args for args in _feature_records(manifest, 'delete_face_heal'))
+
+
+def _uses_cone_vector_split(manifest):
+    for args in _feature_records(manifest, 'split_face'):
+        groups = args.get('split_face_groups',[args])
+        if isinstance(groups,list) and any(isinstance(row,dict) and CONE_VECTOR_SPLIT in row for row in groups):
+            return True
+    return False
+
+
+def _uses_advanced_solid_offsets(manifest):
+    return any(ADVANCED_SOLID_OFFSETS in args for args in _feature_records(manifest, 'press_pull'))
+
+
+def _uses_split_face_tool_options(manifest):
+    for args in _feature_records(manifest, 'split_face'):
+        groups = args.get('split_face_groups',[args])
+        if not isinstance(groups,list):
+            continue
+        for row in groups:
+            tools = row.get('tools',[row.get('tool')]) if isinstance(row,dict) else ()
+            if isinstance(tools,list) and any(isinstance(tool,dict) and BOUNDARY_TOOL_OPTIONS in tool for tool in tools):
+                return True
+    return False
+
+
+def _uses_curved_blind_mouths(manifest):
+    return any(HEAL_CURVED_MOUTHS in args for args in _feature_records(manifest, 'delete_face_heal'))
+
+
+def _uses_boundary_action_groups(manifest):
+    return any(BOUNDARY_FILL_GROUPS in args for args in _feature_records(manifest, 'boundary_fill'))
+
+
+def _uses_round_draft_pair(manifest):
+    return any(ROUND_PAIR_ANGLES in args for args in _feature_records(manifest, 'draft'))
+
+
+def _uses_independent_round_shell(manifest):
+    return any(ROUND_SHELL_WALLS in args for args in _feature_records(manifest, 'shell'))
+
+
+def _uses_draft_face_angles(manifest):
+    return any(DRAFT_FACE_ANGLES in args for args in _feature_records(manifest, 'draft'))
+
+
+def _uses_tapered_full_round(manifest):
+    return any(tapered_full_round_used(args) for args in _feature_records(manifest, 'fillet'))
+
+
+def _uses_prismatic_side_wall_mode(manifest):
+    return any(PRISMATIC_SIDE_WALLS in args for kind in ('replace_face','move_planar_faces')
+               for args in _feature_records(manifest, kind))
+
+
+def _uses_native_split_review(manifest):
+    return any(native_review_used(args) for args in _feature_records(manifest, 'split_body'))
+
+
+def _uses_move_opening_groups(manifest):
+    return any(MOVE_OPENING_GROUPS in args for args in _feature_records(manifest, 'move_planar_faces'))
+
+
+def _uses_move_face_groups(manifest):
+    return any(MOVE_FACE_GROUPS in args for args in _feature_records(manifest, 'move_planar_faces'))
+
+
+def _uses_shell_face_walls(manifest):
+    for args in _feature_records(manifest, 'shell'):
+        rows = args.get('shell_targets')
+        if isinstance(rows, list) and any(isinstance(row, dict) and SHELL_FACE_WALLS in row for row in rows):
+            return True
+    return False
+
+
+def _uses_boundary_tool_options(manifest):
+    for args in _feature_records(manifest, 'boundary_fill'):
+        rows = args.get('boundary_tools')
+        if isinstance(rows, list) and any(isinstance(row, dict) and BOUNDARY_TOOL_OPTIONS in row for row in rows):
+            return True
+    return False
+
+
+def _uses_boundary_analytic_review(manifest):
+    return any(BOUNDARY_ANALYTIC_REVIEW in args for args in _feature_records(manifest, 'boundary_fill'))
+
+
+def _uses_native_edge_split(manifest):
+    for args in _feature_records(manifest, 'split_face'):
+        tools = args.get('tools', [args['tool']] if 'tool' in args else [])
+        if isinstance(tools, list) and any(isinstance(tool, dict) and tool.get('kind') == NATIVE_SPLIT_EDGE for tool in tools):
+            return True
+    return False
 
 
 def _uses_mixed_body_split(manifest):
@@ -1406,6 +1587,34 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
+                              HEAL_ADVANCED_PARTITIONS_VERSION if _uses_advanced_seam_heal(manifest) else 0,
+                              CONE_VECTOR_SPLIT_VERSION if _uses_cone_vector_split(manifest) else 0,
+                              ADVANCED_SOLID_OFFSETS_VERSION if _uses_advanced_solid_offsets(manifest) else 0,
+                              SPLIT_FACE_TOOL_OPTIONS_VERSION if _uses_split_face_tool_options(manifest) else 0,
+                              HEAL_CURVED_MOUTHS_VERSION if _uses_curved_blind_mouths(manifest) else 0,
+                              BOUNDARY_FILL_GROUPS_VERSION if _uses_boundary_action_groups(manifest) else 0,
+                              ROUND_PAIR_ANGLES_VERSION if _uses_round_draft_pair(manifest) else 0,
+                              ROUND_SHELL_WALLS_VERSION if _uses_independent_round_shell(manifest) else 0,
+                              DRAFT_FACE_ANGLES_VERSION if _uses_draft_face_angles(manifest) else 0,
+                              TAPERED_FULL_ROUND_VERSION if _uses_tapered_full_round(manifest) else 0,
+                              PRISMATIC_SIDE_WALLS_VERSION if _uses_prismatic_side_wall_mode(manifest) else 0,
+                              NATIVE_SPLIT_REVIEW_VERSION if _uses_native_split_review(manifest) else 0,
+                              MOVE_OPENING_GROUPS_VERSION if _uses_move_opening_groups(manifest) else 0,
+                              DUAL_CAP_REPLACEMENT_VERSION if _uses_dual_prismatic_caps(manifest) else 0,
+                              MOVE_FACE_GROUPS_VERSION if _uses_move_face_groups(manifest) else 0,
+                              SHELL_FACE_WALLS_VERSION if _uses_shell_face_walls(manifest) else 0,
+                              BOUNDARY_TOOL_OPTIONS_VERSION if _uses_boundary_tool_options(manifest) else 0,
+                              COMBINE_BODY_GROUPS_VERSION if _uses_combine_body_groups(manifest) else 0,
+                              BOUNDARY_ANALYTIC_VERSION if _uses_boundary_analytic_review(manifest) else 0,
+                              COMBINE_BODY_BATCH_VERSION if _uses_combine_body_batch(manifest) else 0,
+                              TILTED_CAP_REPLACEMENT_VERSION if _uses_tilted_cap_replacement(manifest) else 0,
+                              HEAL_BLIND_POCKETS_VERSION if _uses_blind_pocket_heal(manifest) else 0,
+                              CLIP_AXIAL_SPLIT_VERSION if _uses_clipped_axial_split(manifest) else 0,
+                              SPLIT_FACE_GROUPS_VERSION if _uses_split_face_groups(manifest) else 0,
+                              MIXED_BATCH_VERSION if _uses_mixed_batch_split(manifest) else 0,
+                              CLIP_PLANAR_SPLIT_VERSION if _uses_clipped_planar_split(manifest) else 0,
+                              NATIVE_EDGE_SPLIT_VERSION if _uses_native_edge_split(manifest) else 0,
+                              EXTENDED_ROUND_SPLIT_VERSION if _uses_extended_round_split(manifest) else 0,
                               MIXED_RULE_ARCHIVE if _uses_mixed_rule(manifest) else 0,
                               CIRCULAR_CHORD_ARCHIVE if _uses_circular_chord(manifest) else 0,
                               ARC_RADIUS_ARCHIVE if _uses_arc_radius(manifest) else 0,
@@ -1814,7 +2023,21 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ROUND_PATTERN_ARCHIVE_VERSION,
                                                                          TORUS_SURFACE_ARCHIVE_VERSION,
                                                                          PLACED_PRIMITIVE_ARCHIVE,
-                                                                         MIXED_RULE_ARCHIVE,
+                                                                         MIXED_RULE_ARCHIVE, EXTENDED_ROUND_SPLIT_VERSION,
+                                                                         NATIVE_EDGE_SPLIT_VERSION, CLIP_PLANAR_SPLIT_VERSION,
+                                                                         MIXED_BATCH_VERSION, SPLIT_FACE_GROUPS_VERSION,
+                                                                         CLIP_AXIAL_SPLIT_VERSION, HEAL_BLIND_POCKETS_VERSION,
+                                                                         TILTED_CAP_REPLACEMENT_VERSION, COMBINE_BODY_BATCH_VERSION,
+                                                                         BOUNDARY_ANALYTIC_VERSION, COMBINE_BODY_GROUPS_VERSION,
+                                                                         BOUNDARY_TOOL_OPTIONS_VERSION, SHELL_FACE_WALLS_VERSION,
+                                                                         MOVE_FACE_GROUPS_VERSION, DUAL_CAP_REPLACEMENT_VERSION,
+                                                                         MOVE_OPENING_GROUPS_VERSION, NATIVE_SPLIT_REVIEW_VERSION,
+                                                                         PRISMATIC_SIDE_WALLS_VERSION, TAPERED_FULL_ROUND_VERSION,
+                                                                         DRAFT_FACE_ANGLES_VERSION, ROUND_SHELL_WALLS_VERSION,
+                                                                         ROUND_PAIR_ANGLES_VERSION, BOUNDARY_FILL_GROUPS_VERSION,
+                                                                         HEAL_CURVED_MOUTHS_VERSION, SPLIT_FACE_TOOL_OPTIONS_VERSION,
+                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION,
+                                                                         CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
                                                                          CIRCULAR_CHORD_ARCHIVE,
                                                                          ARC_RADIUS_ARCHIVE,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
@@ -1869,6 +2092,93 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if version < CONE_VECTOR_LINK_VERSION and any(has_sketch_surface_projection_manifest(manifest,mode)
+                                                           for mode in VECTOR_CONE_MODES):
+                raise ValueError('Unsupported exact cone surface projection archive data.')
+            if (version <= HEAL_ADVANCED_PARTITIONS_VERSION
+                    and _uses_advanced_seam_heal(manifest) != (version == HEAL_ADVANCED_PARTITIONS_VERSION)):
+                raise ValueError('Invalid advanced seam healing archive version.')
+            if (version <= CONE_VECTOR_SPLIT_VERSION
+                    and _uses_cone_vector_split(manifest) != (version == CONE_VECTOR_SPLIT_VERSION)):
+                raise ValueError('Invalid exact cone line Split Face archive version.')
+            if (version <= ADVANCED_SOLID_OFFSETS_VERSION
+                    and _uses_advanced_solid_offsets(manifest) != (version == ADVANCED_SOLID_OFFSETS_VERSION)):
+                raise ValueError('Invalid advanced solid Offset Face archive version.')
+            if (version <= SPLIT_FACE_TOOL_OPTIONS_VERSION
+                    and _uses_split_face_tool_options(manifest) != (version == SPLIT_FACE_TOOL_OPTIONS_VERSION)):
+                raise ValueError('Invalid adjusted Split Face tool archive version.')
+            if (version <= HEAL_CURVED_MOUTHS_VERSION
+                    and _uses_curved_blind_mouths(manifest) != (version == HEAL_CURVED_MOUTHS_VERSION)):
+                raise ValueError('Invalid curved blind pocket healing archive version.')
+            if (version <= BOUNDARY_FILL_GROUPS_VERSION
+                    and _uses_boundary_action_groups(manifest) != (version == BOUNDARY_FILL_GROUPS_VERSION)):
+                raise ValueError('Invalid grouped Boundary Fill archive version.')
+            if (version <= ROUND_PAIR_ANGLES_VERSION
+                    and _uses_round_draft_pair(manifest) != (version == ROUND_PAIR_ANGLES_VERSION)):
+                raise ValueError('Invalid independent concentric Draft archive version.')
+            if (version <= ROUND_SHELL_WALLS_VERSION
+                    and _uses_independent_round_shell(manifest) != (version == ROUND_SHELL_WALLS_VERSION)):
+                raise ValueError('Invalid independent Round Shell archive version.')
+            if (version <= DRAFT_FACE_ANGLES_VERSION
+                    and _uses_draft_face_angles(manifest) != (version == DRAFT_FACE_ANGLES_VERSION)):
+                raise ValueError('Invalid independent Draft angles archive version.')
+            if (version <= TAPERED_FULL_ROUND_VERSION
+                    and _uses_tapered_full_round(manifest) != (version == TAPERED_FULL_ROUND_VERSION)):
+                raise ValueError('Invalid tapered Full Round archive version.')
+            if (version <= PRISMATIC_SIDE_WALLS_VERSION
+                    and _uses_prismatic_side_wall_mode(manifest) != (version == PRISMATIC_SIDE_WALLS_VERSION)):
+                raise ValueError('Invalid prismatic side wall edit archive version.')
+            if (version <= NATIVE_SPLIT_REVIEW_VERSION
+                    and _uses_native_split_review(manifest) != (version == NATIVE_SPLIT_REVIEW_VERSION)):
+                raise ValueError('Invalid finite native Split Body archive version.')
+            if (version <= MOVE_OPENING_GROUPS_VERSION
+                    and _uses_move_opening_groups(manifest) != (version == MOVE_OPENING_GROUPS_VERSION)):
+                raise ValueError('Invalid grouped Move Openings archive version.')
+            if (version <= DUAL_CAP_REPLACEMENT_VERSION
+                    and _uses_dual_prismatic_caps(manifest) != (version == DUAL_CAP_REPLACEMENT_VERSION)):
+                raise ValueError('Invalid dual prismatic cap replacement archive version.')
+            if (version <= MOVE_FACE_GROUPS_VERSION
+                    and _uses_move_face_groups(manifest) != (version == MOVE_FACE_GROUPS_VERSION)):
+                raise ValueError('Invalid grouped Move Faces archive version.')
+            if (version <= SHELL_FACE_WALLS_VERSION
+                    and _uses_shell_face_walls(manifest) != (version == SHELL_FACE_WALLS_VERSION)):
+                raise ValueError('Invalid independent Shell walls archive version.')
+            if (version <= BOUNDARY_TOOL_OPTIONS_VERSION
+                    and _uses_boundary_tool_options(manifest) != (version == BOUNDARY_TOOL_OPTIONS_VERSION)):
+                raise ValueError('Invalid Boundary Fill tool options archive version.')
+            if (version <= COMBINE_BODY_GROUPS_VERSION
+                    and _uses_combine_body_groups(manifest) != (version == COMBINE_BODY_GROUPS_VERSION)):
+                raise ValueError('Invalid grouped Combine archive version.')
+            if (version <= BOUNDARY_ANALYTIC_VERSION
+                    and _uses_boundary_analytic_review(manifest) != (version == BOUNDARY_ANALYTIC_VERSION)):
+                raise ValueError('Invalid Boundary Fill analytic-side archive version.')
+            if (version <= COMBINE_BODY_BATCH_VERSION
+                    and _uses_combine_body_batch(manifest) != (version == COMBINE_BODY_BATCH_VERSION)):
+                raise ValueError('Invalid shared-tool Combine archive version.')
+            if (version <= TILTED_CAP_REPLACEMENT_VERSION
+                    and _uses_tilted_cap_replacement(manifest) != (version == TILTED_CAP_REPLACEMENT_VERSION)):
+                raise ValueError('Invalid tilted cap replacement archive version.')
+            if (version <= HEAL_BLIND_POCKETS_VERSION
+                    and _uses_blind_pocket_heal(manifest) != (version == HEAL_BLIND_POCKETS_VERSION)):
+                raise ValueError('Invalid blind-pocket healing archive version.')
+            if (version <= CLIP_AXIAL_SPLIT_VERSION
+                    and _uses_clipped_axial_split(manifest) != (version == CLIP_AXIAL_SPLIT_VERSION)):
+                raise ValueError('Invalid clipped axial Split Face archive version.')
+            if (version <= SPLIT_FACE_GROUPS_VERSION
+                    and _uses_split_face_groups(manifest) != (version == SPLIT_FACE_GROUPS_VERSION)):
+                raise ValueError('Invalid grouped Split Face archive version.')
+            if (version <= MIXED_BATCH_VERSION
+                    and _uses_mixed_batch_split(manifest) != (version == MIXED_BATCH_VERSION)):
+                raise ValueError('Invalid multi-body Split Body archive version.')
+            if (version <= CLIP_PLANAR_SPLIT_VERSION
+                    and _uses_clipped_planar_split(manifest) != (version == CLIP_PLANAR_SPLIT_VERSION)):
+                raise ValueError('Invalid clipped planar Split Face archive version.')
+            if (version <= NATIVE_EDGE_SPLIT_VERSION
+                    and _uses_native_edge_split(manifest) != (version == NATIVE_EDGE_SPLIT_VERSION)):
+                raise ValueError('Invalid native edge Split Face archive version.')
+            if (version <= EXTENDED_ROUND_SPLIT_VERSION
+                    and _uses_extended_round_split(manifest) != (version == EXTENDED_ROUND_SPLIT_VERSION)):
+                raise ValueError('Invalid extended round Split Face archive version.')
             if (version <= _POSITIONED_BENDS_ARCHIVE_VERSION
                     and _uses_positioned_bends(manifest) != (version == _POSITIONED_BENDS_ARCHIVE_VERSION)):
                 raise ValueError('Invalid positioned parallel bends archive version.')

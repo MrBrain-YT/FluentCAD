@@ -2,11 +2,14 @@
 import math
 
 import build123d as cad
+import numpy as np
 from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
-from OCP.Geom import Geom_TrimmedCurve
+from OCP.Geom import Geom_Ellipse, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.GeomConvert import GeomConvert
+from OCP.gp import gp_Ax2, gp_Dir
 
 from UI.model.curve_spans import make_curve_edge, native_curve
 
@@ -104,7 +107,34 @@ def _bounds_of_cut(face, frame):
     return lo - margin, hi + margin
 
 
-def project_curve_to_plane(edge, source_normal, face, direction, *, forward=False, clip=False, all_pieces=False):
+def _affine_ellipse(edge, mapped):
+    adaptor = BRepAdaptor_Curve(edge.wrapped)
+    ellipse = adaptor.Ellipse()
+    center = cad.Vector(ellipse.Location().Coord())
+    position = ellipse.Position()
+    a = cad.Vector(position.XDirection().Coord()) * ellipse.MajorRadius()
+    b = cad.Vector(position.YDirection().Coord()) * ellipse.MinorRadius()
+    mapped_center = mapped(center)
+    matrix = np.column_stack((tuple(mapped(center + a) - mapped_center), tuple(mapped(center + b) - mapped_center)))
+    axes, radii, _ = np.linalg.svd(matrix, full_matrices=False)
+    major, minor = map(float, radii)
+    if minor <= _MIN_LENGTH or major > _MAX_SPAN:
+        raise ValueError('The projected ellipse is collapsed or exceeds the supported range.')
+    x, y = (cad.Vector(tuple(axes[:, i])) for i in range(2))
+    p = edge.position_at(0.)
+    start_radius = mapped(p) - mapped_center
+    velocity = mapped(p + edge.tangent_at(0.)) - mapped(p)
+    if start_radius.cross(velocity).dot(x.cross(y)) < 0.:
+        y = -y
+    normal = x.cross(y).normalized()
+    start = math.atan2(start_radius.dot(y)/minor, start_radius.dot(x)/major) % math.tau
+    length = math.tau if edge.is_closed else adaptor.LastParameter() - adaptor.FirstParameter()
+    native = Geom_Ellipse(gp_Ax2(mapped_center.to_pnt(), gp_Dir(*normal), gp_Dir(*x)), major, minor)
+    return make_curve_edge(native, start, start+length)
+
+
+def project_curve_to_plane(edge, source_normal, face, direction, *, forward=False, clip=False, all_pieces=False,
+                           preserve_ellipse=False):
     """Apply one affine map to an entire edge, preserving its rational geometry."""
     if face.geom_type != cad.GeomType.PLANE:
         raise ValueError('Choose a planar target face.')
@@ -135,6 +165,8 @@ def project_curve_to_plane(edge, source_normal, face, direction, *, forward=Fals
     elif abs(abs(source.z_dir.dot(normal)) - 1.) <= 1.e-14 and source.z_dir.cross(normal).length <= 1.e-10:
         start = edge.position_at(0.)
         result = edge.moved(cad.Pos(*tuple(mapped(start) - start)))
+    elif preserve_ellipse and edge.geom_type == cad.GeomType.ELLIPSE:
+        result = _affine_ellipse(edge, mapped)
     else:
         curve, first, last = _native_control_curve(edge)
         # Affine images of a rational curve use the mapped poles with

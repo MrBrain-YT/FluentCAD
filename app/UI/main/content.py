@@ -1004,6 +1004,9 @@ class LayoutManager:
     @staticmethod
     def operation_parameters(dialog):
         if isinstance(dialog, SplitFaceDialog):
+            if dialog.groups:
+                return {'Selected faces': sum(len(group['faces']) for group in dialog.groups),
+                        'Splitting tools': sum(len(group['tools']) for group in dialog.groups)}
             return {'Selected faces': len(dialog.face_indices), 'Splitting tools': len(dialog.selected_tools)}
         parameters = {}
         for form in dialog.findChildren(QtWidgets.QFormLayout):
@@ -2246,7 +2249,8 @@ class LayoutManager:
                 manager = self.action_manager
                 if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
                     raise ValueError('Finish or cancel the active scene operation first.')
-                self.show_scene_operation(CombineDialog(manager, self.window, feature_id=feature.id), 'Edit Combine')
+                translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+                self.show_scene_operation(CombineDialog(manager, self.window, feature_id=feature.id, translate=translate), 'Edit Combine')
                 return
             if profiles_action is not None and chosen == profiles_action:
                 self.action_manager.show_parametric_profiles(feature.id, append=True)
@@ -2788,7 +2792,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the active scene operation first.')
-        self.show_scene_operation(SplitFaceDialog(manager, self.window, feature_id=feature_id), 'Edit Split Face')
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        self.show_scene_operation(SplitFaceDialog(manager, self.window, feature_id=feature_id, translate=translate), 'Edit Split Face')
 
     def edit_thread(self, feature_id):
         manager = self.action_manager
@@ -6343,7 +6348,7 @@ class LayoutManager:
         if manager.current_part is None:
             self.report_status('Create a solid body first.')
             return None
-        if dialog_class is SplitBodyDialog:
+        if dialog_class in (SplitBodyDialog, SplitFaceDialog):
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
             dialog = dialog_class(manager, self.window, translate=translate)
         else:
@@ -6648,7 +6653,8 @@ class LayoutManager:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         candidate = (dialog.graph.replacing(dialog.edited_feature)
                                      if isinstance(dialog, SweepDialog) and dialog.feature is not None else dialog.candidate)
-                        manager.install_parametric_graph(candidate)
+                        if candidate is not dialog.graph:
+                            manager.install_parametric_graph(candidate)
                     elif isinstance(dialog, PrimitiveDialog) and dialog.graph is not None:
                         if dialog.primitive_candidate is None:
                             manager.commit_component_primitive(dialog.graph, dialog.component_occurrence,
@@ -10117,7 +10123,8 @@ class LayoutManager:
             if manager.current_part is None or len(manager.current_part.solids()) < 2:
                 self.report_status('Combine requires at least two solid bodies.')
                 return
-            self.show_scene_operation(CombineDialog(manager, self.window), 'Combine')
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            self.show_scene_operation(CombineDialog(manager, self.window, translate=translate), 'Combine')
 
         def modify_face_edges(kind):
             manager = self.action_manager

@@ -279,6 +279,9 @@ def feature_dependencies(feature):
 
         dependencies.update(replacement_dependencies(args))
     if feature.kind == 'split_face':
+        from UI.model.split_face_groups import group_dependencies
+
+        dependencies.update(group_dependencies(args))
         dependencies.update(tool['feature_id'] for tool in args.get('tools', ())
                             if isinstance(tool, dict) and isinstance(tool.get('feature_id'), str))
         if isinstance(axis := args.get('split_axis'), dict) and isinstance(axis.get('feature_id'), str):
@@ -2430,9 +2433,11 @@ class FeatureGraph:
                     from UI.model.trihedral_corner import CHAMFER_BLEND, CORNER_SPAN, SETBACK_FILLET, setback_edge_groups
 
                     from UI.model.full_round_fillet import EXTENDED_ROUND, extended_full_round_used
+                    from UI.model.full_round_tapered import TAPERED_FULL_ROUND, tapered_full_round_used
 
                     extended_round = extended_full_round_used(args)
-                    if feature.kind != 'fillet' and EXTENDED_ROUND in args:
+                    tapered_round = tapered_full_round_used(args)
+                    if feature.kind != 'fillet' and {EXTENDED_ROUND,TAPERED_FULL_ROUND}.intersection(args):
                         raise ValueError('Extended Full Round is only a Fillet mode.')
                     corner = args.get('corner_type', 'default')
                     span = number(args[CORNER_SPAN]) if CORNER_SPAN in args else None
@@ -2454,7 +2459,12 @@ class FeatureGraph:
                         from UI.model.full_round_fillet import rebuild_full_round_sets
 
                         result = rebuild_full_round_sets(source, args['full_round_sets'], feature.input_id,
-                                                         body_names.get(feature.input_id), extended=extended_round)
+                                                         body_names.get(feature.input_id), extended=extended_round, tapered=tapered_round)
+                        if tapered_round:
+                            identities = body_names.get(feature.input_id, ())
+                            if len(identities)!=len(result.solids()):
+                                raise ValueError('Tapered Full Round changed the reviewed body list.')
+                            reviewed_pattern_names = identities
                     elif feature.kind == 'fillet' and 'full_round' in args:
                         from UI.model.full_round_fillet import rebuild_full_round_fillet
 
@@ -2462,7 +2472,12 @@ class FeatureGraph:
                             raise ValueError('Invalid Full Round cap method.')
                         result = rebuild_full_round_fillet(source, args['full_round'], feature.input_id,
                                                            body_names.get(feature.input_id),
-                                                           use_cap=args.get('full_round_cap', False), extended=extended_round)
+                                                           use_cap=args.get('full_round_cap', False), extended=extended_round, tapered=tapered_round)
+                        if tapered_round:
+                            identities = body_names.get(feature.input_id, ())
+                            if len(identities)!=len(result.solids()):
+                                raise ValueError('Tapered Full Round changed the reviewed body list.')
+                            reviewed_pattern_names = identities
                     elif feature.kind == 'fillet' and {'asymmetric_fillet', 'curvature_fillet'}.intersection(args):
                         from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
 
@@ -2706,8 +2721,23 @@ class FeatureGraph:
                     result = rebuild_screw_boss(source, args, feature.input_id, body_names.get(feature.input_id), number)
                 elif feature.kind == 'combine':
                     from UI.model.combine_bodies import rebuild_combine
+                    from UI.model.combine_body_batch import COMBINE_BODY_BATCH, rebuild_combine_batch
+                    from UI.model.combine_body_groups import COMBINE_BODY_GROUPS, review_combine_groups
 
-                    result = rebuild_combine(source, args, body_names.get(feature.input_id, ()))
+                    names = body_names.get(feature.input_id, ())
+                    if COMBINE_BODY_BATCH in args or COMBINE_BODY_GROUPS in args:
+                        if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                            raise ValueError('Reviewed Combine must use the active body state at this Timeline position.')
+                        if COMBINE_BODY_GROUPS in args:
+                            if set(args) != {COMBINE_BODY_GROUPS}:
+                                raise ValueError('Grouped Combine does not mix group and top-level tool settings.')
+                            batch = review_combine_groups(source, names, args[COMBINE_BODY_GROUPS])
+                        else:
+                            batch = rebuild_combine_batch(source, args, names)
+                        result, reviewed_pattern_names = batch.shape, batch.body_names
+                        reviewed_touched[feature.id] = batch.touched
+                    else:
+                        result = rebuild_combine(source, args, names)
                 elif feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
                     from UI.model.face_edit_feature import rebuild_face_edit, replacement_dependencies
 
@@ -2736,12 +2766,14 @@ class FeatureGraph:
                         blocked[feature.id] = f'Boundary Fill tool {unavailable} is suppressed or blocked.'
                         continue
                     names = body_names.get(feature.input_id, ())
-                    partition = rebuild_boundary_fill(source, args, feature.input_id, names, results)
+                    partition = rebuild_boundary_fill(source, args, feature.input_id, names, results, number)
                     result, extrusion_origins = partition.shape, partition.origins
                     if partition.affected_indices:
                         reviewed_touched[feature.id] = tuple(names[i] for i in partition.affected_indices)
                 elif feature.kind == 'split_body' and 'split_supports' in args:
                     from UI.model.split_body_mixed import mixed_split_dependencies, rebuild_mixed_split
+                    from UI.model.split_body_mixed_batch import mixed_batch_used, rebuild_mixed_batch
+                    from UI.model.split_body_native_partition import native_review_used, rebuild_native_split
 
                     if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('A mixed Split Body must use the active source at its Timeline position.')
@@ -2752,7 +2784,9 @@ class FeatureGraph:
                         blocked[feature.id] = 'A mixed splitting tool is suppressed or blocked.'
                         continue
                     names = body_names.get(feature.input_id, ())
-                    partition, result, selected = rebuild_mixed_split(source, feature.input_id, names, args, results, number)
+                    rebuild = (rebuild_native_split if native_review_used(args) else
+                               rebuild_mixed_batch if mixed_batch_used(args) else rebuild_mixed_split)
+                    partition, result, selected = rebuild(source, feature.input_id, names, args, results, number)
                     reviewed_pattern_names = partition.body_names(names, feature.id, selected)
                 elif feature.kind == 'split_body' and 'split_planes' in args:
                     from UI.model.split_body_planes import rebuild_plane_partition, split_plane_dependencies
@@ -2813,29 +2847,52 @@ class FeatureGraph:
                     result = split_body(source, target, plane)
                 elif feature.kind == 'split_face':
                     from UI.model.split_face import split_face, split_face_selections, split_face_tools
+                    from UI.model.split_face_groups import SPLIT_FACE_GROUPS, group_dependencies, review_split_face_groups
 
-                    tools = split_face_tools(args)
-                    tool_ids = [tool['feature_id'] for tool in tools if 'feature_id' in tool]
-                    if isinstance(axis := args.get('split_axis'), dict) and 'feature_id' in axis:
-                        tool_ids.append(axis['feature_id'])
-                    if any(not isinstance(tool_id, str) or tool_id == feature.id or tool_id not in seen
-                           for tool_id in tool_ids):
-                        raise ValueError('A splitting tool is missing or comes later in the timeline.')
-                    unavailable = next((tool_id for tool_id in tool_ids if tool_id not in results), None)
-                    if unavailable is not None:
-                        blocked[feature.id] = f'Splitting tool {unavailable} is suppressed or blocked.'
-                        continue
-                    if 'analytic_closest' in args and args['analytic_closest'] is not True:
-                        raise ValueError('Invalid stored analytic closest-point split mode.')
-                    if any(key in args and args[key] is not True for key in ('split_projected_edges', 'split_reverse_vector')):
-                        raise ValueError('Invalid stored projected-edge Split Face settings.')
-                    result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
-                                           names=body_names.get(feature.input_id), results=results,
-                                           projection=args.get('split_projection', 'sketch_normal'),
-                                           axis_selection=args.get('split_axis'),
-                                           analytic_closest=args.get('analytic_closest', False),
-                                           exact_projected=args.get('split_projected_edges', False),
-                                           reverse_vector=args.get('split_reverse_vector', False))
+                    if SPLIT_FACE_GROUPS in args:
+                        if set(args) != {SPLIT_FACE_GROUPS}:
+                            raise ValueError('Grouped Split Face does not mix group and top-level tool settings.')
+                        tool_ids = set(group_dependencies(args))
+                        if feature.id in tool_ids or tool_ids - seen:
+                            raise ValueError('A grouped splitting tool is missing or comes later in the timeline.')
+                        if tool_ids - results.keys():
+                            blocked[feature.id] = 'A grouped splitting tool is suppressed or blocked.'
+                            continue
+                        result, _ = review_split_face_groups(source, feature.input_id, body_names.get(feature.input_id),
+                                                             args[SPLIT_FACE_GROUPS], results, number=number)
+                    else:
+                        tools = split_face_tools(args)
+                        tool_ids = [tool['feature_id'] for tool in tools if 'feature_id' in tool]
+                        if isinstance(axis := args.get('split_axis'), dict) and 'feature_id' in axis:
+                            tool_ids.append(axis['feature_id'])
+                        if any(not isinstance(tool_id, str) or tool_id == feature.id or tool_id not in seen
+                               for tool_id in tool_ids):
+                            raise ValueError('A splitting tool is missing or comes later in the timeline.')
+                        unavailable = next((tool_id for tool_id in tool_ids if tool_id not in results), None)
+                        if unavailable is not None:
+                            blocked[feature.id] = f'Splitting tool {unavailable} is suppressed or blocked.'
+                            continue
+                        if 'analytic_closest' in args and args['analytic_closest'] is not True:
+                            raise ValueError('Invalid stored analytic closest-point split mode.')
+                        from UI.model.split_face_projected_edges import CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXTENDED_ROUND_SPLIT
+                        from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+                        if (any(key in args and args[key] is not True
+                                for key in ('split_projected_edges', 'split_reverse_vector',
+                                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CONE_VECTOR_SPLIT))
+                                or any(key in args for key in (EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT))
+                                and not args.get('split_projected_edges')):
+                            raise ValueError('Invalid stored projected-edge Split Face settings.')
+                        result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
+                                               names=body_names.get(feature.input_id), results=results,
+                                               projection=args.get('split_projection', 'sketch_normal'),
+                                               axis_selection=args.get('split_axis'),
+                                               analytic_closest=args.get('analytic_closest', False),
+                                               exact_projected=args.get('split_projected_edges', False),
+                                               reverse_vector=args.get('split_reverse_vector', False),
+                                               extended_projected=args.get(EXTENDED_ROUND_SPLIT, False),
+                                               clip_planar=args.get(CLIP_PLANAR_SPLIT, False),
+                                               clip_axial=args.get(CLIP_AXIAL_SPLIT, False), number=number,
+                                               cone_lines=args.get(CONE_VECTOR_SPLIT,False))
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))
@@ -2920,6 +2977,10 @@ class FeatureGraph:
                     names = body_names.get(feature.input_id, ())
                     result, touched = rebuild_offset_sets(source, args, feature.input_id, names, number)
                     reviewed_touched[feature.id] = tuple(names[i] for i in touched)
+                    from UI.model.advanced_solid_offsets import ADVANCED_SOLID_OFFSETS
+
+                    if ADVANCED_SOLID_OFFSETS in args:
+                        reviewed_pattern_names = names
                 elif feature.kind == 'press_pull' and 'exact_face_offset' in args:
                     from UI.model.exact_face_offset import rebuild_exact_offset
 
@@ -3128,9 +3189,13 @@ class FeatureGraph:
             if feature.kind == 'planar_sketch':
                 uses_body |= any(link.get('body_id') == name for link in args.get('links', ()))
             if feature.kind == 'boundary_fill':
+                from UI.model.boundary_fill_groups import BOUNDARY_FILL_GROUPS
+
                 uses_body |= name in args.get('boundary_targets', ())
                 uses_body |= any(tool.get('kind') == 'body' and tool.get('reference') == name
                                  for tool in args.get('boundary_tools', ()))
+                uses_body |= any(name in row.get('targets',()) for row in args.get(BOUNDARY_FILL_GROUPS,())
+                                 if isinstance(row,dict))
             if feature.kind in ('rib', 'web') and isinstance(options := args.get('reinforcement'), dict):
                 uses_body |= options.get('target') == name
             output_names = self.body_names.get(feature.id, ())

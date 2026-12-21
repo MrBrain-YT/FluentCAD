@@ -209,6 +209,24 @@ def rebuild_draft(shape, args, source_id, results, names, number):
         if ref.get('kind') != 'face':
             raise ValueError('Choose a planar draft face.')
         faces.append(resolve_operation_geometry(ref, shape, source_id, names)[0])
+    from UI.model.draft_face_angles import (
+        DRAFT_FACE_ANGLES, WallAngles, draft_angle_rows, draft_independent_angles,
+    )
+
+    from UI.model.draft_round_pair import ROUND_PAIR_ANGLES
+
+    if ROUND_PAIR_ANGLES in args and (args[ROUND_PAIR_ANGLES] is not True or DRAFT_FACE_ANGLES not in args):
+        raise ValueError('Invalid independent concentric Draft settings.')
+    if DRAFT_FACE_ANGLES in args:
+        sides = args.get('sides','one')
+        overlays = draft_angle_rows(args[DRAFT_FACE_ANGLES],shape,source_id,names,faces,sides)
+        def angles(record):
+            return WallAngles(number(record['angle'],'angle'),
+                              number(record['second_angle'],'angle') if sides=='two' else None)
+        return draft_independent_angles(shape,faces,datum,angles(args),
+                                        {i:angles(row) for i,row in overlays.items()},sides=sides,
+                                        angle_mode=args.get('angle_mode','relative'),flip=args.get('flip',False),mode=mode,
+                                        round_pairs=ROUND_PAIR_ANGLES in args)
     return draft_operation(shape, faces, datum, number(args['angle']),
                            other=number(args['second_angle']) if 'second_angle' in args else None,
                            sides=args.get('sides', 'one'), angle_mode=args.get('angle_mode', 'relative'),

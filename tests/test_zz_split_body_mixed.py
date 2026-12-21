@@ -14,7 +14,7 @@ from PySide6 import QtCore, QtWidgets
 from shiboken6 import isValid
 
 import test_fusion_fillet_flow as flow_fixture
-from test_round_face_modifications import _brep
+from test_round_face_modifications import _brep, _frozen
 from test_sketch_scene_constraints import dispose_viewport_test_widget
 
 from UI.main.split_body_mixed_dialog import MixedSplitBodyDialog
@@ -22,6 +22,9 @@ from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.split_body_mixed import (
     MIXED_BODY_SPLIT, pack_mixed_split, pinned_split_face, prepare_mixed_partition, rebuild_mixed_split,
+)
+from UI.model.split_body_mixed_batch import (
+    MIXED_BATCH_VERSION, pack_mixed_batch, prepare_mixed_batch, rebuild_mixed_batch,
 )
 from UI.model.surface_body import SurfaceBody
 
@@ -59,6 +62,123 @@ def graph_partition(graph, cutter, datum):
             {'tool': pinned_split_face(shape, cutter.id, names, idx), 'extend': True, 'offset': 0.}]
     result = prepare_mixed_partition(shape, cutter.id, names, 0, rows, graph.results, lambda x, _: float(x))
     return result, rows
+
+
+def batch_source():
+    stock = _frozen(cad.Solid.make_box(20., 14., 6., cad.Plane(origin=(-10., -7., 0.))),
+                    cad.Solid.make_box(10., 12., 3., cad.Plane(origin=(-5., -6., 12.))),
+                    cad.Solid.make_box(2., 2., 2., cad.Plane(origin=(24., 24., 0.))))
+    datum = Feature.create('Positioned plane', 'datum_plane', {
+        'origin': ['shift', 0., 0.], 'normal': [1., 0., 0.], 'x_dir': [0., 1., 0.]})
+    graph = FeatureGraph([stock, datum], {'shift': 0.})
+    tools = [{'tool': {'kind': 'plane', 'feature_id': datum.id}, 'extend': True, 'offset': 0.}, world((0, 1, 0))]
+    return graph, stock, datum, tools
+
+
+class MixedSplitBatchTest(unittest.TestCase):
+    def setUp(self):
+        self.graph, self.stock, self.datum, self.tools = batch_source()
+        self.source = self.graph.latest_solid
+        self.names = self.graph.body_names[self.stock.id]
+
+    def batch(self, targets=(0, 1)):
+        return prepare_mixed_batch(self.source, self.stock.id, self.names, targets,
+                                   self.tools, self.graph.results, lambda x, _: float(x))
+
+    def make_feature(self, keep=((0, 'nn'), (1, 'pp'))):
+        args = pack_mixed_batch(self.batch(), self.tools, self.names, keep)
+        return Feature.create('Shared split', 'split_body', args, self.stock.id)
+
+    def test_batch_preview_and_commit_keep_independent_keys_and_untouched_body(self):
+        batch = self.batch((1, 0))
+        self.assertEqual(len(batch.cells), 8)
+        self.assertEqual(set(batch.signatures), {(i, key) for i in (0, 1) for key in ('nn', 'np', 'pn', 'pp')})
+        self.assertAlmostEqual(sum(body.volume for _, body in batch.cells), sum(s.volume for s in self.source.solids()[:2]))
+        with self.assertRaisesRegex(ValueError, 'each reviewed target'):
+            batch.commit(((0, 'nn'),))
+        before = _brep(self.source)
+        step = self.make_feature()
+        self.assertEqual(feature_dependencies(step), {self.stock.id, self.datum.id})
+        graph = self.graph.inserting(len(self.graph.features), [step])
+        self.assertEqual(len(graph.latest_solid.solids()), 3)
+        keys = graph.body_names[step.id]
+        self.assertEqual(keys[2], self.names[2])
+        self.assertTrue(graph.latest_solid.solids()[2].is_same(self.source.solids()[2]))
+        self.assertTrue(keys[0].endswith(':cell:nn') and keys[1].endswith(':cell:pp'))
+        self.assertNotEqual(keys[0].split(':cell:')[0], keys[1].split(':cell:')[0])
+        graph.set_parameters({'shift': 2.})
+        self.assertEqual(keys, graph.body_names[step.id])
+        prior = graph.to_data()
+        with self.assertRaisesRegex(ValueError, 'Body 2:'):
+            graph.set_parameters({'shift': 7.})
+        self.assertEqual(graph.to_data(), prior)
+        self.assertEqual(_brep(self.source), before)
+        self.assertIn(step.id, graph.with_suppression([self.datum.id], True).blocked)
+
+    def test_batch_refuses_duplicate_targets_reversed_side_and_missing_piece(self):
+        with self.assertRaisesRegex(ValueError, 'distinct target bodies'):
+            self.batch((0, 0))
+        step = self.make_feature()
+        for field in ('target', 'marks', 'keep'):
+            with self.subTest(field=field):
+                altered = deepcopy(step.parameters)
+                rows = altered[MIXED_BODY_SPLIT]['targets']
+                if field == 'target':
+                    rows[1]['target'] = rows[0]['target']
+                elif field == 'marks':
+                    rows[1]['marks'][0]['direction'] = [-1., 0., 0.]
+                else:
+                    rows[1]['keep'] = []
+                with self.assertRaises(ValueError):
+                    rebuild_mixed_batch(self.source, self.stock.id, self.names, altered,
+                                        self.graph.results, lambda x, _: float(x))
+
+    def test_one_shared_tool_is_valid_for_a_batch_but_legacy_mode_stays_unchanged(self):
+        rows = [world((1, 0, 0))]
+        body = self.source.solids()[0]
+        with self.assertRaisesRegex(ValueError, '2–6'):
+            prepare_mixed_partition(self.source, self.stock.id, self.names, 0, rows, {}, lambda x, _: float(x))
+        batch = prepare_mixed_batch(self.source, self.stock.id, self.names, (0, 1), rows, {}, lambda x, _: float(x))
+        self.assertEqual(len(batch.cells), 4)
+        self.assertAlmostEqual(batch.cells[0][1].volume, body.volume / 2.)
+        args = pack_mixed_batch(batch, rows, self.names, ((0, 'p'), (1, 'n')))
+        _, result, retained = rebuild_mixed_batch(self.source, self.stock.id, self.names, args, {}, lambda x, _: float(x))
+        self.assertEqual(retained, ((0, 'p'), (1, 'n')))
+        self.assertEqual(len(result.solids()), 3)
+
+    def test_target_cannot_also_serve_as_a_shared_face_tool(self):
+        face = max(range(len(self.source.faces())), key=lambda i: self.source.faces()[i].center().Z)
+        source_face = pinned_split_face(self.source, self.stock.id, self.names, face)
+        # This is the upper face of target 2. Offset it so it can already
+        # divide target 1, but still refuse target 2 as its own tool source.
+        normal = self.source.faces()[face].normal_at()
+        offset = -12. if normal.Z > 0 else 12.
+        rows = [{'tool': source_face, 'extend': True, 'offset': offset}]
+        with self.assertRaisesRegex(ValueError, 'Body 2:.*different body'):
+            prepare_mixed_batch(self.source, self.stock.id, self.names, (0, 1), rows, {}, lambda x, _: float(x))
+
+    def test_batch_archive_and_target_order_do_not_rename_pieces(self):
+        step = self.make_feature()
+        built = self.graph.inserting(len(self.graph.features), [step])
+        reversed_args = deepcopy(step.parameters)
+        reversed_args[MIXED_BODY_SPLIT]['targets'].reverse()
+        reordered = built.replacing(replace(step, parameters=reversed_args))
+        self.assertEqual(reordered.body_names[step.id], built.body_names[step.id])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'Batched split.fcad'
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built)
+            with zipfile.ZipFile(path) as archive:
+                original = {name: archive.read(name) for name in archive.namelist()}
+            manifest = json.loads(original['manifest.json'])
+            self.assertEqual(manifest['version'], MIXED_BATCH_VERSION)
+            self.assertEqual(load_snapshot(path, include_feature_graph=True)[-1].body_names[step.id], built.body_names[step.id])
+            manifest['version'] -= 1
+            original['manifest.json'] = json.dumps(manifest)
+            with zipfile.ZipFile(path, 'w') as archive:
+                for name, value in original.items():
+                    archive.writestr(name, value)
+            with self.assertRaisesRegex(ValueError, 'multi-body Split Body'):
+                load_snapshot(path, include_feature_graph=True)
 
 
 class MixedSplitAnalyticGeometryTest(unittest.TestCase):
@@ -256,6 +376,45 @@ class MixedSplitViewportTest(unittest.TestCase):
         self.assertTrue(dialog.ok.isEnabled(), dialog.note.text())
         self.assertEqual(dialog.piece_list.count(), 4)
         self.assertTrue(all(not actor.GetPickable() for actor in dialog.preview_actors))
+
+    def test_batch_dock_independent_piece_checks_edit_and_single_undo(self):
+        graph, _, _, _ = batch_source()
+        dialog = self._open(graph)
+        manager = self.owner.action_manager
+        dialog.batch_mode.setChecked(True)
+        for i in (0, 1):
+            dialog.targets.item(i).setCheckState(QtCore.Qt.Checked)
+        for plane in ('XZ', 'YZ'):
+            dialog.catalog.setCurrentIndex(dialog.catalog.findText(plane))
+            self.assertTrue(dialog.save_tool(False))
+        self.assertEqual(dialog.piece_list.count(), 8)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.note.text())
+        keep = {(0, 'nn'), (1, 'pp')}
+        checked = {}
+        for i in range(dialog.piece_list.count()):
+            item = dialog.piece_list.item(i)
+            key = tuple(item.data(QtCore.Qt.UserRole))
+            checked[key] = item
+            item.setCheckState(QtCore.Qt.Checked if key in keep else QtCore.Qt.Unchecked)
+        checked[(1, 'pp')].setCheckState(QtCore.Qt.Unchecked)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIs(manager.parametric_graph, graph)
+        checked[(1, 'pp')].setCheckState(QtCore.Qt.Checked)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.note.text())
+        self.assertTrue(all(not actor.GetPickable() for actor in dialog.preview_actors))
+        dialog.ok.click()
+        created = manager.parametric_graph.features[-1]
+        rows = created.parameters[MIXED_BODY_SPLIT]['targets']
+        self.assertEqual([row['keep'] for row in rows], [['nn'], ['pp']])
+        self.assertEqual(len(manager.graph_undo), 1)
+        edited = self.owner.edit_feature_settings(created)
+        self.assertIsInstance(edited, MixedSplitBodyDialog)
+        self.addCleanup(self.close_owned, edited)
+        self.assertTrue(edited.batch_mode.isChecked())
+        self.assertEqual(set(edited.selection()), keep)
+        edited.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
 
     def test_review_cancel_choose_pieces_apply_one_undo_and_edit_timeline(self):
         graph, _, _ = graph_source()

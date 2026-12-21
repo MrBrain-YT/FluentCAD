@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import build123d as cad
 import numpy as np
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCamera
 
 from UI.main.body_coloring import BodyTopology
@@ -18,6 +18,10 @@ from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import resolve_operation_geometry
 from UI.model.round_draft import ROUND_DRAFT_FACES, ROUND_DRAFT_FLAG
+from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.model.draft_face_angles import DRAFT_FACE_ANGLES, draft_angle_rows, pack_draft_angle_rows
+from UI.model.draft_round_pair import ROUND_PAIR_ANGLES
+from UI.model.transforms import body_index_for_face
 
 
 class DraftDialog(ExtrudeDialog):
@@ -38,7 +42,7 @@ class DraftDialog(ExtrudeDialog):
         self.edge_ids = {edge: i for i, edge in enumerate(self.edges)}
         self.candidate = self.handle = self.result_shape = self.history_preview = None
         self.angles = {}
-        self.params_at_input = self.graph.values_for(editing.id) if editing else {}
+        self.params_at_input = self.graph.values_for(editing.id if editing else None) if self.graph else {}
         self.setWindowTitle(translate('Edit Draft' if editing else 'Draft'))
         saved = editing.parameters if editing else {}
         self.pull = saved.get('pull')
@@ -48,6 +52,11 @@ class DraftDialog(ExtrudeDialog):
                           for ref in saved['faces']] if editing else
                          sorted(i for i in set(manager.selected_face_ids) | {manager.selected_face_id}
                                 if 0 <= i < len(self.faces) and self.faces[i].geom_type in self.wall_types))
+        self.individual = {}
+        if DRAFT_FACE_ANGLES in saved:
+            rows = draft_angle_rows(saved[DRAFT_FACE_ANGLES],self.source,self.source_id,self.names,
+                                    self.selected,saved.get('sides','one'))
+            self.individual.update({i:(row['angle'],row.get('second_angle',row['angle'])) for i,row in rows.items()})
         self.picking_role = None if editing else 'pull'
         self.picking_geometry = not editing
         self.current_datum = None
@@ -90,6 +99,26 @@ class DraftDialog(ExtrudeDialog):
             field.valueChanged.connect(self.request_preview)
             self.angles[key] = field, raw, field.value()
             self.form.addRow(translate('Angle' if key == 'angle' else 'Angle 2'), field)
+        self.angle_group = QtWidgets.QGroupBox(translate('Independent Draft Angles'))
+        field_layout = QtWidgets.QGridLayout(self.angle_group)
+        self.angle_face = QtWidgets.QComboBox()
+        self.angle_face.setAccessibleName(translate('Select a drafted face'))
+        self.angle_face.currentIndexChanged.connect(self.load_angle_override)
+        field_layout.addWidget(self.angle_face,0,0,1,2)
+        self.angle_override = self.make_angle_override()
+        self.second_override = self.make_angle_override()
+        self.second_override_label = QtWidgets.QLabel(translate('Angle 2'))
+        field_layout.addWidget(QtWidgets.QLabel(translate('Angle 1')),1,0)
+        field_layout.addWidget(self.angle_override,1,1)
+        field_layout.addWidget(self.second_override_label,2,0)
+        field_layout.addWidget(self.second_override,2,1)
+        self.set_angle = QtWidgets.QPushButton(translate('Set face angles'))
+        self.reset_angle = QtWidgets.QPushButton(translate('Use default angles'))
+        self.set_angle.clicked.connect(self.set_face_angles)
+        self.reset_angle.clicked.connect(self.reset_face_angles)
+        field_layout.addWidget(self.set_angle,3,0)
+        field_layout.addWidget(self.reset_angle,3,1)
+        self.form.addRow(self.angle_group)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -262,6 +291,68 @@ class DraftDialog(ExtrudeDialog):
             self.selected.append(index)
         self.update_preview()
 
+    def make_angle_override(self):
+        field = ExpressionSpinBox()
+        field.setDecimals(5)
+        field.setRange(-88.99999,88.99999)
+        field.setKeyboardTracking(False)
+        field.setSuffix('°')
+        field.load_parameter(0.,self.params_at_input)
+        return field
+
+    def refresh_angle_overrides(self):
+        valid = {index for index in self.selected}
+        self.individual = {i:angles for i,angles in self.individual.items() if i in valid}
+        self.form.setRowVisible(self.angle_group,bool(self.graph and valid))
+        if not (self.graph and valid):
+            return
+        selected = self.angle_face.currentData()
+        with QtCore.QSignalBlocker(self.angle_face):
+            self.angle_face.clear()
+            self.angle_face.addItem(self.translate('Select a drafted face'),None)
+            for i in sorted(valid):
+                status = ' · '+self.translate('Separate angles') if i in self.individual else ''
+                vector = ', '.join(f'{v:.3g}' for v in self.faces[i].normal_at())
+                label = self.translate('Face {index} · normal {normal}').format(index=i+1,normal=vector)
+                self.angle_face.addItem(label+status,i)
+            self.angle_face.setCurrentIndex(max(0,self.angle_face.findData(selected)))
+        two = self.sides.currentData()=='two'
+        self.second_override.setVisible(two)
+        self.second_override_label.setVisible(two)
+        self.load_angle_override()
+
+    def load_angle_override(self,*_):
+        chosen = self.angle_face.currentData()
+        values = self.individual.get(chosen)
+        defaults = tuple(raw if field.value()==initial else field.value()
+                         for field,raw,initial in self.angles.values())
+        for field,value in zip((self.angle_override,self.second_override),values or defaults,strict=True):
+            with QtCore.QSignalBlocker(field):
+                field.load_parameter(value,self.params_at_input)
+        self.set_angle.setEnabled(chosen is not None)
+        self.reset_angle.setEnabled(values is not None)
+
+    def set_face_angles(self):
+        chosen = self.angle_face.currentData()
+        if chosen not in self.selected:
+            return
+        fields = (self.angle_override,self.second_override) if self.sides.currentData()=='two' else (self.angle_override,)
+        values = []
+        for field in fields:
+            if not field.apply_input(field.lineEdit().text(),formatted=True):
+                self.message.setText(self.translate('Enter a valid independent Draft angle.'))
+                return
+            expression = field.stored_expression()
+            values.append(field.value() if expression is None else expression)
+        if len(values)==1:
+            values.append(self.individual.get(chosen,(None,values[0]))[1])
+        self.individual[chosen] = tuple(values)
+        self.update_preview()
+
+    def reset_face_angles(self):
+        self.individual.pop(self.angle_face.currentData(),None)
+        self.update_preview()
+
     def parameters(self):
         if self.pull is None:
             raise ValueError('Select the pull direction.')
@@ -278,6 +369,20 @@ class DraftDialog(ExtrudeDialog):
         for key, (field, original, initial) in self.angles.items():
             if key == 'angle' or params['sides'] == 'two':
                 params[key] = original if field.value() == initial else field.value()
+        if self.individual:
+            params[DRAFT_FACE_ANGLES] = pack_draft_angle_rows(self.individual,self.source,self.source_id,self.names,
+                                                             params['sides'])
+            owners = {}
+            defaults = (params['angle'], params.get('second_angle'))
+            for index in self.selected:
+                if self.faces[index].geom_type in ROUND_DRAFT_FACES:
+                    pair = self.individual.get(index,defaults)
+                    values = tuple(evaluate_expression(v,self.params_at_input,expected='angle') if isinstance(v,str) else v
+                                   for v in (pair if params['sides']=='two' else pair[:1]))
+                    owner = body_index_for_face(self.source,index)
+                    owners.setdefault(owner,set()).add(values)
+            if any(len(values)>1 for values in owners.values()):
+                params[ROUND_PAIR_ANGLES] = True
         return params
 
     def build_shape(self):
@@ -322,7 +427,7 @@ class DraftDialog(ExtrudeDialog):
         self.history_preview.close()
 
     def operation_handle_available(self):
-        return self.current_datum is not None and bool(self.selected) and not self.picking_geometry
+        return self.current_datum is not None and bool(self.selected) and not self.picking_geometry and not self.individual
 
     def operation_handle_frame(self, axis=None):
         face = self.faces[self.selected[0]]
@@ -354,6 +459,7 @@ class DraftDialog(ExtrudeDialog):
         self.form.labelForField(first).setText(self.translate('Angle 1' if two else 'Angle'))
         self.form.setRowVisible(second, two)
         second.setEnabled(two)
+        self.refresh_angle_overrides()
         self.current_datum = None
         ready = self.pull is not None and bool(self.selected) and (mode == 'fixed' or self.parting_tool is not None)
         if ready:

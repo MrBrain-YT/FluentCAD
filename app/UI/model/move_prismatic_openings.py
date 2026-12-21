@@ -44,39 +44,49 @@ def _prove_layout(outer, pockets, tolerance):
             raise ValueError('The openings would overlap or enclose each other.')
 
 
-def _move_proved_prism(proof, selected, translation, rotation, pivot):
+def _prepare_opening_motion(proof, selected, translation, rotation, pivot):
     if selected.intersection(proof.outer.walls) or selected.intersection(proof.cap_indices):
         raise ValueError('Select only the side walls of the through openings to move.')
-    affected = [group for group in proof.openings if group.walls.intersection(selected)]
-    if not affected or frozenset().union(*(group.walls for group in affected)) != selected:
+    affected = [i for i, group in enumerate(proof.openings) if group.walls.intersection(selected)]
+    if not affected or frozenset().union(*(proof.openings[i].walls for i in affected)) != selected:
         raise ValueError('Select all the side walls of each through opening to move.')
     normal = proof.normal
-    tol = proof.tolerance
     normal_array = np.asarray(tuple(normal))
-    if (abs(float(translation @ normal_array)) > tol
+    if (abs(float(translation @ normal_array)) > proof.tolerance
             or np.linalg.norm(rotation.apply(normal_array)-normal_array) > 1.e-9):
         raise ValueError('Move the openings in the cap plane or rotate around its normal.')
-    # The validated motion is in-plane. Project out round-off from axes or
-    # unit conversion, never a physical displacement larger than tolerance.
+    # Discard only round-off below kernel tolerance, not a physical axial move.
     in_plane = cad.Vector(*(translation - (translation @ normal_array) * normal_array))
+    return affected, rotation, in_plane, pivot
+
+
+def _move_proved_prism(proof, motions):
+    normal, tol = proof.normal, proof.tolerance
     profile_lo = proof.caps[0]
     outer = cad.Face(proof.outer.wire)
-    wires, pockets, changed = [], [], False
-    for group in proof.openings:
-        wire = group.wire
-        if group.walls.intersection(selected):
-            wire = _move_wire(wire, rotation, in_plane, pivot, normal)
-            changed |= not _area_and_topology(cad.Face(group.wire), cad.Face(wire), tol)
-        wires.append(wire)
-        pockets.append(cad.Face(wire))
-    if not changed:
-        raise ValueError('The motion leaves the selected openings unchanged.')
-    _prove_layout(outer, pockets, tol)
+    wires = [group.wire for group in proof.openings]
+    assigned = set()
+    for selected, translation, rotation, pivot in motions:
+        affected, rotation, in_plane, pivot = _prepare_opening_motion(proof, selected, translation, rotation, pivot)
+        if assigned.intersection(affected):
+            raise ValueError('Each opening must belong to only one move group.')
+        assigned.update(affected)
+        changed = False
+        for index in affected:
+            original = proof.openings[index].wire
+            moved = _move_wire(original, rotation, in_plane, pivot, normal)
+            changed |= not _area_and_topology(cad.Face(original), cad.Face(moved), tol)
+            wires[index] = moved
+        if not changed:
+            raise ValueError('The motion leaves the selected openings unchanged.')
+    _prove_layout(outer, [cad.Face(wire) for wire in wires], tol)
     profile = cad.Face(proof.outer.wire, wires)
     shift = normal * proof.height
     if (not profile.is_valid or len(profile.inner_wires()) != len(proof.openings)
             or not _same_volume(profile.area, profile_lo.area, tol)):
         raise ValueError('The moved openings did not preserve the exact cap footprint area.')
+    if _area_and_topology(profile_lo, profile, tol):
+        raise ValueError('The combined motions would leave the original opening layout unchanged.')
     result = cad.Solid.extrude(profile, shift)
     if (not result.is_valid or len(result.shells()) != 1
             or len(result.faces()) != len(proof.faces)
@@ -87,16 +97,50 @@ def _move_proved_prism(proof, selected, translation, rotation, pivot):
                 and _area_and_topology(expected, face, tol)]
         if len(hits) != 1:
             raise ValueError('The rebuilt body did not preserve the intended final opening rims.')
+    if len(motions) > 1:
+        retained = set(proof.outer.walls)
+        for index, group in enumerate(proof.openings):
+            if index not in assigned:
+                retained.update(group.walls)
+        candidates = tuple(result.faces())
+        for index in sorted(retained):
+            original = proof.faces[index]
+            if sum(face.geom_type == original.geom_type and _area_and_topology(original, face, tol)
+                   for face in candidates) != 1:
+                raise ValueError('The reviewed opening groups changed an unrelated wall.')
     return result
+
+
+def _motion_values(translation, rotation, pivot):
+    movement = _triple(translation, 'translation', 1.e7)
+    motion = Rotation.from_euler('xyz', _triple(rotation, 'rotation', 360.), degrees=True)
+    about = cad.Vector(*_triple(pivot, 'pivot', 1.e8))
+    return movement, motion, about
 
 
 def move_prismatic_openings(body, selected, translation, rotation, pivot):
     """Transform complete openings in the cap plane of a verified extrusion."""
-    movement = _triple(translation, 'translation', 1.e7)
-    motion = Rotation.from_euler('xyz', _triple(rotation, 'rotation', 360.), degrees=True)
-    about = cad.Vector(*_triple(pivot, 'pivot', 1.e8))
+    movement, motion, about = _motion_values(translation, rotation, pivot)
     try:
         proof, owners = verified_uniform_prism(body, selected)
-        return _move_proved_prism(proof, owners, movement, motion, about)
+        return _move_proved_prism(proof, [(owners, movement, motion, about)])
     except (RuntimeError, Standard_Failure) as exc:
         raise ValueError('OpenCascade could not move the selected through openings.') from exc
+
+
+def move_prismatic_opening_groups(body, tasks):
+    """Apply all opening motions against the same source, then check the final layout."""
+    try:
+        selected = tuple(face for faces, *vectors in tasks for face in faces)
+        proof, all_indices = verified_uniform_prism(body, selected)
+        original = tuple(body.faces())
+        reviewed = []
+        for faces, translation, rotation, pivot in tasks:
+            picks = frozenset(i for i in all_indices if any(original[i].is_same(face) for face in faces))
+            if len(picks) != len(faces):
+                raise ValueError('Each selected opening wall must have one exact owner.')
+            reviewed.append((picks, *_motion_values(translation, rotation, pivot)))
+        result = _move_proved_prism(proof, reviewed)
+        return result
+    except (RuntimeError, Standard_Failure) as exc:
+        raise ValueError('OpenCascade could not move the reviewed through-opening groups.') from exc
