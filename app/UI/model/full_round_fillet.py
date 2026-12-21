@@ -5,6 +5,19 @@ import build123d as cad
 
 from UI.model.geometry_references import resolve_reference
 
+EXTENDED_ROUND = 'extended_full_round'
+EXTENDED_ROUND_ARCHIVE = 275
+
+
+def extended_full_round_used(args):
+    if EXTENDED_ROUND not in args:
+        return False
+    if (args[EXTENDED_ROUND] is not True or not ('full_round_sets' in args
+            or ('full_round' in args and args.get('full_round_cap') is True))):
+        raise ValueError('Invalid extended Full Round selection.')
+    return True
+
+
 _ROLES = ('center', 'side_one', 'side_two')
 _UNSUPPORTED = ('Full Round currently supports a single rectangular box: choose a center face '
                 'and its two opposite, parallel side faces.')
@@ -67,7 +80,7 @@ def full_round_fillet(shape, indices):
     return cad.Part(list(result.solids()))
 
 
-def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=False):
+def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=False, extended=False):
     if not isinstance(config, dict) or set(config) != set(_ROLES):
         raise ValueError('Invalid Full Round settings.')
     if any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in config.values()):
@@ -76,11 +89,11 @@ def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=F
     if use_cap:
         from UI.model.full_round_cap import full_round_cap
 
-        return full_round_cap(shape, indices)
+        return full_round_cap(shape, indices, extended=extended)
     return full_round_fillet(shape, indices)
 
 
-def preview_full_round(shape, indices):
+def preview_full_round(shape, indices, *, extended=True):
     try:
         return full_round_fillet(shape, indices), False
     except ValueError:
@@ -89,7 +102,7 @@ def preview_full_round(shape, indices):
 
     from UI.model.full_round_cap import full_round_cap
 
-    return full_round_cap(shape, indices), True
+    return full_round_cap(shape, indices, extended=extended), True
 
 
 def full_round_references(indices, reference):
@@ -97,14 +110,17 @@ def full_round_references(indices, reference):
 
 
 
-def preview_full_round_sets(shape, groups):
-    """One full-round strip per reviewed solid, preserving untouched bodies."""
+def preview_full_round_sets(shape, groups, *, extended=True):
+    """Build separated rounding bands together, preserving untouched bodies."""
     if len(groups) == 1:
-        return preview_full_round(shape, groups[0])
+        return preview_full_round(shape, groups[0], extended=extended)
     if not groups or len(groups) > 40 or any(len(group) != 3 or None in group for group in groups):
         raise ValueError('Select a center and both sides for every Full Round set.')
+    from UI.model.full_round_annulus import cut_independent_bands
+    from UI.model.full_round_cap import prepare_round_cap
+
     faces, originals = list(shape.faces()), list(shape.solids())
-    rounds = {}
+    by_owner = {}
     local_faces = [tuple(solid.faces()) for solid in originals]
     for group in groups:
         if len(set(group)) != 3 or any(type(i) is not int or not 0 <= i < len(faces) for i in group):
@@ -118,18 +134,25 @@ def preview_full_round_sets(shape, groups):
         if len(matches) != 1:
             raise ValueError('The faces of each Full Round set must belong to one unambiguous solid.')
         owner, indices = matches[0]
-        if owner in rounds:
-            raise ValueError('Use a different solid body for each Full Round set in one operation.')
-        result, _ = preview_full_round(cad.Part([originals[owner]]), indices)
-        round_solid, = result.solids()
-        rounds[owner] = round_solid
+        by_owner.setdefault(owner, []).append(indices)
+    rounds = {}
+    for owner, groups in by_owner.items():
+        stock = cad.Part([originals[owner]])
+        if len(groups) == 1:
+            result, _ = preview_full_round(stock, groups[0], extended=extended)
+            rounds[owner], = result.solids()
+        elif not extended:
+            raise ValueError('Use a different solid body for each legacy Full Round set.')
+        else:
+            cuts = [prepare_round_cap(stock, group, extended=True)[1] for group in groups]
+            rounds[owner] = cut_independent_bands(originals[owner], cuts)
     combined = cad.Part([rounds.get(i, original) for i, original in enumerate(originals)])
     if not combined.is_valid:
         raise ValueError('The Full Round sets did not leave valid solid bodies.')
     return combined, True
 
 
-def rebuild_full_round_sets(shape, settings, source_id, body_names):
+def rebuild_full_round_sets(shape, settings, source_id, body_names, *, extended=False):
     if not isinstance(settings, list) or not 2 <= len(settings) <= 40:
         raise ValueError('Choose two or more Full Round sets.')
     groups = []
@@ -139,4 +162,4 @@ def rebuild_full_round_sets(shape, settings, source_id, body_names):
             raise ValueError('Each Full Round set requires three saved face references.')
         groups.append(tuple(resolve_reference(config[role], shape, source_id, body_names=body_names)
                             for role in _ROLES))
-    return preview_full_round_sets(shape, groups)[0]
+    return preview_full_round_sets(shape, groups, extended=extended)[0]

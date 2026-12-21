@@ -24,7 +24,7 @@ def _patch(first, second, depth):
     return cad.Face(cad.Wire.make_polygon([first, second, second + depth, first + depth], close=True))
 
 
-def full_round_cap(shape, indices):
+def _planar_cap_cut(shape, indices):
     """Round one locally rectangular cap without replacing its source body.
 
     No loose midpoint/mesh checks: require exact native overlap with the
@@ -102,9 +102,35 @@ def full_round_cap(shape, indices):
     expected_loss = (width * radius - pi * radius ** 2 / 2) * length
     if not isclose(waste.volume, expected_loss, rel_tol=5e-8):
         raise ValueError('Full Round could not form the exact semicircular cut.')
-    remaining = solid.cut(*waste.solids())
-    rounded = _validate(cad.Part(list(remaining)) if isinstance(remaining, cad.ShapeList) else remaining)
-    if len(rounded.solids()) != 1 or not isclose(solid.volume - rounded.volume, expected_loss, rel_tol=5e-8):
-        raise ValueError('Full Round did not retain one supported rounded body.')
-    return _validate(cad.Part([rounded.solids()[0] if member.is_same(solid) else member
-                               for member in shape.solids()]))
+    from UI.model.full_round_annulus import Cut
+
+    return solid, Cut(box, tuple(waste.solids()), expected_loss)
+
+
+def prepare_round_cap(shape, indices, *, extended=False):
+    if extended and len(indices) == 3 and len(set(indices)) == 3:
+        faces = list(shape.faces())
+        if all(type(i) is int and 0 <= i < len(faces) for i in indices):
+            cap, *walls = (faces[i] for i in indices)
+            owners = [solid for solid in shape.solids() if all(
+                any(f.is_same(witness) for f in solid.faces()) for witness in (cap, *walls))]
+            if len(owners) != 1 or not shape.is_valid:
+                raise ValueError('Select the center and both sides on one valid body.')
+            solid, = owners
+            if all(wall.geom_type == cad.GeomType.CYLINDER for wall in walls):
+                from UI.model.full_round_annulus import prepare_annular_round
+
+                return solid, prepare_annular_round(solid, cap, walls)
+            if all(f.geom_type == cad.GeomType.PLANE for f in (cap, *walls)):
+                from UI.model.full_round_oblique import prepare_oblique_round
+
+                return solid, prepare_oblique_round(solid, cap, walls)
+    return _planar_cap_cut(shape, indices)
+
+
+def full_round_cap(shape, indices, *, extended=False):
+    from UI.model.full_round_annulus import cut_independent_bands
+
+    solid, cut = prepare_round_cap(shape, indices, extended=extended)
+    rounded = cut_independent_bands(solid, [cut])
+    return _validate(cad.Part([rounded if member.is_same(solid) else member for member in shape.solids()]))

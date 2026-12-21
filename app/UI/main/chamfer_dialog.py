@@ -22,9 +22,9 @@ class _Set:
     flip: bool = False
     tangent: bool = True
 
-    def spec(self, picks):
+    def spec(self, picks, circular):
         return ChamferSpec(tuple(sorted(picks.items())), self.mode, self.distance, self.second, self.angle, self.flip,
-                           reviewed=True)
+                           reviewed=True, circular=circular)
 
 
 class ChamferDialog(ExtrudeDialog):
@@ -36,7 +36,8 @@ class ChamferDialog(ExtrudeDialog):
         self.result_shape = self.handle = None
         self.picking_geometry = True
         shape = manager.current_part
-        self._reference_faces = chamfer_reference_faces(shape)
+        self._reference_faces = chamfer_reference_faces(shape, circular=True)
+        self.circular_reference_edges = set(self._reference_faces) - set(chamfer_reference_faces(shape))
         self._chains = EdgeTreatmentChains(shape, chamfer=True)
         self.groups = [_Set({i: self._reference_face(i, manager.selected_face_id)
                              for i in sorted(manager.selected_edge_indices)})]
@@ -142,7 +143,11 @@ class ChamferDialog(ExtrudeDialog):
 
     def specs(self):
         self._save()
-        return tuple(group.spec(self._expanded_picks(group, strict=True)) for group in self.groups)
+        result = []
+        for group in self.groups:
+            picks = self._expanded_picks(group, strict=True)
+            result.append(group.spec(picks, group.mode != 'equal' and bool(self.circular_reference_edges.intersection(picks))))
+        return tuple(result)
 
     def select_set(self, index, *, save=True):
         if save:

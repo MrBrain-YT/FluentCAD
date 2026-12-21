@@ -319,7 +319,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         click(side)
         self.assertFalse(ok.isEnabled())
         click(wrong_side)
-        self.assertIn('rectangular box', dialog.message.text())
+        self.assertIn('two parallel sides', dialog.message.text())
         self.assertFalse(ok.isEnabled())
         full.inputs[2].clear_button.click()
         click(opposite)
@@ -473,7 +473,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         full.set_list.add_button.click()
         self.assertIsNone(dialog.result_shape)
         pick(first)
-        self.assertIn('different solid', dialog.message.text())
+        self.assertIn('separated rounding bands', dialog.message.text())
         full.set_list.remove_button.click()
         full.set_list.add_button.click()
         pick(second)
@@ -488,6 +488,57 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertAlmostEqual(replay.results[feature.id].volume, result.volume)
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
+    def test_full_round_timeline_reselects_original_body_and_keeps_later_move(self):
+        import build123d as cad
+        from UI.model.full_round_fillet import full_round_references
+        from UI.model.geometry_references import make_reference
+        from UI.model.legacy_conversion import encode_body
+        from test_zz_annular_round import tube, tube_roles
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = Feature.create('Tube','frozen_body',{'brep':encode_body(cad.Part([tube()]))})
+        graph = FeatureGraph([stock])
+        original = graph.results[stock.id]
+        top, bottom = tube_roles(original), tube_roles(original,top=False)
+        refs = full_round_references(top, lambda i: make_reference(
+            stock.id, original, 'face', i, graph.body_names[stock.id]))
+        lip = Feature.create('Lip','fillet',{'full_round':refs,'full_round_cap':True,'extended_full_round':True},stock.id)
+        move = Feature.create('Translate','move',{'translation':[20,0,0]},lip.id)
+        graph = FeatureGraph([stock, lip, move])
+        manager.install_parametric_graph(graph,reset_history=True)
+        self.assertTrue(callable(owner.timeline_feature_editor(lip,graph)))
+        dialog = owner.edit_feature_settings(lip)
+        self.assertEqual(dialog.original_groups,(top,))
+        self.assertFalse(dialog.ok.isEnabled())
+        dialog.controls.clear(0)
+        dialog.review()
+        self.assertFalse(dialog.ok.isEnabled())
+        with patch.object(dialog.history,'picked_face',return_value=(bottom[0],(0,0,0))):
+            with patch.object(manager,'_pick_actor',return_value=object()):
+                dialog.scene_click()
+        dialog.review()
+        self.assertTrue(dialog.ok.isEnabled(),dialog.message.text())
+        self.assertIs(manager.parametric_graph,graph)
+        dialog.reject()
+        self.assertNotIn('timeline-full-round-edit',manager.plotter.actors)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertIs(manager.parametric_graph,graph)
+
+        dialog = owner.edit_feature_settings(lip)
+        dialog.controls.clear(0)
+        dialog.controls.pick(bottom[0])
+        dialog.review()
+        self.assertTrue(dialog.ok.isEnabled(),dialog.message.text())
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        updated = manager.parametric_graph
+        self.assertEqual(updated.features[-1],move)
+        self.assertEqual(updated.features[-2].id,lip.id)
+        torus, = [f for f in updated.results[move.id].faces() if f.geom_type == cad.GeomType.TORUS]
+        self.assertLess(torus.center().Z,2.01)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.features[-2],lip)
 
     def test_press_pull_on_exact_round_face_edits_originating_timeline_feature(self):
         from UI.model.geometry_references import make_reference
@@ -722,6 +773,39 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertAlmostEqual(manager.current_part.volume, first_volume)
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_curved_radius_law_labels_and_preview_commit(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+        from test_zz_curved_fillet_laws import at_top
+
+        owner, manager = self.owner, self.owner.action_manager
+        part = cad.Part([cad.Solid.make_cylinder(8,10,angle=140)])
+        stock = Feature.create('Sector','frozen_body',{'brep':encode_body(part)})
+        manager.install_parametric_graph(FeatureGraph([stock]),reset_history=True)
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        manager._edge_at_cursor = Mock(return_value=at_top(manager.current_part))
+        manager._on_click()
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.controls['value'].setValue(.7)
+        dialog.controls['end_radius'].setValue(.9)
+        dialog.flush_preview()
+        before = dialog.result_shape.volume
+        points = dialog.radius_points
+        self.assertTrue(points.add_button.isEnabled())
+        points.add_button.click()
+        points.position.setValue(35.)
+        points.radius.setValue(1.3)
+        dialog.flush_preview()
+        expected = dialog.result_shape.volume
+        self.assertLess(expected,before)
+        self.assertIn('fillet_radius_points-labels',manager.plotter.actors)
+        dialog.accept()
+        self.assertNotIn('fillet_radius_points-labels',manager.plotter.actors)
+        graph = manager.parametric_graph
+        self.assertTrue(graph.features[-1].parameters['edge_groups'][0]['arc_radius_law'])
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).latest_solid.volume,expected)
 
     def test_radius_points_preview_cleanup_and_timeline(self):
         owner, manager = self.owner, self.owner.action_manager
@@ -966,6 +1050,34 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertAlmostEqual(manager.current_part.volume, preview.volume)
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_circular_chamfer_preserves_picked_wall_in_history_and_undo(self):
+        from UI.main.chamfer_dialog import ChamferDialog
+        from test_zz_circular_chamfer import top_rim
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = Feature.create('Round','primitive',{'type':'cylinder','dimensions':[5,12]})
+        manager.install_parametric_graph(FeatureGraph([stock]),reset_history=True)
+        original = manager.current_part
+        edge, _, wall = top_rim(original,5)
+        dialog = ChamferDialog(manager,owner.window)
+        owner.show_scene_operation(dialog,'Chamfer')
+        manager._get_face_under_mouse = Mock(return_value=(wall,None))
+        manager._edge_on_face = Mock(return_value=edge)
+        manager._on_click()
+        dialog.mode.setCurrentIndex(dialog.mode.findData('two'))
+        dialog.second.setValue(2.)
+        dialog.flush_preview()
+        self.assertEqual(dialog.specs()[0].picks,((edge,wall),))
+        self.assertIs(manager.current_part,original)
+        expected = dialog.result_shape.volume
+        dialog.accept()
+        group = manager.parametric_graph.features[-1].parameters['edge_groups'][0]
+        self.assertTrue(group['circular_reference_sides'])
+        self.assertTrue(group['picks'][0]['side']['body_frame'])
+        self.assertAlmostEqual(manager.current_part.volume,expected)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume,original.volume)
 
     def test_chamfer_corner_combo_switches_native_patch_and_exact_miter(self):
         from UI.main.chamfer_dialog import ChamferDialog

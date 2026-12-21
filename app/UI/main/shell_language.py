@@ -2233,6 +2233,27 @@ _RU = {
         'Не удалось построить замкнутый касательный переход. Увеличьте отступ или сблизьте размеры рёбер.',
     'Setback corner currently requires constant radii.': 'Для углового перехода нужны постоянные радиусы.',
     'Blend corner currently requires equal-distance chamfers.': 'Для плавного угла нужны равноудалённые фаски.',
+    'Select a rectangular center and opposite sides, or a flat ring and its inner and outer cylindrical walls.':
+        'Выберите прямоугольную грань и две противоположные стороны или плоское кольцо '
+        'и его внутреннюю и наружную цилиндрические стенки.',
+    'Full Round sets on one body require separated rounding bands.':
+        'Зоны полного скругления одного тела не должны соприкасаться.',
+    'Full Round Fillet': 'Полное скругление', 'Full Round': 'Полное скругление',
+    'Center Face': 'Центральная грань', 'Side Face 1': 'Боковая грань 1', 'Side Face 2': 'Боковая грань 2',
+    'Support': 'Опора', 'Choose faces': 'Выберите грани',
+    'Edit Full Round': 'Изменить полное скругление',
+    'The model changed. Reopen Full Round.': 'Модель изменилась. Откройте полное скругление заново.',
+    'Changing Full Round would block a later operation.':
+        'Изменение полного скругления заблокирует последующую операцию.',
+    'Select a center face and both side faces in every set.':
+        'В каждом наборе выберите центральную и обе боковые грани.',
+    'Select one straight edge or open circular arc without a tangent chain.':
+        'Выберите одно прямое ребро или незамкнутую круговую дугу без касательной цепочки.',
+    'Faces and Operations': 'Грани и операции',
+    'Select a planar band or ring and the two faces that meet it.':
+        'Выберите плоскую полосу или кольцо и две прилегающие грани.',
+    'A directly selected face already belongs to an operation in its set.':
+        'Выбранная грань уже добавлена операцией в этом наборе.',
     'Fillet': 'Скругление', 'Chamfer': 'Фаска', 'Hole': 'Отверстие', 'Thread': 'Резьба', 'Shell': 'Оболочка',
     'Draft': 'Уклон', 'Combine': 'Объединить', 'Press Pull': 'Нажать / вытянуть', 'Offset Face': 'Смещение грани',
     'Trim': 'Обрезать', 'Extend': 'Удлинить', 'Offset': 'Смещение', 'Mirror': 'Отразить',

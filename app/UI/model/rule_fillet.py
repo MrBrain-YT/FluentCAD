@@ -10,6 +10,23 @@ from OCP.gp import gp_Pnt
 from UI.model.geometry_references import resolve_reference
 
 RULE_FILLET_MODES = (('All Edges', 'all'), ('Between Faces', 'between'))
+MIXED_RULE_FACES = 'direct_face_sets'
+MIXED_RULE_ARCHIVE = 279
+
+
+def mixed_rule_used(args):
+    rule = args.get('rule_fillet')
+    if not isinstance(rule, dict) or MIXED_RULE_FACES not in rule:
+        return False
+    selectors = rule[MIXED_RULE_FACES]
+    if (not isinstance(selectors, list) or len(selectors) != 2 or 'operation_sets' not in rule
+            or not any(selectors)
+            or any(not isinstance(group, list) or len(group) > 80 for group in selectors)
+            or any(not isinstance(ref, dict) or ref.get('kind') != 'face' for group in selectors for ref in group)):
+        raise ValueError('Invalid mixed Rule Fillet face sets.')
+    return True
+
+
 RULE_EDGE_TYPES = (('Rounds and Fillets', 'both'), ('Rounds Only', 'convex'), ('Fillets Only', 'concave'))
 
 
@@ -103,10 +120,10 @@ def rule_fillet_edges(shape, mode, first, second=(), edge_type='both'):
     return tuple(edges)
 
 
-def resolve_rule_feature_sets(graph, shape, selections):
+def resolve_rule_feature_sets(graph, shape, selections, *, direct=None):
     from UI.model.fillet_feature_selection import surviving_operation_faces
 
-    if (not isinstance(selections, (tuple, list)) or len(selections) != 2 or not selections[0]
+    if (not isinstance(selections, (tuple, list)) or len(selections) != 2 or (not any(selections) if direct is not None else not selections[0])
             or any(not isinstance(group, (tuple, list)) or len(group) > 40
                    or any(not isinstance(identity, str) or not identity for identity in group)
                    or len(set(group)) != len(group) for group in selections)
@@ -116,14 +133,22 @@ def resolve_rule_feature_sets(graph, shape, selections):
     for group in selections:
         indices = {index for identity in group for index in surviving_operation_faces(graph, identity, shape)}
         output.append(tuple(sorted(indices)))
-    return tuple(output)
+    if direct is None:
+        return tuple(output)
+    if (len(direct) != 2 or not any(direct)
+            or any(len(group) > 80 or len(set(group)) != len(group) for group in direct)):
+        raise ValueError('Mixed Rule Fillet needs faces and operations.')
+    if any(set(expanded).intersection(explicit) for expanded, explicit in zip(output, direct, strict=True)):
+        raise ValueError('A directly selected face already belongs to an operation in its set.')
+    return tuple(tuple(sorted(set(expanded).union(explicit)))
+                 for expanded, explicit in zip(output, direct, strict=True))
 
 
 def rebuild_rule_fillet(shape, config, radius, source_id, body_names, *, graph=None):
     from UI.model.surface_operations import fillet_edge_groups
 
     keys = {'mode', 'first', 'second'}
-    if not isinstance(config, dict) or not keys <= set(config) <= keys | {'edge_type', 'operation_sets'}:
+    if not isinstance(config, dict) or not keys <= set(config) <= keys | {'edge_type', 'operation_sets', MIXED_RULE_FACES}:
         raise ValueError('Invalid Rule Fillet settings.')
 
     def faces(group):
@@ -136,9 +161,15 @@ def rebuild_rule_fillet(shape, config, radius, source_id, body_names, *, graph=N
     first, second = faces(config['first']), faces(config['second'])
     operation_sets = config.get('operation_sets')
     if 'operation_sets' in config:
-        live = resolve_rule_feature_sets(graph, shape, operation_sets)
+        mixed = mixed_rule_used({'rule_fillet': config})
+        direct = [faces(group) for group in config[MIXED_RULE_FACES]] if mixed else None
+        if direct is not None and config['mode'] == 'all' and (direct[1] or operation_sets[1]):
+            raise ValueError('All Edges uses only the first Rule Fillet set.')
+        live = resolve_rule_feature_sets(graph, shape, operation_sets, direct=direct)
         if live != (tuple(sorted(first)), tuple(sorted(second))):
             raise ValueError('The selected operations changed their reviewed faces. Review the sets again.')
+    elif MIXED_RULE_FACES in config:
+        raise ValueError('Mixed Rule Fillet needs saved operations.')
     edges = rule_fillet_edges(shape, config['mode'], first, second, edge_type)
     return fillet_edge_groups(shape, [(edges, radius, None)],
                               strict_scope=edge_type != 'both' or operation_sets is not None)

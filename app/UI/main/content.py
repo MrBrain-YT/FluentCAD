@@ -1274,6 +1274,8 @@ class LayoutManager:
             return None if from_preview else lambda: editor(edit_id=feature.id)
         if feature.id not in graph.results:
             return None
+        if feature.kind == 'fillet' and {'full_round', 'full_round_sets'}.intersection(feature.parameters):
+            return lambda: self.edit_feature_settings(feature)
         if (feature.kind in ('construction_mirror', 'material_mirror')
                 or feature.parameters.get('method') == 'construction_mirror_instance'):
             saved = graph.feature_step(feature.input_id) if feature.kind.startswith('datum_') else feature
@@ -2394,6 +2396,12 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'fillet' and {'full_round', 'full_round_sets'}.intersection(feature.parameters):
+            from UI.main.full_round_edit import FullRoundEditDialog
+
+            dialog = FullRoundEditDialog(self, feature)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
         if feature.kind == 'base_feature':
             return self.open_base_feature(editing=feature)
         if feature.kind == 'scale' and 'referenced_scale' in feature.parameters:
@@ -6414,6 +6422,7 @@ class LayoutManager:
         from UI.main.offset_face_sets_dialog import OffsetFaceSetsDialog
         from UI.main.split_body_mixed_dialog import MixedSplitBodyDialog
         from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
+        from UI.main.full_round_edit import FullRoundEditDialog
         from UI.main.referenced_move_edit import ReferencedMoveEditDialog
         from UI.main.referenced_scale_dialog import ReferencedScaleDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
@@ -6465,7 +6474,7 @@ class LayoutManager:
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
                                                         FaceEditDialog, AlignEditDialog, ReferencedMoveEditDialog, ReferencedScaleDialog, FacePatternDialog, BodyPatternDialog,
                                                         OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog,
-                                                        NativeEmbossDialog, OffsetFaceSetsDialog, MixedSplitBodyDialog))
+                                                        NativeEmbossDialog, OffsetFaceSetsDialog, MixedSplitBodyDialog, FullRoundEditDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -6610,7 +6619,7 @@ class LayoutManager:
                             raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog, ReferencedMoveEditDialog, ReferencedScaleDialog, FaceEditDialog)):
+                    elif isinstance(dialog, (OffsetFaceSetsDialog, PressPullRadiusDialog, MixedSplitBodyDialog, ReferencedMoveEditDialog, ReferencedScaleDialog, FaceEditDialog, FullRoundEditDialog)):
                         if not dialog.current() or dialog.candidate is None:
                             raise ValueError('The model changed while reviewing the selected operation.')
                         if dialog.candidate is not dialog.graph:
@@ -6728,7 +6737,12 @@ class LayoutManager:
         self.operation_panel.setProperty('verticallyCentered',
                                          not (dialog.property('anchorUnderCube')
                                               or getattr(manager, 'sketch_editing', False)))
-        local_panel = getattr(dialog, 'kind', None) in ('hole', 'thread') and hasattr(self, 'shell_language')
+        language = getattr(self, 'shell_language', None)
+        full_round_controls = getattr(dialog, 'full_round', None)
+        if language is not None and full_round_controls is not None:
+            full_round_controls.set_language(language.text)
+        local_panel = (getattr(dialog, 'kind', None) in ('hole', 'thread', 'fillet_selected', 'chamfer_selected')
+                       and language is not None)
         if local_panel:
             dialog.panel_translate = self.shell_language.translate_hole_thread_panel
             dialog.panel_translate(dialog)

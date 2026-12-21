@@ -66,6 +66,11 @@ from UI.model.extrude_cut_scope import has_v44_extrude_options
 from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
 from UI.model.hole_planar_limit import PLANAR_HOLE_LIMIT_ARCHIVE, uses_planar_hole_options
+from UI.model.rule_fillet import MIXED_RULE_ARCHIVE, mixed_rule_used
+from UI.model.fillet_chord import CIRCULAR_CHORD_ARCHIVE, circular_chord_used
+from UI.model.fillet_radius_law import ARC_RADIUS_ARCHIVE, arc_radius_archive_used
+from UI.model.circular_chamfer import CIRCULAR_CHAMFER_ARCHIVE, circular_chamfer_used
+from UI.model.full_round_fillet import EXTENDED_ROUND_ARCHIVE, extended_full_round_used
 from UI.model.thread_stations import THREAD_STATION_ARCHIVE, uses_thread_stations
 from UI.model.thread_face_sets import THREAD_SET_ARCHIVE, thread_face_set_used
 from UI.model.hole_rims import HOLE_RIMS_ARCHIVE, hole_rim_record_present
@@ -543,6 +548,41 @@ def _uses_concentric_profile_identity(manifest):
             elif isinstance(data, list):
                 nodes.extend(x for x in data if isinstance(x, (list, dict)))
     return False
+
+def _uses_mixed_rule(manifest):
+    used = False
+    for args in _feature_records(manifest, 'fillet'):
+        used |= mixed_rule_used(args)
+    return used
+
+
+def _uses_circular_chord(manifest):
+    used = False
+    for args in _feature_records(manifest, 'fillet'):
+        used |= circular_chord_used(args)
+    return used
+
+
+def _uses_arc_radius(manifest):
+    used = False
+    for args in _feature_records(manifest, 'fillet'):
+        used |= arc_radius_archive_used(args)
+    return used
+
+
+def _uses_circular_chamfer(manifest):
+    used = False
+    for args in _feature_records(manifest, 'chamfer'):
+        used |= circular_chamfer_used(args)
+    return used
+
+
+def _uses_extended_round(manifest):
+    used = False
+    for args in _feature_records(manifest, 'fillet'):
+        used |= extended_full_round_used(args)
+    return used
+
 
 def _uses_thread_stations(manifest):
     used = False
@@ -1366,6 +1406,11 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
+                              MIXED_RULE_ARCHIVE if _uses_mixed_rule(manifest) else 0,
+                              CIRCULAR_CHORD_ARCHIVE if _uses_circular_chord(manifest) else 0,
+                              ARC_RADIUS_ARCHIVE if _uses_arc_radius(manifest) else 0,
+                              CIRCULAR_CHAMFER_ARCHIVE if _uses_circular_chamfer(manifest) else 0,
+                              EXTENDED_ROUND_ARCHIVE if _uses_extended_round(manifest) else 0,
                               THREAD_STATION_ARCHIVE if _uses_thread_stations(manifest) else 0,
                               THREAD_SET_ARCHIVE if _uses_thread_face_sets(manifest) else 0,
                               PLANAR_HOLE_LIMIT_ARCHIVE if _uses_planar_hole_options(manifest) else 0,
@@ -1769,6 +1814,11 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ROUND_PATTERN_ARCHIVE_VERSION,
                                                                          TORUS_SURFACE_ARCHIVE_VERSION,
                                                                          PLACED_PRIMITIVE_ARCHIVE,
+                                                                         MIXED_RULE_ARCHIVE,
+                                                                         CIRCULAR_CHORD_ARCHIVE,
+                                                                         ARC_RADIUS_ARCHIVE,
+                                                                         CIRCULAR_CHAMFER_ARCHIVE,
+                                                                         EXTENDED_ROUND_ARCHIVE,
                                                                          THREAD_STATION_ARCHIVE,
                                                                          THREAD_SET_ARCHIVE,
                                                                          PLANAR_HOLE_LIMIT_ARCHIVE,
@@ -1953,6 +2003,21 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SECTION_SUPPORT_ARCHIVE_VERSION
                     and has_section_support_manifest(manifest) != (version == SECTION_SUPPORT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid linked section support data version.')
+            if (version <= MIXED_RULE_ARCHIVE
+                    and _uses_mixed_rule(manifest) != (version == MIXED_RULE_ARCHIVE)):
+                raise ValueError('Invalid mixed Rule Fillet archive version.')
+            if (version <= CIRCULAR_CHORD_ARCHIVE
+                    and _uses_circular_chord(manifest) != (version == CIRCULAR_CHORD_ARCHIVE)):
+                raise ValueError('Invalid circular chord Fillet archive version.')
+            if (version <= ARC_RADIUS_ARCHIVE
+                    and _uses_arc_radius(manifest) != (version == ARC_RADIUS_ARCHIVE)):
+                raise ValueError('Invalid circular-arc radius law archive version.')
+            if (version <= CIRCULAR_CHAMFER_ARCHIVE
+                    and _uses_circular_chamfer(manifest) != (version == CIRCULAR_CHAMFER_ARCHIVE)):
+                raise ValueError('Invalid circular Chamfer archive version.')
+            if (version <= EXTENDED_ROUND_ARCHIVE
+                    and _uses_extended_round(manifest) != (version == EXTENDED_ROUND_ARCHIVE)):
+                raise ValueError('Invalid extended Full Round archive version.')
             if (version <= THREAD_STATION_ARCHIVE
                     and _uses_thread_stations(manifest) != (version == THREAD_STATION_ARCHIVE)):
                 raise ValueError('Invalid Thread construction plane archive version.')

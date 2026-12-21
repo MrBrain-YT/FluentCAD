@@ -50,20 +50,22 @@ def commit_parametric_operation(manager, dialog):
             'axis': c['axis'].currentText(), 'center': point('p')}
         kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), **axis}
     elif kind == 'fillet_selected' and getattr(dialog, 'full_round', None) is not None and dialog.uses_full_round():
-        from UI.model.full_round_fillet import full_round_references
+        from UI.model.full_round_fillet import EXTENDED_ROUND, full_round_references
 
         kind = 'fillet'
         groups = tuple(tuple(group) for group in dialog.full_round.sets)
         saved = [full_round_references(group, lambda i: make_reference(source.id, shape, 'face', i, body_names))
                  for group in groups]
         if len(saved) > 1:
-            params = {'full_round_sets': saved}
+            params = {'full_round_sets': saved, EXTENDED_ROUND: True}
         else:
             params = {'full_round': saved[0]}
             observed = getattr(dialog, '_full_round_cache', None)
             if observed is not None and observed[1] == groups and observed[3]:
-                params['full_round_cap'] = True
+                params.update(full_round_cap=True, **{EXTENDED_ROUND: True})
     elif kind == 'fillet_selected' and getattr(dialog, 'rule_fillet', None) is not None and dialog.uses_rule_fillet():
+        from UI.model.rule_fillet import MIXED_RULE_FACES
+
         kind = 'fillet'
         mode, first, second = dialog.rule_fillet.geometry()
         face_refs = lambda indices: [make_reference(source.id, shape, 'face', index, body_names)
@@ -74,6 +76,8 @@ def commit_parametric_operation(manager, dialog):
             params['rule_fillet']['edge_type'] = dialog.rule_fillet.edge_type
         if (operations := dialog.rule_fillet.operation_sets()) is not None:
             params['rule_fillet']['operation_sets'] = [list(group) for group in operations]
+        if (direct := dialog.rule_fillet.direct_faces()) is not None:
+            params['rule_fillet'][MIXED_RULE_FACES] = [face_refs(group) for group in direct]
     elif kind == 'fillet_selected' and getattr(dialog, '_using_profile_fillet', lambda: False)():
         kind = 'fillet'
         edge, face, first, second, flip, weight = dialog.profiled_fillet_selection()
@@ -85,16 +89,25 @@ def commit_parametric_operation(manager, dialog):
             params = {'asymmetric_fillet': {**selection, 'first_setback': first,
                                             'second_setback': second, 'flip': flip}}
     elif kind == 'fillet_selected':
+        from UI.model.fillet_chord import CIRCULAR_CHORD
+        from UI.model.fillet_radius_law import ARC_RADIUS_LAW
+
         kind = 'fillet'
         groups = []
         for indices, radius, end, *points in dialog.fillet_values():
+            curved = len(points) > 3 and points[3]
+            round_chord = len(points) > 4 and points[4]
             group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names,
-                                               body_frame=bool(corner and corner.active)) for i in indices],
+                                               body_frame=curved or round_chord or bool(corner and corner.active)) for i in indices],
                      'radius': radius}
             if len(points) > 1 and points[1]:
                 group['chord_length'] = group.pop('radius')
             if len(points) > 2 and points[2]:
                 group['reviewed_edges'] = True
+            if curved:
+                group[ARC_RADIUS_LAW] = True
+            if round_chord:
+                group[CIRCULAR_CHORD] = True
             if end is not None:
                 group['end_radius'] = end
             if points and points[0]:
@@ -106,6 +119,8 @@ def commit_parametric_operation(manager, dialog):
         if corner is not None:
             params.update(corner.parameters())
     elif kind == 'chamfer_selected':
+        from UI.model.circular_chamfer import CIRCULAR_CHAMFER
+
         kind = 'chamfer'
         groups = []
         for spec in dialog.specs():
@@ -116,11 +131,14 @@ def commit_parametric_operation(manager, dialog):
                 group.update(second_distance=spec.second, flip=spec.flip)
             elif spec.mode == 'angle':
                 group['angle'] = spec.angle
+            if spec.circular:
+                group[CIRCULAR_CHAMFER] = True
             for edge, face in spec.picks:
+                circular = spec.circular and edge in dialog.circular_reference_edges
                 pick = {'edge': make_reference(source.id, shape, 'edge', edge, body_names,
-                                               body_frame=bool(corner and corner.active))}
+                                               body_frame=circular or bool(corner and corner.active))}
                 if spec.mode != 'equal':
-                    pick['side'] = make_reference(source.id, shape, 'face', face, body_names)
+                    pick['side'] = make_reference(source.id, shape, 'face', face, body_names, body_frame=circular)
                 group['picks'].append(pick)
             groups.append(group)
         params = {'edge_groups': groups}

@@ -13,8 +13,9 @@ class FullRoundControls(QtCore.QObject):
         self.dialog, self.form = dialog, form
         self.sets = [[None, None, None]]
         self.active_set = 0
+        self.tr_text = str
         self.active = 0
-        self.note = QtWidgets.QLabel('Select a rectangular center and two opposite sides. The rounding band must be solid, with planar sides and ends.')
+        self.note = QtWidgets.QLabel('Select a rectangular center and opposite sides, or a flat ring and its inner and outer cylindrical walls.')
         self.note.setWordWrap(True)
         self.note.setProperty('role', 'muted')
         form.addRow(self.note)
@@ -29,6 +30,13 @@ class FullRoundControls(QtCore.QObject):
                                    lambda _checked=False, index=i: self.clear(index))
             self.inputs.append(field)
             form.addRow(label, field)
+
+    def set_language(self, text):
+        self.tr_text = text
+        self.set_list.table.setHeaderLabels([text('Selection Set'), text('Type'), text('Support')])
+        self.set_list.row_label = lambda n, count: f'{n}: ' + text('{count} faces selected').format(count=count)
+        for label, field in zip(('Center Face','Side Face 1','Side Face 2'),self.inputs,strict=True):
+            self.form.labelForField(field).setText(text(label))
 
     @property
     def faces(self):
@@ -82,11 +90,11 @@ class FullRoundControls(QtCore.QObject):
         self.form.setRowVisible(self.note, visible)
         self.form.setRowVisible(self.set_list, visible)
         if visible:
-            self.set_list.show_rows([(3 - group.count(None), 'Full Round',
-                                      'Ready' if None not in group else 'Choose faces') for group in self.sets],
+            self.set_list.show_rows([(3 - group.count(None), self.tr_text('Full Round'),
+                                      self.tr_text('Ready' if None not in group else 'Choose faces')) for group in self.sets],
                                     self.active_set)
         for i, field in enumerate(self.inputs):
             self.form.setRowVisible(field, visible)
             selected = self.faces[i] is not None
-            field.set_selection('1 selected' if selected else 'Select', selected,
+            field.set_selection(self.tr_text('1 selected' if selected else 'Select'), selected,
                                 picking=self.active == i and self.dialog.picking_geometry)

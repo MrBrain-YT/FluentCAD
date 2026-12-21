@@ -82,23 +82,23 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False, generated_faces=Non
 
     extended = []
     for group in groups:
-        if not 3 <= len(group) <= 6:
+        if not 3 <= len(group) <= 8:
             raise ValueError('Invalid fillet selection set.')
         # Legacy callers supply (indices, radius, end), optionally with
         # radius points. New callers can also select chord and exact scope.
-        defaults = ((), False, False)
+        defaults = ((), False, False, False, False)
         extended.append((*group, *defaults[len(group) - 3:]))
     groups = extended
-    if not groups or any(not indices for indices, _, _, _, _, _ in groups):
+    if not groups or any(not indices for indices, _, _, _, _, _, _, _ in groups):
         raise ValueError('Select one or more edges in every selection set.')
     used = set()
     checked_groups = []
-    for indices, radius, end, points, chord, reviewed in groups:
+    for indices, radius, end, points, chord, reviewed, curved, round_chord in groups:
         if chord and (end is not None or points):
             raise ValueError('Chord length and variable radius cannot share a selection set.')
-        if points and (end is None or len(indices) != 1):
+        if (points or curved) and (end is None or len(indices) != 1):
             raise ValueError('Radius points require Variable and one straight edge.')
-        checked_groups.append((indices, radius, end, validated_radius_points(points), chord, reviewed))
+        checked_groups.append((indices, radius, end, validated_radius_points(points), chord, reviewed, curved, round_chord))
         _positive(radius, 'Chord length' if chord else 'Radius')
         if end is not None:
             _positive(end, 'End radius')
@@ -125,8 +125,8 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False, generated_faces=Non
             if index is not None:
                 edges[index] = edge
                 pending.remove(index)
-        local_groups = [(group_index, (local, radius, end, points, chord, reviewed))
-                        for group_index, (indices, radius, end, points, chord, reviewed) in enumerate(groups)
+        local_groups = [(group_index, (local, radius, end, points, chord, reviewed, curved, round_chord))
+                        for group_index, (indices, radius, end, points, chord, reviewed, curved, round_chord) in enumerate(groups)
                         if (local := [i for i in indices if i in edges])]
         if local_groups:
             indices, specs = zip(*local_groups, strict=True)
@@ -158,11 +158,11 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
         return result
 
     builder = make_fillet(body.wrapped)
-    from UI.model.fillet_chord import planar_chord_radii
+    from UI.model.fillet_chord import planar_chord_radii, verify_rim_fillet
 
-    contours = {}
+    contours, verify_rims = {}, []
     try:
-        for group_index, (indices, radius, end, points, chord, reviewed) in enumerate(groups):
+        for group_index, (indices, radius, end, points, chord, reviewed, curved, round_chord) in enumerate(groups):
             # Input indices are global on compounds. Resolve local edges by
             # identity before measuring adjacent faces on the touched solid.
             if chord:
@@ -170,8 +170,11 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                 chosen = [edges[i].wrapped for i in indices]
                 local_indices = [next(j for j, candidate in enumerate(local_edges)
                                       if candidate.wrapped.IsSame(edge)) for edge in chosen]
-                chord_radii = list(zip(chosen, planar_chord_radii(body, local_indices, radius)))
-            variable = end is not None and (end != radius or points)
+                targets = {} if round_chord else None
+                chord_radii = list(zip(chosen, planar_chord_radii(body, local_indices, radius, rims=targets)))
+                if targets:
+                    verify_rims.extend(targets.values())
+            variable = end is not None and (end != radius or points or curved)
             for index in sorted(set(indices)):
                 edge = edges[index].wrapped
                 contour = builder.Contour(edge)
@@ -181,8 +184,9 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                     if variable:
                         raise ValueError('Select only one edge per tangent contour for a variable radius.')
                     continue
-                if points:
-                    add_point_radius_law(builder, edges[index], radius, end, points)
+                if points or curved:
+                    add_point_radius_law(builder, edges[index], radius, end, points,
+                                         curved_source=body if curved else None)
                 elif variable:
                     builder.Add(radius, end, edge)
                 elif chord:
@@ -210,6 +214,8 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
         if builder.IsDone():
             result = _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
             if len(result.solids()) == 1:
+                for rim, radius in verify_rims:
+                    verify_rim_fillet(result, rim, radius)
                 if generated_faces is not None:
                     # OCCT's generated history, unlike a radius comparison,
                     # distinguishes sets even when their numeric radii match.

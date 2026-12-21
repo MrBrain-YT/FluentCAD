@@ -16,7 +16,7 @@ from UI.model.move_points import point_translation
 from UI.model.align_faces import (align_circles, align_edges, align_faces, align_frames, align_to_fixed, align_vertices,
                                   fixed_target_options, is_fixed_align_reference, make_align_edge_anchor,
                                   make_spatial_align_anchor, resolve_fixed_target)
-from UI.model.fillet_radius_law import radius_point_endpoints
+from UI.model.fillet_radius_law import arc_station_positions, radius_point_endpoints
 from UI.model.hole_planar_limit import FINITE_HOLE_END, HOLE_END_CLEARANCE
 from UI.model.hole_rims import MAX_HOLE_RIMS, hole_rim_anchors, inner_circular_rims, rim_edges_by_index
 from UI.model.hole_round_limit import (ROUND_HOLE_LIMIT, is_round_limit_face, is_round_limit_selection,
@@ -3298,7 +3298,14 @@ class SolidFeatureDialog(ExtrudeDialog):
         return [(tuple(group.edges) if group.variable else self._fillet_selection(group, strict=True),
                  group.radius, group.end_radius if group.variable else None,
                  tuple(group.points) if group.variable else (), group.chord,
-                 not group.variable or not group.tangent) for group in self.fillet_sets]
+                 not group.variable or not group.tangent,
+                 group.variable and len(group.edges) == 1 and self._edge_is_circular(group.edges[0]),
+                 group.chord and any(self._edge_is_circular(i) for i in self._fillet_selection(group)))
+                for group in self.fillet_sets]
+
+    def _edge_is_circular(self, index):
+        edges = self.manager.current_part.edges()
+        return 0 <= index < len(edges) and edges[index].geom_type == cad.GeomType.CIRCLE
 
     def select_fillet_set(self, index, *, save=True):
         if save:
@@ -3360,7 +3367,7 @@ class SolidFeatureDialog(ExtrudeDialog):
         cache = getattr(self, '_radius_point_edge_cache', None)
         if cache is None or cache[0] is not shape or cache[1] != index:
             try:
-                ends = radius_point_endpoints(shape, index)
+                ends = radius_point_endpoints(shape, index, circular=self._edge_is_circular(index))
             except (ValueError, RuntimeError, IndexError):
                 ends = None
             cache = self._radius_point_edge_cache = shape, index, ends
@@ -3379,7 +3386,11 @@ class SolidFeatureDialog(ExtrudeDialog):
             return
         start, end = map(np.asarray, endpoints)
         percentages = [0., *(point[0] for point in group.points), 100.]
-        plotter.add_point_labels(np.asarray([start + (end - start) * position / 100 for position in percentages]),
+        if self._edge_is_circular(self.edge_indices[0]):
+            positions = arc_station_positions(self.manager.current_part, self.edge_indices[0], start, end, percentages)
+        else:
+            positions = [start + (end - start) * p / 100 for p in percentages]
+        plotter.add_point_labels(np.asarray(positions),
                                  [f'{position:g}%' for position in percentages], name='fillet_radius_points',
                                  font_size=12, point_size=7, pickable=False, always_visible=True,
                                  reset_camera=False, render=False)
@@ -3527,7 +3538,7 @@ class SolidFeatureDialog(ExtrudeDialog):
         manager = self.manager
         target = None
         if self._fillet_editing_edges():
-            if self.uses_rule_fillet() and self.rule_fillet.uses_operations:
+            if self.uses_rule_fillet() and not self.rule_fillet.uses_faces:
                 pass
             elif self.uses_rule_fillet() or self.uses_full_round() or self._picking_fillet_faces():
                 index, _ = manager._get_face_under_mouse()
@@ -3800,8 +3811,8 @@ class SolidFeatureDialog(ExtrudeDialog):
             if self._using_profile_fillet() and not (self.uses_rule_fillet() or self.uses_full_round()):
                 return 'Pick one straight edge from the first of its two planar faces.'
             if self.uses_full_round():
-                return 'Select a rectangular center and its two opposite planar sides.'
-            if self.uses_rule_fillet() and self.rule_fillet.uses_operations:
+                return 'Select a planar band or ring and the two faces that meet it.'
+            if self.uses_rule_fillet() and not self.rule_fillet.uses_faces:
                 return 'Add operations to derive their surviving faces.'
             if self.uses_rule_fillet() or self._picking_fillet_faces():
                 return 'Select faces to include their eligible edges.'
@@ -3826,7 +3837,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             if not self._fillet_editing_edges():
                 return
             if self.uses_rule_fillet() or self.uses_full_round():
-                if self.uses_rule_fillet() and self.rule_fillet.uses_operations:
+                if self.uses_rule_fillet() and not self.rule_fillet.uses_faces:
                     return
                 index, _ = self.manager._get_face_under_mouse()
                 if index >= 0:

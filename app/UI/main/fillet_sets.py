@@ -117,7 +117,7 @@ class RadiusPoints(QtWidgets.QWidget):
         self.add_button = self._button(bar, '+', 'Add radius point', self.add_point)
         self.remove_button = self._button(bar, '×', 'Remove radius point', self.remove_point)
         layout.addLayout(bar)
-        self.note = QtWidgets.QLabel('Select one straight edge without a tangent chain.')
+        self.note = QtWidgets.QLabel('Select one straight edge or open circular arc without a tangent chain.')
         self.note.setWordWrap(True)
         self.note.setProperty('role', 'muted')
         layout.addWidget(self.note)

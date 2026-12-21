@@ -2429,6 +2429,11 @@ class FeatureGraph:
                         raise ValueError('Choose exactly one edge treatment selection format.')
                     from UI.model.trihedral_corner import CHAMFER_BLEND, CORNER_SPAN, SETBACK_FILLET, setback_edge_groups
 
+                    from UI.model.full_round_fillet import EXTENDED_ROUND, extended_full_round_used
+
+                    extended_round = extended_full_round_used(args)
+                    if feature.kind != 'fillet' and EXTENDED_ROUND in args:
+                        raise ValueError('Extended Full Round is only a Fillet mode.')
                     corner = args.get('corner_type', 'default')
                     span = number(args[CORNER_SPAN]) if CORNER_SPAN in args else None
                     if feature.kind == 'fillet':
@@ -2449,7 +2454,7 @@ class FeatureGraph:
                         from UI.model.full_round_fillet import rebuild_full_round_sets
 
                         result = rebuild_full_round_sets(source, args['full_round_sets'], feature.input_id,
-                                                         body_names.get(feature.input_id))
+                                                         body_names.get(feature.input_id), extended=extended_round)
                     elif feature.kind == 'fillet' and 'full_round' in args:
                         from UI.model.full_round_fillet import rebuild_full_round_fillet
 
@@ -2457,7 +2462,7 @@ class FeatureGraph:
                             raise ValueError('Invalid Full Round cap method.')
                         result = rebuild_full_round_fillet(source, args['full_round'], feature.input_id,
                                                            body_names.get(feature.input_id),
-                                                           use_cap=args.get('full_round_cap', False))
+                                                           use_cap=args.get('full_round_cap', False), extended=extended_round)
                     elif feature.kind == 'fillet' and {'asymmetric_fillet', 'curvature_fillet'}.intersection(args):
                         from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
 
@@ -2486,6 +2491,11 @@ class FeatureGraph:
                                                      feature.input_id, body_names.get(feature.input_id),
                                                      graph=SimpleNamespace(features=features[:index], results=results))
                     elif feature.kind == 'fillet' and 'edge_groups' in args:
+                        from UI.model.fillet_chord import CIRCULAR_CHORD, circular_chord_used
+                        from UI.model.fillet_radius_law import ARC_RADIUS_LAW, arc_radius_archive_used
+
+                        arc_radius_archive_used(args)
+                        circular_chord_used(args)
                         groups = args['edge_groups']
                         if not isinstance(groups, list) or not groups or any(
                                 not isinstance(group, dict) for group in groups):
@@ -2506,7 +2516,8 @@ class FeatureGraph:
                             return (selected_edges(group['edges']),
                                     number(group['chord_length' if chord else 'radius']),
                                     number(group['end_radius']) if group.get('end_radius') is not None else None,
-                                    radius_points(group), chord, reviewed)
+                                    radius_points(group), chord, reviewed, group.get(ARC_RADIUS_LAW, False),
+                                    group.get(CIRCULAR_CHORD, False))
 
                         groups = [fillet_group(group) for group in groups]
                         if corner == SETBACK_FILLET:
@@ -2529,6 +2540,10 @@ class FeatureGraph:
                         else:
                             result = fillet_edges(source, indices, radius, end)
                     elif 'edge_groups' in args:
+                        from UI.model.circular_chamfer import CIRCULAR_CHAMFER, circular_chamfer_used
+
+                        circular_chamfer_used(args)
+
                         def chamfer_groups_from_data(groups):
                             if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
                                 raise ValueError('Invalid chamfer selection sets.')
@@ -2548,7 +2563,7 @@ class FeatureGraph:
                                     raise ValueError('Invalid reviewed chamfer edge selection.')
                                 yield ChamferSpec(tuple(picks), group['mode'], number(group['distance']),
                                                   number(group.get('second_distance', 1)), number(group.get('angle', 45)),
-                                                  bool(group.get('flip', False)), reviewed)
+                                                  bool(group.get('flip', False)), reviewed, group.get(CIRCULAR_CHAMFER, False))
                         result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']),
                                                 corner=corner, setback=span)
                     else:

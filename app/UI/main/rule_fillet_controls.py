@@ -24,6 +24,7 @@ class RuleFilletControls(QtCore.QObject):
         self.source = QtWidgets.QComboBox()
         self.source.addItem('Faces', 'faces')
         self.source.addItem('Operations', 'operations')
+        self.source.addItem('Faces and Operations', 'mixed')
         self.source.currentIndexChanged.connect(self.change_source)
         form.addRow('Source', self.source)
         self.edge_types = QtWidgets.QComboBox()
@@ -69,7 +70,17 @@ class RuleFilletControls(QtCore.QObject):
 
     @property
     def uses_operations(self):
-        return self.source.currentData() == 'operations'
+        return self.source.currentData() in ('operations','mixed')
+
+    @property
+    def uses_faces(self):
+        return self.source.currentData() in ('faces','mixed')
+
+    def direct_faces(self):
+        if self.source.currentData() != 'mixed':
+            return None
+        first, second = self.faces
+        return tuple(sorted(first)), tuple(sorted(second)) if self.mode == 'between' else ()
 
     def change_source(self):
         if self.uses_operations and not self.feature_rows[0][1].count():
@@ -138,7 +149,7 @@ class RuleFilletControls(QtCore.QObject):
             row, _, counter = self.feature_rows[i]
             self.form.setRowVisible(row, show and self.uses_operations)
             counter.setText(str(len(self.operations[i])))
-            self.form.setRowVisible(field, show and not self.uses_operations)
+            self.form.setRowVisible(field, show and self.uses_faces)
             count = len(self.faces[i])
             field.set_selection(f'{count} selected' if count else 'Select', bool(count),
                                 picking=self.active == i and self.dialog.picking_geometry)
@@ -147,10 +158,12 @@ class RuleFilletControls(QtCore.QObject):
         if self.uses_operations:
             manager = self.dialog.manager
             graph, shape, selections = manager.parametric_graph, manager.current_part, self.operation_sets()
+            direct = self.direct_faces()
+            key = selections, direct
             cached = self._resolved
-            if cached is None or cached[0] is not graph or cached[1] is not shape or cached[2] != selections:
-                live = resolve_rule_feature_sets(graph, shape, selections)
-                self._resolved = graph, shape, selections, live
+            if cached is None or cached[0] is not graph or cached[1] is not shape or cached[2] != key:
+                live = resolve_rule_feature_sets(graph, shape, selections, direct=direct)
+                self._resolved = graph, shape, key, live
             return self.mode, *self._resolved[3]
         first, second = self.faces
         return self.mode, tuple(sorted(first)), tuple(sorted(second)) if self.mode == 'between' else ()

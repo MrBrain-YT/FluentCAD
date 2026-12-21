@@ -95,3 +95,48 @@ class RuleFilletTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside'):
             fillet_edge_groups(slot, [(rim[:1], .45, None)], strict_scope=True)
         self.assertLess(fillet_edge_groups(slot, [(rim, .45, None)], strict_scope=True).volume, slot.volume)
+
+
+class MixedRuleFilletTest(unittest.TestCase):
+    def test_between_operation_faces_and_picked_support_rounds_one_rim(self):
+        from tempfile import TemporaryDirectory
+        from UI.model.feature_graph import feature_dependencies
+        from UI.model.fillet_feature_selection import surviving_operation_faces
+        from UI.model.rule_fillet import MIXED_RULE_FACES, resolve_rule_feature_sets
+        from UI.model.snapshot import save_snapshot, load_snapshot
+        from test_sheet_base_flange import archive_version
+
+        stock = Feature.create('Stock','primitive',{'type':'box','dimensions':[16,16,9]})
+        base = FeatureGraph([stock])
+        body = base.results[stock.id]
+        top = next(i for i, f in enumerate(body.faces()) if f.geom_type == cad.GeomType.PLANE and f.normal_at().Z > .9)
+        hole = Feature.create('Blind hole','hole',{'diameter':5.,'depth':4.,'face':make_reference(
+            stock.id,body,'face',top,base.body_names[stock.id])},stock.id)
+        base = FeatureGraph([stock,hole])
+        part = base.results[hole.id]
+        top = max((i for i, f in enumerate(part.faces()) if f.geom_type == cad.GeomType.PLANE
+                   and f.normal_at().Z > .9), key=lambda i: part.faces()[i].center().Z)
+        produced = surviving_operation_faces(base,hole.id,part)
+        live = resolve_rule_feature_sets(base,part,((hole.id,),()),direct=((),(top,)))
+        self.assertEqual(live,(tuple(sorted(produced)),(top,)))
+        edge, = rule_fillet_edges(part,'between',*live)
+        self.assertEqual(part.edges()[edge].geom_type,cad.GeomType.CIRCLE)
+        refs = lambda group: [make_reference(hole.id,part,'face',i,base.body_names[hole.id]) for i in group]
+        rule = {'mode':'between','first':refs(live[0]),'second':refs(live[1]),
+                MIXED_RULE_FACES:[[],refs((top,))],'operation_sets':[[hole.id],[]]}
+        fillet = Feature.create('Mixed Rule','fillet',{'radius':.6,'rule_fillet':rule},hole.id)
+        graph = FeatureGraph([stock,hole,fillet],previous=base)
+        self.assertIn(hole.id,feature_dependencies(fillet))
+        self.assertLess(graph.latest_solid.volume,part.volume)
+        with TemporaryDirectory() as root:
+            path = Path(root)/'mixed-rule.fcad'
+            save_snapshot(path,graph.latest_solid,[],[],feature_graph=graph)
+            self.assertEqual(archive_version(path),279)
+            self.assertAlmostEqual(load_snapshot(path,include_feature_graph=True)[-1].latest_solid.volume,
+                                   graph.latest_solid.volume)
+        before = graph.to_data()
+        with self.assertRaises(RebuildError):
+            graph.edit(fillet.id,parameters={'radius':.6,'rule_fillet':dict(rule,first=refs(live[0][:-1]))})
+        self.assertEqual(graph.to_data(),before)
+        with self.assertRaisesRegex(ValueError,'already belongs'):
+            resolve_rule_feature_sets(base,part,((hole.id,),()),direct=((produced[0],),()))
