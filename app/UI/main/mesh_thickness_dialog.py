@@ -83,7 +83,7 @@ class MeshThicknessReport(QtWidgets.QDialog):
         self.setObjectName('meshThicknessReport')
         self.setProperty('anchorUnderCube', True)
         self.text, self.save, self.show_ray = text, save, show_ray
-        self.source, self.result = source, result
+        self.source, self.measurements = source, result
         units = owner.action_manager.document_units
         self.factor = LENGTH_UNITS[units]
         layout = QtWidgets.QFormLayout(self)
@@ -131,7 +131,7 @@ class MeshThicknessReport(QtWidgets.QDialog):
 
     def populate(self):
         self.table.clear()
-        ordered = sorted((item for item in self.result.samples if item.status != 'not_sampled'
+        ordered = sorted((item for item in self.measurements.samples if item.status != 'not_sampled'
                           and (not self.limit_rows.isChecked() or item.status in ('thin', 'uncertain'))),
                          key=lambda item: (item.chord_mm is None, item.chord_mm or 0., item.face))
         for sample in ordered:
@@ -143,7 +143,7 @@ class MeshThicknessReport(QtWidgets.QDialog):
 
     def _highlight(self, current, _previous):
         try:
-            self.show_ray(self.result.samples[current.data(0, QtCore.Qt.UserRole)] if current is not None else None)
+            self.show_ray(self.measurements.samples[current.data(0, QtCore.Qt.UserRole)] if current is not None else None)
         except (ValueError, RuntimeError) as exc:
             self.feedback.setText(self.text(str(exc)))
 

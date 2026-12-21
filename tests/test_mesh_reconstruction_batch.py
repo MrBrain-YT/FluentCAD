@@ -81,6 +81,10 @@ class BatchReconstructionViewportTest(unittest.TestCase):
                 dialog.mode_fields[1].setCurrentIndex(dialog.mode_fields[1].findData('cone'))
                 return QtWidgets.QDialog.Accepted
             self.assertEqual(dialog.objectName(), 'meshReconstructionBatchReview')
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Rejected)
+            dialog.done(QtWidgets.QDialog.Accepted)
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            dialog.setResult(QtWidgets.QDialog.Rejected)
             self.assertEqual(len(dialog.choices()), 2)
             dialog.rows.topLevelItem(1).setCheckState(0, QtCore.Qt.Unchecked)
             actor, = [actor for name, actor in self.plotter.actors.items() if name.startswith('mesh-batch-solid-preview-')]

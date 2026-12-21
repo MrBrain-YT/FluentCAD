@@ -112,7 +112,7 @@ class MeshReconstructionReview(QtWidgets.QDialog):
         self.setWindowTitle(text('Review Mesh Reconstructions'))
         self.setObjectName('meshReconstructionBatchReview')
         self.setProperty('anchorUnderCube', True)
-        self.result, self.view, self.text = result, view, text
+        self.reconstruction, self.view, self.text = result, view, text
         units = owner.action_manager.document_units
         self.factor = LENGTH_UNITS[units]
         self.units = units
@@ -151,14 +151,14 @@ class MeshReconstructionReview(QtWidgets.QDialog):
         self.refresh()
 
     def choices(self):
-        return tuple(entry.asset.identity for i, entry in enumerate(self.result.rows)
+        return tuple(entry.asset.identity for i, entry in enumerate(self.reconstruction.rows)
                      if entry.accepted and self.rows.topLevelItem(i).checkState(0) == QtCore.Qt.Checked)
 
     def refresh(self):
         self.accept_selected.setEnabled(bool(self.choices()))
 
     def show_row(self, item, _old):
-        row = self.result.rows[item.data(0, QtCore.Qt.UserRole)] if item is not None else None
+        row = self.reconstruction.rows[item.data(0, QtCore.Qt.UserRole)] if item is not None else None
         if row is None:
             self.result_note.clear()
         elif row.issue:

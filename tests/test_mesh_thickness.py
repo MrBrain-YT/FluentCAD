@@ -122,14 +122,18 @@ class MeshThicknessViewportTest(unittest.TestCase):
                 dialog.threshold.setValue(3.)
                 return QtWidgets.QDialog.Accepted
             self.assertEqual(dialog.objectName(), 'meshThicknessReport')
-            self.assertEqual(len(dialog.result.measured), 2)
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Rejected)
+            dialog.done(QtWidgets.QDialog.Accepted)
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            dialog.setResult(QtWidgets.QDialog.Rejected)
+            self.assertEqual(len(dialog.measurements.measured), 2)
             self.assertEqual(dialog.table.topLevelItemCount(), 2)
             overlay, = [actor for key, actor in self.plotter.actors.items()
                         if key.startswith('mesh-thickness-') and key.endswith('-map')]
             self.assertFalse(overlay.GetPickable())
             self.assertFalse(overlay.GetUseBounds())
             np.testing.assert_allclose(overlay.GetMatrix().MultiplyPoint((1., 2., 0., 1.)), (11., 5., 8., 1.))
-            measured = dialog.result.measured[0]
+            measured = dialog.measurements.measured[0]
             world = project_mesh(asset, frames).world_edit_input()
             np.testing.assert_allclose(measured.center, world.geometry.points[world.geometry.faces[measured.face]].mean(axis=0))
             return QtWidgets.QDialog.Rejected
