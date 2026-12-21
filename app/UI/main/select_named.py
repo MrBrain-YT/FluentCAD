@@ -5,6 +5,7 @@ from math import isclose
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.mesh_boundary_query import mesh_dimensions
 from UI.model.surface_body import SewnSurfaceBody
 from UI.model.user_coordinate_system import USER_FRAME
 from UI.model.volume_boundary_query import frame_signature
@@ -18,6 +19,7 @@ class SearchObject:
     sizes: tuple | None = None
     surface: object = None
     shape: object = None
+    mesh: object = None
 
 
 def project_search_objects(owner, mode):
@@ -48,6 +50,16 @@ def project_search_objects(owner, mode):
             if mode == 'size':
                 shape = source.native.shell if isinstance(source.native, SewnSurfaceBody) else source.native.face
             yield SearchObject(key, row.text(0), _size(shape), source, shape)
+
+    mesh_scene = getattr(owner, 'mesh_scene', None)
+    if (mesh_scene is not None and mesh_scene.plotter is manager.plotter
+            and getattr(owner, 'timeline_preview', None) is None):
+        for source in mesh_scene.selection_sources():
+            key = 'mesh', source.mesh.identity
+            row = owner.model_browser.item_for_object_key(key)
+            if row is not None:
+                sizes = mesh_dimensions(source) if mode == 'size' else None
+                yield SearchObject(key, row.text(0), sizes, mesh=source)
 
 
 def _size(shape, frame=None):
@@ -92,12 +104,13 @@ class SizeBounds:
             return item.sizes
         key = item.key, frame.identity
         if key not in self._sizes:
-            self._sizes[key] = _size(item.shape, frame.plane)
+            self._sizes[key] = (mesh_dimensions(item.mesh, frame.plane) if item.mesh is not None
+                                else _size(item.shape, frame.plane))
         return self._sizes[key]
 
 
 _TYPE_LABELS = {
-    'body': 'Bodies', 'surface_body': 'Surface bodies', 'component': 'Components',
+    'body': 'Bodies', 'mesh': 'Mesh bodies', 'surface_body': 'Surface bodies', 'component': 'Components',
     'sketch': 'Sketches', 'legacy_sketch': 'Sketches', 'origin': 'Origin',
     'datum': 'Construction', 'construction': 'Construction',
 }
@@ -116,6 +129,7 @@ class SearchScope:
         self.units = self.manager.document_units
         self.document = getattr(getattr(owner, 'documents', None), 'current', None)
         self.scene = getattr(owner, 'surface_body_scene', None)
+        self.mesh_scene = getattr(owner, 'mesh_scene', None)
         self.browser = owner.model_browser
         self.graph_revision = self.graph.to_data() if self.graph is not None else None
         self.objects = tuple(project_search_objects(owner, mode))
@@ -140,6 +154,12 @@ class SearchScope:
                 if (scene is not self.scene or scene.timeline_end is not None
                         or getattr(owner, 'timeline_preview', None) is not None
                         or not item.surface.corresponds(scene.selection_source(self.graph, item.surface.identity))):
+                    return False
+                row = self.browser.item_for_object_key(item.key)
+            elif item.mesh is not None:
+                scene = getattr(owner, 'mesh_scene', None)
+                if (scene is not self.mesh_scene or getattr(owner, 'timeline_preview', None) is not None
+                        or not item.mesh.corresponds(scene.selection_source(item.mesh.mesh.identity))):
                     return False
                 row = self.browser.item_for_object_key(item.key)
             else:

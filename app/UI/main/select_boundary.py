@@ -11,6 +11,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.operation_fields import preview_checkbox
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.native_surface_selection import NativeSurfaceVolumeTargets
+from UI.model.mesh_boundary_query import MeshVolumeTargets
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.user_coordinate_system import USER_FRAME
 from UI.model.volume_boundary_query import (
@@ -131,6 +132,8 @@ class BoundarySelectionDialog(QtWidgets.QDialog):
         elif self.kind.currentData() == 'surface_body':
             self.note.setText(self.text('Touching selects a surface or shell if any native face contacts the box. '
                                         'Without touching, all its faces must fit.'))
+        elif self.kind.currentData() == 'mesh':
+            self.note.setText(self.text('Touching selects a mesh when an actual displayed triangle contacts the box.'))
         elif self.kind.currentData() == 'vertex':
             self.note.setText(self.text('Vertices on a box boundary are always included.'))
         else:
@@ -243,6 +246,9 @@ class _BoundaryCapture:
         self.surface_scene = getattr(owner, 'surface_body_scene', None)
         self.surfaces = self._surface_references()
         self._surface_targets = None
+        self.mesh_scene = getattr(owner, 'mesh_scene', None)
+        self.meshes = self._mesh_references()
+        self._mesh_targets = MeshVolumeTargets(self.meshes)
         self._frames = {}
         self._exact_local_bounds = {}
         if self.graph is not None:
@@ -275,6 +281,8 @@ class _BoundaryCapture:
             return 'The visible sketches changed. Reopen Select by Boundary.'
         if kind == 'surface_body':
             return 'The visible surfaces changed. Reopen Select by Boundary.'
+        if kind == 'mesh':
+            return 'The visible mesh bodies changed. Reopen Select by Boundary.'
         return 'The visible solids changed. Reopen Select by Boundary.'
 
     def _surface_references(self):
@@ -295,9 +303,22 @@ class _BoundaryCapture:
             self._surface_targets = NativeSurfaceVolumeTargets(self.surfaces)
         return self._surface_targets
 
+    def _mesh_references(self):
+        scene = self.mesh_scene
+        if (scene is None or scene.plotter is not self.manager.plotter
+                or getattr(self.owner, 'mesh_scene', None) is not scene
+                or getattr(self.owner, 'timeline_preview', None) is not None
+                or scene.in_component_history):
+            return ()
+        return scene.selection_sources()
+
+    def _meshes_current(self):
+        current = self._mesh_references()
+        return len(current) == len(self.meshes) and all(a.corresponds(b) for a, b in zip(self.meshes, current))
+
     def bounds(self):
         return (tuple(record[2] for record in self.bodies) + self.sketch_bounds()
-                + self._surface_geometry().envelopes())
+                + self._surface_geometry().envelopes() + self._mesh_targets.envelopes())
 
     def _sketch_references(self, kind):
         manager = self.manager
@@ -350,6 +371,8 @@ class _BoundaryCapture:
             yield 'sketch_profile', 'Sketch profiles'
         if self.surfaces:
             yield 'surface_body', 'Surface bodies'
+        if self.meshes:
+            yield 'mesh', 'Mesh bodies'
 
     def _display(self):
         plotter = self.manager.plotter
@@ -369,6 +392,7 @@ class _BoundaryCapture:
                 and self._display() == (self.actor, self.faces) and self._frame_current(frame_id)
                 and (kind not in self.sketch_refs or self._sketch_references(kind) == self.sketch_refs[kind])
                 and (kind != 'surface_body' and not all_targets or self._surfaces_current())
+                and (kind != 'mesh' and not all_targets or self._meshes_current())
                 and (not all_targets or all(self._sketch_references(key) == refs
                                             for key, refs in self.sketch_refs.items())))
 
@@ -398,6 +422,9 @@ class _BoundaryCapture:
         if kind == 'surface_body':
             yield from self._surface_geometry().match(volume, crossing=crossing)
             return
+        if kind == 'mesh':
+            yield from self._mesh_targets.match(volume, crossing=crossing)
+            return
         if self.native is None:
             self.manager._cache_body_topology()
             members = self.manager.project_selection.component_index()[1]
@@ -420,7 +447,7 @@ def select_boundary_command(owner):
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     capture = _BoundaryCapture(owner, manager.current_part)
     if not tuple(capture.kinds()):
-        owner.report_status(translate('Show a solid body, surface, or saved sketch before selecting by boundary.'))
+        owner.report_status(translate('Show a body, mesh, surface, or saved sketch before selecting by boundary.'))
         return
     dialog = BoundarySelectionDialog(owner.window, capture.units, capture.bodies, translate,
                                      exact_bounds=capture.exact_bounds, capture=capture)
@@ -434,7 +461,7 @@ def select_boundary_command(owner):
                 return
             scene_kind = {'sketch_curve': 'actor', 'sketch_profile': 'profile'}.get(kind, kind)
             keys = [(scene_kind, value) for value in dialog.matches]
-            if kind in ('body', 'component', 'surface_body'):
+            if kind in ('body', 'component', 'surface_body', 'mesh'):
                 owner.select_project_objects(keys)
             else:
                 manager.select_design_targets(keys)

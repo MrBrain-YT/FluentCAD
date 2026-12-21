@@ -91,7 +91,8 @@ class SelectionSets:
                 kind, value = 'body', bodies.index(value)
             key = kind, value
             if (owner.model_browser.item_for_object_key(key) is not None
-                    and (kind != 'surface_body' or selection.surface_available(value))):
+                    and (kind != 'surface_body' or selection.surface_available(value))
+                    and (kind != 'mesh' or selection.mesh_available(value))):
                 keys.append(key)
         if keys:
             owner.select_project_objects(keys)

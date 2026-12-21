@@ -25,7 +25,8 @@ LINKED_KIND = 'local_component_instance'
 COMPONENT_MIRROR_KIND = 'local_component_mirror'
 EXTERNAL_KIND = 'external_component_reference'
 DETACHED_KIND = 'local_component_from_external'
-COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
+MESH_COMPONENT_POSE = 'mesh_component_pose'
+COMPONENT_KINDS = frozenset({'component_create', 'component_assign', MESH_COMPONENT_POSE})
 _MAX_COMPONENTS = 128
 _MAX_OCCURRENCES = 256
 MAX_PART_NUMBER = 80
@@ -338,12 +339,12 @@ def component_occurrence_projection(graph, end=None):
     return creations, owner_by_body, occurrence_by_body
 
 
-def root_component_solids(graph, occurrence):
+def root_component_solids(graph, occurrence, *, allow_empty=False):
     """Resolve a bounded root occurrence to unique native body indices."""
     from collections import Counter
 
     part = graph.latest_solid if graph is not None else None
-    if part is None:
+    if graph is None or part is None and not allow_empty:
         raise ValueError('Choose a component with native solid bodies to export.')
     records, _, owners = component_occurrence_projection(graph)
     matches = [record for record in records.values() if record.occurrence.identity == occurrence]
@@ -355,7 +356,8 @@ def root_component_solids(graph, occurrence):
     names = tuple(graph.body_names.get(graph.latest_solid_id, ()))
     counts = Counter(names)
     members = {identity for identity, owner in owners.items() if owner == occurrence}
-    if (not members or len(names) != len(part.solids())
+    body_count = len(part.solids()) if part is not None else 0
+    if ((not members and not allow_empty) or len(names) != body_count
             or any(not identity or counts[identity] != 1 for identity in members)):
         raise ValueError('The selected component has missing or ambiguous solid bodies.')
     return record, tuple((i, identity) for i, identity in enumerate(names) if identity in members)

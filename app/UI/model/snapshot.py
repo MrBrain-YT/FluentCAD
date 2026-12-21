@@ -136,6 +136,8 @@ from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_T
 from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_BODY_X, JOINT_CENTER_KINDS,
                                    JOINT_DIRECTION, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
                                    validate_joint_adjustments)
+from UI.model.mesh_attachment import MESH_ATTACHMENT_ARCHIVE_VERSION, MeshAttachment, has_mesh_attachments
+from UI.model.mesh_component_motion import MESH_COMPONENT_POSE, MESH_COMPONENT_POSE_ARCHIVE
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MAX_TRIANGLES, MeshBody, TriangleGeometry, mesh_document,
                                     mesh_entry, mesh_group_entry, mesh_manifest)
 
@@ -1668,6 +1670,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               COMPONENT_SKETCH_ARCHIVE_VERSION if _uses_component_sketches(manifest) else 0,
                               ORIENTED_VIEWCUBE_ARCHIVE_VERSION if _uses_oriented_viewcube(manifest) else 0,
                               SHELL_REGION_SET_ARCHIVE_VERSION if has_shell_region_bookmarks(manifest.get('view')) else 0,
+                              MESH_ATTACHMENT_ARCHIVE_VERSION if has_mesh_attachments(manifest.get('meshes')) else 0,
+                              MESH_COMPONENT_POSE_ARCHIVE if has_component_manifest(manifest, (MESH_COMPONENT_POSE,)) else 0,
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
                               HEAL_ADVANCED_PARTITIONS_VERSION if _uses_advanced_seam_heal(manifest) else 0,
                               CONE_VECTOR_SPLIT_VERSION if _uses_cone_vector_split(manifest) else 0,
@@ -2126,6 +2130,8 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          COMPONENT_SKETCH_ARCHIVE_VERSION,
                                                                          ORIENTED_VIEWCUBE_ARCHIVE_VERSION,
                                                                          SHELL_REGION_SET_ARCHIVE_VERSION,
+                                                                         MESH_ATTACHMENT_ARCHIVE_VERSION,
+                                                                         MESH_COMPONENT_POSE_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
                                                                          ARC_RADIUS_ARCHIVE,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
@@ -2180,6 +2186,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= MESH_COMPONENT_POSE_ARCHIVE
+                    and has_component_manifest(manifest, (MESH_COMPONENT_POSE,)) != (version == MESH_COMPONENT_POSE_ARCHIVE)):
+                raise ValueError('Invalid native mesh component position archive version.')
+            if (version <= MESH_ATTACHMENT_ARCHIVE_VERSION
+                    and has_mesh_attachments(manifest.get('meshes')) != (version == MESH_ATTACHMENT_ARCHIVE_VERSION)):
+                raise ValueError('Invalid native mesh component attachment archive version.')
             if (version <= SHELL_REGION_SET_ARCHIVE_VERSION
                     and has_shell_region_bookmarks(manifest.get('view')) != (version == SHELL_REGION_SET_ARCHIVE_VERSION)):
                 raise ValueError('Invalid shell region selection set archive version.')
@@ -2781,7 +2793,8 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
         if include_meshes:
             result += (mesh_document(MeshBody(item['id'], item['name'],
                                              TriangleGeometry.unpack(read(mesh_entry(item['id']))), item['visible'],
-                                             read(mesh_group_entry(item['id'])) if item.get('has_face_groups') else b'')
+                                             read(mesh_group_entry(item['id'])) if item.get('has_face_groups') else b'',
+                                             MeshAttachment.from_payload(item['attachment']) if 'attachment' in item else None)
                                      for item in manifest.get('meshes', [])),)
         if include_canvas_image:
             result += (canvas,)

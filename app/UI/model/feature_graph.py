@@ -37,6 +37,8 @@ from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_
 from UI.model.component_placement import (COMPONENT_PLACEMENT_KINDS, PLACEMENT_KIND,
                                           build_component_position_set, build_component_translation,
                                           placement_dependencies)
+from UI.model.mesh_component_motion import (MESH_COMPONENT_POSE, UnresolvedMeshPose,
+                                           evaluate_mesh_occurrence_pose, motion_dependencies)
 from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, MOTION_LINK_KIND, build_rigid_joint, dependencies as rigid_dependencies,
                                   validate_history as validate_rigid_history)
 from UI.model.geometry_references import resolve_reference
@@ -365,6 +367,8 @@ def feature_dependencies(feature):
         dependencies.add(parent)
     if feature.kind == 'component_ground_to_parent':
         dependencies.update(args.get(key) for key in ('parent', 'child') if isinstance(args.get(key), str))
+    if feature.kind == MESH_COMPONENT_POSE:
+        dependencies.update(motion_dependencies(args))
     if feature.kind == 'component_pose_pin' and isinstance(component := args.get('component'), str):
         dependencies.add(component)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
@@ -820,6 +824,12 @@ class FeatureGraph:
                         result, issue = build_component_pin(feature, features[:index], results, body_names)
                     if issue is not None:
                         blocked[feature.id] = issue
+                        continue
+                elif feature.kind == MESH_COMPONENT_POSE:
+                    try:
+                        result = evaluate_mesh_occurrence_pose(feature, features[:index], results, body_names)
+                    except UnresolvedMeshPose as exc:
+                        blocked[feature.id] = str(exc)
                         continue
                 elif feature.kind == 'component_assign':
                     from UI.model.component_graph import assignment_ids
@@ -3284,7 +3294,7 @@ class FeatureGraph:
         if first <= boundary <= last + 1:
             return self
         affected = features[min(first, boundary):max(last + 1, boundary)]
-        if any(step.kind in ('component_assign', *COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS) for step in affected):
+        if any(step.kind in ('component_assign', MESH_COMPONENT_POSE, *COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS) for step in affected):
             raise ValueError('Cannot move a group across a component assignment, placement or joint.')
         segment = features[first:last + 1]
         remainder = (*features[:first], *features[last + 1:])
@@ -3306,7 +3316,7 @@ class FeatureGraph:
         index = next((i for i, feature in enumerate(features) if feature.id == feature_id), None)
         if index is None or type(position) is not int or not 0 <= position < len(features):
             raise ValueError('Invalid feature or position.')
-        if position != index and any(item.kind in (*COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS)
+        if position != index and any(item.kind in (MESH_COMPONENT_POSE, *COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS)
                                      for item in features[min(index, position):max(index, position) + 1]):
             raise ValueError('Cannot reorder across a component placement or rigid joint.')
         features.insert(position, features.pop(index))

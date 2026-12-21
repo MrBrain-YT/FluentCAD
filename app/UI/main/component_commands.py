@@ -369,7 +369,8 @@ def translate_component(owner, occurrence):
         owner.report_status(str(exc))
         return False
     indices = tuple(index for index, name in enumerate(graph.body_names[source]) if name in prepared['members'])
-    preview = ComponentPositionPreview(manager, graph, indices)
+    preview = ComponentPositionPreview(manager, graph, indices, mesh_scene=getattr(owner, 'mesh_scene', None),
+                                       occurrence=occurrence)
     tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     dialog = TranslateComponentDialog(records[creation_id].definition.name, manager.document_units,
                                       origin, owner.window, preview=preview, frame=frame, contact=contact, translate=tr)

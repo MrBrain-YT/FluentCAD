@@ -1,18 +1,23 @@
 """One exact independently editable component, without copying its assembly."""
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PySide6 import QtWidgets
 
 from UI.main.component_project_copy_dialog import save_component_copy_as
 from UI.main.document_tabs import Document
 from UI.model.component_graph import component_occurrence_projection, new_component_parameters
 from UI.model.component_project_copy import component_project_graph, write_component_project
+from UI.model.component_rigid_motion import RootRigidMotion
+from UI.model.mesh_component_document import MeshComponentFrames, attach_mesh_import, project_mesh
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.snapshot import load_snapshot, save_snapshot
+from test_mesh_component_document import mesh_at, move_rigid
 
 
 def assembly():
@@ -72,6 +77,73 @@ class ComponentProjectCopyTest(unittest.TestCase):
         self.assertEqual(copy.body_material(1), self.graph.body_material(2))
         source.unlink()
         self.assertEqual(load_snapshot(output, include_feature_graph=True)[-1].to_data(), copy.to_data())
+
+    def test_copy_bakes_the_current_world_mesh_placement_and_excludes_other_meshes(self):
+        frames = MeshComponentFrames(self.graph)
+        local = mesh_at((2., 4., 7.))
+        attached = attach_mesh_import(local, self.occurrence, frames)
+        attached = replace(attached, visible=False)
+        graph, _ = move_rigid(self.graph, self.occurrence, RootRigidMotion((17., -8., 4.), (0, 0, 58)))
+        before = project_mesh(attached, MeshComponentFrames(graph)).world_edit_input()
+        source_meshes = (mesh_at((-5., -4., -3.)), attached)
+        result = write_component_project(self.target, graph, self.occurrence, 'in', meshes=source_meshes)
+        part, _, _, copy, copied = load_snapshot(result, include_feature_graph=True, include_meshes=True)
+        self.assertEqual(len(part.solids()), 2)
+        copied_mesh, = copied
+        new_owner, = component_occurrence_projection(copy)[0].values()
+        self.assertEqual(copied_mesh.attachment.occurrence, new_owner.occurrence.identity)
+        self.assertNotEqual(copied_mesh.identity, attached.identity)
+        self.assertNotEqual(new_owner.occurrence.identity, self.occurrence)
+        self.assertEqual(copied_mesh.geometry.coordinates, before.geometry.coordinates)
+        self.assertEqual(copied_mesh.geometry.indices, attached.geometry.indices)
+        self.assertEqual(copied_mesh.face_groups, attached.face_groups)
+        self.assertFalse(copied_mesh.visible)
+        self.assertEqual(attached.geometry.coordinates, local.geometry.coordinates)
+
+        moved, _ = move_rigid(copy, new_owner.occurrence.identity, RootRigidMotion((11., 0., 0.), (0, 0, 0)))
+        after = project_mesh(copied_mesh, MeshComponentFrames(moved)).world_edit_input()
+        np.testing.assert_allclose(after.geometry.points, before.geometry.points + (11., 0., 0.))
+
+    def test_mesh_only_component_is_a_reopenable_project_with_new_owner(self):
+        created = Feature.create('Scan', 'component_create', new_component_parameters(
+            'Scan', part_number='SS-7'))
+        graph = FeatureGraph([created])
+        occurrence = graph.results[created.id].occurrence.identity
+        self.assertIsNone(graph.latest_solid)
+        mesh = attach_mesh_import(mesh_at((2., -4., 7.)), occurrence, MeshComponentFrames(graph))
+        result = write_component_project(self.target, graph, occurrence, 'mm', meshes=(mesh,))
+        part, _, _, copied_graph, copied_meshes = load_snapshot(result, include_feature_graph=True, include_meshes=True)
+        self.assertIsNone(part)
+        copied_mesh, = copied_meshes
+        new_owner, = component_occurrence_projection(copied_graph)[0].values()
+        self.assertEqual(copied_mesh.attachment.occurrence, new_owner.occurrence.identity)
+        self.assertEqual(new_owner.definition.part_number, 'SS-7')
+        self.assertEqual(copied_mesh.geometry, mesh.geometry)
+        self.assertTrue(project_mesh(copied_mesh, MeshComponentFrames(copied_graph)).visible)
+        self.assertNotEqual(copied_mesh.identity, mesh.identity)
+
+    def test_mesh_change_after_review_cancels_the_copy(self):
+        source = (attach_mesh_import(mesh_at((0., 0., 0.)), self.occurrence, MeshComponentFrames(self.graph)),)
+        doc = Document(path=str(self.root / 'assembly.fcad'))
+        documents = SimpleNamespace(current=doc, can_switch=lambda: True, document_at_path=lambda _: None,
+                                    remember=Mock())
+        owner = SimpleNamespace(
+            documents=documents, window=None, report_status=Mock(), document_meshes=lambda: source,
+            action_manager=SimpleNamespace(parametric_graph=self.graph, current_part=self.graph.latest_solid,
+                                           document_units='mm', active_component_occurrence=None),
+            _direct_model_allowed=lambda: True, document_fingerprint=lambda: (1,),
+        )
+        def edited(*_, **kwargs):
+            nonlocal source
+            self.assertIn('Mesh bodies: 1', kwargs['details'][1])
+            source = (replace(source[0], visible=False),)
+            return True
+
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.target), '')), patch(
+                'UI.main.component_project_copy_dialog.review_hosted_model_change', side_effect=edited):
+            self.assertFalse(save_component_copy_as(owner, self.occurrence))
+        self.assertFalse(self.target.exists())
+        documents.remember.assert_not_called()
 
     def test_unknown_or_stale_component_never_writes_or_replaces(self):
         with self.assertRaisesRegex(ValueError, 'root component'):

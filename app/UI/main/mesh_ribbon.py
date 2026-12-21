@@ -1,18 +1,28 @@
 """Mesh workspace ribbon and commands for imported triangle bodies."""
 
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.export_overwrite_review import review_export_targets
 from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
+from UI.main.mesh_native_stl_dialog import export_native_stl
+from UI.main.mesh_batch_repair_dialog import run_batch_mesh_repair
+from UI.main.mesh_boolean_dialog import available_boolean_meshes, run_mesh_boolean
+from UI.main.mesh_compare_dialog import comparable_mesh_sources, run_mesh_comparison
+from UI.main.mesh_thickness_dialog import available_thickness_sources, run_mesh_thickness
+from UI.main.mesh_reconstruction_dialog import reconstruction_sources, run_batch_mesh_reconstruction
 from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
 from UI.main.mesh_publication import publish_mesh_collection
 from UI.main.mesh_remesh_dialog import RemeshMeshCopyDialog, SubdivideMeshCopyDialog
 from UI.main.panel_inputs import run_viewport_tool
 from UI.main.mesh_section_dialog import MeshSectionDialog
+from UI.main.mesh_sections_dialog import run_mesh_section_stack
+from UI.main.mesh_footprint_dialog import run_mesh_footprint
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MAX_MESHES, MeshBody
@@ -238,10 +248,10 @@ class TessellateBodyDialog(QtWidgets.QDialog):
 class MeshCommands:
     SOLID_COMMANDS = frozenset(('tessellate_body', 'save_as_mesh'))
     SOURCE_COMMANDS = frozenset((
-        'mesh_properties_ribbon', 'mesh_inspect_groups', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
+        'mesh_properties_ribbon', 'mesh_inspect_groups', 'mesh_compare', 'mesh_thickness', 'mesh_repair_ribbon', 'mesh_batch_repair', 'mesh_generate_face_groups',
         'mesh_combine_face_groups', 'mesh_split_face_group', 'mesh_extract_face_groups',
-        'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
-        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic', 'mesh_export_obj', 'mesh_section_sketch',
+        'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_boolean', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
+        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic', 'mesh_reconstruct_batch', 'mesh_export_obj', 'mesh_export_native_stl', 'mesh_export_native_3mf', 'mesh_section_sketch', 'mesh_section_stack', 'mesh_footprint',
     ))
 
     def __init__(self, owner):
@@ -268,13 +278,18 @@ class MeshCommands:
         return owner._direct_model_allowed(), meshes, self.selected_ids() if meshes else set()
 
     def reason(self, key, context=None):
-        if key != 'insert_mesh' and key not in self.SOLID_COMMANDS and key not in self.SOURCE_COMMANDS:
+        if key not in ('insert_mesh', 'mesh_undo', 'mesh_redo') and key not in self.SOLID_COMMANDS and key not in self.SOURCE_COMMANDS:
             return ''
         owner = self.owner
         manager = owner.action_manager
         allowed, meshes, selected_ids = context if context is not None else self.availability_context()
         if not allowed:
             return self.text('Finish the active command first.')
+        if key in ('mesh_undo', 'mesh_redo'):
+            scene = getattr(owner, 'mesh_scene', None)
+            if scene is None or not scene.history.available(meshes, redo=key == 'mesh_redo'):
+                return self.text('No mesh edit can be redone.' if key == 'mesh_redo' else 'No mesh edit can be undone.')
+            return ''
         if key in self.SOLID_COMMANDS:
             part = manager.current_part
             if part is not self._solid_source:
@@ -288,18 +303,54 @@ class MeshCommands:
         if key in ('mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_reduce_ribbon', 'mesh_plane_cut') and len(meshes) >= MAX_MESHES:
             return self.text('The document mesh limit has been reached.')
         total_meshes = len(meshes)
+        scene = getattr(owner, 'mesh_scene', None)
         if key == 'mesh_combine_prisms':
             if total_meshes >= MAX_MESHES:
                 return self.text('The document mesh limit has been reached.')
-            if sum(self._erase_fill_eligible(mesh) and mesh.visible for mesh in meshes) < 2:
+            available = {mesh.identity for mesh in meshes
+                         if self._erase_fill_eligible(mesh) and scene.presentation(mesh.identity).visible}
+            if len(available) < 2 or not selected_ids <= available:
                 return self.text('Show two closed prism meshes with face groups.')
             return ''
+        if key == 'mesh_thickness':
+            return '' if available_thickness_sources(scene) else self.text(
+                'Show a closed mesh with up to 1,200 triangles for thickness sampling.')
+        if key == 'mesh_section_stack' and manager.active_component_occurrence is not None:
+            return self.text('Activate the root component before creating a section stack.')
+        if key == 'mesh_reconstruct_batch':
+            if manager.active_component_occurrence is not None:
+                return self.text('Activate the root component before converting a mesh.')
+            return '' if reconstruction_sources(scene) else self.text(
+                'Show a mesh with 4–1200 triangles for reconstruction.')
+        if key == 'mesh_footprint' and manager.active_component_occurrence is not None:
+            return self.text('Activate the root component before creating a footprint sketch.')
+        if key == 'mesh_compare':
+            return '' if len(comparable_mesh_sources(scene)) >= 2 else self.text(
+                'Show two mesh bodies with up to 8,000 triangles each.')
+        if key == 'mesh_boolean':
+            if len(meshes) >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            return '' if len(available_boolean_meshes(scene)) >= 2 else self.text(
+                'Show two closed mesh bodies with up to 800 triangles each.')
+        if key == 'mesh_batch_repair':
+            if len(meshes) >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            if not any((shown := scene.presentation(mesh.identity)) is not None and shown.issue is None for mesh in meshes):
+                return self.text('No mesh bodies can be repaired from the current model.')
+            return ''
+        if key in ('mesh_export_native_stl', 'mesh_export_native_3mf'):
+            return '' if any((shown := scene.presentation(mesh.identity)) is not None and shown.issue is None
+                             for mesh in meshes) else self.text('No mesh bodies can be exported from the current model.')
         if selected_ids:
             matching = tuple(mesh for mesh in meshes if mesh.identity in selected_ids)
             if len(selected_ids) != 1 or len(matching) != 1:
                 return self.text('Select exactly one mesh in the Browser.')
             meshes = matching
-        if key == 'mesh_inspect_groups' and not any(self.group_inspection_eligible(mesh) for mesh in meshes):
+        meshes = tuple(mesh for mesh in meshes if (pose := scene.presentation(mesh.identity)) is None or pose.issue is None)
+        if not meshes:
+            return self.text('The mesh owner or its rigid frame is no longer available.')
+        if key == 'mesh_inspect_groups' and not any(self.group_inspection_eligible(mesh)
+                and (shown := scene.presentation(mesh.identity)) is not None and shown.visible for mesh in meshes):
             return self.text('Show a grouped mesh with up to 200,000 triangles.')
         if key == 'mesh_separate':
             if total_meshes > MAX_MESHES - 2:
@@ -320,7 +371,7 @@ class MeshCommands:
         if key == 'mesh_subdivide' and not any(mesh.geometry.triangle_count * 4 <= MAX_REMESH_TRIANGLES for mesh in meshes):
             return self.text('The subdivided mesh may not contain more than 50,000 triangles.')
         if key == 'mesh_remesh_adaptive' and not any(
-                mesh.visible and mesh.geometry.triangle_count < MAX_REMESH_TRIANGLES for mesh in meshes):
+                scene.presentation(mesh.identity).visible and mesh.geometry.triangle_count < MAX_REMESH_TRIANGLES for mesh in meshes):
             return self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.')
         if key in ('mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic'):
             if getattr(manager, 'active_component_occurrence', None) is not None:
@@ -376,21 +427,74 @@ class MeshCommands:
         if not before:
             owner.report_status(self.text('Insert a mesh first.'))
             return None
+
+        def reviewed(mesh):
+            presentation = scene.presentation(mesh.identity)
+            if presentation is not None and presentation.issue is not None:
+                owner.report_status(self.text(presentation.issue))
+                return None
+            return scene, before, mesh
+
         selected_ids = self.selected_ids()
         if selected_ids:
             selected = [mesh for mesh in before if mesh.identity in selected_ids]
-            if len(selected) == 1 and len(selected_ids) == 1:
-                return scene, before, selected[0]
-            owner.report_status(self.text('Select exactly one mesh in the Browser.'))
+            if len(selected) != 1 or len(selected_ids) != 1:
+                owner.report_status(self.text('Select exactly one mesh in the Browser.'))
+                return None
+            return reviewed(selected[0])
+        eligible = tuple(mesh for mesh in before if (pose := scene.presentation(mesh.identity)) is None or pose.issue is None)
+        if not eligible:
+            owner.report_status(self.text('The mesh owner or its rigid frame is no longer available.'))
             return None
-        if len(before) == 1:
-            return scene, before, before[0]
-        labels = [f'{index + 1}. {mesh.name}' for index, mesh in enumerate(before)]
+        if len(eligible) == 1:
+            return reviewed(eligible[0])
+        labels = [f'{index + 1}. {mesh.name}' for index, mesh in enumerate(eligible)]
         ask = getattr(getattr(owner, 'panel_inputs', None), 'getItem', QtWidgets.QInputDialog.getItem)
         selected, ok = ask(owner.window, self.text(title), self.text('Mesh body'), labels, 0, False)
         if ok and selected in labels and getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before:
-            return scene, before, before[labels.index(selected)]
+            return reviewed(eligible[labels.index(selected)])
         return None
+
+    def _apply_history(self, *, redo):
+        owner = self.owner
+        scene = getattr(owner, 'mesh_scene', None)
+        if scene is None or not owner._direct_model_allowed():
+            return False
+        live = scene.meshes
+        manager = owner.action_manager
+        def display():
+            manager.refresh_camera_clipping()
+            owner.plotter.render()
+        def restore(target):
+            publish_mesh_collection(owner, scene, live, target, display=display,
+                                    label='Restore Mesh Edit', record_history=False)
+
+        try:
+            label = scene.history.apply(live, restore, redo=redo)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        if label is None:
+            owner.report_status(self.text('No mesh edit can be redone.' if redo else 'No mesh edit can be undone.'))
+            return False
+        self.refresh_availability()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        owner.report_status(self.text('Redone mesh edit: {name}' if redo else 'Undone mesh edit: {name}').format(
+            name=self.text(label)))
+        return True
+
+    def undo_mesh(self):
+        return self._apply_history(redo=False)
+
+    def redo_mesh(self):
+        return self._apply_history(redo=True)
+
+    def world_edit_source(self, scene, source):
+        view = scene.mesh_projection(source.identity)
+        if view is None or view.authored is not source:
+            raise ValueError('The source mesh or document changed.')
+        return view, view.world_edit_input()
 
     def properties(self):
         selected = self.choose('Mesh Properties')
@@ -424,14 +528,16 @@ class MeshCommands:
             return False
         scene, _, mesh = selected
         owner = self.owner
-        if not self.group_inspection_eligible(mesh):
+        if not self.group_inspection_eligible(mesh) or (shown := scene.presentation(mesh.identity)) is None or not shown.visible:
             owner.report_status(self.text('Show a grouped mesh with up to 200,000 triangles.'))
             return False
         manager = owner.action_manager
         document = getattr(getattr(owner, 'documents', None), 'current', None)
         original_actor = scene.actors.get(mesh.identity)
+        pose_witness = scene.presentation(mesh.identity)
         try:
-            report = inspect_face_groups(mesh)
+            _, world_source = self.world_edit_source(scene, mesh)
+            report = inspect_face_groups(world_source)
         except (ValueError, RuntimeError) as exc:
             owner.report_status(self.text(str(exc)))
             return False
@@ -439,7 +545,8 @@ class MeshCommands:
         def current():
             return (owner.mesh_scene is scene and owner.action_manager is manager
                     and getattr(getattr(owner, 'documents', None), 'current', None) is document
-                    and scene.find(mesh.identity) is mesh and scene.actors.get(mesh.identity) is original_actor)
+                    and scene.find(mesh.identity) is mesh and scene.actors.get(mesh.identity) is original_actor
+                    and scene.presentation(mesh.identity) == pose_witness)
 
         def pick():
             return (scene.pick_face_group(mesh.identity, owner.plotter.iren.get_event_position())
@@ -478,7 +585,7 @@ class MeshCommands:
             name = self.text('Mesh group {number}: {name}').format(number=group + 1, name=mesh.name)
             try:
                 candidate, sketch_id, initial = prepare_planar_group_sketch(
-                    graph, mesh, report, group, name, self.text('Mesh Group Plane'))
+                    graph, world_source, report, group, name, self.text('Mesh Group Plane'))
             except (ValueError, RuntimeError) as exc:
                 return refuse(exc)
             dialog.reject()
@@ -534,9 +641,7 @@ class MeshCommands:
         # implicit, select that row so its new group summary is discoverable.
         tree = owner.model_browser
         if not tree.selectedItems():
-            folder = tree.groups['Mesh Bodies']
-            index = next(i for i, mesh in enumerate(scene.meshes) if mesh.identity == source.identity)
-            if (row := folder.child(index)) is not None and not row.isHidden():
+            if (row := tree.mesh_item(source.identity)) is not None and not row.isHidden():
                 tree.setCurrentItem(row)
         if (documents := getattr(owner, 'documents', None)) is not None:
             documents.refresh()
@@ -624,12 +729,14 @@ class MeshCommands:
         before = scene.meshes
         manager = owner.action_manager
         document = getattr(getattr(owner, 'documents', None), 'current', None)
-        meshes = [mesh for mesh in before if mesh.visible and self._erase_fill_eligible(mesh)]
+        meshes = [mesh for mesh in before if scene.presentation(mesh.identity).visible and self._erase_fill_eligible(mesh)]
         by_id = {mesh.identity: mesh for mesh in meshes}
         selected = self.selected_ids()
+        poses = tuple((mesh.identity, scene.presentation(mesh.identity)) for mesh in meshes)
 
         def current():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and all(scene.presentation(identity) == pose for identity, pose in poses)
                     and owner.action_manager is manager
                     and getattr(getattr(owner, 'documents', None), 'current', None) is document
                     and owner._direct_model_allowed())
@@ -678,15 +785,17 @@ class MeshCommands:
             panel.deleteLater()
 
         try:
+            first_projection, world_first = self.world_edit_source(scene, first)
+            _, world_second = self.world_edit_source(scene, second)
             result = self.run_mesh_task(title, 'Joining matching prism caps…',
-                                        lambda cancelled: combine_prism_caps_copy(first, left, second, right,
+                                        lambda cancelled: combine_prism_caps_copy(world_first, left, world_second, right,
                                                                                  cancelled=cancelled))
             if result is None:
                 return False
             if not current():
                 raise ValueError('The mesh collection changed. No copy was created.')
             geometry, labels = result
-            with scene.review_group_result(first, geometry, labels, None, other_sources=(second,)):
+            with scene.review_group_result(first, geometry, labels, None, other_sources=(second,), world=True):
                 confirm = review_hosted_model_change(
                     owner, identity='meshCombinePrismsReview', title=title,
                     prompt='The joined mesh will be added as a new body.',
@@ -695,7 +804,10 @@ class MeshCommands:
                 return False
             if not current():
                 raise ValueError('The mesh collection changed. No copy was created.')
-            self.append_copy(scene, before, first, geometry, 'Joined prisms', face_groups=labels)
+            same_owner = (first.attachment is not None and second.attachment is not None
+                          and first.attachment.occurrence == second.attachment.occurrence)
+            self.append_copies(scene, before, first.name, ((geometry, 'Joined prisms'),), face_groups=labels,
+                               projection=first_projection if same_owner else None)
             owner.report_status(self.text('Added a joined prism copy. Both source meshes remain.'))
             return True
         except (ValueError, RuntimeError) as exc:
@@ -723,6 +835,14 @@ class MeshCommands:
             return False
         scene, before, source = chosen
         align = mode == 'align'
+        projection = None
+        pose_witness = scene.presentation(source.identity)
+        if align:
+            try:
+                projection, world_source = self.world_edit_source(scene, source)
+            except (ValueError, RuntimeError) as exc:
+                owner.report_status(self.text(str(exc)))
+                return False
         erase_fill = mode == 'erase_fill'
         planar_edit = mode in ('planar_reduce', 'planar_optimize', 'planar_refine')
         planar_refine = mode == 'planar_refine'
@@ -750,6 +870,7 @@ class MeshCommands:
 
         def still_open():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity) == pose_witness
                     and owner.action_manager is manager
                     and getattr(getattr(owner, 'documents', None), 'current', None) is document)
 
@@ -845,7 +966,7 @@ class MeshCommands:
                     return split_face_group(source, selection[0], angle, cancelled=cancelled)
                 if align:
                     target, distance, reversed_normal = settings
-                    return align_mesh_group_copy(source, selection[0], target, distance,
+                    return align_mesh_group_copy(world_source, selection[0], target, distance,
                                                  flip=reversed_normal, cancelled=cancelled)
                 if erase_fill:
                     return erase_fill_mesh_group_copy(source, selection[0], cancelled=cancelled)
@@ -890,7 +1011,7 @@ class MeshCommands:
                             'prism_cap': 'Mesh copy with moved prism cap',
                             'planar_optimize': 'Mesh copy with optimized planar group',
                             'planar_refine': 'Mesh copy with refined planar group'}[mode]
-                    self.append_copy(scene, before, source, geometry, name, face_groups=groups)
+                    self.append_copy(scene, before, source, geometry, name, face_groups=groups, projection=projection)
                     owner.report_status(self.text('Mesh copies added: {count}. Original kept.').format(count=1))
                 else:
                     self._apply_groups(scene, before, source, output)
@@ -912,19 +1033,28 @@ class MeshCommands:
         if selected is None:
             return False
         scene, before, source = selected
-        dialog = MoveMeshCopyDialog(source, owner.action_manager.document_units, owner.window, translate=self.text)
+        try:
+            projection, world_source = self.world_edit_source(scene, source)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        pose_witness = scene.presentation(source.identity)
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        dialog = MoveMeshCopyDialog(world_source, owner.action_manager.document_units, owner.window, translate=self.text)
         try:
             panel = getattr(owner, 'panel_inputs', None)
             result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
             if result != QtWidgets.QDialog.Accepted:
                 return False
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or scene.presentation(source.identity) != pose_witness
+                    or getattr(getattr(owner, 'documents', None), 'current', None) is not document
                     or not owner._direct_model_allowed()):
                 owner.report_status(self.text('The mesh collection changed. No copy was created.'))
                 return False
-            geometry = rigid_mesh_copy(source.geometry, *dialog.options(), center=dialog.center.currentData(),
+            geometry = rigid_mesh_copy(world_source.geometry, *dialog.options(), center=dialog.center.currentData(),
                                        ground=dialog.ground.isChecked())
-            self.append_copy(scene, before, source, geometry, 'Moved copy', face_groups=source.face_groups)
+            self.append_copy(scene, before, source, geometry, 'Moved copy', face_groups=source.face_groups, projection=projection)
         except (ValueError, RuntimeError) as error:
             owner.report_status(str(error))
             return False
@@ -950,7 +1080,7 @@ class MeshCommands:
                     and owner.action_manager is manager and manager.document_units == unit
                     and getattr(docs, 'current', None) is document and owner._direct_model_allowed())
 
-        if not source.visible or source.geometry.triangle_count >= MAX_REMESH_TRIANGLES:
+        if not scene.presentation(source.identity).visible or source.geometry.triangle_count >= MAX_REMESH_TRIANGLES:
             owner.report_status(self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.'))
             return False
         dialog = RemeshMeshCopyDialog(source, unit, owner.window, translate=self.text)
@@ -1054,10 +1184,19 @@ class MeshCommands:
         if selection is None:
             return False
         scene, before, source = selection
+        projection = None
+        pose_witness = scene.presentation(source.identity)
+        if scale:
+            try:
+                projection, world_source = self.world_edit_source(scene, source)
+            except (ValueError, RuntimeError) as exc:
+                owner.report_status(self.text(str(exc)))
+                return False
+
 
         def verify():
             if (owner.action_manager is not manager or getattr(owner, 'mesh_scene', None) is not scene
-                    or scene.meshes is not before or getattr(getattr(owner, 'documents', None), 'current', None) is not document
+                    or scene.meshes is not before or scene.presentation(source.identity) != pose_witness or getattr(getattr(owner, 'documents', None), 'current', None) is not document
                     or not owner._direct_model_allowed()):
                 raise ValueError('The mesh collection changed. No copy was created.')
 
@@ -1205,7 +1344,7 @@ class MeshCommands:
                 if scale:
                     if cancelled():
                         return None
-                    return ((scale_mesh_copy(source.geometry, values, center=pivot, ground=place), source.face_groups),)
+                    return ((scale_mesh_copy(world_source.geometry, values, center=pivot, ground=place), source.face_groups),)
                 change = orient_closed_shells_copy if orient else reverse_mesh_copy
                 copy = change(source, cancelled=cancelled)
                 return (copy,) if copy is not None else None
@@ -1214,7 +1353,8 @@ class MeshCommands:
             if result is None:
                 return False
             verify()
-            self.append_copies(scene, before, source.name, tuple((geometry, label, groups) for geometry, groups in result))
+            self.append_copies(scene, before, source.name, tuple((geometry, label, groups) for geometry, groups in result),
+                               attachment=source.attachment if projection is None else None, projection=projection)
         except (ValueError, RuntimeError) as exc:
             owner.report_status(self.text(str(exc)))
             return False
@@ -1350,6 +1490,12 @@ class MeshCommands:
         if chosen is None:
             return False
         scene, before, source = chosen
+        try:
+            _, world_source = self.world_edit_source(scene, source)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        pose_witness = scene.presentation(source.identity)
         graph, part = manager.parametric_graph, manager.current_part
         revision = graph.to_data() if graph is not None else None
         units = manager.document_units
@@ -1360,6 +1506,7 @@ class MeshCommands:
 
         def unchanged(*, inside_dialog=False):
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity) == pose_witness
                     and owner.action_manager is manager
                     and getattr(owner, 'documents', None) is tabs and getattr(tabs, 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
@@ -1372,7 +1519,7 @@ class MeshCommands:
             if not unchanged(inside_dialog=True):
                 raise ValueError('The model changed. No section sketch was created.')
             return self.run_mesh_task('Create Mesh Section Sketch', 'Computing mesh section…',
-                                      lambda cancelled: mesh_section_paths(source.geometry, *options,
+                                      lambda cancelled: mesh_section_paths(world_source.geometry, *options,
                                                                            cancelled=cancelled))
 
         def show_world_preview(options, paths):
@@ -1391,7 +1538,7 @@ class MeshCommands:
             scene.preview_section_fits(saved_world, draft_world)
 
         datums, selected_face = self._available_plane_frames(graph, part, manager)
-        dialog = MeshSectionDialog(owner.window, source, units, self.text, calculate,
+        dialog = MeshSectionDialog(owner.window, world_source, units, self.text, calculate,
                                    datum_planes=datums, selected_face=selected_face,
                                    show_world_preview=show_world_preview, show_world_fits=show_world_fits)
         try:
@@ -1440,7 +1587,13 @@ class MeshCommands:
         if choice is None:
             return False
         scene, before, source = choice
-        geometry = source.geometry
+        try:
+            _, world_source = self.world_edit_source(scene, source)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        pose_witness = scene.presentation(source.identity)
+        geometry = world_source.geometry
         if not 4 <= geometry.triangle_count <= MAX_FACETED_TRIANGLES:
             owner.report_status(self.text('Faceted conversion supports 4–1200 triangles.'))
             return False
@@ -1448,6 +1601,7 @@ class MeshCommands:
 
         def unchanged():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity) == pose_witness
                     and manager.parametric_graph is graph and manager.current_part is part
                     and getattr(manager, 'active_component_occurrence', None) is None
                     and owner._direct_model_allowed())
@@ -1498,6 +1652,12 @@ class MeshCommands:
         if choice is None:
             return False
         scene, before, source = choice
+        try:
+            _, world_source = self.world_edit_source(scene, source)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        pose_witness = scene.presentation(source.identity)
         graph, original = manager.parametric_graph, manager.current_part
         document = getattr(getattr(owner, 'documents', None), 'current', None)
         revision = graph.to_data() if graph is not None else None
@@ -1506,6 +1666,7 @@ class MeshCommands:
 
         def unchanged():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity) == pose_witness
                     and owner.action_manager is manager and manager.parametric_graph is graph and manager.current_part is original
                     and (graph is None or graph.to_data() == revision) and manager.document_units == units
                     and getattr(getattr(owner, 'documents', None), 'current', None) is document
@@ -1539,7 +1700,7 @@ class MeshCommands:
         try:
             if not unchanged():
                 raise ValueError('The source mesh or document changed.')
-            candidate = fit_mesh_tube(source, allowed, tapered=tapered)
+            candidate = fit_mesh_tube(world_source, allowed, tapered=tapered)
             if not unchanged():
                 raise ValueError('The source mesh or document changed.')
             summary = self.text('Verified surface deviation bound: {value:.6g} {unit}.').format(
@@ -1587,6 +1748,12 @@ class MeshCommands:
         if choice is None:
             return False
         scene, before, source = choice
+        try:
+            projection, world_source = self.world_edit_source(scene, source)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        pose_witness = scene.presentation(source.identity)
         manager = owner.action_manager
         graph, part = manager.parametric_graph, manager.current_part
         unit = manager.document_units
@@ -1596,6 +1763,7 @@ class MeshCommands:
 
         def unchanged():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity) == pose_witness
                     and owner.action_manager is manager and getattr(docs, 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
                     and manager.document_units == unit and (graph is None or graph.to_data() == revision)
@@ -1616,7 +1784,7 @@ class MeshCommands:
             fill = dialog.fill.currentData()
             result = self.run_mesh_task('Plane Cut as Copy', 'Cutting mesh…',
                                         lambda cancelled: cut_mesh_document_copy(
-                                            source, *settings, fill=fill, cancelled=cancelled))
+                                            world_source, *settings, fill=fill, cancelled=cancelled))
             if result is None:
                 return False
             if not unchanged():
@@ -1624,7 +1792,7 @@ class MeshCommands:
                 return False
             self.append_copies(scene, before, source.name, tuple(
                 (geometry, 'Positive side' if sign > 0 else 'Negative side', labels)
-                for sign, geometry, labels in result))
+                for sign, geometry, labels in result), projection=projection)
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False
@@ -1677,10 +1845,11 @@ class MeshCommands:
             task.timer.stop()
             progress.deleteLater()
 
-    def append_copy(self, scene, before, source, geometry, label, *, face_groups=b''):
-        self.append_copies(scene, before, source.name, ((geometry, label),), face_groups=face_groups)
+    def append_copy(self, scene, before, source, geometry, label, *, face_groups=b'', projection=None):
+        self.append_copies(scene, before, source.name, ((geometry, label),), face_groups=face_groups,
+                           attachment=source.attachment if projection is None else None, projection=projection)
 
-    def append_copies(self, scene, before, source_name, items, *, face_groups=b''):
+    def append_copies(self, scene, before, source_name, items, *, face_groups=b'', projection=None, attachment=None):
         owner = self.owner
         used = {mesh.name.casefold() for mesh in before}
         copies = []
@@ -1696,7 +1865,8 @@ class MeshCommands:
                     break
                 count += 1
             used.add(name.casefold())
-            copies.append(MeshBody(uuid4().hex, name, geometry, face_groups=labels))
+            copy = MeshBody(uuid4().hex, name, geometry, face_groups=labels, attachment=attachment)
+            copies.append(projection.store_world_copy(copy) if projection is not None else copy)
 
         def draw():
             owner.action_manager.refresh_camera_clipping()
@@ -1710,19 +1880,46 @@ class MeshCommands:
 
     def export(self):
         owner = self.owner
-        selected = self.choose('Export Mesh Body as OBJ')
+        title = 'Export Mesh Body as OBJ'
+        selected = self.choose(title)
         if selected is None:
             return False
         scene, before, source = selected
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, self.text('Export Mesh Body as OBJ'),
-                                                       '', self.text('Wavefront OBJ (*.obj)'))
-        if not path or getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before:
+        pose = scene.presentation(source.identity)
+        documents, manager = getattr(owner, 'documents', None), owner.action_manager
+        document = getattr(documents, 'current', None)
+
+        def keep_current():
+            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or owner.action_manager is not manager or scene.presentation(source.identity) != pose
+                    or getattr(owner, 'documents', None) is not documents
+                    or getattr(documents, 'current', None) is not document or not owner._direct_model_allowed()):
+                raise ValueError('The mesh or its component position changed. Open the export again.')
+
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, self.text(title), '',
+                                                       self.text('Wavefront OBJ (*.obj)'),
+                                                       options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+        if not path:
             return False
         try:
-            target = export_mesh_obj(path if path.casefold().endswith('.obj') else path + '.obj',
-                                     source.geometry, face_groups=source.face_groups)
-        except (OSError, ValueError) as error:
-            owner.report_status(str(error))
+            keep_current()
+            target = Path(path if path.casefold().endswith('.obj') else path + '.obj').absolute()
+            unchanged = review_export_targets(owner, (target,), identity='nativeOBJOverwriteReview',
+                                              title='Replace mesh files?', prompt='Replace these existing mesh files?',
+                                              translate=self.text)
+            if unchanged is None:
+                return False
+            keep_current()
+            _, world = self.world_edit_source(scene, source)
+
+            def before_replace():
+                keep_current()
+                unchanged()
+
+            target = export_mesh_obj(target, world.geometry, face_groups=world.face_groups,
+                                     before_replace=before_replace)
+        except (OSError, ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
             return False
         owner.report_status(self.text('Exported mesh (millimeters): {name}').format(name=target.name))
         return True
@@ -1737,15 +1934,21 @@ def create_mesh_tab(owner):
         ('create', 'Create', (
             ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
             ('tessellate_body', 'Tessellate Solid as Mesh…', commands.tessellate, 'tessellate_body'),
+            ('mesh_footprint', 'Project Mesh Footprint…', lambda: run_mesh_footprint(commands), 'mesh_section_sketch'),
             ('mesh_section_sketch', 'Create Mesh Section Sketch…', commands.section_sketch, 'mesh_section_sketch'),
+            ('mesh_section_stack', 'Create Mesh Section Stack…',
+             lambda: run_mesh_section_stack(commands), 'mesh_section_sketch'),
         )),
         ('inspect', 'Inspect', (
+            ('mesh_thickness', 'Inspect Mesh Thickness…', lambda: run_mesh_thickness(commands), 'measure'),
+            ('mesh_compare', 'Compare Mesh Surfaces…', lambda: run_mesh_comparison(commands), 'measure'),
             ('mesh_display_groups', 'Display Mesh Face Groups', commands.toggle_group_display, 'mesh_generate_face_groups'),
             ('mesh_inspect_groups', 'Inspect Mesh Face Groups…', commands.inspect_groups, 'inspect_body'),
         )),
         ('prepare', 'Prepare', (
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
             ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair, 'combine'),
+            ('mesh_batch_repair', 'Repair Mesh Bodies in Batch…', lambda: run_batch_mesh_repair(commands), 'combine'),
             ('mesh_orient_closed_shells', 'Orient Closed Mesh Shells as Copy…', commands.orient_shells, 'mirror'),
             ('mesh_remove_small_shells', 'Remove Small Mesh Shells as Copy…', commands.remove_small_shells, 'clear_selection'),
             ('mesh_generate_face_groups', 'Generate Face Groups…', commands.group_faces, 'mesh_generate_face_groups'),
@@ -1756,6 +1959,9 @@ def create_mesh_tab(owner):
             ('mesh_clear_face_groups', 'Clear Face Groups', commands.clear_groups, 'clear_selection'),
         )),
         ('modify', 'Modify', (
+            ('mesh_boolean', 'Boolean Mesh Bodies…', lambda: run_mesh_boolean(commands), 'combine'),
+            ('mesh_undo', 'Undo Mesh Change', commands.undo_mesh, 'undo'),
+            ('mesh_redo', 'Redo Mesh Change', commands.redo_mesh, 'redo'),
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
             ('mesh_align_group', 'Align Mesh Group to Plane as Copy…', commands.align_group, 'move'),
             ('mesh_combine_prisms', 'Combine Prisms as Copy…', commands.combine_prisms, 'mesh_plane_cut'),
@@ -1775,10 +1981,15 @@ def create_mesh_tab(owner):
             ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
             ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
             ('mesh_convert_prismatic', 'Convert Mesh: Prismatic…', commands.convert_prismatic, 'mesh_convert_faceted'),
+            ('mesh_reconstruct_batch', 'Reconstruct Meshes in Batch…',
+             lambda: run_batch_mesh_reconstruction(commands), 'mesh_convert_faceted'),
             ('mesh_fit_analytic_tube', 'Fit Hollow Tube…', commands.convert_analytic_tube, 'mesh_convert_faceted'),
         )),
         ('export', 'Export', (
             ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),
+            ('mesh_export_native_stl', 'Export Mesh Bodies as STL…', lambda: export_native_stl(commands), 'export'),
+            ('mesh_export_native_3mf', 'Export Mesh Bodies as 3MF…',
+             lambda: export_native_stl(commands, three_mf=True), 'export'),
             ('save_as_mesh', 'Export Solid Bodies as STL / 3MF…', lambda: save_mesh_command(owner), 'export'),
         )),
     )
@@ -1789,7 +2000,7 @@ def create_mesh_tab(owner):
         for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
             action.setIcon(tool_icon(icon))
         group.populate({name for name, _, _, _ in entries if name not in {'mesh_clear_face_groups', 'mesh_combine_face_groups', 'mesh_split_face_group',
-                                                                      'mesh_extract_face_groups', 'mesh_remove_face_groups'}})
+                                                                      'mesh_extract_face_groups', 'mesh_remove_face_groups', 'mesh_undo', 'mesh_redo'}})
         commands.groups.append(group)
         group.refresh_context_availability = commands.refresh_availability
         group.menu.aboutToShow.connect(commands.refresh_availability)

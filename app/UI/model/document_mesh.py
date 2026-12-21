@@ -11,6 +11,7 @@ import numpy as np
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.mesh_3mf import read_3mf_geometry
+from UI.model.mesh_attachment import MeshAttachment
 
 MAX_MESHES = 24
 MAX_TRIANGLES = 500_000
@@ -86,8 +87,11 @@ class MeshBody:
     geometry: TriangleGeometry
     visible: bool = True
     face_groups: bytes = b''
+    attachment: MeshAttachment | None = None
 
     def __post_init__(self):
+        if self.attachment is not None and not isinstance(self.attachment, MeshAttachment):
+            raise ValueError('Invalid native mesh component attachment.')
         _validate_metadata(self.metadata())
         if not isinstance(self.geometry, TriangleGeometry) or type(self.face_groups) is not bytes:
             raise ValueError('Invalid mesh body.')
@@ -102,6 +106,8 @@ class MeshBody:
         data = {'id': self.identity, 'name': self.name, 'visible': self.visible}
         if self.face_groups:
             data['has_face_groups'] = True
+        if self.attachment is not None:
+            data['attachment'] = self.attachment.to_payload()
         return data
 
     @property
@@ -131,12 +137,14 @@ def mesh_group_entry(identity):
 
 def _validate_metadata(item):
     fields = {'id', 'name', 'visible'}
-    if (not isinstance(item, dict) or set(item) not in (fields, fields | {'has_face_groups'})
+    if (not isinstance(item, dict) or not fields <= item.keys() <= fields | {'has_face_groups', 'attachment'}
             or ('has_face_groups' in item and item['has_face_groups'] is not True)
             or not isinstance(item['id'], str) or _ID.fullmatch(item['id']) is None
             or not isinstance(item['name'], str) or not item['name'].strip() or len(item['name']) > 120
             or not item['name'].isprintable() or type(item['visible']) is not bool):
         raise ValueError('Invalid mesh body metadata.')
+    if 'attachment' in item:
+        MeshAttachment.from_payload(item['attachment'])
 
 
 def mesh_manifest(value):
@@ -286,12 +294,14 @@ def _obj(data):
             rank[np.asarray(labels, dtype='<u4')], rank[0])
 
 
-def read_mesh(path, *, units='mm', center=False, ground=False):
+def read_mesh(path, *, units='mm', center=False, ground=False, group_colors=False):
     """Read bounded STL, OBJ or 3MF, in world-space millimeters."""
     path = Path(path)
     suffix = path.suffix.casefold()
     if suffix not in ('.stl', '.obj', '.3mf'):
         raise ValueError('Choose an STL, OBJ, or 3MF mesh file.')
+    if type(group_colors) is not bool:
+        raise ValueError('Choose valid 3MF face group options.')
     if suffix != '.3mf' and units not in LENGTH_UNITS:
         raise ValueError('Choose valid source mesh units.')
     if type(center) is bool:  # Existing callers: True meant the XY footprint only.
@@ -312,7 +322,11 @@ def read_mesh(path, *, units='mm', center=False, ground=False):
     elif suffix == '.obj':
         points, faces, labels, default_group = _obj(data)
     else:
-        points, faces = read_3mf_geometry(data, point_limit=MAX_POINTS, triangle_limit=MAX_TRIANGLES)
+        result = read_3mf_geometry(data, point_limit=MAX_POINTS, triangle_limit=MAX_TRIANGLES,
+                                   with_groups=group_colors)
+        points, faces = result[:2]
+        if group_colors:
+            labels, default_group = result[2], 0
     points = np.asarray(points, dtype='<f8')
     if suffix != '.3mf':
         points *= LENGTH_UNITS[units]

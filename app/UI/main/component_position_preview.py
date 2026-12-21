@@ -4,6 +4,7 @@ import build123d as cad
 import numpy as np
 
 from UI.main.joint_symbols import JOINT_SYMBOL_PREFIX
+from UI.main.mesh_placement_preview import MeshPlacementPreview
 from UI.main.move_display_preview import IndependentMoveDisplayPreview, MoveDisplayPreview, display_location_matrix
 from UI.model.component_placement import has_offset
 from UI.model.component_rigid_motion import RootRigidMotion, same_world_placement
@@ -15,7 +16,7 @@ _PREFIX = 'fluent_component_position_'
 class ComponentPositionPreview:
     """Keep the original B-rep, document, and history untouched until capture."""
 
-    def __init__(self, manager, graph, indices):
+    def __init__(self, manager, graph, indices, *, mesh_scene=None, occurrence=None):
         self.manager = manager
         self.graph = graph
         self.part = graph.latest_solid
@@ -27,12 +28,14 @@ class ComponentPositionPreview:
         self.clip = tuple(self.camera.GetClippingRange())
         self.symbols = ()
         self.offset = None
+        self.occurrence = occurrence
+        self.mesh_preview = MeshPlacementPreview(mesh_scene, (occurrence,) if occurrence is not None else ())
 
     def current(self):
         return (self.manager.parametric_graph is self.graph and self.manager.current_part is self.part
                 and self.manager.active_component_occurrence is None and self.plotter is self.manager.plotter
                 and not getattr(self.plotter, '_closed', False)
-                and self.plotter.actors.get('main_part') is self.source)
+                and self.plotter.actors.get('main_part') is self.source and self.mesh_preview.current())
 
     def update(self, offset, *, render=True):
         if not self.current():
@@ -51,9 +54,13 @@ class ComponentPositionPreview:
                                  and actor.GetVisibility())
             for _, actor in self.symbols:
                 actor.SetVisibility(False)
-        if not self.display.apply_display_matrix(display_location_matrix(cad.Pos(*offset))):
+        location = cad.Pos(*offset)
+        if (not self.display.apply_display_matrix(display_location_matrix(location))
+                or not self.mesh_preview.update({self.occurrence: location})):
             self.restore()
             return False
+        if self.mesh_preview.witnesses:
+            self.manager.refresh_camera_clipping()
         self.offset = offset
         if render:
             self.plotter.render()
@@ -62,6 +69,7 @@ class ComponentPositionPreview:
     def restore(self, *, restore_clipping=True):
         active = self.display.source is not None
         same = self.current()
+        self.mesh_preview.restore()
         self.display.close(refresh_clipping=False)
         if not getattr(self.plotter, '_closed', False):
             for name, actor in self.symbols:
@@ -84,8 +92,12 @@ class ComponentPositionPreview:
 class ComponentPositionSetPreview(ComponentPositionPreview):
     """Draw the proposed position of each participant against one installed graph."""
 
-    def __init__(self, manager, graph, groups, *, hidden_indices, installed_offsets):
+    def __init__(self, manager, graph, groups, *, hidden_indices, installed_offsets, mesh_scene=None, occurrences=()):
         super().__init__(manager, graph, ())
+        self.mesh_occurrences = tuple(occurrences)
+        if self.mesh_occurrences and len(self.mesh_occurrences) != len(groups):
+            raise ValueError('Each component preview needs one occurrence identity.')
+        self.mesh_preview = MeshPlacementPreview(mesh_scene, self.mesh_occurrences)
         self.display = IndependentMoveDisplayPreview(manager, actor_prefix='fluent_component_set_')
         self.groups = tuple(groups)
         self.keys = tuple(f'member_{index}' for index in range(len(groups)))
@@ -129,9 +141,12 @@ class ComponentPositionSetPreview(ComponentPositionPreview):
                     actor.SetVisibility(False)
             transforms = {key: display_location_matrix(location)
                           for key, location in zip(self.keys, locations, strict=True)}
-            if not self.display.apply_group_matrices(transforms):
+            poses = dict(zip(self.mesh_occurrences, locations, strict=True)) if self.mesh_occurrences else {}
+            if not self.display.apply_group_matrices(transforms) or not self.mesh_preview.update(poses):
                 self.restore()
                 return False
+            if self.mesh_preview.witnesses:
+                self.manager.refresh_camera_clipping()
             self.offset = offsets
             if render:
                 self.plotter.render()

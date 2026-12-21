@@ -207,17 +207,22 @@ class MeshWorkflowTest(unittest.TestCase):
         self.assertNotIn('main_part', plotter.actors)
         selected = browser.groups['Mesh Bodies'].child(0)
         self.assertEqual(selected.text(0), 'plate')
-        # Mesh ribbon commands use Browser preselection, without adding a
-        # solid object selection or enabling the mesh's viewport picker.
+        # Mesh rows have a first-class project key for exact queries and
+        # saved sets, but cannot select a native solid or enable direct picking.
         self.assertTrue(selected.flags() & QtCore.Qt.ItemIsSelectable)
         browser.setCurrentItem(selected)
         self.assertEqual(browser.selectedItems(), [selected])
-        self.assertIsNone(selected.data(0, browser.OBJECT_ROLE))
-        self.assertFalse(manager.project_selection.keys())
+        mesh_key = ('mesh', mesh.identity)
+        self.assertEqual(selected.data(0, browser.OBJECT_ROLE), mesh_key)
+        self.assertIs(browser.item_for_object_key(mesh_key), selected)
+        owner.select_project_objects([mesh_key])
+        self.assertEqual(manager.project_selection.keys(), {mesh_key})
+        self.assertFalse(manager.selected_face_ids)
         self.assertFalse(actor.GetPickable())
         fingerprint = owner.document_fingerprint()
         selected.setCheckState(0, QtCore.Qt.Unchecked)
         self.assertFalse(actor.GetVisibility())
+        self.assertFalse(manager.project_selection.keys())
         self.assertNotEqual(owner.document_fingerprint(), fingerprint)
         self.assertEqual(owner.capture_document_state()['meshes'], owner.document_meshes())
 

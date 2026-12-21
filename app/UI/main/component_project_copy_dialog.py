@@ -6,8 +6,7 @@ from PySide6 import QtWidgets
 
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.project_workspaces import project_filename
-from UI.model.component_graph import root_component_solids
-from UI.model.component_project_copy import write_component_project
+from UI.model.component_project_copy import component_copy_members, write_component_project
 
 
 def save_component_copy_as(owner, occurrence):
@@ -23,16 +22,19 @@ def save_component_copy_as(owner, occurrence):
     fingerprint = owner.document_fingerprint()
     before = graph.to_data()
     units = manager.document_units
+    document_meshes = getattr(owner, 'document_meshes', tuple)
+    meshes = document_meshes()
 
     def current():
         return (owner.documents is documents and documents.current is document
                 and owner.action_manager is manager and manager.parametric_graph is graph
                 and manager.current_part is graph.latest_solid and manager.active_component_occurrence is None
                 and owner._direct_model_allowed() and documents.can_switch()
-                and owner.document_fingerprint() == fingerprint and graph.to_data() == before)
+                and owner.document_fingerprint() == fingerprint and graph.to_data() == before
+                and document_meshes() is meshes)
 
     try:
-        record, members = root_component_solids(graph, occurrence)
+        record, members, owned = component_copy_members(graph, occurrence, meshes)
         name = record.definition.name
         try:
             suggested = project_filename(name)
@@ -49,15 +51,16 @@ def save_component_copy_as(owner, occurrence):
         path = path.with_name(project_filename(path.name))
         if documents.document_at_path(path) is not None:
             raise ValueError('That project is open in another tab. Choose a different path.')
-        rows = [name, tr('Solid bodies: {count}').format(count=len(members)), str(path)]
+        rows = [name, tr('Solid bodies: {count}').format(count=len(members)),
+                tr('Mesh bodies: {count}').format(count=len(owned)), str(path)]
         if review_hosted_model_change(
                 owner, identity='saveComponentProjectCopy', title='Save Component Copy As…',
                 prompt='Save the selected component as a new independent project?',
-                explanation='The copy keeps exact solid geometry, placement and materials, not the assembly history.',
+                explanation='The copy keeps solids, owned meshes, placement and solid materials, not the assembly history.',
                 action='Save Component Copy', details=('Component and destination:', rows),
                 project_review=True) is not True:
             return False
-        result = write_component_project(path, graph, occurrence, units, current)
+        result = write_component_project(path, graph, occurrence, units, current, meshes=meshes)
         documents.remember(str(result))
         owner.report_status(tr('Saved independent component copy: {name}').format(name=result.name))
         return True

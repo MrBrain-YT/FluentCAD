@@ -103,7 +103,7 @@ def _compact_faces(source, mask):
     return copy, local_labels.astype('<u4', copy=False).tobytes()
 
 
-def remove_small_shells_copy(source, percent, *, cancelled=None):
+def remove_small_shells_copy(source, percent, *, cancelled=None, allow_unchanged=False):
     """Remove whole disconnected islands below a relative surface area, not isolated facets."""
     if type(percent) not in (int, float) or not .001 <= percent <= 99.:
         raise ValueError('Enter an area threshold between 0.001% and 99%.')
@@ -120,6 +120,8 @@ def remove_small_shells_copy(source, percent, *, cancelled=None):
         return None
     count = int(labels.max()) + 1
     if count < 2:
+        if allow_unchanged:
+            return source.geometry, source.face_groups, 0
         raise ValueError('The mesh has no separate shell to remove.')
     a, b, c = geometry.points[geometry.faces].transpose(1, 0, 2)
     doubled_area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
@@ -127,6 +129,8 @@ def remove_small_shells_copy(source, percent, *, cancelled=None):
     keep = areas >= areas.max() * (percent / 100.)
     removed = int(np.count_nonzero(~keep))
     if not removed:
+        if allow_unchanged:
+            return source.geometry, source.face_groups, 0
         raise ValueError('No shell is smaller than the selected area threshold.')
     if cancelled is not None and cancelled():
         return None
@@ -138,7 +142,7 @@ def remove_small_shells_copy(source, percent, *, cancelled=None):
 MAX_ORIENT_SHELLS = 64
 
 
-def orient_closed_shells_copy(source, *, cancelled=None):
+def orient_closed_shells_copy(source, *, cancelled=None, allow_unchanged=False):
     """Make neighboring edges consistent and orient isolated closed shells outward.
 
     Reject touching or overlapping shell bounds: positive volume on every
@@ -207,6 +211,8 @@ def orient_closed_shells_copy(source, *, cancelled=None):
         return None
     changed = np.flatnonzero(flipped)
     if not len(changed):
+        if allow_unchanged:
+            return source.geometry, source.face_groups
         raise ValueError('All closed shells already have consistent outward normals.')
     result = faces.copy()
     result[changed] = faces[changed][:, (0, 2, 1)]

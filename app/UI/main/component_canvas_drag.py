@@ -44,7 +44,9 @@ class ComponentCanvasDrag:
         self.owner = owner
         self.manager = owner.action_manager
         self.plan = plan
-        self.preview = ComponentPositionPreview(self.manager, plan.graph, plan.indices)
+        self.preview = ComponentPositionPreview(self.manager, plan.graph, plan.indices,
+                                                mesh_scene=getattr(owner, 'mesh_scene', None),
+                                                occurrence=plan.occurrence)
         self.source = self.preview.source
         self.source_mesh = self.source.GetMapper().GetInput()
         self.renderer = renderer

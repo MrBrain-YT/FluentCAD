@@ -1,4 +1,4 @@
-"""Geometry-only reader for bounded, single-model core 3MF packages.
+"""Bounded core 3MF geometry and optional flat material partitions.
 
 Units, object/build semantics and row-vector transforms are defined by
 https://3mf.io/spec/core-v1-3-0/. Nothing is extracted or fetched.
@@ -17,6 +17,7 @@ import numpy as np
 
 
 _CORE = '{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}'
+_MATERIAL = '{http://schemas.microsoft.com/3dmanufacturing/material/2015/02}'
 _RELS = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 _START_PART = 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel'
 _UNITS = {'micron': .001, 'millimeter': 1., 'centimeter': 10.,
@@ -30,6 +31,8 @@ _MAX_INSTANCES = 8192
 _MAX_DEPTH = 32
 _MAX_NUMBER = 1e9
 _INDEX = re.compile(r'[0-9]{1,10}', re.ASCII)
+_COLOR = re.compile(r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?', re.ASCII)
+_MAX_PROPERTY_VALUES = 32_768
 
 
 def _archive_name(name):
@@ -150,8 +153,50 @@ def _transform(element):
     return result
 
 
-def _resources(model, point_limit, triangle_limit):
+def _property_tables(resources):
+    recognized = {_CORE + 'basematerials': (_CORE + 'base', 'displaycolor'),
+                  _MATERIAL + 'colorgroup': (_MATERIAL + 'color', 'color')}
+    tables, values_seen = {}, 0
+    for node in resources:
+        if node.tag not in recognized or 'id' not in node.attrib:
+            continue
+        tag, attribute = recognized[node.tag]
+        if (not len(node) or values_seen + len(node) > _MAX_PROPERTY_VALUES
+                or any(child.tag != tag or not _COLOR.fullmatch(child.get(attribute, '')) for child in node)):
+            # An unsupported/invalid paint resource is not a geometry error
+            # and is never dereferenced or treated as a valid group.
+            continue
+        identity = _index(node.attrib['id'], positive=True)
+        tables[identity] = len(node)
+        values_seen += len(node)
+    return tables
+
+
+def _flat_triangle_properties(node, triangle_nodes, tables):
+    rows = np.zeros(len(triangle_nodes), dtype=np.int64)
+    default_pid, default_index = node.get('pid'), node.get('pindex')
+    for index, triangle in enumerate(triangle_nodes):
+        try:
+            raw_id = triangle.get('pid', default_pid)
+            if raw_id is None or (pid := _index(raw_id, positive=True)) not in tables:
+                continue
+            raw_index = triangle.get('p1', default_index)
+            if raw_index is None:
+                continue
+            first = _index(raw_index)
+            if first >= tables[pid] or any(_index(triangle.get(key, raw_index)) != first for key in ('p2', 'p3')):
+                continue
+        except ValueError:
+            continue
+        # A nonzero integer key keeps resources distinct even when their
+        # swatch colors coincide. Zero is reserved for ungrouped triangles.
+        rows[index] = (pid << 16) + first + 1
+    return rows
+
+
+def _resources(model, point_limit, triangle_limit, with_groups):
     [resources] = model.findall(_CORE + 'resources')
+    props = _property_tables(resources) if with_groups else {}
     objects = {}
     all_ids = set()
     points_used = triangles_used = 0
@@ -181,7 +226,8 @@ def _resources(model, point_limit, triangle_limit):
             if (len(points) != len(vertex_nodes) or len(indices) != len(triangle_nodes)
                     or any(max(face) >= len(points) for face in indices)):
                 raise ValueError('Invalid 3MF mesh or triangle indices.')
-            objects[identity] = ('mesh', (points, np.asarray(indices, dtype=np.uint32)))
+            labels = _flat_triangle_properties(node, triangle_nodes, props) if props else None
+            objects[identity] = ('mesh', (points, np.asarray(indices, dtype=np.uint32), labels))
         else:
             group = components[0]
             if not 1 <= len(group) <= _MAX_INSTANCES:
@@ -197,15 +243,15 @@ def _resources(model, point_limit, triangle_limit):
     return objects
 
 
-def _geometry(model, point_limit, triangle_limit):
+def _geometry(model, point_limit, triangle_limit, with_groups):
     [build] = model.findall(_CORE + 'build')
     if not 1 <= len(build) <= _MAX_INSTANCES:
         raise ValueError('The 3MF has no build items or exceeds the supported limit.')
     unit = _UNITS.get(model.get('unit', 'millimeter'))
     if unit is None:
         raise ValueError('The 3MF uses an unsupported model unit.')
-    objects = _resources(model, point_limit, triangle_limit)
-    points, faces = [], []
+    objects = _resources(model, point_limit, triangle_limit, with_groups)
+    points, faces, groups = [], [], []
     point_count = triangle_count = visits = 0
 
     def append(identity, matrix, ancestry):
@@ -222,7 +268,7 @@ def _geometry(model, point_limit, triangle_limit):
             for child, local in data:
                 append(child, local @ matrix, (*ancestry, identity))
             return
-        vertices, triangles = data
+        vertices, triangles, labels = data
         if point_count + len(vertices) > point_limit or triangle_count + len(triangles) > triangle_limit:
             raise ValueError('Instanced 3MF geometry exceeds the supported limits.')
         linear, offset = matrix[:3, :3], matrix[3, :3]
@@ -233,6 +279,8 @@ def _geometry(model, point_limit, triangle_limit):
             triangles = triangles[:, (0, 2, 1)]
         points.append(pos)
         faces.append(triangles + point_count)
+        if with_groups:
+            groups.append(labels if labels is not None else np.zeros(len(triangles), dtype=np.int64))
         point_count += len(vertices)
         triangle_count += len(triangles)
 
@@ -241,14 +289,18 @@ def _geometry(model, point_limit, triangle_limit):
         raise ValueError('The 3MF does not contain build items.')
     for item in items:
         append(_index(item.attrib['objectid'], positive=True), _transform(item), ())
-    return np.concatenate(points), np.concatenate(faces)
+    geometry = np.concatenate(points), np.concatenate(faces)
+    if not with_groups:
+        return geometry
+    labels = np.concatenate(groups)
+    return (*geometry, labels if np.any(labels) else None)
 
 
-def read_3mf_geometry(data, *, point_limit, triangle_limit):
+def read_3mf_geometry(data, *, point_limit, triangle_limit, with_groups=False):
     """Return world-space millimeter vertices and triangles of core build items."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             model = _model_root(archive)
-        return _geometry(model, point_limit, triangle_limit)
+        return _geometry(model, point_limit, triangle_limit, with_groups)
     except (zipfile.BadZipFile, ET.ParseError, KeyError, NotImplementedError, OSError, zlib.error) as exc:
         raise ValueError('Invalid or unsupported 3MF mesh package.') from exc

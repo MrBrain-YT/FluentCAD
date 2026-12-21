@@ -8,7 +8,11 @@ from UI.main.model_change_review import review_hosted_model_change
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_mesh_axial import MeshFitDeviationError, fit_axial_mesh
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES
+from UI.model.document_mesh_cone import fit_conical_mesh
 from UI.model.document_mesh_prism_fit import fit_prism_mesh
+from UI.model.document_mesh_polygonal_prism import fit_polygonal_prism
+from UI.model.document_mesh_sphere import fit_spherical_mesh
+from UI.model.document_mesh_torus import fit_toroidal_mesh
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.project_insert import append_frozen_solids
 
@@ -29,6 +33,10 @@ class MeshPrismaticOptions(QtWidgets.QDialog):
         self.mode.setObjectName('meshPrismaticShape')
         self.mode.addItem(translate('Axial solid or tube'), 'axial')
         self.mode.addItem(translate('Straight prism with optional round bores'), 'prism')
+        self.mode.addItem(translate('Closed sphere'), 'sphere')
+        self.mode.addItem(translate('Cone with an apex'), 'cone')
+        self.mode.addItem(translate('Closed ring torus'), 'torus')
+        self.mode.addItem(translate('Concave polygonal prism'), 'polygonal')
         layout.addRow(translate('Analytic shape'), self.mode)
         info = QtWidgets.QLabel(self)
         info.setTextFormat(QtCore.Qt.PlainText)
@@ -37,6 +45,10 @@ class MeshPrismaticOptions(QtWidgets.QDialog):
         helps = (
             'Use flat end caps and 2–12 matching circular stations. Cylindrical and tapered sections may be mixed.',
             'Use a convex straight outline and up to eight parallel round bores through both ends.',
+            'Use one watertight spherical mesh. If any triangle exceeds the reviewed tolerance, no solid is created.',
+            'Use a closed cone with one flat circular base and one centered point. Use Axial for a truncated cone.',
+            'Use a closed torus sampled on a regular grid in both circular directions. Twisted grids are not supported.',
+            'Use matching polygonal profiles on both ends. Concavities and up to eight straight through-openings are supported.',
         )
         self.mode.currentIndexChanged.connect(lambda value: info.setText(translate(helps[value])))
         info.setText(translate(helps[0]))
@@ -69,6 +81,32 @@ def _review_details(candidate, mode, text, units):
                 values['inner'] = 2. * station.inner_mm / divisor
                 line = text('Z {z:.6g}: outer Ø{outer:.6g}, bore Ø{inner:.6g} {unit}')
             rows.append(line.format(**values))
+    elif mode == 'sphere':
+        caption = text('Spherical fit')
+        x, y, z = (value / divisor for value in candidate.center)
+        rows = [text('Center: X {x:.6g}, Y {y:.6g}, Z {z:.6g} {unit}').format(x=x, y=y, z=z, unit=units),
+                text('Diameter: {value:.6g} {unit}').format(value=2. * candidate.radius / divisor, unit=units)]
+    elif mode == 'cone':
+        caption = text('Conical fit')
+        x, y, z = (value / divisor for value in candidate.apex)
+        rows = [text('Apex: X {x:.6g}, Y {y:.6g}, Z {z:.6g} {unit}').format(x=x, y=y, z=z, unit=units),
+                text('Base diameter: {value:.6g} {unit}').format(value=2. * candidate.radius / divisor, unit=units),
+                text('Height: {value:.6g} {unit}').format(value=candidate.height / divisor, unit=units),
+                text('Verified rings: {count}').format(count=candidate.rings)]
+    elif mode == 'torus':
+        caption = text('Toroidal fit')
+        x, y, z = (value / divisor for value in candidate.center)
+        rows = [text('Center: X {x:.6g}, Y {y:.6g}, Z {z:.6g} {unit}').format(x=x, y=y, z=z, unit=units),
+                text('Major radius: {value:.6g} {unit}').format(value=candidate.major_radius / divisor, unit=units),
+                text('Tube radius: {value:.6g} {unit}').format(value=candidate.minor_radius / divisor, unit=units),
+                text('Verified periodic grid: {major} × {minor}').format(major=candidate.major_stations,
+                                                                         minor=candidate.minor_stations)]
+    elif mode == 'polygonal':
+        caption = text('Polygonal prism cross-section')
+        rows = [text('{count} straight sides · {height:.6g} {unit} high').format(
+            count=candidate.outer_sides, height=candidate.height / divisor, unit=units)]
+        rows.extend(text('Opening {index}: {sides} straight sides').format(index=i, sides=sides)
+                    for i, sides in enumerate(candidate.openings, 1))
     else:
         caption = text('Prism cross-section')
         rows = [text('{count} straight sides · {height:.6g} {unit} high').format(
@@ -96,6 +134,12 @@ def convert_prismatic_mesh(commands):
     if selection is None:
         return False
     scene, before, source = selection
+    try:
+        _, world_source = commands.world_edit_source(scene, source)
+    except (ValueError, RuntimeError) as exc:
+        owner.report_status(text(str(exc)))
+        return False
+    pose_witness = scene.presentation(source.identity)
     if not 4 <= source.geometry.triangle_count <= MAX_FACETED_TRIANGLES:
         owner.report_status(text('Faceted conversion supports 4–1200 triangles.'))
         return False
@@ -105,6 +149,7 @@ def convert_prismatic_mesh(commands):
 
     def current():
         return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                and scene.presentation(source.identity) == pose_witness
                 and owner.action_manager is manager and owner.plotter is plotter
                 and manager.parametric_graph is graph and manager.current_part is part
                 and (graph is None or graph.to_data() == revision)
@@ -121,7 +166,7 @@ def convert_prismatic_mesh(commands):
     preview_name = f'mesh-prismatic-preview-{uuid4().hex}'
     try:
         require_current()
-        panel = MeshPrismaticOptions(owner.window, source, units, text)
+        panel = MeshPrismaticOptions(owner.window, world_source, units, text)
         try:
             if owner.exec_viewport_tool(panel) != QtWidgets.QDialog.Accepted:
                 return False
@@ -129,10 +174,12 @@ def convert_prismatic_mesh(commands):
         finally:
             panel.deleteLater()
         require_current()
-        fit = fit_axial_mesh if mode == 'axial' else fit_prism_mesh
+        fit = {'axial': fit_axial_mesh, 'prism': fit_prism_mesh,
+               'sphere': fit_spherical_mesh, 'cone': fit_conical_mesh, 'torus': fit_toroidal_mesh,
+               'polygonal': fit_polygonal_prism}[mode]
         def calculate(cancelled):
             try:
-                return fit(source, limit, cancelled=cancelled)
+                return fit(world_source, limit, cancelled=cancelled)
             except MeshFitDeviationError as error:
                 # The worker bridge only returns text for unhandled errors.
                 # Retain this typed result for localized document-unit display.

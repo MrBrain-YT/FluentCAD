@@ -296,7 +296,9 @@ def position_components(owner, occurrences=None, *, editing=None, rigid=False):
                 if name in getattr(browser, 'hidden_body_ids', ())}
 
         preview = ComponentPositionSetPreview(manager, graph, tuple(member.indices for member in plan.members),
-                                              hidden_indices=hidden_indices, installed_offsets=initial)
+                                              hidden_indices=hidden_indices, installed_offsets=initial,
+                                              mesh_scene=getattr(owner, 'mesh_scene', None),
+                                              occurrences=tuple(member.occurrence for member in plan.members))
         if not preview.available():
             raise ValueError('All selected components must be visible in the current model to capture their positions.')
     except (ValueError, RuntimeError) as exc:

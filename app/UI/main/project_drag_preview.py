@@ -8,6 +8,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import TriangleGeometry, mesh_entry
+from UI.model.feature_graph import FeatureGraph
+from UI.model.mesh_attachment import MeshAttachment, has_mesh_attachments
+from UI.model.mesh_component_document import MeshComponentFrames
 from UI.model.snapshot import _read_shape, _snapshot_archive
 
 
@@ -19,15 +22,41 @@ def saved_mesh_thumbnail_geometry(path, triangle_budget):
     points, faces = [], []
     with _snapshot_archive(path) as (manifest, read, _):
         meshes = manifest.get('meshes', [])
-        featured = ([mesh for mesh in meshes if mesh['visible']] or meshes)[:triangle_budget]
-        if not featured:
-            return points, faces
+        frames = None
+        if has_mesh_attachments(meshes):
+            serialized = manifest.get('feature_graph')
+            steps = serialized.get('features') if isinstance(serialized, dict) else None
+            if isinstance(steps, list) and 1 <= len(steps) <= 64:
+                # A stale saved mesh pose is misleading. Rebuild only a
+                # small bounded graph in the thumbnail worker; otherwise
+                # omit affected meshes rather than guess their positions.
+                try:
+                    frames = MeshComponentFrames(FeatureGraph.from_data(serialized))
+                except (ValueError, RuntimeError):
+                    frames = None
+        visibility = manifest.get('visibility') or {}
+        hidden_owners = set(visibility.get('hidden_components', ()))
+        available = []
+        for record in meshes:
+            binding = MeshAttachment.from_payload(record['attachment']) if 'attachment' in record else None
+            if binding is None:
+                available.append((record, None, None))
+            elif frames is not None and binding.occurrence not in hidden_owners:
+                pose = frames.resolve(binding.occurrence)
+                if pose is not None:
+                    available.append((record, binding, pose))
+        featured = ([item for item in available if item[0]['visible']]
+                    or [item for item in available if item[1] is None])[:triangle_budget]
         remaining = triangle_budget
-        for index, record in enumerate(featured):
+        for index, (record, binding, pose) in enumerate(featured):
             geometry = TriangleGeometry.unpack(read(mesh_entry(record['id'])))
             budget = max(1, remaining // (len(featured) - index))
             step = math.ceil(geometry.triangle_count / budget)
             triangles = geometry.points[geometry.faces[::step]]
+            if binding is not None and not binding.authored_frame.equivalent(pose):
+                triangles = binding.authored_frame.points_to(triangles, pose)
+                if not all(abs(value) <= 1.e9 for value in (float(triangles.max()), float(triangles.min()))):
+                    continue
             start = len(points)
             points.extend(triangles.reshape(-1, 3).tolist())
             faces.extend((vertex, vertex + 1, vertex + 2)
@@ -37,7 +66,7 @@ def saved_mesh_thumbnail_geometry(path, triangle_budget):
 
 
 def render_project_thumb(path):
-    """Render saved geometry only; never rebuild history or open a full document."""
+    """Render saved geometry without opening a document or an OpenGL viewport."""
     with zipfile.ZipFile(path) as archive:
         try:
             entry = archive.getinfo('current.brep')

@@ -180,7 +180,20 @@ def _members(features, results, definition, body_names, *, descendants=None):
 
 def placement_world_transform(features, results, source, occurrence):
     """Compose authored motions only; this does not infer a definition origin."""
+    from UI.model.mesh_component_motion import MESH_COMPONENT_POSE, MeshOccurrencePose
+
+    order = {feature.id: index for index, feature in enumerate(features)}
     definitions = {feature.id: feature for feature in features}
+    mesh_step = next((feature for feature in reversed(features)
+                      if not feature.suppressed and feature.kind == MESH_COMPONENT_POSE
+                      and feature.parameters.get('occurrence') == occurrence), None)
+    if mesh_step is not None:
+        mesh_base = results.get(mesh_step.id)
+        if not isinstance(mesh_base, MeshOccurrencePose):
+            raise ValueError('The prior mesh component position changed. Review the move again.')
+        mesh_position = order[mesh_step.id]
+    else:
+        mesh_base, mesh_position = None, -1
     previous = None
     motions = []
     seen = set()
@@ -192,7 +205,7 @@ def placement_world_transform(features, results, source, occurrence):
         if feature is None or not _solid(results.get(source)):
             raise ValueError('The component aggregate ancestry is unavailable.')
         kind, args = feature.kind, feature.parameters
-        if kind in COMPONENT_PLACEMENT_KINDS:
+        if kind in COMPONENT_PLACEMENT_KINDS and order[source] > mesh_position:
             rows = (args,) if kind == PLACEMENT_KIND else args['placements']
             row = next((row for row in rows if row['occurrence'] == occurrence), None)
             if row is not None:
@@ -206,7 +219,9 @@ def placement_world_transform(features, results, source, occurrence):
             source = args.get('base_id')
         else:
             raise ValueError(f'Translate Component does not yet support {kind} in the aggregate history.')
-    pose = cad.Location()
+    pose = mesh_base.location if mesh_base is not None else cad.Location()
+    if previous is None and mesh_base is not None:
+        previous = mesh_step.id
     for motion, local in reversed(motions):
         pose = pose * motion if local else motion * pose
     if not all(isfinite(value) for value in pose.position):

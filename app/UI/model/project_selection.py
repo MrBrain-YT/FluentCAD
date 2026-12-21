@@ -24,12 +24,15 @@ class ProjectSelection:
         self.surface_scene = None
         self._surface_witnesses = {}
         self._shell_region = None
+        self.mesh_scene = None
+        self._mesh_witnesses = {}
 
     def clear(self):
         for actor in self.outlines.values():
             self.manager.highlight_renderer.RemoveActor(actor)
         self.outlines.clear()
         self._surface_witnesses.clear()
+        self._mesh_witnesses.clear()
         self._shell_region = None
         self.components.clear()
         self.refresh_component_highlights()
@@ -194,9 +197,35 @@ class ProjectSelection:
                 if actor is not None:
                     self.manager.highlight_renderer.RemoveActor(actor)
 
+    def mesh_available(self, identity):
+        return self._displayed_mesh(identity) is not None
+
+    def _displayed_mesh(self, identity):
+        scene = self.mesh_scene
+        return (scene.selection_source(identity) if scene is not None and scene.plotter is self.manager.plotter else None)
+
+    def _select_mesh(self, identity):
+        source = self._displayed_mesh(identity)
+        if source is not None:
+            actor = self.manager._highlight_geometry(source.dataset, self.color, opacity=.55)
+            actor.SetUserMatrix(source.actor.GetUserMatrix())
+            self.outlines['mesh', identity] = actor
+            self._mesh_witnesses[identity] = source
+
+    def prune_mesh_selection(self):
+        if self.mesh_scene is not None and self.mesh_scene.in_component_history:
+            return
+        for identity, witness in tuple(self._mesh_witnesses.items()):
+            if not witness.corresponds(self._displayed_mesh(identity)):
+                self._mesh_witnesses.pop(identity)
+                actor = self.outlines.pop(('mesh', identity), None)
+                if actor is not None:
+                    self.manager.highlight_renderer.RemoveActor(actor)
+
     def keys(self):
         manager = self.manager
         self.prune_surface_selection()
+        self.prune_mesh_selection()
         keys = set(self.outlines)
         if self.components:
             keys.update(('component', identity) for identity in self.components if identity in self.component_index()[2])
@@ -245,6 +274,8 @@ class ProjectSelection:
                     self.components.add(identity)
             elif kind == 'surface_body':
                 self._select_surface(identity)
+            elif kind == 'mesh':
+                self._select_mesh(identity)
             elif kind in ('sketch', 'legacy_sketch'):
                 self._select_sketch(key)
             else:

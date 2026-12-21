@@ -49,7 +49,7 @@ def scale_mesh_copy(geometry, factors, *, center='bounds', ground=False):
     return TriangleGeometry(scaled.astype('<f8', copy=False).tobytes(), geometry.indices)
 
 
-def export_mesh_obj(path, geometry, *, face_groups=b''):
+def export_mesh_obj(path, geometry, *, face_groups=b'', before_replace=None):
     """Write world millimeters as indexed OBJ, replacing only after full write."""
     if type(face_groups) is not bytes or face_groups and len(face_groups) != geometry.triangle_count * 4:
         raise ValueError('Invalid mesh face groups.')
@@ -82,6 +82,8 @@ def export_mesh_obj(path, geometry, *, face_groups=b''):
                         current = label
                     rows.append(f'f {a} {b} {c}\n')
                 file.write(''.join(rows))
+        if before_replace is not None:
+            before_replace()
         temp.replace(target)
     finally:
         if temp is not None:

@@ -15,6 +15,10 @@ from UI.main.mesh_scene import MeshScene
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.snapshot import load_snapshot, save_snapshot
+from test_mesh_cone_fit import cone_fixture
+from test_mesh_sphere_fit import sphere_fixture
+from test_mesh_polygonal_prism import polygon_fixture
+from test_mesh_torus_fit import torus_fixture
 from test_parts_list import host_viewport_forms
 from test_sketch_scene_constraints import dispose_viewport_test_widget
 from test_zz_mesh_axial import axial_fixture
@@ -176,6 +180,49 @@ class PrismaticDockTest(unittest.TestCase):
         self.assertEqual(meshes[0].geometry.pack(), source.geometry.pack())
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_sphere_mode_previews_before_commit_and_undo_leaves_the_mesh(self):
+        source = sphere_fixture()
+        owner = self.owner(source)
+        manager = owner.action_manager
+        original_doc = owner.documents.current
+        self.assertFalse(self.interact(owner, 'sphere', 'cancel', original_doc))
+        self.assertIsNone(manager.current_part)
+        self.assertTrue(self.interact(owner, 'sphere', 'confirm', original_doc))
+        solid, = manager.current_part.solids()
+        self.assertEqual([face.geom_type for face in solid.faces()], [cad.GeomType.SPHERE])
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.current_part)
+        self.assertEqual(owner.mesh_scene.meshes, (source,))
+
+    def test_true_apex_fit_is_available_from_the_same_review_panel(self):
+        source = cone_fixture(placed=True)
+        owner = self.owner(source)
+        manager = owner.action_manager
+        self.assertTrue(self.interact(owner, 'cone', 'confirm', owner.documents.current))
+        solid, = manager.current_part.solids()
+        self.assertCountEqual([face.geom_type for face in solid.faces()], [cad.GeomType.CONE, cad.GeomType.PLANE])
+        self.assertEqual(owner.mesh_scene.meshes, (source,))
+
+    def test_torus_grid_preview_creates_one_native_toroidal_face(self):
+        source = torus_fixture(placed=True)
+        owner = self.owner(source)
+        manager = owner.action_manager
+        self.assertFalse(self.interact(owner, 'torus', 'tight', owner.documents.current))
+        self.assertTrue(self.interact(owner, 'torus', 'confirm', owner.documents.current))
+        solid, = manager.current_part.solids()
+        self.assertEqual([face.geom_type for face in solid.faces()], [cad.GeomType.TORUS])
+        self.assertEqual(owner.mesh_scene.meshes, (source,))
+
+    def test_concave_prism_preview_commits_native_solid_with_through_holes(self):
+        source = polygon_fixture(placed=True)
+        owner = self.owner(source)
+        manager = owner.action_manager
+        self.assertTrue(self.interact(owner, 'polygonal', 'confirm', owner.documents.current))
+        solid, = manager.current_part.solids()
+        self.assertAlmostEqual(solid.volume, 380., places=5)
+        self.assertEqual(len(solid.faces()), 16)
+        self.assertEqual(owner.mesh_scene.meshes, (source,))
 
     def test_ribbon_key_and_localized_caption_exist(self):
         source = prism_fixture()

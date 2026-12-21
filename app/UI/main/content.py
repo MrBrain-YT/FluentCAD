@@ -18,6 +18,7 @@ from UI.main.sketch_tool_settings import SketchToolSettings
 from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control, migrate_ribbon_command_pin
 from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
 from UI.model.derive_solid import DERIVED_KINDS, DERIVE_KIND
+from UI.model.mesh_component_motion import MESH_COMPONENT_POSE
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
                                             validate_cube_front, validate_modeling_orientation, view_isometric)
@@ -184,10 +185,12 @@ class LayoutManager:
         self.add_workspace()
         self.add_3d_viewport()
         self.mesh_scene = MeshScene(self.plotter)
+        self.action_manager.project_selection.mesh_scene = self.mesh_scene
         self.model_browser.enable_body_ownership_drag(allowed=self._direct_model_allowed,
                                                       commit=self.commit_body_ownership_drag)
         self.model_browser.mesh_visibility_requested.connect(self.set_mesh_visibility)
         self.model_browser.mesh_group_visibility_requested.connect(self.set_mesh_group_visibility)
+        self.model_browser.body_visibility_changed.connect(self.sync_mesh_component_frames)
         self.surface_body_scene = SurfaceBodyScene(self.plotter)
         self.action_manager.project_selection.surface_scene = self.surface_body_scene
         self.model_browser.surface_body_visibility_requested.connect(self.set_surface_body_visibility)
@@ -1131,6 +1134,7 @@ class LayoutManager:
         if hasattr(self, 'model_browser'):
             self.model_browser.refresh(self.action_manager)
         self.sync_surface_bodies()
+        self.sync_mesh_component_frames()
         if (canvases := getattr(self, 'canvas_images', None)) is not None:
             canvases.refresh()
         if hasattr(self, 'view_controls'):
@@ -1263,7 +1267,9 @@ class LayoutManager:
                 manager.status_callback('Finish the current operation before previewing history.')
                 return
             manager.clear_timeline_geometry()
-            self.timeline_preview = TimelinePreview(manager, surfaces=getattr(self, 'surface_body_scene', None))
+            self.timeline_preview = TimelinePreview(manager, surfaces=getattr(self, 'surface_body_scene', None),
+                meshes=getattr(self, 'mesh_scene', None),
+                hidden_mesh_owners=lambda: getattr(self.model_browser, 'hidden_components', ()))
         else:
             preview = self.timeline_preview
             if preview is None:
@@ -2442,6 +2448,9 @@ class LayoutManager:
         self.show_scene_operation(dialog, dialog.windowTitle())
 
     def can_edit_feature(self, feature):
+        if feature.kind == MESH_COMPONENT_POSE:
+            from UI.model.mesh_component_motion import mesh_pose_is_editable
+            return mesh_pose_is_editable(self.action_manager.parametric_graph, feature)
         if feature.kind in ('component_position_set', 'component_rigid_position_set'):
             from UI.main.component_position_set import position_set_is_editable
             return position_set_is_editable(self.action_manager.parametric_graph, feature)
@@ -2453,6 +2462,9 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == MESH_COMPONENT_POSE:
+            from UI.main.mesh_component_motion_dialog import position_mesh_component
+            return position_mesh_component(self, editing=feature)
         if feature.kind == 'placed_primitive':
             return self.open_placed_primitive(editing=feature)
         if feature.kind == 'drawing_annotations':
@@ -3160,6 +3172,7 @@ class LayoutManager:
         if draft is not None:
             from UI.model.snapshot import validate_sketch_draft
             draft = validate_sketch_draft(draft, previous=manager.parametric_graph)
+        mesh_scene = getattr(self, 'mesh_scene', None)
         return dict(current=manager.current_part, graph=manager.parametric_graph, undo=manager.undo_stack.copy(),
                     redo=manager.redo_stack.copy(), planes=[dict(plane) for plane in manager.construction_planes],
                     timeline={'entries': manager.timeline.entries.copy(), 'cursor': manager.timeline.cursor},
@@ -3167,7 +3180,8 @@ class LayoutManager:
                     visibility=self.model_browser.export_visibility(), units=manager.document_units, draft=draft,
                     view=self.view_controls.snapshot(), recovery=(self.recovery.path, self.recovery.last),
                     legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo,
-                    meshes=self.document_meshes(), canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None),
+                    meshes=self.document_meshes(), mesh_history=mesh_scene.history.snapshot() if mesh_scene is not None else None,
+                    canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None),
                     component_color_cycling=getattr(self.model_browser, 'component_color_cycling', False),
                     active_component_occurrence=getattr(manager, 'active_component_occurrence', None))
 
@@ -3260,7 +3274,12 @@ class LayoutManager:
         if (visibility := state.get('visibility')) is not None:
             self.model_browser.restore_visibility(manager, visibility)
         if meshes is not None:
-            meshes.install(state.get('meshes', ()))
+            restored = state.get('meshes', ())
+            if any(mesh.attachment is not None for mesh in restored):
+                meshes.refresh_component_frames(manager.parametric_graph,
+                                                hidden_owners=getattr(self.model_browser, 'hidden_components', ()))
+            meshes.install(restored)
+            meshes.history.restore(state.get('mesh_history'), meshes.meshes)
             self.model_browser.set_mesh_rows(meshes.meshes)
         self.view_controls.set_component_color_cycling(state.get('component_color_cycling', False), restore=True)
         self.view_controls.restore(view)
@@ -3293,8 +3312,32 @@ class LayoutManager:
         scene = getattr(self, 'mesh_scene', None)
         return scene.meshes if scene is not None else ()
 
+    def sync_mesh_component_frames(self):
+        scene = getattr(self, 'mesh_scene', None)
+        if scene is None:
+            return False
+        manager = self.action_manager
+        manager.project_selection.mesh_scene = scene
+        if not any(mesh.attachment is not None for mesh in scene.meshes):
+            manager.project_selection.prune_mesh_selection()
+            return False
+
+        def draw():
+            manager.refresh_camera_clipping()
+            self.plotter.render()
+
+        try:
+            changed = scene.refresh_component_frames(manager.parametric_graph,
+                hidden_owners=self.model_browser.hidden_components, display=draw)
+        except RuntimeError as exc:
+            self.report_status(str(exc))
+            return False
+        manager.project_selection.prune_mesh_selection()
+        return changed
+
     def open_mesh_import(self):
         from UI.model.design_intent import ASSEMBLY_DESIGN, ASSEMBLY_MODEL_NOTICE
+        from UI.model.mesh_component_document import MeshComponentFrames, attach_mesh_import
 
         if getattr(self.action_manager.parametric_graph, 'design_intent', None) == ASSEMBLY_DESIGN:
             translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
@@ -3306,21 +3349,44 @@ class LayoutManager:
         manager = self.action_manager
         scene = self.mesh_scene
         before = scene.meshes
+        graph = manager.parametric_graph
+        revision = graph.to_data() if graph is not None else None
+        active = getattr(manager, 'active_component_occurrence', None)
+        units = manager.document_units
+        frame_scope = MeshComponentFrames(graph) if active is not None else None
+        try:
+            if frame_scope is not None:
+                frame_scope.require(active)
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
         documents = getattr(self, 'documents', None)
         source = getattr(documents, 'current', None)
+        def current():
+            return (self.mesh_scene is scene and self.action_manager is manager and scene.meshes is before
+                    and getattr(self, 'documents', None) is documents and getattr(documents, 'current', None) is source
+                    and manager.document_units == units and manager.parametric_graph is graph
+                    and getattr(manager, 'active_component_occurrence', None) == active
+                    and (graph is None or graph.to_data() == revision))
+
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self.window, translate('Insert Mesh'), '',
                                                         translate('Mesh files (*.stl *.obj *.3mf)'))
         if not path:
             return False
-        if getattr(documents, 'current', None) is not source or scene.meshes is not before:
+        if not current():
             self.report_status(translate('The mesh collection changed; the operation was not applied.'))
             return False
-        dialog = MeshImportDialog(manager.document_units, self.window, translate=translate,
-                                  use_file_units=Path(path).suffix.casefold() == '.3mf')
+        dialog = MeshImportDialog(units, self.window, translate=translate,
+                                  use_file_units=Path(path).suffix.casefold() == '.3mf',
+                                  destination=frame_scope.eligible[active] if frame_scope is not None else None)
         try:
             if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted:
                 return False
+            if not current():
+                raise ValueError(translate('The mesh collection or active component changed; no mesh was inserted.'))
             mesh = read_mesh(path, **dialog.options())
+            if frame_scope is not None:
+                mesh = attach_mesh_import(mesh, active, frame_scope)
             only_mesh = not before and manager.current_part is None
 
             def draw():
@@ -3329,10 +3395,12 @@ class LayoutManager:
                 manager.refresh_camera_clipping()
                 self.plotter.render()
 
-            if getattr(documents, 'current', None) is not source:
-                raise ValueError(translate('The mesh collection changed; the operation was not applied.'))
+            if not current():
+                raise ValueError(translate('The mesh collection or active component changed; no mesh was inserted.'))
             if not self._direct_model_allowed():
                 return False
+            if frame_scope is not None:
+                scene.refresh_component_frames(graph, hidden_owners=getattr(self.model_browser, 'hidden_components', ()))
             publish_mesh_collection(self, scene, before, (*before, mesh), display=draw,
                                     append_only=True, label='Insert Mesh')
         except (ValueError, OSError, RuntimeError) as exc:
@@ -5706,7 +5774,11 @@ class LayoutManager:
     def show_mesh_properties(self, identity):
         if not self._direct_model_allowed() or (scene := getattr(self, 'mesh_scene', None)) is None:
             return False
-        inspected = scene.inspect(identity)
+        try:
+            inspected = scene.inspect(identity)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
         if inspected is None:
             return False
         mesh, report = inspected
@@ -5726,6 +5798,10 @@ class LayoutManager:
         if source is None:
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        pose = scene.presentation(identity)
+        if pose is not None and pose.issue is not None:
+            self.report_status(translate(pose.issue))
+            return False
         try:
             cleanup = clean_mesh_copy(source.geometry, face_groups=source.face_groups)
         except ValueError as exc:
@@ -5747,7 +5823,7 @@ class LayoutManager:
             if name.casefold() not in used:
                 break
             counter += 1
-        copy = MeshBody(uuid4().hex, name, cleanup.geometry, visible=False, face_groups=cleanup.face_groups)
+        copy = MeshBody(uuid4().hex, name, cleanup.geometry, visible=False, face_groups=cleanup.face_groups, attachment=source.attachment)
         try:
             mesh_document((*before, copy))
         except ValueError as exc:
@@ -5759,7 +5835,7 @@ class LayoutManager:
                 return False
         finally:
             dialog.deleteLater()
-        if self.mesh_scene is not scene or scene.meshes is not before:
+        if self.mesh_scene is not scene or scene.meshes is not before or scene.presentation(identity) != pose:
             self.report_status(translate('The mesh collection changed. No cleaned copy was created.'))
             return False
         try:
@@ -8144,6 +8220,9 @@ class LayoutManager:
         if command.startswith('remove_component:'):
             from UI.main.remove_objects import remove_from_model
             return remove_from_model(self, occurrence=command.removeprefix('remove_component:'))
+        if verb == 'position_mesh_component' and separator:
+            from UI.main.mesh_component_motion_dialog import position_mesh_component
+            return position_mesh_component(self, identity)
         if command.startswith('orient_components:'):
             from UI.main.component_position_set import position_components
             return position_components(self, tuple(command.split(':')[1:]), rigid=True)
@@ -8278,6 +8357,13 @@ class LayoutManager:
             return self.create_components_from_bodies(all_root=True)
         if command.startswith('mesh_properties:'):
             return self.show_mesh_properties(command.split(':', 1)[1])
+        if command.startswith('mesh_move_owner:'):
+            from UI.main.mesh_owner_dialog import move_meshes_to_component
+            return move_meshes_to_component(self, (command.removeprefix('mesh_move_owner:'),))
+        if command.startswith('mesh_collection:'):
+            from UI.main.mesh_collection_commands import edit_mesh_collection
+            _, action, identity = command.split(':', 2)
+            return edit_mesh_collection(self, (identity,), action)
         if command.startswith('mesh_repair_copy:'):
             return self.repair_mesh_as_copy(command.split(':', 1)[1])
         if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb', 'new_environment'):

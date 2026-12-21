@@ -8,9 +8,13 @@ import numpy as np
 import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkCommonDataModel import vtkPlane
+from vtkmodules.vtkCommonMath import vtkMatrix4x4
 from vtkmodules.vtkRenderingCore import vtkCamera, vtkCellPicker, vtkProp, vtkRenderer
 
 from UI.model.document_mesh import mesh_document
+from UI.model.mesh_boundary_query import MeshDisplayWitness
+from UI.model.mesh_component_document import MeshComponentFrames, mesh_presentation, project_mesh
+from UI.model.mesh_edit_history import MeshEditHistory
 from UI.model.mesh_diagnostics import diagnose_mesh
 from UI.model.mesh_group_inspection import INTERFACE, NONMANIFOLD, OPEN, WINDING
 
@@ -24,6 +28,9 @@ _FACE_GROUP_PALETTE = np.asarray([
 
 def face_group_color(index):
     return _FACE_GROUP_PALETTE[index % len(_FACE_GROUP_PALETTE)]
+
+
+_PRESERVE_SCOPE = object()
 
 
 class MeshSceneUpdateError(RuntimeError):
@@ -55,20 +62,33 @@ def _stage_mesh_actor(mesh, *, group_colors=True):
     return actor
 
 
+def apply_mesh_actor_matrix(actor, values):
+    matrix = None
+    if values is not None:
+        matrix = vtkMatrix4x4()
+        matrix.DeepCopy(values)
+    actor.SetUserMatrix(matrix)
+
+
 class MeshScene:
     def __init__(self, plotter):
         self.plotter = plotter
         self.show_face_groups = True
         self._group_outline_actors = ()
         self.meshes = ()
+        self.history = MeshEditHistory()
         self.actors = {}
         self._reports = {}
+        self._presentations = {}
+        self._frame_scope = None
+        self._frame_source = ()
+        self._hidden_owners = frozenset()
         self._updating = False
         self._section_preview = None
         self._section_preview_source = None
         self._section_fit_actors = ()
 
-    def install(self, meshes, *, display=None):
+    def install(self, meshes, *, display=None, frames=_PRESERVE_SCOPE, hidden_owners=_PRESERVE_SCOPE):
         """Install one complete mesh batch; optionally render inside the transaction.
 
         Browser row/selection publication is deliberately a separate caller
@@ -79,15 +99,28 @@ class MeshScene:
             raise MeshSceneUpdateError('Another mesh scene update is in progress.')
         self._updating = True
         try:
-            self._install(mesh_document(meshes), display)
+            if frames is _PRESERVE_SCOPE:
+                frames = self._frame_scope
+            if hidden_owners is _PRESERVE_SCOPE:
+                hidden_owners = self._hidden_owners
+            self._install(mesh_document(meshes), display, frames, frozenset(hidden_owners))
         finally:
             self._updating = False
 
-    def _install(self, meshes, display):
+    def _install(self, meshes, display, frames, hidden_owners):
         renderer = self.plotter.renderer
-        before = self.meshes, self.actors, self._reports
+        before = (self.meshes, self.actors, self._reports, self._presentations,
+                  self._frame_scope, self._hidden_owners)
         previous = {mesh.identity: mesh for mesh in self.meshes}
         wanted = {mesh.identity: mesh for mesh in meshes}
+        proposals = {}
+        for key, mesh in wanted.items():
+            prior = previous.get(key)
+            reusable = (frames is self._frame_scope and hidden_owners == self._hidden_owners and prior is not None
+                        and prior.geometry is mesh.geometry and prior.attachment == mesh.attachment
+                        and prior.visible == mesh.visible)
+            proposals[key] = (self._presentations[key] if reusable
+                              else mesh_presentation(mesh, frames, hidden_owners=hidden_owners))
         canonical = renderer.actors
         if any(canonical.get(_mesh_actor_name(key)) is not actor for key, actor in self.actors.items()):
             raise MeshSceneUpdateError('The mesh actor registry changed outside the scene.')
@@ -100,9 +133,10 @@ class MeshScene:
         removed = (self.actors.keys() - wanted.keys()) | (self.actors.keys() & replacements)
         retained = {key: actor for key, actor in self.actors.items() if key not in removed}
         changed_visibility = {key for key, actor in retained.items()
-                              if bool(actor.GetVisibility()) != wanted[key].visible}
-        old_props = {key: (self.actors[key].name, self.actors[key].GetVisibility())
-                     for key in removed | changed_visibility}
+                              if bool(actor.GetVisibility()) != proposals[key].visible}
+        changed_placement = {key for key in retained if proposals[key].matrix != self._presentations[key].matrix}
+        old_props = {key: (self.actors[key].name, self.actors[key].GetVisibility(), self.actors[key].GetUserMatrix())
+                     for key in removed | changed_visibility | changed_placement}
         old_camera = renderer.GetActiveCamera()
         camera_copy = vtkCamera()
         camera_copy.DeepCopy(old_camera)
@@ -132,10 +166,15 @@ class MeshScene:
                 actor.name = f'mesh-scene-transaction-retired-{stamp}-{key}'
             for key, actor in pending.items():
                 actor.name = _mesh_actor_name(key)
-                actor.SetVisibility(wanted[key].visible)
+                apply_mesh_actor_matrix(actor, proposals[key].matrix)
+                actor.SetVisibility(proposals[key].visible)
+            for key in changed_placement:
+                apply_mesh_actor_matrix(retained[key], proposals[key].matrix)
             for key in changed_visibility:
-                retained[key].SetVisibility(wanted[key].visible)
+                retained[key].SetVisibility(proposals[key].visible)
             self.meshes = meshes
+            self._presentations = proposals
+            self._frame_scope, self._hidden_owners = frames, hidden_owners
             self.actors = {key: (pending[key] if key in pending else retained[key]) for key in wanted}
             self._reports = {key: value for key, value in self._reports.items()
                              if key in wanted and previous[key].geometry is wanted[key].geometry}
@@ -143,14 +182,16 @@ class MeshScene:
                 rendered = True
                 display()
         except Exception as exc:
-            self.meshes, self.actors, self._reports = before
+            (self.meshes, self.actors, self._reports, self._presentations,
+             self._frame_scope, self._hidden_owners) = before
             for actor in pending.values():
                 if renderer.HasViewProp(actor):
                     vtkRenderer.RemoveViewProp(renderer, actor)
-            for key, (name, visible) in old_props.items():
+            for key, (name, visible, matrix) in old_props.items():
                 actor = self.actors[key]
                 actor.name = name
                 vtkProp.SetVisibility(actor, visible)
+                actor.SetUserMatrix(matrix)
             if renderer.GetActiveCamera() is not old_camera:
                 renderer.SetActiveCamera(old_camera)
             old_camera.DeepCopy(camera_copy)
@@ -169,6 +210,66 @@ class MeshScene:
         for key in removed:
             vtkRenderer.RemoveViewProp(renderer, before[1][key])
 
+    def refresh_component_frames(self, graph, *, hidden_owners=(), end=None, display=None):
+        """Reposition live owned meshes without editing the saved triangle bytes."""
+        source = (graph, getattr(graph, 'results', None), end)
+        hidden = frozenset(hidden_owners)
+        current = (len(self._frame_source) == 3 and source[0] is self._frame_source[0]
+                   and source[1] is self._frame_source[1] and end == self._frame_source[2])
+        if current and hidden == self._hidden_owners:
+            return False
+        frames = self._frame_scope if current else MeshComponentFrames(graph, end=end)
+        has_owners = any(mesh.attachment is not None for mesh in self.meshes)
+        if has_owners:
+            self.install(self.meshes, display=display, frames=frames, hidden_owners=hidden)
+        else:
+            self._frame_scope, self._hidden_owners = frames, hidden
+        self._frame_source = source
+        return has_owners
+
+    def selection_source(self, identity):
+        mesh = self.find(identity)
+        actor = self.actors.get(identity)
+        display = self.presentation(identity)
+        if (mesh is None or actor is None or display is None or not display.visible or not actor.GetVisibility()
+                or self.plotter.renderer.actors.get(_mesh_actor_name(identity)) is not actor):
+            return None
+        mapper = actor.GetMapper()
+        dataset = mapper.GetInput()
+        if (dataset is None or dataset.GetNumberOfCells() != mesh.geometry.triangle_count
+                or dataset.GetNumberOfPoints() != mesh.geometry.point_count or mapper.GetNumberOfClippingPlanes() != 0):
+            return None
+        matrix = actor.GetMatrix()
+        values = tuple(matrix.GetElement(r, c) for r in range(4) for c in range(4))
+        expected = display.matrix if display.matrix is not None else tuple(np.eye(4).ravel())
+        if not np.allclose(values, expected, rtol=0., atol=1.e-10):
+            # A move preview has intentionally not changed document geometry.
+            return None
+        return MeshDisplayWitness(mesh, actor, dataset, dataset.GetMTime(), values)
+
+    @property
+    def in_component_history(self):
+        return bool(self._frame_source and self._frame_source[2] is not None)
+
+    def selection_sources(self):
+        return tuple(source for mesh in self.meshes if (source := self.selection_source(mesh.identity)) is not None)
+
+    def validate_authored_placement(self, mesh):
+        pose = mesh_presentation(mesh, self._frame_scope, hidden_owners=self._hidden_owners)
+        if pose.issue is not None:
+            raise MeshSceneUpdateError(pose.issue)
+        return pose
+
+    def presentation(self, identity):
+        return self._presentations.get(identity)
+
+    def mesh_projection(self, identity):
+        """Capture a world edit input and an explicit inverse for its result."""
+        mesh = self.find(identity)
+        if mesh is None:
+            return None
+        return project_mesh(mesh, self._frame_scope, hidden_owners=self._hidden_owners)
+
     def append(self, mesh, *, display=None):
         self.install((*self.meshes, mesh), display=display)
 
@@ -182,6 +283,10 @@ class MeshScene:
         mesh = self.find(identity)
         if mesh is None:
             return None
+        if mesh.attachment is not None:
+            # Properties report current world bounds, not an earlier pose.
+            world = self.mesh_projection(identity).world_edit_input()
+            return world, diagnose_mesh(world.geometry)
         if identity not in self._reports:
             self._reports[identity] = diagnose_mesh(mesh.geometry)
         return mesh, self._reports[identity]
@@ -257,7 +362,9 @@ class MeshScene:
     def show_group_outline(self, mesh=None, outline=None):
         """Replace transient non-pickable lines without touching the source actor."""
         self.clear_group_outline()
-        if mesh is None or outline is None or self.find(mesh.identity) is not mesh or not mesh.visible:
+        original = self.actors.get(mesh.identity) if mesh is not None else None
+        if (mesh is None or outline is None or self.find(mesh.identity) is not mesh
+                or original is None or not original.GetVisibility()):
             self.plotter.render()
             return
         edges, flags = outline
@@ -275,6 +382,7 @@ class MeshScene:
                 mapper.SetResolveCoincidentTopologyToPolygonOffset()
                 mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1., -3.)
                 actor = pv.Actor(mapper=mapper)
+                actor.SetUserMatrix(original.GetUserMatrix())
                 actor.prop.color = color
                 actor.prop.line_width = 4.
                 actor.prop.lighting = False
@@ -295,7 +403,7 @@ class MeshScene:
         self._group_outline_actors = ()
 
     @contextmanager
-    def review_group_result(self, source, geometry, labels, group, *, other_sources=()):
+    def review_group_result(self, source, geometry, labels, group, *, other_sources=(), world=False):
         """Show the candidate privately in place of its unchanged source meshes."""
         witnesses = []
         for mesh in (source, *other_sources):
@@ -305,6 +413,8 @@ class MeshScene:
             witnesses.append((mesh, original, original.GetVisibility()))
         candidate = replace(source, geometry=geometry, face_groups=labels, visible=True)
         preview = _stage_mesh_actor(candidate)
+        if not world:
+            preview.SetUserMatrix(witnesses[0][1].GetUserMatrix())
         if group is not None:
             field = preview.GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
             colors = vtk_to_numpy(field)

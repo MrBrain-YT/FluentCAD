@@ -16,14 +16,17 @@ class TimelinePreview:
         ids = data.GetCellData().GetArray('face_id') if data is not None else None
         return () if ids is None else tuple(map(int, np.unique(vtk_to_numpy(ids))))
 
-    def __init__(self, manager, *, graph=None, surfaces=None):
+    def __init__(self, manager, *, graph=None, surfaces=None, meshes=None, hidden_mesh_owners=None):
         manager.clear_scene_hover(render=False)
+        self.manager = manager
         self.plotter = manager.plotter
         self.graph = manager.parametric_graph if graph is None else graph
         self.features = self.graph.features
         self.actor = None
         self.solid_id = None
         self.surfaces = surfaces
+        self.meshes = meshes
+        self.hidden_mesh_owners = hidden_mesh_owners or (lambda: ())
         self.hidden = []
         actors = self.plotter.actors
         live_graph = manager.parametric_graph
@@ -46,6 +49,8 @@ class TimelinePreview:
     def show(self, row):
         if self.surfaces is not None:
             self.surfaces.sync(self.graph, end=row)
+        if self.meshes is not None and any(mesh.attachment is not None for mesh in self.meshes.meshes):
+            self.meshes.refresh_component_frames(self.graph, hidden_owners=self.hidden_mesh_owners(), end=row)
         self.show_solid(self.graph.solid_id_at(row))
 
     def show_solid(self, solid_id, *, pickable=False, mesh_filter=None):
@@ -85,5 +90,7 @@ class TimelinePreview:
         self.hidden.clear()
         if self.surfaces is not None:
             self.surfaces.sync(self.graph)
+        if self.meshes is not None and any(mesh.attachment is not None for mesh in self.meshes.meshes):
+            self.meshes.refresh_component_frames(self.manager.parametric_graph, hidden_owners=self.hidden_mesh_owners())
         self.plotter.reset_camera_clipping_range()
         self.plotter.render()

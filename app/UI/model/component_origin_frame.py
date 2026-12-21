@@ -11,6 +11,7 @@ from UI.model.component_graph import (
     ASSEMBLY_JOINT_KINDS, DETACHED_KIND, EXTERNAL_KIND, RIGID_GROUP_KIND,
     component_occurrence_projection, valid_component_identity,
 )
+from UI.model.mesh_component_motion import MESH_COMPONENT_POSE, MeshOccurrencePose
 from UI.model.component_placement import (
     COMPONENT_PLACEMENT_KINDS, PLACEMENT_KIND,
 )
@@ -119,8 +120,16 @@ class ComponentOriginFrames:
                       for row, step in enumerate(self.entries)
                       if step.kind in _SOURCE_KINDS and (record := records.get(step.id)) is not None
                       and record.occurrence.owner_definition_id is None}
-        self.poses = [(row, step, endpoint) for row, step in enumerate(self.entries)
-                      if step.id in graph.results for endpoint in _assembly_endpoints(step)] if graph is not None else ()
+        self.poses = self._pose_events() if graph is not None else ()
+
+    def _pose_events(self):
+        events = []
+        for row, step in enumerate(self.entries):
+            if step.kind == MESH_COMPONENT_POSE and not step.suppressed:
+                events.append((row, step, {'occurrence': step.parameters.get('occurrence')}))
+            elif step.id in self.graph.results:
+                events.extend((row, step, endpoint) for endpoint in _assembly_endpoints(step))
+        return events
 
     def frame(self, identity):
         if identity not in self.roots:
@@ -129,6 +138,15 @@ class ComponentOriginFrames:
         pose = _pose_location(occurrence.pose)
         for row, step, endpoint in self.poses:
             if row <= birth or endpoint.get('occurrence') != identity:
+                continue
+            if step.kind == MESH_COMPONENT_POSE:
+                candidate = self.graph.results.get(step.id)
+                if not isinstance(candidate, MeshOccurrencePose):
+                    return None
+                expected = _pose_location(candidate.before.values).wrapped.Transformation()
+                if not _same_transform(pose.wrapped.Transformation(), expected):
+                    return None
+                pose = candidate.location
                 continue
             before = self.graph.solid_id_at(row)
             move = _actual_rigid_motion(self.graph, before, step.id, endpoint.get('members'))

@@ -731,10 +731,10 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
                          ['Create', 'Inspect', 'Prepare', 'Modify', 'Export'])
         exposed = [key for group in groups for key in group.buttons]
         self.assertEqual(len(exposed), len(set(exposed)))
-        self.assertEqual(len(exposed), 32)
+        self.assertEqual(len(exposed), 41)
         self.assertTrue({'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_fit_analytic_tube',
-                         'mesh_erase_fill_group', 'mesh_export_obj', 'mesh_convert_prismatic',
-                         'mesh_display_groups', 'mesh_inspect_groups'} <= set(exposed))
+                         'mesh_erase_fill_group', 'mesh_export_obj', 'mesh_export_native_stl', 'mesh_convert_prismatic',
+                         'mesh_display_groups', 'mesh_inspect_groups', 'mesh_batch_repair', 'mesh_boolean', 'mesh_export_native_3mf', 'mesh_compare', 'mesh_thickness', 'mesh_section_stack', 'mesh_reconstruct_batch', 'mesh_footprint'} <= set(exposed))
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

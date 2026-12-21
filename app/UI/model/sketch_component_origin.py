@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
-from UI.model.component_graph import component_occurrence_projection, valid_component_identity
+from UI.model.component_graph import MESH_COMPONENT_POSE, component_occurrence_projection, valid_component_identity
 from UI.model.component_placement import (
     COMPONENT_PLACEMENT_KINDS, _preceding_solid, placement_world_transform,
 )
@@ -39,8 +39,6 @@ def origin_choices(graph, sketch_id, active_occurrence):
         features = features[:end]
     result = {}
     aggregate = _preceding_solid(features, graph.results)
-    if aggregate is None:
-        return result
     for key, record in _records(features, graph.results).items():
         occurrence = record.occurrence.identity
         if occurrence == active_occurrence:
@@ -69,7 +67,7 @@ def rebuild_origin_link(link, features, results, plane):
     if component is None or component.occurrence.identity != link['occurrence']:
         raise ValueError('The selected component occurrence was removed, shared, or replaced.')
     pose_source = link['pose_source']
-    if not any(item.id == pose_source and item.kind in COMPONENT_PLACEMENT_KINDS for item in features):
+    if not any(item.id == pose_source and item.kind in (*COMPONENT_PLACEMENT_KINDS, MESH_COMPONENT_POSE) for item in features):
         raise ValueError('The referenced component placement is no longer available.')
     aggregate = _preceding_solid(features, results)
     latest, frame = placement_world_transform(features, results, aggregate, link['occurrence'])
