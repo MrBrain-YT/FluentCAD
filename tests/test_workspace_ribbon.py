@@ -652,10 +652,11 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertFalse(tabs.isTabVisible(tabs.indexOf(form)))
 
     def test_mesh_context_is_shared_by_s_panel_and_more_in_russian(self):
-        from types import SimpleNamespace
         from uuid import uuid4
         import build123d as cad
+        import pyvista as pv
         from UI.main.command_palette import CommandPalette
+        from UI.main.mesh_scene import MeshScene
         from UI.main.shell_language import ShellLanguage
         from UI.model.document_mesh import MeshBody
         from UI.model.document_mesh_tessellate import tessellate_solid_mesh
@@ -663,8 +664,11 @@ class WorkspaceRibbonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings = QtCore.QSettings(str(Path(directory) / 'mesh.ini'), QtCore.QSettings.IniFormat)
             owner = self.workspace(width=620, settings=settings)
-            owner.mesh_scene = SimpleNamespace(meshes=())
+            plotter = pv.Plotter(off_screen=True)
+            self.addCleanup(plotter.close)
+            owner.mesh_scene = MeshScene(plotter)
             owner.shell_language = language = ShellLanguage(owner)
+            self.addCleanup(self.app.removeEventFilter, language)
             language.configure('Russian', True)
             tab = owner.tool_tabs_widgets['mesh']
             owner.tool_tabs.setCurrentWidget(tab)
@@ -682,7 +686,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
                     (box, (source,), True, True)):
                 with self.subTest(has_solid=has_solid, has_mesh=has_mesh):
                     owner.action_manager.current_part = part
-                    owner.mesh_scene.meshes = meshes
+                    owner.mesh_scene.install(meshes)
                     owner.mesh_commands.refresh_availability()
                     palette = CommandPalette(owner.window, entries, settings, workspace, owner.command_unavailable,
                                              translate=language.text)
@@ -718,7 +722,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
                                 self.assertIsNone(palette.action)
                     finally:
                         palette.deleteLater()
-            owner.mesh_scene.meshes = ()
+            owner.mesh_scene.install(())
             language.configure('English', True)
             self.assertEqual(owner.command_unavailable('mesh_plane_cut', entries['mesh_plane_cut']), 'Insert a mesh first.')
 
