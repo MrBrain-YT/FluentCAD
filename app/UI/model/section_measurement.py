@@ -32,6 +32,26 @@ ZERO = SectionMeasure(0., 0., None, 0, 0)
 
 
 @dataclass(frozen=True)
+class SectionNativeBody:
+    identity: int
+    label: str
+    faces: tuple[cad.Face, ...]
+
+
+@dataclass(frozen=True)
+class SectionNativeContours:
+    """The very same closed faces used for measurements, not display caps."""
+    cut: object
+    bodies: tuple[SectionNativeBody, ...]
+    union: tuple[cad.Face, ...] | None
+
+    @property
+    def has_contours(self):
+        return any(group.faces for group in self.bodies)
+
+
+
+@dataclass(frozen=True)
 class SectionMeasuredBody:
     identity: int
     label: str
@@ -42,6 +62,7 @@ class SectionMeasuredBody:
 class SectionMeasurements:
     rows: tuple[SectionMeasuredBody, ...]
     union: SectionMeasure | None
+    contours: SectionNativeContours | None = None
 
 
 def _bounds(body):
@@ -154,14 +175,14 @@ def _union(faces, cut):
     return united
 
 
-def measure_sections(entries: Iterable, cut, *, unite=False):
+def measure_sections(entries: Iterable, cut, *, unite=False, include_contours=False):
     """Measure each supplied solid once; optional union counts overlap once.
 
     Point/line tangencies do not contribute material area. A coincident outer
     face does contribute because this measures a planar footprint.
     """
     data = tuple(entries)
-    if type(unite) is not bool:
+    if type(unite) is not bool or type(include_contours) is not bool:
         raise ValueError('Invalid section combination mode.')
     if not 1 <= len(data) <= MAX_SECTION_BODIES:
         raise ValueError('Section measurement supports 1–32 visible solid bodies.')
@@ -169,7 +190,7 @@ def measure_sections(entries: Iterable, cut, *, unite=False):
         raise ValueError('Each visible solid can be measured only once.')
     if min(hypot(*axis) for axis in (cut.normal, cut.x_axis, cut.y_axis)) < 1. - _TOL:
         raise ValueError('Choose a valid section plane.')
-    measurements, all_faces = [], []
+    measurements, all_faces, groups = [], [], []
     try:
         for index, label, body in data:
             native = _body_faces(body, cut)
@@ -177,7 +198,11 @@ def measure_sections(entries: Iterable, cut, *, unite=False):
             if len(all_faces) > MAX_SECTION_FACES:
                 raise ValueError('The visible solids produce too many closed section contours.')
             measurements.append(SectionMeasuredBody(index, label, _metrics(native)))
-        combined = _metrics(_union(all_faces, cut)) if unite else None
-        return SectionMeasurements(tuple(measurements), combined)
+            if include_contours:
+                groups.append(SectionNativeBody(index, label, native))
+        merged = _union(all_faces, cut) if unite else None
+        combined = _metrics(merged) if merged is not None else None
+        contours = SectionNativeContours(cut, tuple(groups), merged) if include_contours else None
+        return SectionMeasurements(tuple(measurements), combined, contours)
     except Standard_Failure as error:
         raise ValueError('The native section could not be measured reliably.') from error

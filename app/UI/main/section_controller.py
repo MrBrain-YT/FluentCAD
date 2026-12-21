@@ -1,4 +1,7 @@
 """Section editor, saved Browser analyses, and current model scene integration."""
+from dataclasses import replace
+from types import SimpleNamespace
+
 import build123d as cad
 import numpy as np
 import pyvista as pv
@@ -9,7 +12,9 @@ from vtkmodules.vtkRenderingCore import vtkCellPicker
 from UI.main.section_dialog import SectionDialog
 from UI.main.section_handle import section_handles
 from UI.main.section_visual import SectionBody, SectionVisual
-from UI.model.section_analysis import SectionBook, SectionPlane
+from UI.model.section_analysis import SectionBook, SectionPlane, SectionSupport
+from UI.model.section_support_geometry import capture_section_face, resolve_section_support
+from UI.model.section_sketch_copy import prepare_section_sketch_copy
 
 
 class SectionController:
@@ -26,6 +31,10 @@ class SectionController:
         self._surface = None
         self._topology = None
         self._pieces = ()
+        self._last_resolved = {}
+        self._section_statuses = {}
+        self._resolution_model = None
+        self._resolution_cache = {}
 
     @property
     def manager(self):
@@ -40,7 +49,54 @@ class SectionController:
         return self.owner.model_browser
 
     def snapshot(self):
-        return self.book.serialize() if self.book.entries else None
+        if not self.book.entries:
+            return None
+        book = self.book
+        for entry in self.book.entries:
+            if entry.support is not None:
+                plane = self._resolve_entry(entry) or self._last_resolved.get(entry.identity)
+                if plane is not None:
+                    book = book.editing(entry.identity, plane=plane)
+        return book.serialize()
+
+    def _resolve(self, support):
+        part, graph = self.manager.current_part, self.manager.parametric_graph
+        # A graph replacement (including history Undo/Redo) invalidates all
+        # per-model results. Exact face witness resolution is independent of
+        # rendered visibility and does not repeat on every UI repaint.
+        model = self._resolution_model
+        if model is None or model[0] is not part or model[1] is not graph:
+            self._resolution_model = part, graph
+            self._resolution_cache.clear()
+        if support not in self._resolution_cache:
+            index = (self.browser.face_appearance_index()
+                     if support.kind == 'face' and part is not None else None)
+            found = resolve_section_support(support, graph, index)
+            if len(self._resolution_cache) >= 128:
+                self._resolution_cache.clear()
+            self._resolution_cache[support] = found
+        return self._resolution_cache[support]
+
+    def _resolve_entry(self, entry):
+        if entry.support is None:
+            return entry.plane
+        plane = self._resolve(entry.support)
+        if plane is not None:
+            self._last_resolved[entry.identity] = plane
+        return plane
+
+    def _refresh_browser(self, *, force=False):
+        statuses = {}
+        for entry in self.book.entries:
+            if entry.support is not None and self._resolve_entry(entry) is None:
+                statuses[entry.identity] = self._text('Section support is missing. Relink it or use its saved plane.')
+        if force or statuses != self._section_statuses:
+            self._section_statuses = statuses
+            self.browser.set_section_analyses(self.book, statuses)
+
+    def _text(self, value):
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', None)
+        return translate(value) if translate is not None else value
 
     def restore(self, data):
         self.close_handles()
@@ -48,24 +104,39 @@ class SectionController:
         self._surface = self._topology = None
         self._pieces = ()
         self.book = SectionBook.load(data)
-        self.browser.set_section_analyses(self.book)
+        self._last_resolved.clear()
+        self._resolution_model = None
+        self._resolution_cache.clear()
+        self._refresh_browser(force=True)
         self.refresh(force=cleared)
 
     def install(self, book):
+        previous = self.book
         self.book = book
-        self.browser.set_section_analyses(book)
+        for identity in tuple(self._last_resolved):
+            entry = book.find(identity)
+            if entry is None or entry.support != previous.find(identity).support:
+                self._last_resolved.pop(identity)
+        self._refresh_browser(force=True)
         self.refresh()
         if (documents := getattr(self.owner, 'documents', None)) is not None:
             documents.refresh()
 
-    @staticmethod
-    def _planar_face(part, index):
+    def _planar_face(self, part, index):
         if index < 0:
             return None
         faces = part.faces()
         if index >= len(faces) or faces[index].geom_type != cad.GeomType.PLANE:
             return None
-        return SectionPlane.from_cad(cad.Plane(faces[index])), f'Face {index + 1}'
+        plane = SectionPlane.from_cad(cad.Plane(faces[index]))
+        support = capture_section_face(self.browser.face_appearance_index(), index, plane)
+        if support is not None:
+            resolved = self._resolve(support)
+            if resolved is None:
+                support = None
+            else:
+                plane = resolved
+        return plane, self._text('Face {number}').format(number=index + 1), support
 
     def _browser_plane(self, key):
         kind, identity = key
@@ -76,12 +147,19 @@ class SectionController:
             if isinstance(plane, cad.Plane):
                 label = next((feature.name for feature in self.manager.parametric_graph.features
                               if feature.id == identity), 'Construction plane')
-                return SectionPlane.from_cad(plane), label
+                return SectionPlane.from_cad(plane), label, SectionSupport('datum', identity)
         if kind == 'construction':
             plane = self.manager._look_at_plane(key)
             if plane is not None:
                 return SectionPlane.from_cad(cad.Plane(plane.center, z_dir=plane.normal)), 'Construction plane'
         return None
+
+    def _construction_choices(self):
+        graph = self.manager.parametric_graph
+        if graph is None:
+            return ()
+        return tuple((feature.id, feature.name) for feature in graph.features
+                     if isinstance(graph.results.get(feature.id), cad.Plane))
 
     def preselected(self):
         faces = self.manager.selected_face_ids
@@ -137,7 +215,12 @@ class SectionController:
         translate = getattr(getattr(self.owner, 'shell_language', None), 'text', None)
         dialog = SectionDialog(self.owner, self.pointer_target, self.owner.window,
                                entry=entry, preselected=self.preselected() if entry is None else None,
-                               translate=translate, measurement_source=self.measurement_source)
+                               translate=translate, measurement_source=self.measurement_source,
+                               resolve_support=self._resolve, station_source=self.station_source,
+                               construction_choices=self._construction_choices,
+                               last_plane=self._last_resolved.get(identity),
+                               sketch_copy=SimpleNamespace(available=self.can_copy_sketch,
+                                                           prepare=self.prepare_sketch, apply=self.apply_sketch))
         self.editor, self.preview = dialog, None
         dialog.preview_changed.connect(self.preview_cut)
 
@@ -146,12 +229,17 @@ class SectionController:
             self.editor, self.preview = None, None
             if result == QtWidgets.QDialog.Accepted and dialog.accepted_cut is not None:
                 plane, parameters = dialog.accepted_cut
+                support = dialog.accepted_support
+                if support is not None and (live := self._resolve(support)) != plane:
+                    self.owner.report_status(self._text('Section support changed. Reopen the analysis and try again.'))
+                    self.refresh()
+                    return
                 try:
                     if entry is None:
                         label = translate('Section') if translate is not None else 'Section'
-                        self.install(self.book.add(plane, parameters, label))
+                        self.install(self.book.add(plane, parameters, label, support=support))
                     else:
-                        self.install(self.book.editing(entry.identity, plane=plane, settings=parameters)
+                        self.install(self.book.editing(entry.identity, plane=plane, settings=parameters, support=support)
                                      .set_visible(entry.identity))
                 except ValueError as exc:
                     self.owner.report_status(str(exc))
@@ -161,6 +249,41 @@ class SectionController:
         dialog.finished.connect(finish)
         dialog.flush_preview()
         self.owner.plotter.setFocus()
+        return True
+
+    def can_copy_sketch(self):
+        return (self.editor is not None and self.manager.parametric_graph is not None
+                and self.manager.active_component_occurrence is None)
+
+    def prepare_sketch(self, contours, *, combined, body):
+        if not self.can_copy_sketch():
+            raise ValueError('Activate the root component to create a section sketch.')
+        return prepare_section_sketch_copy(self.manager.parametric_graph, contours, combined=combined, body=body,
+                                           name=self._text('Section Sketch'), plane_name=self._text('Section Sketch Plane'))
+
+    def apply_sketch(self, prepared):
+        if not self.can_copy_sketch() or prepared.graph.latest_solid is not self.manager.current_part:
+            self.owner.report_status(self._text('The model changed. No section sketch was created.'))
+            return False
+        current = self.manager.parametric_graph
+        # The candidate only appends two features to the exact reviewed
+        # graph. A metadata edit may leave the same native solid instance.
+        if prepared.base is not current:
+            self.owner.report_status(self._text('The model changed. No section sketch was created.'))
+            return False
+        editor = self.editor
+        editor.reject()
+        if (self.manager.parametric_graph is not current or
+                not self.owner._direct_model_allowed() or self.manager.active_component_occurrence is not None):
+            self.owner.report_status(self._text('The model changed. No section sketch was created.'))
+            return False
+        try:
+            self.manager.install_parametric_graph(prepared.graph, preserve_camera=True)
+            self.manager.show_parametric_profiles(prepared.sketch_id, append=True)
+        except (ValueError, RuntimeError) as error:
+            self.owner.report_status(self._text(str(error)))
+            return False
+        self.owner.report_status(self._text('Section sketch added. The original solid stayed unchanged.'))
         return True
 
     def measurement_source(self):
@@ -184,11 +307,24 @@ class SectionController:
         for index in ids:
             item = self.browser.object_rows.get(('body', index))
             labels.append(item.text(0) if item is not None else text('Body {number}').format(number=index + 1))
-        identity = id(part), ids, tuple(labels), cut.origin, cut.normal
+        identity = id(part), ids, tuple(labels), cut.origin, cut.normal, cut.x_axis, cut.y_axis
         # Preserve the count even for over-limit input so the explicit
         # measurement can report a useful error instead of silently omitting bodies.
         entries = tuple((index, label, solids[index]) for index, label in zip(ids, labels, strict=True))
         return identity, entries, cut
+
+    def station_source(self):
+        current = self.measurement_source()
+        if current is None or self.editor.bounds is None:
+            return None
+        key, entries, _ = current
+        # The station interval is relative to the zero-offset, tilted cut.
+        # Display Flip/Hatch and the current station offset do not change it.
+        cut = replace(self.editor.parameters(), offset=0.).orient(self.editor.plane)
+        bounds = self.editor.bounds
+        extent = (bounds.min.X, bounds.max.X, bounds.min.Y, bounds.max.Y, bounds.min.Z, bounds.max.Z)
+        identity = (*key[:3], cut.origin, cut.normal, cut.x_axis, cut.y_axis)
+        return identity, entries, cut, cut.offset_bounds(extent)
 
     def close_handles(self):
         if self.handles is not None:
@@ -222,14 +358,15 @@ class SectionController:
         if manager.interaction_locked and not getattr(operation, 'measure_read_only', False):
             return None
         entry = self.book.visible
-        return None if entry is None else (entry.plane, entry.settings)
+        plane = self._resolve_entry(entry) if entry is not None else None
+        return None if plane is None else (plane, entry.settings)
 
     def toggle(self, identity, visible=None):
         if self.book.find(identity) is not None and self.owner._direct_model_allowed():
             show = self.book.active != identity if visible is None else visible
             self.install(self.book.set_visible(identity, show))
             return True
-        self.browser.set_section_analyses(self.book)
+        self._refresh_browser(force=True)
         return False
 
     def rename(self, identity):
@@ -307,6 +444,7 @@ class SectionController:
                     yield actor.GetMapper()
 
     def refresh(self, *, render=True, force=False):
+        self._refresh_browser()
         if self.editor is not None and self.editor.measurement is not None:
             self.editor.measurement.source_changed()
         actors = getattr(self.plotter, 'actors', None)

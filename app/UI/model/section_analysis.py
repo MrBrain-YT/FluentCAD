@@ -4,8 +4,14 @@ from dataclasses import dataclass, replace
 from math import cos, isfinite, radians, sin
 from uuid import uuid4
 
+import re
+
 import numpy as np
 
+
+SECTION_SUPPORT_ARCHIVE_VERSION = 263
+_FACE_TOKEN = re.compile(r'[0-9a-f]{64}', re.ASCII)
+_KEEP = object()
 
 _COLOR = '#73a6c8'
 _MAX_NAME = 80
@@ -160,28 +166,83 @@ class SectionParameters:
 
 
 @dataclass(frozen=True)
+class SectionSupport:
+    """A stable datum id, or a certified planar face with a local cut frame.
+
+    A face ID is never a scene index. Its plane is stored relative to the
+    exact face centroid, in the owning solid's unplaced orientation.
+    """
+
+    kind: str
+    identity: str
+    face: str | None = None
+    local_plane: SectionPlane | None = None
+
+    def __post_init__(self):
+        if (not isinstance(self.identity, str) or not self.identity.strip()
+                or len(self.identity) > 4096 or not self.identity.isprintable()):
+            raise ValueError('Invalid section support identity.')
+        if self.kind == 'datum' and self.face is None and self.local_plane is None:
+            return
+        if (self.kind == 'face' and isinstance(self.face, str) and _FACE_TOKEN.fullmatch(self.face)
+                and isinstance(self.local_plane, SectionPlane)):
+            return
+        raise ValueError('Invalid section support.')
+
+    @classmethod
+    def load(cls, data):
+        if not isinstance(data, dict):
+            raise ValueError('Invalid section support.')
+        if set(data) == {'kind', 'id'} and data['kind'] == 'datum':
+            return cls('datum', data['id'])
+        if set(data) == {'kind', 'id', 'face', 'local_plane'} and data['kind'] == 'face':
+            return cls('face', data['id'], data['face'], SectionPlane.load(data['local_plane']))
+        raise ValueError('Invalid section support.')
+
+    def serialize(self):
+        base = {'kind': self.kind, 'id': self.identity}
+        if self.kind == 'face':
+            base.update(face=self.face, local_plane=self.local_plane.serialize())
+        return base
+
+
+def has_section_support_manifest(manifest):
+    view = manifest.get('view')
+    sections = view.get('section_analyses') if isinstance(view, dict) else None
+    entries = sections.get('entries') if isinstance(sections, dict) else None
+    return isinstance(entries, list) and any(isinstance(entry, dict) and 'support' in entry for entry in entries)
+
+
+@dataclass(frozen=True)
 class SectionEntry:
     identity: str
     name: str
     plane: SectionPlane
     settings: SectionParameters
+    support: SectionSupport | None = None
 
     def __post_init__(self):
         object.__setattr__(self, 'identity', _text(self.identity, 'identifier', 64))
         object.__setattr__(self, 'name', _text(self.name, 'name'))
         if not isinstance(self.plane, SectionPlane) or not isinstance(self.settings, SectionParameters):
             raise ValueError('Invalid section analysis.')
+        if self.support is not None and not isinstance(self.support, SectionSupport):
+            raise ValueError('Invalid section support.')
 
     @classmethod
     def load(cls, data):
         if not isinstance(data, dict):
             raise ValueError('Invalid section analysis.')
         return cls(data.get('id'), data.get('name'), SectionPlane.load(data.get('plane')),
-                   SectionParameters.load(data.get('settings')))
+                   SectionParameters.load(data.get('settings')),
+                   SectionSupport.load(data['support']) if 'support' in data else None)
 
     def serialize(self):
-        return {'id': self.identity, 'name': self.name,
+        data = {'id': self.identity, 'name': self.name,
                 'plane': self.plane.serialize(), 'settings': self.settings.serialize()}
+        if self.support is not None:
+            data['support'] = self.support.serialize()
+        return data
 
 
 @dataclass(frozen=True)
@@ -208,21 +269,22 @@ class SectionBook:
     def find(self, identity):
         return next((entry for entry in self.entries if entry.identity == identity), None)
 
-    def add(self, plane, settings, label='Section'):
+    def add(self, plane, settings, label='Section', *, support=None):
         if len(self.entries) >= _MAX_ANALYSES:
             raise ValueError('Remove a saved section before adding another.')
         used = {entry.name.casefold() for entry in self.entries}
         name = next(f'{label} {i}' for i in range(1, _MAX_ANALYSES + 1)
                     if f'{label} {i}'.casefold() not in used)
-        entry = SectionEntry(uuid4().hex, name, plane, settings)
+        entry = SectionEntry(uuid4().hex, name, plane, settings, support)
         return SectionBook((*self.entries, entry), entry.identity)
 
-    def editing(self, identity, *, name=None, plane=None, settings=None):
+    def editing(self, identity, *, name=None, plane=None, settings=None, support=_KEEP):
         current = self.find(identity)
         if current is None:
             raise ValueError('The saved section was not found.')
         edited = replace(current, name=current.name if name is None else name,
-                         plane=plane or current.plane, settings=settings or current.settings)
+                         plane=plane or current.plane, settings=settings or current.settings,
+                         support=current.support if support is _KEEP else support)
         if any(other.identity != identity and other.name.casefold() == edited.name.casefold()
                for other in self.entries):
             raise ValueError('A section with that name already exists.')

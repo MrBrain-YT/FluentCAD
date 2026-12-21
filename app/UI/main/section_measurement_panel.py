@@ -5,6 +5,7 @@ from io import StringIO
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.section_contour_review import open_section_contour_review
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.section_measurement import measure_sections
 
@@ -48,10 +49,12 @@ def section_clipboard(headers, rows):
 class SectionMeasurementPanel(QtWidgets.QGroupBox):
     """Measure only when requested, not while the clipping plane is dragged."""
 
-    def __init__(self, source, units, parent=None, *, translate=None):
+    def __init__(self, source, units, parent=None, *, translate=None, owner=None, sketch_copy=None):
         self.text = translate or (lambda value: value)
         super().__init__(self.text('Section Measurements'), parent)
         self.source = source
+        self.owner = owner
+        self.sketch_copy = sketch_copy
         self.units = units
         self.basis = None
         self.results = None
@@ -90,6 +93,11 @@ class SectionMeasurementPanel(QtWidgets.QGroupBox):
         self.copy.setAutoDefault(False)
         self.copy.clicked.connect(self.copy_measurements)
         options.addWidget(self.copy)
+        self.review = QtWidgets.QPushButton(self.text('Review Section Contours'))
+        self.review.setAutoDefault(False)
+        self.review.clicked.connect(self.review_contours)
+        self.review.setVisible(owner is not None)
+        options.addWidget(self.review)
         self.options.hide()
         self.toggled.connect(self.options.setVisible)
         self.invalidate()
@@ -99,6 +107,7 @@ class SectionMeasurementPanel(QtWidgets.QGroupBox):
         self._rows = ()
         self.table.clear()
         self.copy.setEnabled(False)
+        self.review.setEnabled(False)
         self.message.setText(self.text('Measure the current cut to calculate exact planar contours.'))
 
     def source_changed(self):
@@ -116,7 +125,8 @@ class SectionMeasurementPanel(QtWidgets.QGroupBox):
         key, entries, cut = current
         self.invalidate()
         try:
-            result = measure_sections(entries, cut, unite=self.combine.isChecked())
+            result = measure_sections(entries, cut, unite=self.combine.isChecked(),
+                                      include_contours=self.owner is not None)
         except (ValueError, RuntimeError) as error:
             self.message.setText(self.text(str(error)))
             return False
@@ -127,6 +137,7 @@ class SectionMeasurementPanel(QtWidgets.QGroupBox):
         self._rows = section_rows(result, self.units, self.text)
         self.table.addTopLevelItems([QtWidgets.QTreeWidgetItem(row) for row in self._rows])
         self.copy.setEnabled(True)
+        self.review.setEnabled(result.contours is not None and result.contours.has_contours)
         message = ('Perimeters include inner boundaries; centroids are in world coordinates.'
                    if any(body.measurements.area_mm2 for body in result.rows)
                    else 'The selected plane does not enclose material on any visible body.')
@@ -138,3 +149,22 @@ class SectionMeasurementPanel(QtWidgets.QGroupBox):
         if self._rows:
             text = section_clipboard(section_headers(self.units, self.text), self._rows)
             QtWidgets.QApplication.clipboard().setText(text)
+
+    def review_contours(self):
+        self.source_changed()
+        result, key = self.results, self.basis
+        if result is None or result.contours is None or self.owner is None:
+            return False
+
+        def is_current():
+            current = self.source()
+            return self.results is result and current is not None and current[0] == key
+
+        can_build = self.sketch_copy is not None and self.sketch_copy.available()
+        prepared = open_section_contour_review(
+            self.owner, result.contours, is_current=is_current, translate=self.text, parent=self,
+            prepare_sketch=(lambda **kwargs: self.sketch_copy.prepare(result.contours, **kwargs)) if can_build else None)
+        if prepared is not None and is_current():
+            return self.sketch_copy.apply(prepared)
+        self.source_changed()
+        return True

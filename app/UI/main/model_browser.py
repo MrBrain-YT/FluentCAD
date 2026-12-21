@@ -1077,7 +1077,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action.triggered.connect(lambda _checked=False, cmd=command: self.command_requested.emit(cmd))
         return menu
 
-    def set_section_analyses(self, book):
+    def set_section_analyses(self, book, statuses=None):
+        statuses = statuses or {}
         group = self.groups['Analysis']
         known = {entry.identity for entry in book.entries}
         with QtCore.QSignalBlocker(self):
@@ -1092,6 +1093,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     item.setData(0, self.SECTION_ROLE, entry.identity)
                     item.setData(0, QtCore.Qt.UserRole + 1, 'section_edit:' + entry.identity)
                 item.setText(0, entry.name)
+                status = statuses.get(entry.identity, '')
+                item.setToolTip(0, status)
+                font = item.font(0)
+                font.setItalic(bool(status))
+                item.setFont(0, font)
                 item.setCheckState(0, QtCore.Qt.Checked if book.active == entry.identity else QtCore.Qt.Unchecked)
             if book.active and group.childCount() == 1:
                 group.setExpanded(True)

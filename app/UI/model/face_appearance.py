@@ -232,6 +232,14 @@ class FaceAppearanceIndex:
         token = self._body_index(owner)[0].get(face)
         return (name, token) if token else None
 
+    def resolve_face_reference(self, body_id, token):
+        """Resolve a certified face to its current owner and exact CAD shape."""
+        owner = self.name_to_owner.get(body_id)
+        if owner is None:
+            return None
+        index = self._body_index(owner)[1].get(token)
+        return None if index is None else (self.bodies[owner], self._faces[index])
+
     def resolve_styles(self, entries):
         styles = {}
         for entry in entries:

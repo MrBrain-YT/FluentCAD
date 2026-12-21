@@ -2915,6 +2915,86 @@ _RU = {
     'Interference volume': 'Объём пересечения', 'Coincident area': 'Площадь совпадения',
     'Cut Plane': 'Плоскость сечения', 'Origin planes': 'Плоскости начала координат',
     'Section offset': 'Смещение сечения', 'Angle X': 'Угол X', 'Angle Y': 'Угол Y',
+    'Section Station Series': 'Серия параллельных сечений',
+    'Measured cross-sectional area by station': 'Площади поперечных сечений по смещениям',
+    'First offset': 'Начальное смещение', 'Last offset': 'Конечное смещение',
+    'Stations': 'Число сечений', 'Use Model Bounds': 'По границам модели',
+    'Measure Stations': 'Рассчитать сечения',
+    'Combined section area at measured offsets (left to right).':
+        'Площади сечений по смещениям слева направо.',
+    'Use Selected Offset': 'Показать выбранное сечение',
+    'Export Station CSV…': 'Экспорт таблицы CSV…',
+    'Export Station CSV': 'Экспорт серии сечений в CSV',
+    'Replace Station CSV?': 'Заменить таблицу сечений?',
+    'Replace the selected station CSV file?': 'Перезаписать выбранный файл CSV?',
+    'Saved station CSV: {name}': 'Таблица сечений сохранена: {name}',
+    'Stations measure exact parallel cuts; overlapping material is counted once.':
+        'Площади рассчитываются по точным параллельным сечениям. Перекрытия считаются один раз.',
+    'Measured {done} of {total} stations.': 'Рассчитано сечений: {done} из {total}.',
+    'The cut changed. Measure the station series again.':
+        'Опора или геометрия изменилась. Рассчитайте серию заново.',
+    'Station measurement stopped. Partial rows were discarded.':
+        'Расчёт остановлен. Неполные результаты удалены.',
+    'Enter 2–33 stations with finite section offsets.': 'Введите от 2 до 33 сечений с конечными смещениями.',
+    'Station offsets must increase and be at least one micrometer apart.':
+        'Смещения должны увеличиваться минимум на один микрометр.',
+    'There are too many body/station combinations. Reduce stations or hide bodies.':
+        'Слишком много сочетаний тел и сечений. Уменьшите число сечений или скройте часть тел.',
+    'Create Sketch Copy…': 'Создать копию эскиза…',
+    'Create Section Sketch Copy': 'Создание эскиза сечения',
+    'Section Sketch': 'Эскиз сечения', 'Section Sketch Plane': 'Плоскость эскиза сечения',
+    'Use a parametric solid model to create a section sketch.':
+        'Для создания эскиза сечения нужна параметрическая модель.',
+    'Select a body in the table or use the combined contours.':
+        'Выберите тело в таблице или используйте объединённые контуры.',
+    'A section sketch can copy 1–384 exact contour edges. Use DXF for larger sections.':
+        'В эскиз можно скопировать до 384 точных рёбер. Для более сложного сечения используйте DXF.',
+    'The copied sketch did not preserve every material region.':
+        'Не удалось сохранить в эскизе все области материала.',
+    'The copied sketch would add an unverified profile.':
+        'В эскизе появился бы непроверенный профиль.',
+    'The section sketch could not be added without changing the solid.':
+        'Не удалось добавить эскиз без изменения исходного тела.',
+    'Activate the root component to create a section sketch.':
+        'Для создания эскиза сечения активируйте корневой компонент.',
+    'Section sketch added. The original solid stayed unchanged.':
+        'Эскиз сечения создан. Исходное тело не изменилось.',
+    'Add a fixed plane and an editable sketch: {regions} material regions, {edges} exact edges. '
+    'The sketch will not follow the section. The current section editor closes without saving its draft.':
+        'Будут созданы неподвижная плоскость и редактируемый эскиз: областей материала {regions}, '
+        'точных рёбер {edges}. Эскиз не связан с сечением. Несохранённые настройки сечения будут отброшены.',
+    'Review Section Contours': 'Контуры сечения',
+    'Section contour preview': 'Предпросмотр контуров сечения',
+    'Region': 'Область',
+    'Separate body layers': 'По слоям тел',
+    'Export Section DXF…': 'Экспорт DXF…',
+    'Export Section DXF': 'Экспорт сечения в DXF',
+    'Replace Section DXF?': 'Заменить DXF сечения?',
+    'Replace the selected section DXF file?': 'Перезаписать выбранный файл DXF сечения?',
+    'Saved section DXF: {name}': 'DXF сечения сохранён: {name}',
+    'The cut changed. Close this review and measure again.':
+        'Сечение изменилось. Закройте просмотр и выполните измерение заново.',
+    'Dashed contours are holes. The DXF uses section XY coordinates in millimeters.':
+        'Пунктиром показаны отверстия. Координаты DXF заданы в плоскости сечения, в миллиметрах.',
+    'There are no closed section contours to export.': 'Нет замкнутых контуров для экспорта.',
+    'An exact DXF representation is not available for a section edge.':
+        'Одно из рёбер сечения не имеет точного представления в DXF.',
+    'Measure the current cut before reviewing contours.': 'Сначала измерьте текущее сечение.',
+    'Measure the combined section before reviewing its outline.': 'Сначала измерьте объединённое сечение.',
+    'Choose a named plane': 'Выберите рабочую плоскость',
+    'The named construction plane is no longer available.': 'Рабочая плоскость больше недоступна.',
+    'Use Fixed Plane': 'Зафиксировать',
+    'Fixed section plane': 'Неподвижная плоскость',
+    'Missing section support': 'Опора потеряна',
+    'Linked to the selected face': 'Связано с гранью',
+    'Linked to the construction plane': 'Связано с рабочей плоскостью',
+    'Section support is missing. Relink it or use its saved plane.':
+        'Опора сечения недоступна. Выберите новую или зафиксируйте сохранённую плоскость.',
+    'Section support changed. Review the cut before saving.':
+        'Опора сечения изменилась. Проверьте сечение перед сохранением.',
+    'Section support changed. Reopen the analysis and try again.':
+        'Опора сечения изменилась. Откройте анализ снова.',
+
     'Show Hatch': 'Показать штриховку', 'Section Color': 'Цвет сечения',
     'From Body': 'Как у тела', 'Custom Color': 'Свой цвет',
     'Select a planar face or a construction plane.': 'Выберите плоскую грань или вспомогательную плоскость.',
