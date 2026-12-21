@@ -2,6 +2,8 @@
 
 import math
 
+import numpy as np
+
 from PySide6 import QtCore, QtWidgets
 
 
@@ -73,3 +75,31 @@ class FaceTexturePreview(QtWidgets.QLabel):
         self._last = None
         self.setCursor(QtCore.Qt.OpenHandCursor if self._size_mm else QtCore.Qt.ArrowCursor)
         super().hideEvent(event)
+
+
+def texture_editor_title(chart, *, image):
+    mapping = getattr(chart, 'mapping', None)
+    if image:
+        return {'cylinder': 'Cylindrical Image Texture', 'cone': 'Conical Image Texture',
+                'sphere': 'Spherical Image Texture', 'torus': 'Toroidal Image Texture'}.get(mapping, 'Planar Image Texture')
+    return {'cylinder': 'Cylindrical Face Pattern', 'cone': 'Conical Face Pattern',
+            'sphere': 'Spherical Face Pattern', 'torus': 'Toroidal Face Pattern'}.get(mapping, 'Face Pattern')
+
+
+def chart_note(chart, translate):
+    mapping = getattr(chart, 'mapping', None)
+    label = {'cone': 'Flat development of the conical side.',
+             'sphere': 'Width is measured at the equator; images narrow toward the poles.',
+             'torus': 'Width is measured on the outside; the inner wall compresses the texture.'}.get(mapping)
+    return '\n' + translate(label) if label else ''
+
+
+def mask_outside_chart(image, x, y, chart, color):
+    contains = getattr(chart, 'contains_chart_points', None)
+    if contains is None:
+        return image
+    domain = contains(np.asarray(x)[None, :], np.asarray(y)[:, None])
+    background = (color.red(), color.green(), color.blue()) if image.ndim == 3 else color.value()
+    result = image.copy()
+    result[~domain] = background
+    return result

@@ -255,7 +255,7 @@ class CylinderPatternStyleTest(unittest.TestCase):
 
     def test_mapping_names_and_seam_options_are_validated_as_one_recipe(self):
         records = (
-            stripe(mapping='sphere'), stripe(repeat_count=5), stripe(mapping=CYLINDER_MAPPING, repeat_count=True),
+            stripe(mapping='ellipsoid'), stripe(repeat_count=5), stripe(mapping=CYLINDER_MAPPING, repeat_count=True),
             stripe(mapping=CYLINDER_MAPPING, repeat_count=97), stripe(mapping=CYLINDER_MAPPING, repeat_count=0),
             stripe(mapping=CYLINDER_MAPPING, repeat_count=6, angle_deg=7.),
             stripe(mapping=CYLINDER_MAPPING, across_seam=True),

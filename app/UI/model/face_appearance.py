@@ -21,6 +21,7 @@ from UI.model.body_appearance import validate_appearance_color
 
 from UI.model.planar_appearance_pattern import MAX_PATTERN_TILES, planar_pattern_frame, validate_planar_pattern
 from UI.model.planar_image_pattern import MAX_DOCUMENT_IMAGE_CHARS
+from UI.model.round_appearance_pattern import NEW_ROUND_MAPPINGS, CONE_MAPPING, SPHERE_MAPPING, TORUS_MAPPING
 
 MAX_FACE_OVERRIDES = 1024
 MAX_FACE_EDGES = 128
@@ -36,7 +37,7 @@ def validate_face_appearances(entries):
     image_chars = 0
     for entry in entries:
         if (not isinstance(entry, dict) or not {'body', 'face'} <= entry.keys()
-                or set(entry) - {'body', 'face', 'color', 'swatch', 'finish', 'pattern'}
+                or set(entry) - {'body', 'face', 'color', 'swatch', 'finish', 'pattern', 'support'}
                 or not {'color', 'pattern'} & entry.keys()
                 or ('color' not in entry and {'swatch', 'finish'} & entry.keys())):
             raise ValueError('Invalid face appearance.')
@@ -50,10 +51,17 @@ def validate_face_appearances(entries):
             raise ValueError('Duplicate face appearance identity.')
         seen.add(key)
         style = {'body': body, 'face': face}
+        if 'support' in entry:
+            if entry['support'] not in NEW_ROUND_MAPPINGS:
+                raise ValueError('Invalid round face appearance support.')
+            style['support'] = entry['support']
         if 'color' in entry:
             style['color'] = validate_appearance_color(entry['color'])
         if 'pattern' in entry:
             style['pattern'] = validate_planar_pattern(entry['pattern'])
+            mapping = style['pattern'].get('mapping')
+            if (mapping in NEW_ROUND_MAPPINGS or 'support' in style) and style.get('support') != mapping:
+                raise ValueError('The texture mapping does not agree with the round face support.')
             if style['pattern']['kind'] == 'image':
                 image_chars += len(style['pattern']['image'])
                 if image_chars > MAX_DOCUMENT_IMAGE_CHARS:
@@ -80,7 +88,7 @@ def clear_body_face_appearances(entries, body_ids, targets):
     names = {body_ids[index] for index in targets
              if 0 <= index < len(body_ids) and counts[body_ids[index]] == 1}
     return [entry if entry['body'] not in names else
-            {key: entry[key] for key in ('body', 'face', 'pattern')}
+            {key: entry[key] for key in ('body', 'face', 'pattern', 'support') if key in entry}
             for entry in entries if entry['body'] not in names or 'pattern' in entry]
 
 
@@ -139,10 +147,15 @@ def _body_frame(body):
 
 
 def _token(face, frame, extents):
-    if face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
+    if face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE, cad.GeomType.TORUS):
         return None
     try:
         local = face.moved(frame)
+        if local.geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE, cad.GeomType.TORUS):
+            from UI.model.round_appearance_pattern import round_face_witness
+
+            description = (extents, round_face_witness(local, _length, _xyz))
+            return hashlib.sha256(json.dumps(description, separators=(',', ':')).encode('ascii')).hexdigest()
         wires = list(local.wires())
         if not wires or sum(len(wire.edges()) for wire in wires) > MAX_FACE_EDGES:
             return None
@@ -240,13 +253,18 @@ class FaceAppearanceIndex:
         index = self._body_index(owner)[1].get(token)
         return None if index is None else (self.bodies[owner], self._faces[index])
 
+    def _mapping_support(self, index):
+        geom = self._faces[index].geom_type
+        return {cad.GeomType.CONE: CONE_MAPPING, cad.GeomType.SPHERE: SPHERE_MAPPING,
+                cad.GeomType.TORUS: TORUS_MAPPING}.get(geom)
+
     def resolve_styles(self, entries):
         styles = {}
         for entry in entries:
             owner = self.name_to_owner.get(entry['body'])
             if owner is not None:
                 index = self._body_index(owner)[1].get(entry['face'])
-                if index is not None:
+                if index is not None and self._mapping_support(index) == entry.get('support'):
                     styles[index] = entry
         return styles
 
@@ -255,46 +273,49 @@ class FaceAppearanceIndex:
 
     def pattern_frame(self, index, pattern=None):
         from UI.model.cylindrical_appearance_pattern import CYLINDER_MAPPING, cylinder_pattern_frame
+        from UI.model.round_appearance_pattern import round_pattern_frame
 
         if self.key(index) is None:
-            raise ValueError('Select an unambiguous flat or regular cylindrical face on a modeled solid.')
+            raise ValueError('Select an unambiguous flat or regular round face on a modeled solid.')
         face, body = self._faces[index], self.bodies[self.owners[index]]
-        if face.geom_type == cad.GeomType.CYLINDER:
-            if pattern is not None and pattern.get('mapping') != CYLINDER_MAPPING:
-                raise ValueError('The saved planar texture does not match the selected cylindrical face.')
-            return cylinder_pattern_frame(face, body)
-        if pattern is not None and pattern.get('mapping') is not None:
-            raise ValueError('The saved cylindrical wrap does not match the selected face.')
-        return planar_pattern_frame(face, body)
+        round_mapping = self._mapping_support(index)
+        mapping = CYLINDER_MAPPING if face.geom_type == cad.GeomType.CYLINDER else round_mapping
+        if pattern is not None and pattern.get('mapping') != mapping:
+            raise ValueError('The saved texture does not match the selected face support.')
+        if round_mapping is not None:
+            return round_pattern_frame(face, body)
+        return cylinder_pattern_frame(face, body) if mapping == CYLINDER_MAPPING else planar_pattern_frame(face, body)
 
     def edit_pattern(self, entries, targets, pattern):
         if not targets:
             raise ValueError('Select at least one face.')
         pattern = None if pattern is None else validate_planar_pattern(pattern)
-        from UI.model.cylindrical_appearance_pattern import (
-            CYLINDER_MAPPING, CylinderPatternFrame, effective_cylinder_pattern,
-        )
+        from UI.model.cylindrical_appearance_pattern import effective_cylinder_pattern
 
         keys = {}
         for index in targets:
             frame = self.pattern_frame(index) if pattern is not None else None
             key = self.key(index)
             if key is None:
-                raise ValueError('Select an unambiguous flat or regular cylindrical face on a modeled solid.')
-            cylinder = isinstance(frame, CylinderPatternFrame)
+                raise ValueError('Select an unambiguous flat or regular round face on a modeled solid.')
+            mapping = getattr(frame, 'mapping', None)
             if pattern is not None and ('repeat_count' in pattern or 'across_seam' in pattern):
-                if not cylinder:
-                    raise ValueError('Seamless wrap settings require a complete cylindrical side.')
+                if not getattr(frame, 'can_repeat_seam', False) or not frame.full:
+                    raise ValueError('Seamless wrap settings require a complete cylindrical, spherical or toroidal band.')
                 effective_cylinder_pattern(frame, pattern)
-            keys[key] = cylinder
+            keys[key] = mapping, self._mapping_support(index)
         result = {(entry['body'], entry['face']): entry.copy() for entry in entries}
         for body, face in sorted(keys):
             key = body, face
             if pattern is not None:
+                mapping, support = keys[key]
                 mapped = {name: value for name, value in pattern.items() if name != 'mapping'}
-                if keys[key]:
-                    mapped['mapping'] = CYLINDER_MAPPING
-                result.setdefault(key, {'body': body, 'face': face})['pattern'] = mapped
+                if mapping is not None:
+                    mapped['mapping'] = mapping
+                row = result.setdefault(key, {'body': body, 'face': face})
+                if support is not None:
+                    row['support'] = support
+                row['pattern'] = mapped
             elif key in result:
                 result[key].pop('pattern', None)
                 if 'color' not in result[key]:
@@ -312,19 +333,25 @@ class FaceAppearanceIndex:
             if color is None:
                 raise ValueError('An appearance finish requires a color.')
             finish = validate_appearance_finish(finish)
-        keys = {self.key(index) for index in targets}
-        if None in keys:
-            raise ValueError('Select an unambiguous planar or cylindrical face on a modeled solid.')
+        keys = {}
+        for index in targets:
+            key = self.key(index)
+            if key is None:
+                raise ValueError('Select an unambiguous flat or regular round face on a modeled solid.')
+            keys[key] = self._mapping_support(index)
         result = {(entry['body'], entry['face']): entry for entry in entries}
         if color is None:
             for key in keys:
                 existing = result.pop(key, None)
                 if existing and 'pattern' in existing:
-                    result[key] = {'body': key[0], 'face': key[1], 'pattern': existing['pattern']}
+                    result[key] = {name: existing[name] for name in ('body', 'face', 'pattern', 'support')
+                                   if name in existing}
         else:
             color = validate_appearance_color(color)
             for body, face in sorted(keys):
                 style = {'body': body, 'face': face, 'color': color}
+                if (support := keys[body, face]) is not None:
+                    style['support'] = support
                 if 'pattern' in result.get((body, face), {}):
                     style['pattern'] = result[body, face]['pattern']
                 if finish is not None:

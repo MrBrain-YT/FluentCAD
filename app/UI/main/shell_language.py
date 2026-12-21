@@ -4133,6 +4133,85 @@ _RU = {
     'Image…': 'Изображение…',
     'Pattern…': 'Рисунок…',
     'Cylindrical Face Pattern': 'Рисунок на цилиндре',
+    'Textures…': 'Текстуры…', 'Texture Assignments': 'Текстуры проекта',
+    'All Textures': 'Все текстуры', 'Assigned Faces': 'Назначенные', 'Lost Faces': 'Без грани',
+    'Face not found': 'Грань не найдена', 'Stored image preview': 'Сохранённое изображение',
+    'Review assigned and lost face textures.': 'Просмотр назначенных и потерянных текстур граней.',
+    '{count} textures, {missing} without a matching face.':
+        'Текстур: {count}, без найденной грани: {missing}.',
+    'Select Face': 'Выделить грань', 'Remove Texture': 'Удалить текстуру',
+    'Copy to Target': 'Копировать', 'Move to Target': 'Перенести',
+    'Target: {face}': 'Назначение: {face}',
+    'Choose one visible target face in Appearance to copy or move a texture.':
+        'Для копирования или переноса выберите одну видимую грань во внешнем виде.',
+    'The saved texture has no matching face. It can be moved or removed.':
+        'У сохранённой текстуры нет соответствующей грани. Её можно перенести или удалить.',
+    'Replace Face Texture?': 'Заменить текстуру?',
+    'The target face already has a texture. Replace it and keep its color and finish?':
+        'На выбранной грани уже есть текстура. Заменить её, сохранив цвет и отделку?',
+    'Show the body before selecting its textured face.': 'Покажите тело, чтобы выделить грань с текстурой.',
+    'The model or selected texture changed. Reopen Texture Assignments.':
+        'Модель или текстура изменилась. Откройте список текстур снова.',
+    'The selected texture assignment is no longer in this design.': 'Выбранной текстуры больше нет в проекте.',
+    'The target face already has an image or pattern.': 'На целевой грани уже есть изображение или рисунок.',
+    'Select a different target face.': 'Выберите другую целевую грань.',
+    'Pattern Position': 'Смещение рисунка', 'Reset Position': 'Сбросить смещение',
+    'Drag in the pattern preview to move the motif.': 'Перетащите рисунок на развёртке.',
+    'Face pattern offsets must be between −1000 and 1000 mm.':
+        'Смещение рисунка должно быть от −1000 до 1000 мм.',
+    'Pick Image Center': 'Центр на модели', 'Fit by Two Points': 'По двум точкам',
+    'Pick an exact center on the selected 3D face.': 'Укажите центр на выбранной грани в 3D.',
+    'Pick the left and right ends of the image midline on the face.':
+        'Укажите левый и правый концы средней линии изображения на грани.',
+    'Select one visible face and reopen the image texture editor.':
+        'Выберите одну видимую грань и откройте редактор изображения снова.',
+    'Choose an image first.': 'Сначала выберите изображение.',
+    'Turn off fitted repeats before placing the image by two points.':
+        'Отключите подгонку повторов перед размещением по двум точкам.',
+    'Click the image center on the selected face.': 'Укажите центр изображения на выбранной грани.',
+    'Click the first end of the image midline.': 'Укажите начало средней линии изображения.',
+    'Click the second end of the image midline.': 'Укажите конец средней линии изображения.',
+    'Click the selected face, not a neighboring face.': 'Щёлкните по выбранной грани, а не по соседней.',
+    'The model or image settings changed. Start texture placement again.':
+        'Модель или настройки изображения изменились. Начните размещение заново.',
+    'Choose a texture point away from the pole or apex.': 'Выберите точку вне полюса или вершины конуса.',
+    'Choose a texture point off the exact seam.': 'Укажите точку не на самом шве.',
+    'Enable seam wrap to fit an image across the seam.': 'Включите перенос изображения через шов.',
+    'Choose both texture points on the same side of the developed seam.':
+        'Выберите обе точки по одну сторону шва развёртки.',
+    'The image midline would cross outside the conical development.':
+        'Средняя линия изображения выходит за границу развёртки конуса.',
+    'Click farther inside the visible face to place the texture.': 'Укажите точку дальше от края видимой грани.',
+    'The native texture point is ambiguous near the face silhouette.':
+        'На силуэте нельзя однозначно определить точку. Укажите её внутри грани.',
+    'Toroidal Image Texture': 'Изображение на торе',
+    'Toroidal Face Pattern': 'Рисунок на торе',
+    'Width is measured on the outside; the inner wall compresses the texture.':
+        'Ширина по внешней окружности; внутри кольца рисунок сужается.',
+    'Fit Around Tube': 'Подогнать по сечению',
+    'Tube repeats': 'Повторы в сечении',
+    'Fit grid repeats around the cross-section of the torus.':
+        'Подогнать повторы сетки вокруг поперечного сечения тора.',
+    'Meridian repeats require a torus grid with fitted repeats in both directions.':
+        'Для повторов по сечению нужна сетка на торе с подгонкой в обоих направлениях.',
+    'Meridian repeats require a complete torus cross-section.':
+        'Для повтора по сечению нужна полная окружность сечения тора.',
+    'Choose both image points on the same side of the tube seam.':
+        'Выберите обе точки изображения по одну сторону шва сечения тора.',
+    'Conical Image Texture': 'Изображение на конусе',
+    'Spherical Image Texture': 'Изображение на сфере',
+    'Conical Face Pattern': 'Рисунок на конусе',
+    'Spherical Face Pattern': 'Рисунок на сфере',
+    'Flat development of the conical side.': 'Плоская развёртка конуса.',
+    'Width is measured at the equator; images narrow toward the poles.':
+        'Ширина по экватору; к полюсам рисунок сужается.',
+    'Drag in the unwrapped chart to move the image.': 'Перетащите изображение на развёртке.',
+    'Seamless wrap settings require a complete cylindrical, spherical or toroidal band.':
+        'Бесшовный повтор доступен только по полной окружности цилиндра, сферы или тора.',
+    'A developed cone does not use rectangular seamless repeats.':
+        'На плоской развёртке конуса бесшовный прямоугольный повтор недоступен.',
+    'Select an unambiguous flat or regular round face on a modeled solid.':
+        'Выберите однозначно определяемую плоскую или круглую грань твёрдого тела.',
     'Cylindrical Image Texture': 'Изображение на цилиндре',
     'Wrap image across seam': 'Перенести изображение через шов',
     'Fit repeats around full circumference': 'Уместить целое число повторов по окружности',

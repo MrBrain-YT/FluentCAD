@@ -50,9 +50,10 @@ class FaceIdentityTest(unittest.TestCase):
         mixed = native.resolve_styles(native.edit_pattern([], {top, side}, pattern))
         self.assertEqual(mixed[top]['pattern'], pattern)
         self.assertEqual(mixed[side]['pattern'], {**pattern, 'mapping': 'cylinder'})
-        sphere = cad.Sphere(3)
-        with self.assertRaisesRegex(ValueError, 'flat or regular cylindrical face'):
-            index(sphere, ['sphere']).edit_pattern([], {0}, pattern)
+        unsupported = cad.Sphere(5) - cad.Pos(1, 0, 0) * cad.Cylinder(1, 12)
+        wall = next(i for i, face in enumerate(unsupported.faces()) if face.geom_type == cad.GeomType.SPHERE)
+        with self.assertRaisesRegex(ValueError, 'flat or regular round face'):
+            index(unsupported, ['bored sphere']).edit_pattern([], {wall}, pattern)
         with self.assertRaises(ValueError):
             validate_face_appearances([{**draft[0], 'finish': {'roughness': 1, 'metalness': 2}}])
         with tempfile.TemporaryDirectory() as directory:
@@ -148,12 +149,14 @@ class FaceIdentityTest(unittest.TestCase):
                 self.assertLess(json.loads(archive.read('manifest.json'))['version'], 76)
 
     def test_reject_curved_surfaces_without_supported_faces_and_unknown_owners(self):
-        for shape, names in ((cad.Sphere(5), ['base']), (cad.Box(1, 1, 1), [None])):
+        sphere = cad.Sphere(5) - cad.Pos(1, 0, 0) * cad.Cylinder(1, 12)
+        wall = next(i for i, face in enumerate(sphere.faces()) if face.geom_type == cad.GeomType.SPHERE)
+        for shape, names, face_id in ((sphere, ['base'], wall), (cad.Box(1, 1, 1), [None], 0)):
             with self.subTest(shape=type(shape).__name__):
                 native = index(shape, names)
-                self.assertIsNone(native.key(0))
+                self.assertIsNone(native.key(face_id))
                 with self.assertRaisesRegex(ValueError, 'unambiguous'):
-                    native.edit([], {0}, BLUE)
+                    native.edit([], {face_id}, BLUE)
         shape = cad.Compound([cad.Box(3, 3, 3), cad.Pos(12, 0, 0) * cad.Box(3, 3, 3)])
         owners = BodyTopology.from_part(shape, list(shape.solids())).owners.copy()
         owners[0] = -1

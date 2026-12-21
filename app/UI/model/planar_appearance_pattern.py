@@ -8,6 +8,7 @@ import numpy as np
 MAX_PATTERN_TILES = 32
 PATTERN_KINDS = ('stripes', 'grid')
 PATTERN_KEYS = ('kind', 'pitch_mm', 'angle_deg', 'strength')
+PATTERN_OFFSETS = ('offset_x_mm', 'offset_y_mm')
 PX_PER_PERIOD = 20
 TILE_PADDING = 2
 MAX_PATTERN_AXIS_PX = 1024
@@ -18,9 +19,13 @@ def validate_planar_pattern(value):
     if isinstance(value, dict) and 'mapping' in value:
         from UI.model.cylindrical_appearance_pattern import CYLINDER_MAPPING, validate_wrap_options
 
-        if value['mapping'] != CYLINDER_MAPPING:
+        from UI.model.round_appearance_pattern import CONE_MAPPING, NEW_ROUND_MAPPINGS
+
+        if value['mapping'] not in (CYLINDER_MAPPING, *NEW_ROUND_MAPPINGS):
             raise ValueError('Invalid face texture mapping.')
-        extras = {'mapping', 'repeat_count', 'across_seam'}
+        if value['mapping'] == CONE_MAPPING and {'repeat_count', 'across_seam'} & value.keys():
+            raise ValueError('A developed cone does not use rectangular seamless repeats.')
+        extras = {'mapping', 'repeat_count', 'repeat_count_v', 'across_seam'}
         plain = {key: setting for key, setting in value.items() if key not in extras}
         verified = {**_validate_unmapped_pattern(plain), **{key: value[key] for key in extras & value.keys()}}
         validate_wrap_options(verified)
@@ -34,7 +39,9 @@ def _validate_unmapped_pattern(value):
         from UI.model.planar_image_pattern import validate_image_pattern
 
         return validate_image_pattern(value)
-    if not isinstance(value, dict) or set(value) != set(PATTERN_KEYS):
+    if (not isinstance(value, dict) or not set(PATTERN_KEYS) <= value.keys()
+            or set(value) - {*PATTERN_KEYS, *PATTERN_OFFSETS}
+            or any(key in value for key in PATTERN_OFFSETS) and not set(PATTERN_OFFSETS) <= value.keys()):
         raise ValueError('Invalid planar appearance pattern.')
     kind = value['kind']
     if not isinstance(kind, str) or kind not in PATTERN_KINDS:
@@ -46,7 +53,14 @@ def _validate_unmapped_pattern(value):
         raise ValueError('Pattern angle must be between −180° and 180°.')
     if type(strength) is not int or not 1 <= strength <= 100:
         raise ValueError('Pattern contrast must be a whole percentage between 1 and 100.')
-    return {'kind': kind, 'pitch_mm': float(pitch), 'angle_deg': float(angle), 'strength': strength}
+    clean = {'kind': kind, 'pitch_mm': float(pitch), 'angle_deg': float(angle), 'strength': strength}
+    if 'offset_x_mm' in value:
+        offset = tuple(value[key] for key in PATTERN_OFFSETS)
+        if any(type(item) not in (int, float) or not -1000. <= item <= 1000. for item in offset):
+            raise ValueError('Face pattern offsets must be between −1000 and 1000 mm.')
+        if any(offset):
+            clean.update(zip(PATTERN_OFFSETS, map(float, offset), strict=True))
+    return clean
 
 
 @dataclass(frozen=True)
@@ -118,7 +132,7 @@ def plan_pattern_sampling(uv, pattern, *, max_axis=MAX_PATTERN_AXIS_PX):
         density = max(px / pattern['width_mm'], py / height)
         raw = size * density
     else:
-        raw = size / pattern['pitch_mm'] * PX_PER_PERIOD
+        raw = size / np.array((pattern['pitch_mm'], pattern.get('pitch_y_mm', pattern['pitch_mm']))) * PX_PER_PERIOD
     if not np.isfinite(raw).all() or np.max(raw) > max_axis - 2 * TILE_PADDING:
         if pattern['kind'] == 'image':
             raise ValueError('This face is too large for the chosen image width. Increase the image width.')
@@ -137,13 +151,16 @@ def sample_planar_pattern(plan, settings, *, periodic_x=None):
         from UI.model.planar_image_pattern import sample_image_albedo
 
         return sample_image_albedo(x, y, settings, periodic_x=periodic_x)
+    x = x - settings.get('offset_x_mm', 0.)
+    y = y - settings.get('offset_y_mm', 0.)
     rad = math.radians(settings['angle_deg'])
     k = math.tau / settings['pitch_mm']
     c, s = math.cos(rad), math.sin(rad)
     u = np.cos(k * (x[None, :] * c + y[:, None] * s))
     value = .5 + .5 * u
     if settings['kind'] == 'grid':
-        v = np.cos(k * (-x[None, :] * s + y[:, None] * c))
+        pitch_y = settings.get('pitch_y_mm', settings['pitch_mm'])
+        v = np.cos((math.tau / pitch_y) * (-x[None, :] * s + y[:, None] * c))
         value = value * (.5 + .5 * v)
     strength = settings['strength'] * .006
     return np.rint(255 * (1 - strength * (1 - value))).astype(np.uint8)

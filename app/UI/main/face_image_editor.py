@@ -7,7 +7,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.face_texture_preview import FaceTexturePreview
 from UI.model.document_units import LENGTH_UNITS
-from UI.model.cylindrical_appearance_pattern import CYLINDER_MAPPING, effective_cylinder_pattern
+from UI.model.cylindrical_appearance_pattern import effective_cylinder_pattern
+from UI.main.face_texture_preview import chart_note, mask_outside_chart, texture_editor_title
 from UI.model.planar_appearance_pattern import validate_planar_pattern
 from UI.model.planar_image_pattern import embedded_face_image, image_pattern, import_face_image, sample_image_albedo
 
@@ -15,6 +16,7 @@ from UI.model.planar_image_pattern import embedded_face_image, image_pattern, im
 class FaceImageEditor(QtWidgets.QGroupBox):
     accepted = QtCore.Signal(object)
     cancelled = QtCore.Signal()
+    pick_requested = QtCore.Signal(str)
 
     def __init__(self, units, parent=None, *, translate=None):
         self.text = translate or (lambda value: value)
@@ -49,6 +51,21 @@ class FaceImageEditor(QtWidgets.QGroupBox):
         self.preview.setMinimumHeight(78)
         self.preview.setToolTip(self.text('Drag in the texture preview to move the image.'))
         form.addRow(self.preview)
+        actions = QtWidgets.QHBoxLayout()
+        self.pick_center = QtWidgets.QPushButton(self.text('Pick Image Center'))
+        self.pick_center.setToolTip(self.text('Pick an exact center on the selected 3D face.'))
+        self.pick_width = QtWidgets.QPushButton(self.text('Fit by Two Points'))
+        self.pick_width.setToolTip(self.text('Pick the left and right ends of the image midline on the face.'))
+        for button, mode in ((self.pick_center, 'center'), (self.pick_width, 'fit')):
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _checked=False, action=mode: self.pick_requested.emit(action))
+            actions.addWidget(button)
+        form.addRow(actions)
+        self.placement_hint = QtWidgets.QLabel()
+        self.placement_hint.setWordWrap(True)
+        self.placement_hint.setTextFormat(QtCore.Qt.PlainText)
+        form.addRow(self.placement_hint)
+        self.placement_hint.hide()
         self.placement = QtWidgets.QComboBox()
         self.placement.addItem(self.text('Single image'), 'decal')
         self.placement.addItem(self.text('Repeat image'), 'repeat')
@@ -136,6 +153,27 @@ class FaceImageEditor(QtWidgets.QGroupBox):
         self.message.setText(self.text(message))
         self.message.setVisible(bool(message))
 
+    def set_placement_hint(self, message):
+        self.placement_hint.setText(self.text(message))
+        self.placement_hint.setVisible(bool(message))
+
+    def apply_placement(self, placement):
+        recipe = self.settings()
+        if recipe is None:
+            raise ValueError('Choose an image first.')
+        recipe.update(offset_x_mm=placement.x_mm, offset_y_mm=placement.y_mm)
+        fields = [(self.x_offset, placement.x_mm / self.scale), (self.y_offset, placement.y_mm / self.scale)]
+        if placement.width_mm is not None:
+            recipe.update(width_mm=placement.width_mm, angle_deg=placement.angle_deg)
+            fields += [(self.width_box, placement.width_mm / self.scale), (self.rotation, placement.angle_deg)]
+        recipe = validate_planar_pattern(recipe)
+        if self._chart is not None:
+            effective_cylinder_pattern(self._chart, recipe)
+        for field, value in fields:
+            with QtCore.QSignalBlocker(field):
+                field.setValue(value)
+        self.refresh_preview()
+
     def _update_wrap_ui(self, *_):
         if not hasattr(self, 'seamless'):
             return
@@ -158,13 +196,15 @@ class FaceImageEditor(QtWidgets.QGroupBox):
 
     def restart(self, seed, targets, width, *, chart=None, full_selection=False):
         self._chart, self._full_selection = chart, full_selection
-        self.setTitle(self.text('Cylindrical Image Texture' if chart else 'Planar Image Texture'))
-        self.preview.setToolTip(self.text('Drag in the unwrapped chart to move the image around or along the cylinder.'
+        self.set_placement_hint('')
+        self.setTitle(self.text(texture_editor_title(chart, image=True)))
+        self.preview.setToolTip(self.text('Drag in the unwrapped chart to move the image.'
                                           if chart else 'Drag in the texture preview to move the image.'))
         if chart:
             self.chart_label.setText(self.text('Unwrapped size: {width} × {height} {unit}').format(
                 width=self.locale().toString(chart.width / self.scale, 'f', 2),
-                height=self.locale().toString(chart.height / self.scale, 'f', 2), unit=self.units))
+                height=self.locale().toString(chart.height / self.scale, 'f', 2), unit=self.units)
+                + chart_note(chart, self.text))
         self.review_targets = frozenset(targets)
         self._extent = max(.05, min(1000., float(width))) if math.isfinite(width) else 10.
         raw = seed if seed and seed.get('kind') == 'image' else {}
@@ -222,7 +262,7 @@ class FaceImageEditor(QtWidgets.QGroupBox):
                                 angle=0. if fit else value('angle_deg', self.rotation),
                                 placement=placement, strength=self.strength.value())
         if self._chart is not None:
-            pattern['mapping'] = CYLINDER_MAPPING
+            pattern['mapping'] = self._chart.mapping
             if fit:
                 pattern['repeat_count'] = self.repeat_count.value()
             if self._full_selection and placement == 'decal' and self.across_seam.isChecked():
@@ -250,6 +290,10 @@ class FaceImageEditor(QtWidgets.QGroupBox):
         self.queue.stop()
         has_image = self.image is not None
         self.use.setEnabled(has_image)
+        one_face = len(self.review_targets) == 1
+        fitted = self._full_selection and self.placement.currentData() == 'repeat' and self.seamless.isChecked()
+        self.pick_center.setEnabled(has_image and one_face)
+        self.pick_width.setEnabled(has_image and one_face and not fitted)
         if not has_image:
             self.preview.clear_chart()
             self.source_summary.setText(self.text('No image selected'))
@@ -272,6 +316,7 @@ class FaceImageEditor(QtWidgets.QGroupBox):
                 y = chart.height * np.linspace(.5, -.5, height)
                 recipe, periodic_x = effective_cylinder_pattern(chart, recipe)
             pixels = sample_image_albedo(x, y, recipe, periodic_x=periodic_x)
+            pixels = mask_outside_chart(pixels, x, y, self._chart, self.palette().color(QtGui.QPalette.Base))
             self.set_error('')
         except ValueError as error:
             self.preview.clear_chart()

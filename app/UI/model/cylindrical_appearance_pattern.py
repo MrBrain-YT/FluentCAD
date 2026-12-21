@@ -33,6 +33,9 @@ class CylinderPatternFrame:
     height: float
     full: bool
 
+    mapping = CYLINDER_MAPPING
+    can_repeat_seam = True
+
     @property
     def width(self):
         return self.radius * self.angular_span
@@ -128,7 +131,7 @@ def cylinder_pattern_frame(face, body):
 
 
 def validate_wrap_options(value):
-    """Optional seam behavior belongs to a cylindrical assignment only."""
+    """Optional periodic seam behavior belongs to a rectangular wrap."""
     if 'repeat_count' in value:
         count = value['repeat_count']
         if (type(count) is not int or not 1 <= count <= 96
@@ -136,6 +139,11 @@ def validate_wrap_options(value):
                 or value.get('kind') == 'image' and value.get('placement') != 'repeat'
                 or 'across_seam' in value):
             raise ValueError('Seamless repeats require 1 to 96 repeats, repeating placement and zero rotation.')
+    if 'repeat_count_v' in value:
+        count = value['repeat_count_v']
+        if (value.get('mapping') != 'torus' or value.get('kind') != 'grid' or 'repeat_count' not in value
+                or type(count) is not int or not 1 <= count <= 96):
+            raise ValueError('Meridian repeats require a torus grid with fitted repeats in both directions.')
     if 'across_seam' in value and (value['across_seam'] is not True or value.get('kind') != 'image'
                                   or value.get('placement') != 'decal' or 'repeat_count' in value):
         raise ValueError('Wrapping across the seam is available for a single image.')
@@ -146,14 +154,22 @@ def effective_cylinder_pattern(frame, settings):
     validate_wrap_options(settings)
     if 'repeat_count' not in settings and 'across_seam' not in settings:
         return settings, None
-    if not frame.full:
-        raise ValueError('Seamless wrap settings require a complete cylindrical side.')
+    if not frame.full or not frame.can_repeat_seam:
+        raise ValueError('Seamless wrap settings require a complete cylindrical, spherical or toroidal band.')
     if 'repeat_count' in settings:
         pitch = frame.width / settings['repeat_count']
         if not .05 <= pitch <= 1000.:
             raise ValueError('This repeat count gives a width outside the supported range.')
         key = 'width_mm' if settings['kind'] == 'image' else 'pitch_mm'
-        return {**settings, key: pitch}, None
+        result = {**settings, key: pitch}
+        if 'repeat_count_v' in settings:
+            if not getattr(frame, 'full_meridian', False):
+                raise ValueError('Meridian repeats require a complete torus cross-section.')
+            pitch_v = frame.height / settings['repeat_count_v']
+            if not .05 <= pitch_v <= 1000.:
+                raise ValueError('This repeat count gives a width outside the supported range.')
+            result['pitch_y_mm'] = pitch_v
+        return result, None
     from UI.model.planar_image_pattern import embedded_face_image
 
     figure, _ = embedded_face_image(settings['image'])

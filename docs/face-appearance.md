@@ -15,8 +15,8 @@ opacity still applies to the colored face. Appearance does not change geometry,
 physical material, density, mass or the modeling timeline. This is a viewport
 appearance, not an exporter or slicer color assignment.
 
-This command supports unambiguous planar and cylindrical faces with straight or
-circular boundaries on solids with stable model identities. It stores a
+This command supports unambiguous planar and regular analytic round faces
+on solids with stable model identities. See the exact trim limits below. It stores a
 bounded native geometric witness in the owning body's frame, not a triangle or
 face number. Reordering, display tessellation and rigid native placement don't
 reassign the color. If the body extents or a face boundary change, or the witness becomes ambiguous,
@@ -103,9 +103,9 @@ solid, mass, or exported manufacturing geometry.
 **Appearance → Faces → Image Texture** and **Set face pattern** can use a flat
 face, a complete regular cylindrical side, or a cylindrical sector bounded
 by two circular rims and straight axial edges. This includes the inner wall
-of a regular bore. A hole cut into a cylinder wall, a cone, an arbitrary
-trimmed surface, or a cylinder whose exact identity cannot be resolved is
-not wrapped. Select a simpler supported face instead. Planar textures and
+of a regular bore. A hole cut into a cylinder wall, an arbitrary trimmed surface, or a cylinder
+whose exact identity cannot be resolved is not wrapped. Conical, spherical and
+toroidal charts use the separate controls below. Planar textures and
 older patterns still use their original plane coordinates.
 
 For a cylindrical face the chart is in physical model units: horizontal
@@ -141,3 +141,60 @@ and physical material. The PNG pixels of an imported image are embedded,
 without its local path or metadata. Cylinder mapping requires archive
 format 262; planar-only documents keep the versions they already used.
 All of this is viewport appearance, not an exported manufacturing texture.
+
+## Conical, spherical and toroidal texture controls
+
+Choose **Appearance → Faces → Image** or **Pattern**, then select a regular
+analytic side. Appearance stays in the operation panel below ViewCube.
+Paint, roughness, body opacity, and physical material are independent of the
+image or pattern. **Preview on Face** updates the reversible Appearance draft;
+**Done** keeps it, **Cancel** restores the previous state.
+
+| Surface | What the texture chart measures | Boundary and seam behavior |
+|---|---|---|
+| Cone or frustum | An isometric flat sector cut along the native seam. Lengths measured in this sector are surface lengths. | Complete or partial cone, including a single native apex. The gray part of the chart is outside the development. A rectangular repeat cannot be made seamless across two rotated sector boundaries. |
+| Sphere | Longitude measured in millimeters at the equator; vertical distance along a meridian. Horizontal images narrow toward the poles. | Complete sphere, bands, and regular patches clipped by meridians and parallels. On full-longitude bands, fit repeating image widths or move one image over the longitude seam. |
+| Ring torus | Longitudinal distance along the outer circle, and meridian distance along the small tube. The inner side compresses the image. | Full ring or regular rectangular parameter trims. A complete main ring supports longitudinal image wrap. Fitted **Grid** can align independently around both directions on a complete torus using **Fit Around Tube**. A single image does not wrap across the second seam. |
+
+Concave spherical cavities and regularly trimmed inward round surfaces use the
+same coordinate rules. Irregular cuts, holes across curved faces, freeform
+surfaces, self-intersecting tori, and ambiguous face references are not
+reassigned or painted approximately. The renderer splits only texture
+coordinates at periodic seams and poles. It preserves native geometry,
+triangle order, pick IDs, per-cell colors and material data.
+
+### Place an image on the 3D model
+
+1. Select **one visible face** and open **Image**. Load an image, then use
+   **Pick Image Center** to set its offset without changing width or rotation.
+   **Fit by Two Points** uses the two ends of the image's horizontal midline on
+   that same face. It sets width, rotation and center while preserving the
+   image's aspect ratio. The small amber marker shows the first point.
+2. Pick inside the face, not on a silhouette, pole, apex or exact seam.
+   Picking uses the visible cell to identify the face and intersects the
+   viewing ray with its native surface. It does not position the decal on
+   the display triangles. The fitted distance is in chart coordinates,
+   not a 3D chord. On cylinders, spheres or tori a single image can cross
+   the first seam only with wrap explicitly on. Fitted repeat counts
+   must be turned off before fitting a width by two points.
+3. **Esc** stops the pending points without applying a change. The successful
+   pick updates editor fields; confirm with **Preview on Face** and **Done**.
+   For a procedural pattern, edit its X/Y position or drag it directly on the
+   preview to shift the repeating motif without changing its pitch.
+
+### Review and recover texture assignments
+
+**Appearance → Faces → Textures** lists images and procedural patterns saved
+with the design, including ones whose original face no longer matches. Select
+a row to see an embedded image preview or to highlight the intact face.
+After changing geometry, filter for **Lost Faces**. To keep its texture on a
+new face, first select one visible face in Appearance, then open **Textures**,
+select the old row, and choose **Move to Target** or **Copy to Target**.
+Replacement on a textured target requires confirmation. Geometry-specific
+seam options must be valid on the new surface; they are not silently removed.
+Removing a texture does not discard a face's color, roughness or metalness.
+
+Archive v264 is needed for new round-face overrides and nonzero offsets of
+procedural patterns. Earlier planar/cylindrical recipes keep their previous
+save requirements. Placement alone does not put a transform in the Timeline
+or affect physical material, exported manufacturing meshes or interchange.
