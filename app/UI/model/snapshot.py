@@ -65,6 +65,12 @@ from UI.model.thin_tangent_chain import has_v44_thin_chain_manifest
 from UI.model.extrude_cut_scope import has_v44_extrude_options
 from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
+from UI.model.hole_planar_limit import PLANAR_HOLE_LIMIT_ARCHIVE, uses_planar_hole_options
+from UI.model.thread_stations import THREAD_STATION_ARCHIVE, uses_thread_stations
+from UI.model.thread_face_sets import THREAD_SET_ARCHIVE, thread_face_set_used
+from UI.model.hole_rims import HOLE_RIMS_ARCHIVE, hole_rim_record_present
+from UI.model.hole_round_limit import ROUND_HOLE_LIMIT_ARCHIVE, uses_round_hole_limit
+from UI.model.hole_position_refs import HOLE_REFERENCE_ARCHIVE, circular_hole_archive_used
 from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_GUIDE_RAIL, validate_model_guide
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, has_v45_sweep_options
@@ -537,6 +543,48 @@ def _uses_concentric_profile_identity(manifest):
             elif isinstance(data, list):
                 nodes.extend(x for x in data if isinstance(x, (list, dict)))
     return False
+
+def _uses_thread_stations(manifest):
+    used = False
+    for args in _feature_records(manifest, 'thread'):
+        used |= uses_thread_stations(args)
+    return used
+
+
+def _uses_thread_face_sets(manifest):
+    used = False
+    for args in _feature_records(manifest, 'thread'):
+        used |= thread_face_set_used(args)
+    return used
+
+
+def _uses_planar_hole_options(manifest):
+    used = False
+    for args in _feature_records(manifest, 'hole'):
+        used |= uses_planar_hole_options(args)
+    return used
+
+
+def _uses_hole_rims(manifest):
+    used = False
+    for args in _feature_records(manifest, 'hole'):
+        used |= hole_rim_record_present(args)
+    return used
+
+
+def _uses_round_hole_limit(manifest):
+    used = False
+    for args in _feature_records(manifest, 'hole'):
+        used |= uses_round_hole_limit(args)
+    return used
+
+
+def _uses_circular_hole_reference(manifest):
+    used = False
+    for args in _feature_records(manifest, 'hole'):
+        used |= circular_hole_archive_used(args)
+    return used
+
 
 def _uses_native_sweep_guide(manifest):
     used = False
@@ -1318,6 +1366,12 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
+                              THREAD_STATION_ARCHIVE if _uses_thread_stations(manifest) else 0,
+                              THREAD_SET_ARCHIVE if _uses_thread_face_sets(manifest) else 0,
+                              PLANAR_HOLE_LIMIT_ARCHIVE if _uses_planar_hole_options(manifest) else 0,
+                              HOLE_RIMS_ARCHIVE if _uses_hole_rims(manifest) else 0,
+                              ROUND_HOLE_LIMIT_ARCHIVE if _uses_round_hole_limit(manifest) else 0,
+                              HOLE_REFERENCE_ARCHIVE if _uses_circular_hole_reference(manifest) else 0,
                               MODEL_GUIDE_ARCHIVE if _uses_native_sweep_guide(manifest) else 0,
                               _sketch_construction_archive_version(manifest),
                               _sheet_archive_version(manifest),
@@ -1715,6 +1769,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ROUND_PATTERN_ARCHIVE_VERSION,
                                                                          TORUS_SURFACE_ARCHIVE_VERSION,
                                                                          PLACED_PRIMITIVE_ARCHIVE,
+                                                                         THREAD_STATION_ARCHIVE,
+                                                                         THREAD_SET_ARCHIVE,
+                                                                         PLANAR_HOLE_LIMIT_ARCHIVE,
+                                                                         HOLE_RIMS_ARCHIVE,
+                                                                         ROUND_HOLE_LIMIT_ARCHIVE,
+                                                                         HOLE_REFERENCE_ARCHIVE,
                                                                          MODEL_GUIDE_ARCHIVE,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          _FULL_REVOLUTION_ARCHIVE_VERSION,
@@ -1893,6 +1953,24 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SECTION_SUPPORT_ARCHIVE_VERSION
                     and has_section_support_manifest(manifest) != (version == SECTION_SUPPORT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid linked section support data version.')
+            if (version <= THREAD_STATION_ARCHIVE
+                    and _uses_thread_stations(manifest) != (version == THREAD_STATION_ARCHIVE)):
+                raise ValueError('Invalid Thread construction plane archive version.')
+            if (version <= THREAD_SET_ARCHIVE
+                    and _uses_thread_face_sets(manifest) != (version == THREAD_SET_ARCHIVE)):
+                raise ValueError('Invalid cylindrical Thread face set archive version.')
+            if (version <= PLANAR_HOLE_LIMIT_ARCHIVE
+                    and _uses_planar_hole_options(manifest) != (version == PLANAR_HOLE_LIMIT_ARCHIVE)):
+                raise ValueError('Invalid planar Hole limit archive version.')
+            if (version <= HOLE_RIMS_ARCHIVE
+                    and _uses_hole_rims(manifest) != (version == HOLE_RIMS_ARCHIVE)):
+                raise ValueError('Invalid circular Hole opening archive version.')
+            if (version <= ROUND_HOLE_LIMIT_ARCHIVE
+                    and _uses_round_hole_limit(manifest) != (version == ROUND_HOLE_LIMIT_ARCHIVE)):
+                raise ValueError('Invalid round Hole depth limit archive version.')
+            if (version <= HOLE_REFERENCE_ARCHIVE
+                    and _uses_circular_hole_reference(manifest) != (version == HOLE_REFERENCE_ARCHIVE)):
+                raise ValueError('Invalid circular Hole position reference archive version.')
             if (version <= MODEL_GUIDE_ARCHIVE
                     and _uses_native_sweep_guide(manifest) != (version == MODEL_GUIDE_ARCHIVE)):
                 raise ValueError('Invalid native Sweep guide archive version.')

@@ -45,7 +45,10 @@ from UI.model.operation_geometry import affected_bodies, extrusion_target, revol
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
 from UI.model.chamfer_operations import ChamferSpec, chamfer_groups
-from UI.model.hole_position_refs import hole_reference_offsets, resolve_hole_reference
+from UI.model.hole_planar_limit import FINITE_HOLE_END, HOLE_END_CLEARANCE, uses_planar_hole_options
+from UI.model.hole_rims import HOLE_RIMS, resolve_hole_rim_edges
+from UI.model.hole_position_refs import (CIRCULAR_HOLE_BRANCH, circular_hole_archive_used, hole_reference_offsets,
+                                         resolve_hole_reference)
 from UI.model.surface_operations import (DEFAULT_HOLE_TIP_ANGLE, fillet_edge_groups, fillet_edges, chamfer_edges,
                                          shell_faces, hole_at_face_center, hole_locations, offset_solid)
 
@@ -195,6 +198,11 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
+    if feature.kind == 'thread':
+        from UI.model.thread_stations import THREAD_STATION_KEYS
+
+        dependencies.update(ref['feature_id'] for key in THREAD_STATION_KEYS
+                            if isinstance(ref := args.get(key), dict) and isinstance(ref.get('feature_id'), str))
     if feature.kind == 'trim_surface_with_solid' and isinstance(tool := args.get('tool'), dict):
         if isinstance(signature := tool.get('feature_id'), str):
             dependencies.add(signature)
@@ -2598,7 +2606,15 @@ class FeatureGraph:
                             if sketch_id not in results:
                                 blocked[feature.id] = f'Hole center sketch {sketch_id} is suppressed or blocked.'
                                 continue
+                        if HOLE_RIMS in args and (placement is not None or centers or args.get('position_references')):
+                            raise ValueError('Choose only circular openings as Hole placement.')
+                        rim_edges = resolve_hole_rim_edges(args, full_source, feature.input_id,
+                                                           body_names.get(feature.input_id))
+                        from UI.model.hole_round_limit import resolve_hole_limit, uses_round_hole_limit
+
                         target = None
+                        round_limit = uses_round_hole_limit(args)
+                        uses_planar_hole_options(args)
                         if selection := args.get('depth_target'):
                             target_id = selection.get('feature_id')
                             if target_id is not None:
@@ -2607,20 +2623,23 @@ class FeatureGraph:
                                 if target_id in blocked:
                                     blocked[feature.id] = f'Hole depth limit {target_id} is suppressed or blocked.'
                                     continue
-                            target = extrusion_target(selection, full_source, feature.input_id,
-                                                      body_names.get(feature.input_id), results)
+                            target = resolve_hole_limit(selection, full_source, feature.input_id,
+                                                        body_names.get(feature.input_id), results,
+                                                        exact_round=round_limit)
                         offsets = number(args.get('offset_u', 0)), number(args.get('offset_v', 0))
                         references = args.get('position_references', [])
-                        if references:
+                        if references or CIRCULAR_HOLE_BRANCH in args:
                             if placement is not None or centers or not isinstance(references, list) or len(references) > 2 or any(
                                     not isinstance(record, dict) for record in references):
                                 raise ValueError('Invalid Hole position references.')
+                            circular_hole_archive_used(args)
                             edges = full_source.edges()
                             names = body_names.get(feature.input_id)
                             dimensions = [(edges[resolve_hole_reference(record.get('edge'), full_source,
                                                                         feature.input_id, names)],
                                            number(record['distance'])) for record in references]
-                            offsets = hole_reference_offsets(source.faces()[indices[0]], offsets, dimensions)
+                            offsets = hole_reference_offsets(source.faces()[indices[0]], offsets, dimensions,
+                                                             branch=args.get(CIRCULAR_HOLE_BRANCH))
                         drill_point = args.get('drill_point', 'flat')
                         tip_angle = number(args.get('tip_angle', DEFAULT_HOLE_TIP_ANGLE)) if drill_point == 'angle' else DEFAULT_HOLE_TIP_ANGLE
                         clearance, taper_tap = args.get('clearance'), args.get('taper_tap')
@@ -2643,7 +2662,9 @@ class FeatureGraph:
                                        drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
                                        taper_tap=taper_tap, taper_length=taper_length,
                                        tap_standard=args.get('tap_standard', 'iso_metric'), thread_walls=thread_walls,
-                                       tap_span=tap_span)
+                                       tap_span=tap_span, rim_edges=rim_edges,
+                                       finite_hole_end=args.get(FINITE_HOLE_END, False),
+                                       hole_end_clearance=number(args.get(HOLE_END_CLEARANCE, 0.)))
                         if HOLE_BODY_SCOPE in args:
                             from UI.model.surface_operations import _build_holes
 
@@ -2896,7 +2917,11 @@ class FeatureGraph:
                     from UI.model.solid_details import rebuild_detail
                     dependencies = {ref[0] for ref in args.get('curves', ())}
                     dependencies.update(ref['sketch_id'] for ref in args.get('profiles', ()))
-                    for key in ('neutral', 'pull', 'parting_tool', 'pull_axis'):
+                    from UI.model.thread_stations import THREAD_STATION_KEYS, uses_thread_stations
+
+                    if feature.kind == 'thread':
+                        uses_thread_stations(args)
+                    for key in ('neutral', 'pull', 'parting_tool', 'pull_axis', *THREAD_STATION_KEYS):
                         if (ref := args.get(key)) and ref.get('feature_id'):
                             dependencies.add(ref['feature_id'])
                     if feature.id in dependencies or dependencies - seen:
@@ -2917,6 +2942,9 @@ class FeatureGraph:
                     else:
                         result = rebuild_detail(feature.kind, args, source, feature.input_id, results,
                                                 body_names.get(feature.input_id), number)
+                        if feature.kind == 'thread' and args.get('thread_face_set'):
+                            if body_index is not None or len(result.solids()) != len(source.solids()):
+                                raise ValueError('A thread set must preserve the selected body ordering.')
                 else:
                     raise ValueError(f'Unsupported feature type: {feature.kind}')
                 if body_index is not None:

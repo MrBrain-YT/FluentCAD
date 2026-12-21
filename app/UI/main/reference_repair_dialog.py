@@ -32,7 +32,7 @@ def failed_selections(graph, feature):
         source = graph.results.get(source_id)
         if source is not None and hasattr(source, 'solids') and source.solids():
             try:
-                if feature.kind == 'hole' and path[0] == 'position_references':
+                if feature.kind == 'hole' and path[0] in ('position_references', 'hole_rims'):
                     from UI.model.hole_position_refs import resolve_hole_reference
                     resolve_hole_reference(ref, source, source_id, graph.body_names.get(source_id))
                 else:

@@ -53,7 +53,8 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
             raise ValueError('Solid Sweep did not retain every unaffected original body.')
         return (*input_names, f'body:{feature.id}') if target is None else tuple(input_names)
     if (feature.kind == 'shell' and 'shell_targets' in feature.parameters
-            or feature.kind == 'draft' and feature.parameters.get('round_supports') is True):
+            or feature.kind == 'draft' and feature.parameters.get('round_supports') is True
+            or feature.kind == 'thread' and feature.parameters.get('thread_face_set') is True):
         # The builders replace one closed solid per reviewed input, in
         # place. Check native identity of all unaffected siblings before
         # retaining the members' persistent names.

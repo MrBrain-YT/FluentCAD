@@ -34,7 +34,7 @@ _VECTOR_LABELS = {
 }
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
-_LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'chord_length', 'first_setback', 'second_setback', 'diameter', 'depth',
+_LENGTH_KEYS = {'hole_end_clearance', 'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'chord_length', 'first_setback', 'second_setback', 'diameter', 'depth',
                 'head_depth', 'head_diameter', 'taper_length', TAP_SPAN, 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
@@ -95,7 +95,7 @@ class FeatureEditor(QtWidgets.QDialog):
             if self.corner_transition is not None and key in ('corner_type', CORNER_SPAN):
                 continue
             if key in ('type', 'base_id', 'reviewed_edges', 'full_round_cap') or (
-                    feature.kind == 'hole' and key in ('drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN)):
+                    feature.kind == 'hole' and key in ('circular_reference_branch', 'round_hole_limit', 'drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN)):
                 continue
             if feature.kind == 'hole' and key == 'diameter' and (
                     feature.parameters.get('clearance') or feature.parameters.get('taper_tap') or feature.parameters.get('designation')):
@@ -127,9 +127,11 @@ class FeatureEditor(QtWidgets.QDialog):
             elif feature.kind == 'hole' and key == 'position_references':
                 for index, record in enumerate(value):
                     self.add_field(form, ('position_references', index, 'distance'),
-                                   f'Reference {index + 1} Distance', record['distance'])
+                                   f'Reference {index + 1} Radial Distance' if record.get('circular_boundary')
+                                   else f'Reference {index + 1} Distance', record['distance'])
             elif (feature.kind == 'hole' and key in ('offset_u', 'offset_v')
-                  and len(feature.parameters.get('position_references') or ()) == 2):
+                  and (len(feature.parameters.get('position_references') or ()) == 2
+                       or feature.parameters.get('hole_rims'))):
                 continue
             elif feature.kind == 'fillet' and key == 'edge_groups':
                 self.add_fillet_groups(form, value)
@@ -367,7 +369,8 @@ class FeatureEditor(QtWidgets.QDialog):
                 if isinstance(target[key], tuple) and isinstance(next_key, int):
                     target[key] = list(target[key])
                 target = target[key]
-            if (path, value) in ((('rule_fillet', 'edge_type'), 'both'), (('corner_type',), 'default')):
+            if (path, value) in ((('rule_fillet', 'edge_type'), 'both'), (('corner_type',), 'default'),
+                                 (('finite_hole_end',), False)):
                 target.pop(path[-1], None)
             else:
                 target[path[-1]] = value

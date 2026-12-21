@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 from PySide6 import QtCore, QtWidgets
+import build123d as cad
 import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkCamera
 
@@ -9,6 +10,9 @@ from UI.main.extrude_dialog import ExtrudeDialog
 from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
+from UI.model.thread_stations import THREAD_STATION_KEYS, resolve_thread_stations
+from UI.model.thread_face_sets import (MAX_THREAD_FACES, THREAD_FACE_SET, common_thread_cylinders,
+                                       complete_thread_cylinder)
 from UI.model.exact_face_offset import EXACT_OFFSET_FLAG
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
@@ -120,6 +124,9 @@ class SolidDetailDialog(ExtrudeDialog):
             number('opposite', 'Opposite angle', 5., (-88.9, 88.9))
             checkbox('flip', 'Flip pull direction')
         if kind == 'thread':
+            checkbox(THREAD_FACE_SET, 'Thread Face Set')
+            self.controls[THREAD_FACE_SET].setToolTip(
+                'Use matching complete cylinders in one operation. Modeled thread zones must be separate.')
             self.thread_settings = settings
             remembered = settings.value('thread/rememberedPreset', {}) if settings is not None else {}
             if not isinstance(remembered, dict):
@@ -168,6 +175,27 @@ class SolidDetailDialog(ExtrudeDialog):
                                                and self.controls['offset'].value() > 0.)
             checkbox('thread_reverse_start', 'Reverse start')
             self.controls['thread_reverse_start'].setToolTip('Measure the offset from the opposite end.')
+            self.thread_stations = {}
+            if self.graph is not None:
+                prefix = self.graph.before(editing.id) if editing is not None else self.graph
+                available = [(f'{index}. {feature.name}', {'kind': 'plane', 'feature_id': feature.id})
+                             for index, feature in enumerate(prefix.features, 1)
+                             if isinstance(prefix.results.get(feature.id), cad.Plane)]
+                for key, label in zip(THREAD_STATION_KEYS, ('Start Station Plane', 'End Station Plane'), strict=True):
+                    station = QtWidgets.QComboBox()
+                    station.addItem('Cylinder Boundary', None)
+                    for name, reference in available:
+                        station.addItem(name, reference)
+                    if key in saved:
+                        match = station.findData(saved[key])
+                        if match < 0:
+                            station.addItem('Unavailable Station Plane', saved[key])
+                            match = station.count() - 1
+                        station.setCurrentIndex(match)
+                    station.currentIndexChanged.connect(self.request_preview)
+                    self.form.addRow(label, station)
+                    self.thread_stations[key] = station
+                    self.form.setRowVisible(station, bool(available or key in saved))
             checkbox('left', 'Left hand')
             checkbox('modeled', 'Modeled thread', True)
             self.remember_thread_size = QtWidgets.QCheckBox('Remember Size')
@@ -237,6 +265,9 @@ class SolidDetailDialog(ExtrudeDialog):
             field.set_length_unit(unit)
 
     def selected_thread_cylinder(self):
+        if self.controls[THREAD_FACE_SET].isChecked():
+            _, _, radius, internal = common_thread_cylinders(self.source, self.indices)[0]
+            return 2 * radius, internal
         if len(self.indices) != 1:
             raise ValueError('Select one cylindrical face.')
         face = list(self.source.faces())[self.indices[0]]
@@ -317,7 +348,8 @@ class SolidDetailDialog(ExtrudeDialog):
         length_visible = not self.controls['full'].isChecked()
         self.form.setRowVisible(self.controls['length'], length_visible)
         self.controls['length'].setEnabled(length_visible)
-        offset_visible = length_visible or self._legacy_full_thread_offset
+        stations_active = any(field.currentData() is not None for field in self.thread_stations.values())
+        offset_visible = length_visible or self._legacy_full_thread_offset or stations_active
         self.form.setRowVisible(self.controls['offset'], offset_visible)
         self.controls['offset'].setEnabled(offset_visible)
         self.form.setRowVisible(self.controls['thread_reverse_start'], offset_visible)
@@ -331,6 +363,8 @@ class SolidDetailDialog(ExtrudeDialog):
             self.match_thread.setEnabled(not self.picking_geometry)
             side = 'Internal' if internal else 'External'
             summary = f'{side} · Cylinder ⌀{diameter:.3f} mm'
+            if self.controls[THREAD_FACE_SET].isChecked():
+                summary = f'{len(self.indices)} selected · {summary}'
             if designation is not None:
                 preset = thread_definition(standard, designation)
                 if standard == 'unified_inch':
@@ -415,6 +449,8 @@ class SolidDetailDialog(ExtrudeDialog):
         if self.kind == 'press_pull':
             return 'Click a face to offset. Click it again to remove it.'
         if self.kind == 'thread':
+            if self.controls[THREAD_FACE_SET].isChecked():
+                return 'Click matching cylindrical faces to add or remove them.'
             return 'Click a cylindrical face to define the thread.'
         if self.parting_pick:
             return 'Click a straight parting edge perpendicular to the pull direction.'
@@ -437,6 +473,17 @@ class SolidDetailDialog(ExtrudeDialog):
         if self.neutral_pick:
             self.neutral_face = self.manager.operation_geometry_selection('face', index)
             self.neutral_pick = self.picking_geometry = False
+        elif self.kind == 'thread' and self.controls[THREAD_FACE_SET].isChecked():
+            if index in self.indices:
+                self.indices.remove(index)
+            elif len(self.indices) >= MAX_THREAD_FACES:
+                self.message.setText('Select between one and eight distinct cylindrical faces.')
+                return
+            elif not complete_thread_cylinder(self.source.faces()[index]):
+                self.message.setText('Select complete cylindrical faces without side openings.')
+                return
+            else:
+                self.indices.append(index)
         elif self.kind in ('thread', 'emboss'):
             self.indices = [index]
             self.picking_geometry = False
@@ -460,7 +507,8 @@ class SolidDetailDialog(ExtrudeDialog):
         if self.kind == 'press_pull' and not params.get(EXACT_OFFSET_FLAG):
             params.pop(EXACT_OFFSET_FLAG, None)
         if self.kind not in ('rib', 'web'):
-            if not self.indices or self.kind in ('thread', 'emboss') and len(self.indices) != 1:
+            single = self.kind == 'emboss' or self.kind == 'thread' and not params.get(THREAD_FACE_SET)
+            if not self.indices or single and len(self.indices) != 1:
                 raise ValueError('Select the required face or faces in the scene.')
             if self.kind == 'press_pull' and params.get(EXACT_OFFSET_FLAG):
                 source_id = self.feature.input_id
@@ -468,6 +516,11 @@ class SolidDetailDialog(ExtrudeDialog):
                 params['faces'] = [{'kind': 'face', 'reference': make_reference(source_id, self.source, 'face',
                                                                               index, names, body_frame=True)}
                                    for index in self.indices]
+            elif self.kind == 'thread' and params.get(THREAD_FACE_SET) and self.graph is not None:
+                source_id = self.feature.input_id
+                names = self.graph.body_names.get(source_id)
+                params['faces'] = [{'kind': 'face', 'reference': make_reference(
+                    source_id, self.source, 'face', index, names, body_frame=True)} for index in self.indices]
             elif self.editing is None:
                 params['faces'] = [self.manager.operation_geometry_selection('face', index) for index in self.indices]
             else:
@@ -485,9 +538,13 @@ class SolidDetailDialog(ExtrudeDialog):
             if not params['parting']:
                 params.pop('opposite')
         if self.kind == 'thread':
+            if not params[THREAD_FACE_SET]:
+                params.pop(THREAD_FACE_SET)
+            params.update({key: control.currentData() for key, control in self.thread_stations.items()
+                           if control.currentData() is not None})
             if params.pop('full'):
                 params.pop('length')
-                if not self._legacy_full_thread_offset:
+                if not self._legacy_full_thread_offset and not any(key in params for key in THREAD_STATION_KEYS):
                     params['offset'] = 0.
                     params['thread_reverse_start'] = False
             if not params['thread_reverse_start']:
@@ -533,7 +590,7 @@ class SolidDetailDialog(ExtrudeDialog):
 
         plotter = self.manager.plotter
         plotter.remove_actor('cosmetic_thread_trace', render=False)
-        if self.result_shape is None or self.controls['modeled'].isChecked() or len(self.indices) != 1:
+        if self.result_shape is None or self.controls['modeled'].isChecked() or not self.indices:
             return
         params = self.parameters()
         graph = self.graph.before(self.feature.id) if self.editing is not None else self.graph
@@ -543,11 +600,13 @@ class SolidDetailDialog(ExtrudeDialog):
             value = params.get(key, default)
             return evaluate_expression(value, values) if isinstance(value, str) else value
 
-        face = self.source.faces()[self.indices[0]]
-        lines = cosmetic_thread_lines(face, number('pitch'), number('depth'), number('offset', 0.), number('length'),
-                                      designation=params.get('designation'), tolerance=params.get('tolerance'),
-                                      reverse=bool(params.get('thread_reverse_start')), left=bool(params.get('left')),
-                                      standard=params.get('thread_standard', 'iso_metric'))
+        faces = self.source.faces()
+        stations = resolve_thread_stations(params, graph.results if graph is not None else {})
+        lines = [run for index in self.indices for run in cosmetic_thread_lines(
+            faces[index], number('pitch'), number('depth'), number('offset', 0.), number('length'),
+            designation=params.get('designation'), tolerance=params.get('tolerance'),
+            reverse=bool(params.get('thread_reverse_start')), left=bool(params.get('left')),
+            standard=params.get('thread_standard', 'iso_metric'), **stations)]
         if (mesh := thread_trace_mesh(lines)) is not None:
             plotter.add_mesh(mesh, name='cosmetic_thread_trace', color='#e5c27b', line_width=2., pickable=False,
                              reset_camera=False, render=False)

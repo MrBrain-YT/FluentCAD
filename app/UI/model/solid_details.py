@@ -100,7 +100,8 @@ def thread_cylinder(face):
     return axis, face.radius, face.normal_at(point).dot(radial) < 0
 
 
-def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None, reverse=False, standard='iso_metric'):
+def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None, reverse=False,
+                standard='iso_metric', station_start=None, station_end=None):
     axis, radius, internal = thread_cylinder(face)
     if reverse:
         axis = cad.Axis(axis.position, -axis.direction)
@@ -119,7 +120,9 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
     _positive(depth, 'Thread depth')
     frame = cad.Plane(axis.position, z_dir=axis.direction)
     bounds = frame.to_local_coords(face).bounding_box()
-    lo, hi = bounds.min.Z, bounds.max.Z
+    from UI.model.thread_stations import clip_thread_stations
+
+    lo, hi = clip_thread_stations(axis, bounds.min.Z, bounds.max.Z, station_start, station_end)
     if length is None:
         length = hi - lo - offset
     _positive(length, 'Thread length')
@@ -130,10 +133,11 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
 
 
 def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, modeled=True, *,
-                designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric'):
+                designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric',
+                station_start=None, station_end=None):
     axis, start, radius, original_radius, internal, pitch, depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
-        standard=standard)
+        standard=standard, station_start=station_start, station_end=station_end)
     if not modeled:
         return shape
     if radius < original_radius:
@@ -293,16 +297,24 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
                            parting=bool(args.get('parting')),
                            opposite=number(args['opposite']) if args.get('opposite') is not None else None)
     if kind == 'thread':
-        (face,) = faces
+        from UI.model.thread_face_sets import apply_thread_face_set, thread_face_set_used
+        from UI.model.thread_stations import resolve_thread_stations
         from UI.model.transforms import apply_to_body
-        body_index = body_index_for_face(shape, selection[0])
+
         designation = args.get('designation')
-        return apply_to_body(shape, body_index, lambda body: thread_face(
-            body, face, number(args['pitch']) if designation is None else None,
-            number(args['depth']) if designation is None else None, number(args.get('offset', 0)),
-            number(args['length']) if args.get('length') is not None else None, bool(args.get('left')),
-            bool(args.get('modeled', True)), designation=designation, tolerance=args.get('tolerance'),
-            reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric')))
+        values = (number(args['pitch']) if designation is None else None,
+                  number(args['depth']) if designation is None else None, number(args.get('offset', 0)),
+                  number(args['length']) if args.get('length') is not None else None,
+                  bool(args.get('left')), bool(args.get('modeled', True)))
+        options = dict(designation=designation, tolerance=args.get('tolerance'),
+                       reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric'),
+                       **resolve_thread_stations(args, results))
+        if thread_face_set_used(args):
+            return apply_thread_face_set(shape, selection, *values, **options)
+        if len(faces) != 1:
+            raise ValueError('Select one cylindrical face or turn on the thread set.')
+        body_index = body_index_for_face(shape, selection[0])
+        return apply_to_body(shape, body_index, lambda body: thread_face(body, faces[0], *values, **options))
     if kind == 'emboss':
         from UI.model.feature_graph import sketch_profile_index
         from UI.model.transforms import apply_to_body

@@ -6,10 +6,10 @@ from UI.model.solid_details import thread_span
 
 
 def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None,
-                          reverse=False, left=False, standard='iso_metric'):
+                          reverse=False, left=False, standard='iso_metric', station_start=None, station_end=None):
     axis, start, _radius, radius, internal, pitch, _depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
-        standard=standard)
+        standard=standard, station_start=station_start, station_end=station_end)
     plane = cad.Plane(start, z_dir=axis.direction)
     axis_dir, u, v = plane.z_dir, plane.x_dir, plane.y_dir
     handedness = -1. if left else 1.
@@ -69,6 +69,7 @@ def document_thread_traces(graph, part):
     from UI.model.expressions import evaluate_expression
     from UI.model.operation_geometry import resolve_operation_geometry
     from UI.model.transforms import body_index_for_face
+    from UI.model.thread_stations import resolve_thread_stations
 
     if graph is None or part is None or graph.latest_solid is not part:
         return
@@ -84,15 +85,7 @@ def document_thread_traces(graph, part):
     for feature in cosmetic:
         args = feature.parameters
         source = graph.results.get(feature.input_id)
-        if source is None or len(args.get('faces', ())) != 1:
-            continue
-        _, face = resolve_operation_geometry(args['faces'][0], source, feature.input_id,
-                                             graph.body_names.get(feature.input_id))
-        match = [i for i, current in live.get(hash(face.wrapped), ()) if current.is_same(face)]
-        if len(match) != 1:
-            continue
-        owner = body_index_for_face(part, match[0])
-        if owner is None:
+        if source is None:
             continue
         values = graph.values_for(feature.id)
 
@@ -100,12 +93,20 @@ def document_thread_traces(graph, part):
             value = args.get(key, default)
             return evaluate_expression(value, values) if isinstance(value, str) else value
 
-        lines = cosmetic_thread_lines(face, number('pitch'), number('depth'), number('offset', 0.), number('length'),
-                                      designation=args.get('designation'), tolerance=args.get('tolerance'),
-                                      reverse=bool(args.get('thread_reverse_start')), left=bool(args.get('left')),
-                                      standard=args.get('thread_standard', 'iso_metric'))
-        if lines:
-            yield feature.id, owner, lines
+        stations = resolve_thread_stations(args, graph.results)
+        for row, reference in enumerate(args.get('faces', ())):
+            _, face = resolve_operation_geometry(reference, source, feature.input_id,
+                                                 graph.body_names.get(feature.input_id))
+            match = [i for i, current in live.get(hash(face.wrapped), ()) if current.is_same(face)]
+            if len(match) != 1 or (owner := body_index_for_face(part, match[0])) is None:
+                continue
+            lines = cosmetic_thread_lines(face, number('pitch'), number('depth'), number('offset', 0.), number('length'),
+                                          designation=args.get('designation'), tolerance=args.get('tolerance'),
+                                          reverse=bool(args.get('thread_reverse_start')), left=bool(args.get('left')),
+                                          standard=args.get('thread_standard', 'iso_metric'), **stations)
+            if lines:
+                ident = f'{feature.id}_face_{row}' if args.get('thread_face_set') else feature.id
+                yield ident, owner, lines
     for feature_id, walls in drilled.items():
         by_owner = {}
         for wall in walls:

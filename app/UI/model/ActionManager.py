@@ -1612,13 +1612,14 @@ class ActionManager():
             return None
         return self._edge_on_face(face_index, straight_only)
 
-    def _edge_on_face(self, face_index, straight_only=False, tolerance=12., *, geometry=None):
+    def _edge_on_face(self, face_index, straight_only=False, tolerance=12., *, geometry=None, eligible=None):
         candidates, _ = self._body_face_geometry(face_index)
         renderer = self.plotter.renderer
         self._screen_edges.prepare(renderer, self.current_part)
         kind = cad_core.GeomType.LINE if straight_only else geometry
         lines = ((index, self._screen_edges.project(renderer, index, self._edge_points(index))) for index in candidates
-                 if kind is None or self._body_edges[index].geom_type == kind)
+                 if (kind is None or self._body_edges[index].geom_type == kind)
+                 and (eligible is None or eligible(self._body_edges[index])))
         return nearest_screen_polyline(lines, self.plotter.iren.get_event_position(), tolerance)
 
     def _cache_body_topology(self):

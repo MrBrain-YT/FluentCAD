@@ -2721,6 +2721,115 @@ _RU = {
     'Isolate selected bodies': 'Изолировать выбранные тела', 'New body': 'Новое тело',
     'Select in scene': 'Выбрать в сцене', 'Cancel selection': 'Отменить выбор', 'Confirm operation': 'Применить операцию',
     'Cancel operation': 'Отменить операцию', 'Edit Feature': 'Редактировать операцию',
+    'Click a straight edge, circular edge or arc of the placement face.':
+        'Щёлкните по прямой, окружности или дуге опорной грани.',
+    'Click a planar or supported round face to stop the hole.':
+        'Выберите плоскую или поддерживаемую круглую грань для окончания отверстия.',
+    'Round end selected': 'Круглая грань окончания выбрана',
+    'Select an end face or construction plane.': 'Выберите грань окончания или вспомогательную плоскость.',
+    'Choose a complete sphere, cylinder side, capped truncated cone side or ring torus.':
+        'Выберите целую сферу, цилиндрическую грань, усечённый конус с двумя торцами или кольцевой тор.',
+    'A round depth limit does not support threads.':
+        'Круглая грань окончания не поддерживает резьбу.',
+    'A round depth limit supports up to 48 hole centers.':
+        'Круглая грань окончания поддерживает до 48 центров отверстий.',
+    'The round limit must lie beyond the full counterbore or countersink.':
+        'Круглая грань окончания должна находиться глубже всей цековки или зенковки.',
+    'At Point': 'В точке', 'From Sketch': 'Из эскиза', 'On Plane': 'На плоскости',
+    'Extents': 'Окончание', 'Distance': 'Расстояние', 'To': 'До', 'All': 'Через всё',
+    'Simple': 'Простое', 'Hole Tap Type': 'Тип отверстия',
+    'Flip direction': 'Развернуть направление', 'Drill Point': 'Дно отверстия',
+    'Flat': 'Плоское', 'Depth': 'Глубина', 'Head diameter': 'Диаметр головки', 'Head depth': 'Глубина выборки',
+    'Face / Point': 'Грань / точка', 'Placement Face': 'Опорная грань',
+    'Placement Plane': 'Плоскость размещения', 'Placement Base': 'Основа размещения',
+    'Center placed': 'Центр задан', 'Face selected': 'Грань выбрана',
+    'Reference 1': 'Привязка 1', 'Reference 2': 'Привязка 2',
+    'Distance 1': 'Отступ 1', 'Distance 2': 'Отступ 2',
+    'Position U': 'Положение U', 'Position V': 'Положение V',
+    'Respect End Face Boundary': 'Учитывать контур грани',
+    'End Clearance': 'Припуск до грани',
+    'Leave this much stock before the selected end, along the drill axis.':
+        'Оставить этот припуск до выбранной грани вдоль оси отверстия.',
+    'Finite Hole depth needs a selected planar face.': 'Для ограничения по контуру выберите плоскую грань.',
+    'Hole end clearance must be a nonnegative distance.': 'Припуск до грани не может быть отрицательным.',
+    'End Face': 'Грань окончания', 'Or End Plane': 'Или плоскость окончания',
+    'End face selected': 'Грань окончания выбрана',
+    'Hole Type': 'Форма отверстия', 'Shape Settings': 'Форма',
+    'Counterbore': 'Цековка', 'Countersink': 'Зенковка',
+    'The round limit must be ahead of the entire hole opening.':
+        'Круглая грань должна находиться перед всем сечением отверстия.',
+    'The hole must be parallel to the ring torus axis.':
+        'Отверстие должно быть параллельно оси кольцевого тора.',
+    'The round face must cover the entire hole opening.':
+        'Круглая грань должна перекрывать всё сечение отверстия.',
+    'The hole must be perpendicular to the axis of the round end body.':
+        'Направление отверстия должно быть перпендикулярно оси опорного тела.',
+    'The hole opening crosses an end of the round target body.':
+        'Сечение отверстия выходит за торец опорного тела.',
+    'Reference 1 Radial Distance': 'Радиальный отступ 1',
+    'Reference 2 Radial Distance': 'Радиальный отступ 2',
+    'Start Station Plane': 'Плоскость начала резьбы',
+    'End Station Plane': 'Плоскость конца резьбы',
+    'Cylinder Boundary': 'Граница цилиндра',
+    'Unavailable Station Plane': 'Плоскость недоступна',
+    'Thread station planes must be perpendicular to the cylinder axis.':
+        'Плоскости начала и конца должны быть перпендикулярны оси цилиндра.',
+    'The Thread station lies outside its selected cylindrical face.':
+        'Плоскость выходит за пределы выбранной цилиндрической грани.',
+    'The Thread start station must come before the end station.':
+        'Плоскость начала должна предшествовать плоскости конца резьбы.',
+    'Thread Face Set': 'Группа цилиндров для резьбы',
+    'Use matching complete cylinders in one operation. Modeled thread zones must be separate.':
+        'Одна операция для одинаковых цилиндров. Зоны моделированной резьбы не должны пересекаться.',
+    'Click matching cylindrical faces to add or remove them.':
+        'Щёлкните по одинаковым цилиндрическим граням, чтобы добавить или снять выбор.',
+    'Select complete cylindrical faces without side openings.':
+        'Выберите целые цилиндрические грани без боковых отверстий.',
+    'Select between one and eight distinct cylindrical faces.':
+        'Выберите от одной до восьми разных цилиндрических граней.',
+    'Use faces of the same diameter and thread side in one operation.':
+        'Для одной операции выберите грани одного диаметра и одного типа: внутренние или наружные.',
+    'Modeled thread zones on one body must not overlap.':
+        'Зоны моделированной резьбы на одном теле не должны пересекаться.',
+    'An earlier cut changed a different selected thread face.':
+        'Предыдущий вырез изменил другую выбранную грань резьбы.',
+    'From Circular Openings': 'По круглым отверстиям',
+    'Circular Openings': 'Круглые отверстия',
+    'Click an opening to add or remove it.': 'Щёлкните по кромке отверстия, чтобы добавить или снять выбор.',
+    'Select complete round openings on one planar face.':
+        'Выберите замкнутые круглые кромки отверстий на одной плоской грани.',
+    'Select a complete inner circular opening of the placement face.':
+        'Выберите внутреннюю замкнутую круглую кромку опорной грани.',
+    'The new opening must be larger than each selected circular rim.':
+        'Новый вход должен быть шире каждой выбранной круглой кромки.',
+    'Cut only the body carrying the selected circular openings.':
+        'Вырезать можно только в теле с выбранными круглыми отверстиями.',
+    'Circular openings require concentric, unthreaded holes from a planar face.':
+        'По круглым отверстиям можно строить только соосные отверстия без резьбы от плоской грани.',
+    'Circular edge selected': 'Круглая кромка выбрана',
+    'Other Intersection': 'Другая точка пересечения',
+    'Radial distance from the circular edge toward face material.':
+        'Расстояние по радиусу от кромки в сторону материала.',
+    'Select a circular boundary or arc of the placement face.':
+        'Выберите окружность или дугу опорной грани.',
+    'The radial projection must land on the selected arc.':
+        'Радиальная проекция должна попадать на выбранную дугу.',
+    'The material side of this arc is ambiguous.':
+        'Не удалось определить сторону материала вдоль выбранной дуги.',
+    'The hole position is ambiguous at a tangency or branch boundary.':
+        'В точке касания или на границе ветвей положение отверстия неоднозначно.',
+    'The circular and straight hole distances do not intersect.':
+        'Линия и окружность заданных отступов не пересекаются.',
+    'The two circular hole distances do not intersect.':
+        'Окружности заданных отступов не пересекаются.',
+    'Concentric references do not define a unique hole position.':
+        'Соосные круглые кромки не задают однозначное положение отверстия.',
+    'The circular hole distance reaches or crosses the reference center.':
+        'Заданный отступ достигает центра круглой кромки или выходит за него.',
+    'Place the hole off the circular center before setting the distance.':
+        'Перед заданием отступа сместите отверстие от центра круглой кромки.',
+    'The selected hole position branch is outside the placement face.':
+        'Выбранная ветвь положения отверстия находится вне опорной грани.',
     'Reselect Geometry…': 'Перевыбрать геометрию…', 'Show result in scene': 'Показать результат в сцене',
     'Profiles': 'Профили', 'Axis': 'Ось', 'Distance': 'Расстояние', 'Operation': 'Операция',
     'Taper angle': 'Угол уклона', 'Extent': 'Граница', 'Direction': 'Направление',
@@ -5117,6 +5226,32 @@ class ShellLanguage(QtCore.QObject):
 
     def text(self, original):
         return _RU.get(original, original) if self.locale == 'Russian' else original
+
+    def translate_hole_thread_panel(self, dialog):
+        # These controls also live in the embedded operation panel where
+        # a Qt Dialog Show event is not guaranteed. Translate presentation
+        # only: the values obtained through currentData and the feature's
+        # stored name are not affected.
+        role = int(QtCore.Qt.ItemDataRole.UserRole) + 39
+        for child in dialog.findChildren(QtCore.QObject):
+            if isinstance(child, QtWidgets.QComboBox):
+                blocker = QtCore.QSignalBlocker(child)
+                for index in range(child.count()):
+                    label = child.itemData(index, role)
+                    if label is None:
+                        label = child.itemText(index)
+                        child.setItemData(index, label, role)
+                    if self.text(label) != child.itemText(index):
+                        child.setItemText(index, self.text(label))
+                del blocker
+            elif isinstance(child, QtWidgets.QAbstractButton) and self.locale == 'Russian':
+                text = child.text()
+                if text.endswith(' selected') and text[:-9].isdigit():
+                    child.setText(f'{text[:-9]} выбрано')
+                else:
+                    self.translate(child)
+            else:
+                self.translate(child)
 
     def translate_tree(self, widget):
         for control in [widget, *widget.findChildren(QtCore.QObject)]:

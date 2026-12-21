@@ -323,7 +323,8 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
                         *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
                         flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
                         drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, taper_tap=None,
-                        taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None):
+                        taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None, rim_edges=None,
+                        finite_hole_end=False, hole_end_clearance=0.):
     if shape is None:
         raise ValueError('Create a valid solid first.')
     return _build_holes(shape, _face(shape, face_index), diameter, depth, offset_u, offset_v, through_all,
@@ -331,14 +332,16 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
                         locations=locations, flip=flip, target=target, designation=designation, tolerance=tolerance,
                         modeled=modeled, left=left, drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
                         taper_tap=taper_tap, taper_length=taper_length, tap_standard=tap_standard,
-                        thread_walls=thread_walls, tap_span=tap_span)
+                        thread_walls=thread_walls, tap_span=tap_span, rim_edges=rim_edges,
+                        finite_hole_end=finite_hole_end, hole_end_clearance=hole_end_clearance)
 
 
 def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, through_all=False,
                  *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
                  flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
                  drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, scoped_indices=None,
-                 taper_tap=None, taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None):
+                 taper_tap=None, taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None, rim_edges=None,
+                 finite_hole_end=False, hole_end_clearance=0.):
     _body(shape)
     face = placement if isinstance(placement, cad.Face) else None
     if scoped_indices is None and face is None:
@@ -381,14 +384,40 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
     _positive(diameter, 'Diameter')
     if not through_all and target is None:
         _positive(depth, 'Depth')
-    if target is not None and (through_all or not isinstance(target, (cad.Plane, cad.Face))):
+    from UI.model.hole_round_limit import RoundHoleEnd, cut_to_round_end, validate_round_head_clearance
+
+    round_end = target if isinstance(target, RoundHoleEnd) else None
+    if round_end is not None and (preset is not None or taper_thread is not None):
+        raise ValueError('A round depth limit does not support threads.')
+    if target is not None and (through_all or not isinstance(target, (cad.Plane, cad.Face, RoundHoleEnd))):
         raise ValueError('Choose a planar face or plane as the hole depth limit.')
     if not np.isfinite([offset_u, offset_v]).all():
         raise ValueError('Position offsets must be finite.')
     center, normal, u, v = _hole_placement_frame(placement)
+    rims = ()
+    if rim_edges is not None:
+        from UI.model.hole_rims import hole_rim_anchors
+
+        if (face is None or flip or offset_u != 0. or offset_v != 0. or locations is not None
+                or designation is not None or taper_thread is not None):
+            raise ValueError('Circular openings require concentric, unthreaded holes from a planar face.')
+        rims = hole_rim_anchors(face, rim_edges)
+        owners = [i for i, body in enumerate(shape.solids()) if any(face.is_same(f) for f in body.faces())]
+        if len(owners) != 1 or (scoped_indices is not None and tuple(scoped_indices) != tuple(owners)):
+            raise ValueError('Cut only the body carrying the selected circular openings.')
+        # The public scoped call and graph retain neighboring bodies. The
+        # traditional single-body path remains valid if called for that body.
+        if scoped_indices is None and len(shape.solids()) != 1:
+            raise ValueError('Review the body carrying the selected openings before cutting.')
+        if any((head_diameter if kind in ('counterbore', 'countersink') else diameter) / 2
+               <= radius + 1.e-6 for _, radius in rims):
+            raise ValueError('The new opening must be larger than each selected circular rim.')
+        locations = [position for position, _ in rims]
     points = [center] if locations is None else [np.asarray(tuple(point), dtype=float) for point in locations]
     if not points or len(points) > 1000:
         raise ValueError('Select between 1 and 1000 hole centers.')
+    if round_end is not None and len(points) > 48:
+        raise ValueError('A round depth limit supports up to 48 hole centers.')
     if kind not in ('simple', 'counterbore', 'countersink'):
         raise ValueError('Choose a hole type.')
     if kind != 'simple' and taper_thread is None:
@@ -411,6 +440,9 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
         window = validate_tap_span(tap_span, thread=preset, depth=depth, through_all=through_all,
                                    target=target, head_depth=head_depth if kind != 'simple' else 0.)
     inward = normal if flip else -normal
+    from UI.model.hole_planar_limit import planar_hole_end
+
+    end_plane, finite_end = planar_hole_end(target, inward, finite=finite_hole_end, clearance=hole_end_clearance)
     if (scoped_indices is None and kind == 'simple' and not angled and locations is None
             and not flip and target is None and preset is None and taper_thread is None):
         point = center + u * offset_u + v * offset_v
@@ -432,22 +464,15 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             farthest = max(np.dot(np.asarray(corner) - center, inward)
                            for corner in product(*zip(bounds.min, bounds.max, strict=True)))
             depth = max(farthest + max(1e-4, bounds.diagonal * 1e-7), 1e-4)
-    end_plane = None
-    if target is not None:
-        end_plane = cad.Plane(target) if isinstance(target, cad.Face) else target
-        alignment = end_plane.z_dir.dot(cad.Vector(inward))
-        if abs(alignment) < 1.e-9:
-            raise ValueError('The depth limit is parallel to the hole.')
-        if alignment < 0:
-            end_plane = -end_plane
     tip_length = hole_tip_length(diameter, tip_angle) if angled else 0.
     tools = []
     centers, thread_frames = [], []
     for location in points:
+        start_tool = len(tools)
         point = location + u * offset_u + v * offset_v
         if not np.isfinite(point).all() or abs(float(np.dot(point - center, normal))) > 1e-6:
             raise ValueError('Every hole center must lie in the placement plane.')
-        if face is not None and not face.is_inside(tuple(point)):
+        if face is not None and not rims and not face.is_inside(tuple(point)):
             raise ValueError('Every hole center must lie on the selected face.')
         plane = cad.Plane(origin=tuple(point), z_dir=tuple(inward))
         centers.append(plane.origin)
@@ -459,7 +484,12 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             tools.append(taper_thread_tool(taper_thread, plane, depth, taper_length,
                                            head_diameter=head_diameter, head_angle=head_angle if kind == 'countersink' else None))
             continue
-        if end_plane is None:
+        if round_end is not None:
+            profile = cad.Face(cad.Wire(cad.Edge.make_circle(diameter / 2, plane)))
+            tools.append(cut_to_round_end(profile, plane, diameter / 2, round_end))
+            if kind != 'simple':
+                validate_round_head_clearance(plane, head_diameter / 2, head_depth, round_end)
+        elif end_plane is None:
             tools.append(cad.Solid.make_cylinder(diameter / 2, depth, plane))
             if angled:
                 # Depth measures to the full-diameter shoulder. The cone extends
@@ -475,11 +505,16 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             if center_depth <= diameter / 2 * slope or kind != 'simple' and center_depth <= head_depth + head_diameter / 2 * slope:
                 raise ValueError('The depth limit must lie beyond the complete hole opening and head.')
             profile = cad.Face(cad.Wire(cad.Edge.make_circle(diameter / 2, plane)))
-            tools.append(_extrude_to_object(profile, inward, end_plane))
+            tools.append(_extrude_to_object(profile, inward, finite_end if finite_end is not None else end_plane))
         if kind == 'counterbore':
             tools.append(cad.Solid.make_cylinder(head_diameter / 2, head_depth, plane))
         elif kind == 'countersink':
             tools.append(cad.Solid.make_cone(head_diameter / 2, diameter / 2, head_depth, plane))
+        if rims:
+            owner = shape.solids()[owners[0]]
+            if not any(sum(solid.volume for solid in common.solids()) > 1.e-8
+                       for cutter in tools[start_tool:] if (common := owner.intersect(cutter)) is not None):
+                raise ValueError('One circular opening would remove no material.')
     def finish_tap(result):
         if window is not None:
             from dataclasses import replace

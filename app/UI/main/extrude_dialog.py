@@ -17,7 +17,12 @@ from UI.model.align_faces import (align_circles, align_edges, align_faces, align
                                   fixed_target_options, is_fixed_align_reference, make_align_edge_anchor,
                                   make_spatial_align_anchor, resolve_fixed_target)
 from UI.model.fillet_radius_law import radius_point_endpoints
-from UI.model.hole_position_refs import hole_reference_distance, hole_reference_offsets
+from UI.model.hole_planar_limit import FINITE_HOLE_END, HOLE_END_CLEARANCE
+from UI.model.hole_rims import MAX_HOLE_RIMS, hole_rim_anchors, inner_circular_rims, rim_edges_by_index
+from UI.model.hole_round_limit import (ROUND_HOLE_LIMIT, is_round_limit_face, is_round_limit_selection,
+                                      resolve_hole_limit)
+from UI.model.hole_position_refs import (hole_reference_branch, hole_reference_distance, hole_reference_offsets,
+                                         hole_reference_witness, is_circular_hole_edge, is_hole_reference_edge)
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available, hole_tip_length
 from UI.main.operation_fields import OperationType, SelectionInput, compact_form, operation_heading
 
@@ -369,6 +374,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         for name, field in getattr(self, 'controls', {}).items():
             lengths = {'diameter', 'depth', 'head_diameter', 'head_depth', 'outside', 'offset_u', 'offset_v',
                        'offset', 'value', 'end_radius', 'reference_1', 'reference_2', 'taper_length', 'tap_start', 'tap_length',
+                       HOLE_END_CLEARANCE,
                        'dx', 'dy', 'dz', 'dX', 'dY', 'dZ',
                        'pX', 'pY', 'pZ', 'tX', 'tY', 'tZ', 'width', 'height', 'length', 'radius', 'radius2', 'cx', 'cy', 'cz'}
             if name in lengths and isinstance(field, ExpressionSpinBox):
@@ -1080,6 +1086,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.result_shape is not None)
 
     def _finish_preview(self):
+        if translate := getattr(self, 'panel_translate', None):
+            translate(self)
         if self.handle is not None:
             self.handle.sync(render=False)
         self.manager.plotter.render()
@@ -2979,8 +2987,9 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.depth_target = None
         self.center_sketch = None
         self.center_names = []
+        self.hole_rim_indices = []
         self.hole_mode = 'point'
-        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.)}
+        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.), 'rims': (0., 0.)}
         self.hole_reference_edges = [None, None]
         self.picking_reference = None
         if kind == 'offset':
@@ -3117,7 +3126,8 @@ class SolidFeatureDialog(ExtrudeDialog):
 
             placement_modes = [('At Point', 'point')]
             if manager.parametric_graph is not None:
-                placement_modes.extend((('From Sketch', 'sketch'), ('On Plane', 'plane')))
+                placement_modes.extend((('From Sketch', 'sketch'), ('On Plane', 'plane'),
+                                        ('From Circular Openings', 'rims')))
             choice('placement', 'Placement', placement_modes)
             self.controls['placement'].currentIndexChanged.connect(self.change_hole_placement)
             self.placement_input = SelectionInput('placement face and point', self.toggle_face_pick,
@@ -3139,6 +3149,9 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.reference_inputs.append(control)
                 form.addRow(label, control)
                 number(f'reference_{index + 1}', f'Distance {index + 1}', 0.)
+            self.hole_other_branch = QtWidgets.QCheckBox('Other Intersection')
+            self.hole_other_branch.toggled.connect(self.request_preview)
+            form.addRow(self.hole_other_branch)
             number('offset_u', 'Position U', 0.)
             number('offset_v', 'Position V', 0.)
             form.addRow(operation_heading('Shape Settings'))
@@ -3149,6 +3162,12 @@ class SolidFeatureDialog(ExtrudeDialog):
             form.addRow('End Face', self.depth_input)
             choice('hole_depth_plane', 'Or End Plane', planes)
             self.controls['hole_depth_plane'].currentIndexChanged.connect(self.change_hole_limit_plane)
+            finite_end = QtWidgets.QCheckBox('Respect End Face Boundary')
+            finite_end.toggled.connect(self.request_preview)
+            self.controls[FINITE_HOLE_END] = finite_end
+            form.addRow(finite_end)
+            number(HOLE_END_CLEARANCE, 'End Clearance', 0., 0.)
+            self.controls[HOLE_END_CLEARANCE].setToolTip('Leave this much stock before the selected end, along the drill axis.')
             choice('hole_kind', 'Hole Type', [('Simple', 'simple'), ('Counterbore', 'counterbore'),
                                              ('Countersink', 'countersink')])
             flip = QtWidgets.QCheckBox('Flip direction')
@@ -3530,6 +3549,27 @@ class SolidFeatureDialog(ExtrudeDialog):
             manager.preview_scene_target(target)
             manager.hover_target = target
 
+    def hole_scene_hover(self):
+        manager = self.manager
+        target = None
+        if self.picking_reference is not None and self.face_index >= 0:
+            index = manager._edge_on_face(self.face_index, eligible=is_hole_reference_edge)
+            if index is not None:
+                target = 'edge', index
+        elif self.picking_centers and self.hole_mode == 'rims':
+            index = self._hole_rim_under_cursor()
+            if index is not None:
+                target = 'edge', index
+        elif self.picking_depth:
+            index, _ = manager._get_face_under_mouse()
+            if index >= 0 and (self.hole_uses_plane() or index != self.face_index):
+                face = manager.current_part.faces()[index]
+                if face.geom_type == cad.GeomType.PLANE or is_round_limit_face(face):
+                    target = 'face', index
+        if target != manager.hover_target:
+            manager.preview_scene_target(target)
+            manager.hover_target = target
+
     def toggle_edge_pick(self):
         self.picking_geometry = not self.picking_geometry or not self.edge_indices
         self.update_preview()
@@ -3541,8 +3581,11 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def clear_preview(self, *args):
         if self.kind == 'hole':
+            self.manager.clear_scene_hover(render=False)
             self.manager.plotter.remove_actor('hole_centers', render=False)
             self.manager.plotter.remove_actor('hole_reference_edges', render=False)
+            self.manager.plotter.remove_actor('hole_reference_dimensions', render=False)
+            self.manager.plotter.remove_actor('hole_rim_edges', render=False)
         if self.kind == 'fillet_selected':
             self.manager.clear_scene_hover(render=False)
             self.manager.plotter.remove_actor('fillet_input_edges', render=False)
@@ -3566,12 +3609,19 @@ class SolidFeatureDialog(ExtrudeDialog):
     def change_hole_placement(self, *_):
         self.picking_reference = None
         self.hole_offsets[self.hole_mode] = tuple(self.hole_field_value(key, True) for key in ('offset_u', 'offset_v'))
+        previous = self.hole_mode
         self.hole_mode = self.controls['placement'].currentData()
+        if previous != 'rims' and self.hole_mode == 'rims':
+            self._pre_rim_cut_mode = self.hole_cut.mode.currentData()
+        elif previous == 'rims' and self.hole_mode != 'rims':
+            with QtCore.QSignalBlocker(self.hole_cut.mode):
+                self.hole_cut.mode.setCurrentIndex(self.hole_cut.mode.findData(self._pre_rim_cut_mode))
         self._set_hole_offsets(*self.hole_offsets[self.hole_mode])
         self.picking_depth = False
         self.picking_geometry = not self.hole_uses_plane() and self.face_index < 0
-        self.picking_centers = (self.hole_mode == 'sketch' and (self.face_index >= 0 or self.hole_uses_plane())
-                                and not self.center_names)
+        self.picking_centers = ((self.hole_mode == 'sketch' and (self.face_index >= 0 or self.hole_uses_plane())
+                                 and not self.center_names)
+                                or self.hole_mode == 'rims' and self.face_index >= 0 and not self.hole_rim_indices)
         self.update_preview()
 
     def hole_uses_plane(self):
@@ -3614,14 +3664,16 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def clear_hole_placement(self):
         self.picking_reference = None
+        self.reset_hole_branch()
         self.hole_reference_edges = [None, None]
         self.face_indices.clear()
         self.face_index = -1
         self.selected_body = None
         self.center_sketch = None
         self.center_names.clear()
+        self.hole_rim_indices.clear()
         self._set_hole_offsets(0., 0.)
-        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.)}
+        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.), 'rims': (0., 0.)}
         self.depth_target = None
         depth_plane = self.controls['hole_depth_plane']
         with QtCore.QSignalBlocker(depth_plane):
@@ -3631,8 +3683,11 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.update_preview()
 
     def clear_sketch_centers(self):
-        self.center_sketch = None
-        self.center_names.clear()
+        if self.hole_mode == 'rims':
+            self.hole_rim_indices.clear()
+        else:
+            self.center_sketch = None
+            self.center_names.clear()
         self.picking_centers = self.face_index >= 0 or self.hole_uses_plane()
         self.picking_geometry = not self.picking_centers
         self.picking_depth = False
@@ -3672,8 +3727,19 @@ class SolidFeatureDialog(ExtrudeDialog):
         if not (dimensions := self.hole_reference_dimensions()):
             return offsets
         part = self.manager.current_part
-        return hole_reference_offsets(part.faces()[self.face_index], offsets,
-                                      [(part.edges()[edge], distance) for edge, distance in dimensions])
+        face = part.faces()[self.face_index]
+        edges = part.edges()
+        records = [(edges[edge], distance) for edge, distance in dimensions]
+        return hole_reference_offsets(face, offsets, records,
+                                      branch=self.hole_selected_branch(face, offsets, [edge for edge, _ in records]))
+
+    def hole_selected_branch(self, face, offsets, edges):
+        branch = hole_reference_branch(face, offsets, edges)
+        return -branch if branch is not None and self.hole_other_branch.isChecked() else branch
+
+    def reset_hole_branch(self):
+        with QtCore.QSignalBlocker(self.hole_other_branch):
+            self.hole_other_branch.setChecked(False)
 
     def clear_hole_reference(self, index):
         try:
@@ -3681,20 +3747,23 @@ class SolidFeatureDialog(ExtrudeDialog):
         except ValueError:
             # Allow clearing a bad dimension to recover the last free position.
             pass
+        self.reset_hole_branch()
         self.hole_reference_edges[index] = None
         if index == 0 and self.hole_reference_edges[1] is not None:
             self.hole_reference_edges[:] = [self.hole_reference_edges[1], None]
+            retained = self.controls['reference_2']
+            parameter = self.hole_field_value('reference_2', True)
             with QtCore.QSignalBlocker(self.controls['reference_1']):
-                self.controls['reference_1'].setValue(self.controls['reference_2'].value())
+                self.controls['reference_1'].load_parameter(parameter, retained.variables)
         self.picking_reference = None
         self.picking_geometry = False
         self.update_preview()
 
     def pick_hole_reference(self):
         index = self.picking_reference
-        edge = self.manager._edge_on_face(self.face_index, straight_only=True)
+        edge = self.manager._edge_on_face(self.face_index, eligible=is_hole_reference_edge)
         if edge is None:
-            self.message.setText('Click near a straight boundary edge of the placement face.')
+            self.message.setText('Click a straight edge, circular edge or arc of the placement face.')
             return
         other = self.hole_reference_edges[1 - index]
         if edge == other:
@@ -3713,6 +3782,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.message.setText(str(exc))
             return
         self._set_hole_offsets(*position)
+        self.reset_hole_branch()
         self.hole_reference_edges[index] = edge
         field = self.controls[f'reference_{index + 1}']
         with QtCore.QSignalBlocker(field):
@@ -3739,11 +3809,13 @@ class SolidFeatureDialog(ExtrudeDialog):
                 return 'Select an operation and click Select to include its surviving edges.'
             return 'Select edges to fillet.'
         if self.picking_reference is not None:
-            return 'Click a straight boundary edge of the placement face.'
+            return 'Click a straight edge, circular edge or arc of the placement face.'
         if self.picking_depth:
-            return 'Click the planar face that stops the hole.'
+            return 'Click a planar or supported round face to stop the hole.'
         if self.kind == 'shell':
             return 'Click opening faces from one body. Click Done to preview.'
+        if self.hole_mode == 'rims':
+            return 'Select complete round openings on one planar face.'
         if self.hole_mode == 'sketch':
             return ('Click a visible named point in the sketch.' if self.hole_uses_plane()
                     else 'Click the planar face that supports the visible sketch points.')
@@ -3793,8 +3865,11 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.picking_depth:
             index, _ = self.manager._get_face_under_mouse()
             shape = self.manager.current_part
-            if (index >= 0 and list(shape.faces())[index].geom_type == cad.GeomType.PLANE
-                    and (self.hole_uses_plane() or index != self.face_index)):
+            if index >= 0 and (self.hole_uses_plane() or index != self.face_index):
+                face = shape.faces()[index]
+                if face.geom_type != cad.GeomType.PLANE and not is_round_limit_face(face):
+                    self.message.setText('Click a planar or supported round face to stop the hole.')
+                    return
                 self.depth_target = self.manager.operation_geometry_selection('face', index)
                 combo = self.controls['hole_depth_plane']
                 with QtCore.QSignalBlocker(combo):
@@ -3803,7 +3878,10 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.update_preview()
             return
         if self.picking_centers:
-            self.pick_sketch_center()
+            if self.hole_mode == 'rims':
+                self.pick_hole_rim()
+            else:
+                self.pick_sketch_center()
         elif self.picking_geometry:
             index, _ = self.manager._get_face_under_mouse()
             if index < 0:
@@ -3838,23 +3916,51 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.message.setText(str(exc))
                 return
             self._set_hole_offsets(*offsets)
+            self.reset_hole_branch()
             self.hole_reference_edges = [None, None]
         if index != self.face_index:
             self.hole_reference_edges = [None, None]
             self.center_sketch = None
             self.center_names.clear()
+            self.hole_rim_indices.clear()
             self.depth_target = None
             depth_plane = self.controls['hole_depth_plane']
             with QtCore.QSignalBlocker(depth_plane):
                 depth_plane.setCurrentIndex(0)
-            self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.)}
+            self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.), 'rims': (0., 0.)}
             if self.hole_mode == 'sketch':
                 self._set_hole_offsets(0., 0.)
         self.face_index = index
         self.face_indices = {index}
         self.selected_body = body_index_for_face(shape, index)
         self.picking_geometry = False
-        self.picking_centers = self.hole_mode == 'sketch' and not self.center_names
+        self.picking_centers = (self.hole_mode == 'sketch' and not self.center_names
+                                or self.hole_mode == 'rims' and not self.hole_rim_indices)
+        self.update_preview()
+
+    def _hole_rim_under_cursor(self):
+        if self.face_index < 0:
+            return None
+        part = self.manager.current_part
+        face = part.faces()[self.face_index]
+        rims = inner_circular_rims(face)
+        if not rims:
+            return None
+        return self.manager._edge_on_face(self.face_index,
+                                          eligible=lambda edge: any(edge.is_same(rim) for rim in rims))
+
+    def pick_hole_rim(self):
+        index = self._hole_rim_under_cursor()
+        if index is None:
+            self.message.setText('Select complete round openings on one planar face.')
+            return
+        if index in self.hole_rim_indices:
+            self.hole_rim_indices.remove(index)
+        elif len(self.hole_rim_indices) < MAX_HOLE_RIMS:
+            self.hole_rim_indices.append(index)
+        else:
+            self.message.setText('Select between one and 32 circular openings.')
+            return
         self.update_preview()
 
     def pick_sketch_center(self):
@@ -4005,6 +4111,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         def value(key):
             return self.hole_field_value(key, save_expressions)
         sketch_mode = self.hole_mode == 'sketch'
+        if self.hole_mode == 'rims' and not self.hole_rim_indices:
+            raise ValueError('Select complete round openings on one planar face.')
         if sketch_mode and not self.center_names:
             raise ValueError('Select at least one visible sketch point on the placement face.')
         extent = c['extent'].currentData()
@@ -4019,8 +4127,16 @@ class SolidFeatureDialog(ExtrudeDialog):
                       centers={'sketch_id': self.center_sketch, 'points': list(self.center_names)} if sketch_mode else None)
         if extent == 'to':
             if self.depth_target is None:
-                raise ValueError('Select a planar end face or construction plane.')
+                raise ValueError('Select an end face or construction plane.')
             params['depth_target'] = self.depth_target
+            if is_round_limit_selection(self.depth_target, self.manager.current_part):
+                params[ROUND_HOLE_LIMIT] = True
+            else:
+                if self.depth_target.get('kind') == 'face' and c[FINITE_HOLE_END].isChecked():
+                    params[FINITE_HOLE_END] = True
+                clearance = value(HOLE_END_CLEARANCE)
+                if clearance != 0.:
+                    params[HOLE_END_CLEARANCE] = clearance
         if self.angled_drill_point():
             params.update(drill_point='angle', tip_angle=value('tip_angle'))
         if clearance := self.hole_clearance():
@@ -4107,13 +4223,14 @@ class SolidFeatureDialog(ExtrudeDialog):
             results = graph.results if graph is not None else {}
             centers = args.pop('centers')
             args['locations'] = op.hole_locations(results, centers) if centers else None
+            if self.hole_mode == 'rims':
+                args['rim_edges'] = rim_edges_by_index(shape, self.hole_rim_indices)
             args['kind'] = args.pop('hole_kind')
             if depth_target := args.pop('depth_target', None):
-                from UI.model.operation_geometry import extrusion_target
-
                 source_id = graph.latest_solid_id if graph else None
-                args['target'] = extrusion_target(depth_target, shape, source_id,
-                                                  graph.body_names.get(source_id) if graph else None, results)
+                args['target'] = resolve_hole_limit(depth_target, shape, source_id,
+                                                    graph.body_names.get(source_id) if graph else None, results,
+                                                    exact_round=args.pop(ROUND_HOLE_LIMIT, False))
             scope = self.hole_cut.indices(shape, independent=self.hole_uses_plane())
             if scope is not None:
                 result = op._build_holes(shape, self.hole_placement_geometry(), **args, scoped_indices=scope)
@@ -4190,6 +4307,10 @@ class SolidFeatureDialog(ExtrudeDialog):
             source = {'sketch_id': self.center_sketch, 'points': self.center_names}
             positions = self.operations.hole_locations(self.manager.parametric_graph.results, source)
         offset_u, offset_v = self._hole_resolved_offsets()
+        if self.hole_mode == 'rims':
+            part = self.manager.current_part
+            positions = [point for point, _ in hole_rim_anchors(
+                part.faces()[self.face_index], rim_edges_by_index(part, self.hole_rim_indices))]
         shift = u * offset_u + v * offset_v
         return np.asarray([np.asarray(tuple(point)) + shift for point in positions])
 
@@ -4197,18 +4318,39 @@ class SolidFeatureDialog(ExtrudeDialog):
         plotter = self.manager.plotter
         plotter.remove_actor('hole_centers', render=False)
         plotter.remove_actor('hole_reference_edges', render=False)
-        if dimensions := self.hole_reference_dimensions():
+        plotter.remove_actor('hole_reference_dimensions', render=False)
+        plotter.remove_actor('hole_rim_edges', render=False)
+        if self.hole_mode == 'rims' and self.hole_rim_indices:
+            self.manager._cache_body_topology()
+            mesh = pv.merge([self.manager._edge_mesh(i) for i in self.hole_rim_indices], merge_points=False)
+            plotter.add_mesh(mesh, name='hole_rim_edges', color='#e4a644', line_width=3,
+                             pickable=False, reset_camera=False, render=False)
+        dimensions = self.hole_reference_dimensions()
+        if dimensions:
             self.manager._cache_body_topology()
             mesh = pv.merge([self.manager._edge_mesh(index) for index, _ in dimensions], merge_points=False)
             plotter.add_mesh(mesh, name='hole_reference_edges', color='#e4a644', line_width=3,
                              pickable=False, reset_camera=False, render=False)
         if self.result_shape is None:
             return
+        if dimensions:
+            part = self.manager.current_part
+            face, edges = part.faces()[self.face_index], part.edges()
+            offsets = self._hole_resolved_offsets()
+            witnesses = [pv.Line(*segment) for index, _ in dimensions
+                         if (segment := hole_reference_witness(face, edges[index], offsets)) is not None]
+            if witnesses:
+                actor = plotter.add_mesh(pv.merge(witnesses, merge_points=False), name='hole_reference_dimensions',
+                                         color='#82e2fb', line_width=2, pickable=False,
+                                         reset_camera=False, render=False)
+                actor.UseBoundsOff()
         plotter.add_mesh(pv.PolyData(self.hole_center_points()), name='hole_centers', color=self.manager.selection_color, point_size=10,
                          render_points_as_spheres=True, pickable=False, reset_camera=False, render=False)
 
     def update_preview(self, *args):
         if self.kind == 'hole':
+            if self.picking_reference is None and not self.picking_depth and not self.picking_centers:
+                self.manager.clear_scene_hover(render=False)
             extent = self.controls['extent'].currentData()
             threaded = self.hole_thread_designation() is not None
             clearance = self.hole_clearance() is not None
@@ -4229,12 +4371,23 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.form.setRowVisible(self.depth_input, extent == 'to')
             self.form.setRowVisible(self.controls['hole_depth_plane'], extent == 'to')
             depth_face = self.depth_target is not None and self.depth_target.get('kind') == 'face'
-            self.depth_input.set_selection('End face selected' if depth_face else 'Select',
-                                           depth_face, picking=self.picking_depth)
+            label = ('Round end selected' if is_round_limit_selection(self.depth_target, self.manager.current_part)
+                     else 'End face selected' if depth_face else 'Select')
+            self.depth_input.set_selection(label, depth_face, picking=self.picking_depth)
+            planar = (extent == 'to' and self.depth_target is not None
+                      and not is_round_limit_selection(self.depth_target, self.manager.current_part))
+            self.form.setRowVisible(self.controls[FINITE_HOLE_END], planar and depth_face)
+            self.form.setRowVisible(self.controls[HOLE_END_CLEARANCE], planar)
+            self.controls[FINITE_HOLE_END].setEnabled(planar and depth_face)
+            self.controls[HOLE_END_CLEARANCE].setEnabled(planar)
             usable_face = self.face_index >= 0
             sketch_mode = self.hole_mode == 'sketch'
+            rim_mode = self.hole_mode == 'rims'
+            if rim_mode:
+                with QtCore.QSignalBlocker(self.hole_cut.mode):
+                    self.hole_cut.mode.setCurrentIndex(self.hole_cut.mode.findData('placement'))
             independent = self.hole_uses_plane()
-            self.hole_cut.sync(self.form, independent=independent)
+            self.hole_cut.sync(self.form, independent=independent, placement_only=rim_mode)
             self.form.setRowVisible(self.controls['hole_sketch_base'], sketch_mode)
             self.form.setRowVisible(self.controls['hole_start_plane'], self.hole_mode == 'plane')
             self.form.setRowVisible(self.placement_input, not independent)
@@ -4243,18 +4396,30 @@ class SolidFeatureDialog(ExtrudeDialog):
                                                if usable_face else 'Select', usable_face,
                                                picking=self.picking_geometry and not self.picking_depth
                                                and self.picking_reference is None)
-            show_references = not independent and not sketch_mode and self.manager.parametric_graph is not None
+            show_references = self.hole_mode == 'point' and self.manager.parametric_graph is not None
+            part = self.manager.current_part
+            reference_edges = part.edges() if part is not None and any(
+                index is not None for index in self.hole_reference_edges) else ()
             for index, control in enumerate(self.reference_inputs):
                 selected = self.hole_reference_edges[index] is not None
                 self.form.setRowVisible(control, show_references)
                 control.setEnabled(usable_face and show_references
                                    and (index == 0 or self.hole_reference_edges[0] is not None))
-                control.set_selection('Edge selected' if selected else 'Select', selected,
-                                      picking=self.picking_reference == index)
+                edge_index = self.hole_reference_edges[index]
+                circular = (selected and 0 <= edge_index < len(reference_edges)
+                            and is_circular_hole_edge(reference_edges[edge_index]))
+                label = 'Circular edge selected' if circular else 'Edge selected' if selected else 'Select'
+                control.set_selection(label, selected, picking=self.picking_reference == index)
                 distance = self.controls[f'reference_{index + 1}']
+                distance.setToolTip('Radial distance from the circular edge toward face material.' if circular else '')
                 self.form.setRowVisible(distance, show_references and selected)
                 distance.setEnabled(show_references and selected)
-            free = len(self.hole_reference_dimensions()) < 2
+            branch_available = (show_references and len(self.hole_reference_dimensions()) == 2
+                                and any(is_circular_hole_edge(reference_edges[i]) for i in self.hole_reference_edges
+                                        if i is not None and 0 <= i < len(reference_edges)))
+            self.form.setRowVisible(self.hole_other_branch, branch_available)
+            self.hole_other_branch.setEnabled(branch_available)
+            free = not rim_mode and len(self.hole_reference_dimensions()) < 2
             for key in ('offset_u', 'offset_v'):
                 self.form.setRowVisible(self.controls[key], free)
                 self.controls[key].setEnabled(free)
@@ -4287,10 +4452,12 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.form.setRowVisible(self.controls['head_diameter'], mode != 'simple')
             self.form.setRowVisible(self.controls['head_depth'], mode == 'counterbore')
             self.form.setRowVisible(self.controls['head_angle'], mode == 'countersink')
-            self.form.setRowVisible(self.center_input, sketch_mode)
-            self.center_input.setEnabled((usable_face or independent) and sketch_mode)
-            label = f'{len(self.center_names)} selected' if self.center_names else 'Select'
-            self.center_input.set_selection(label, bool(self.center_names), picking=self.picking_centers)
+            self.form.setRowVisible(self.center_input, sketch_mode or rim_mode)
+            self.form.labelForField(self.center_input).setText('Circular Openings' if rim_mode else 'Sketch Points')
+            self.center_input.setEnabled((usable_face or independent) and (sketch_mode or rim_mode))
+            selected_centers = self.hole_rim_indices if rim_mode else self.center_names
+            label = f'{len(selected_centers)} selected' if selected_centers else 'Select'
+            self.center_input.set_selection(label, bool(selected_centers), picking=self.picking_centers)
             for key, axis in (('offset_u', 'U'), ('offset_v', 'V')):
                 self.form.labelForField(self.controls[key]).setText(f'Offset {axis}' if sketch_mode else f'Position {axis}')
         elif self.kind == 'shell':
@@ -4366,6 +4533,9 @@ class SolidFeatureDialog(ExtrudeDialog):
         self._update_common_preview(live_geometry=self.kind == 'fillet_selected', discard_stale=self.kind == 'hole')
         if self.kind == 'hole':
             self._show_hole_centers()
-        if self.picking_centers and (self.result_shape is not None or not self.center_names):
-            self.message.setText('Click a visible sketch point. Hold Ctrl to add or remove more.')
+        if self.picking_centers:
+            if self.hole_mode == 'rims' and (self.result_shape is not None or not self.hole_rim_indices):
+                self.message.setText('Click an opening to add or remove it.')
+            elif self.hole_mode == 'sketch' and (self.result_shape is not None or not self.center_names):
+                self.message.setText('Click a visible sketch point. Hold Ctrl to add or remove more.')
         self._finish_preview()

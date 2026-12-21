@@ -55,13 +55,13 @@ class HoleCutControls:
             action.setVisible(name not in self.hidden)
         return True
 
-    def sync(self, form, *, independent):
+    def sync(self, form, *, independent, placement_only=False):
         model = self.mode.model()
         model.item(0).setEnabled(not independent)
         with QtCore.QSignalBlocker(self.mode):
             if independent and self.mode.currentData() == 'placement':
                 self.mode.setCurrentIndex(self.mode.findData('auto'))
-        expose = self.available and (len(self.names) > 1 or independent)
+        expose = not placement_only and self.available and (len(self.names) > 1 or independent)
         manual = self.mode.currentData() == 'manual'
         form.setRowVisible(self.mode, expose)
         form.setRowVisible(self.manual, expose and manual)

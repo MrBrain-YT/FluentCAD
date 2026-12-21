@@ -154,12 +154,28 @@ def commit_parametric_operation(manager, dialog):
                 params['face'] = reference
             if scope:
                 params[HOLE_BODY_SCOPE] = list(scope)
+            if dialog.hole_mode == 'rims':
+                from UI.model.hole_rims import HOLE_RIMS, make_hole_rim_references
+
+                params[HOLE_RIMS] = make_hole_rim_references(shape, source.id, body_names, dialog.hole_rim_indices,
+                                                            shape.faces()[dialog.face_index])
             if dimensions := dialog.hole_reference_dimensions(save_expressions=True):
                 reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names, body_frame=True)
                 params['face'] = reference
+                from UI.model.hole_position_refs import (CIRCULAR_HOLE_BRANCH, CIRCULAR_HOLE_REFERENCE,
+                                                         is_circular_hole_edge)
+
+                edges = shape.edges()
                 params['position_references'] = [
                     {'edge': make_reference(source.id, shape, 'edge', index, body_names, body_frame=True),
-                     'distance': distance} for index, distance in dimensions]
+                     'distance': distance,
+                     **({CIRCULAR_HOLE_REFERENCE: True} if is_circular_hole_edge(edges[index]) else {})}
+                    for index, distance in dimensions]
+                branch = dialog.hole_selected_branch(shape.faces()[dialog.face_index],
+                                                     (c['offset_u'].value(), c['offset_v'].value()),
+                                                     [edges[index] for index, _ in dimensions])
+                if branch is not None:
+                    params[CIRCULAR_HOLE_BRANCH] = branch
         else:
             params = {'face': reference, 'diameter': value('diameter'), 'depth': value('depth'),
                       'offset_u': value('offset_u'), 'offset_v': value('offset_v'),

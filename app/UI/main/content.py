@@ -6470,9 +6470,11 @@ class LayoutManager:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
         chamfer_hover = isinstance(dialog, ChamferDialog)
-        if fillet_hover or chamfer_hover:
+        hole_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'hole'
+        if fillet_hover or chamfer_hover or hole_hover:
             manager.clear_scene_hover(render=False)
-            manager.operation_scene_hover = dialog.fillet_scene_hover if fillet_hover else dialog.scene_hover
+            manager.operation_scene_hover = (dialog.fillet_scene_hover if fillet_hover else dialog.hole_scene_hover
+                                             if hole_hover else dialog.scene_hover)
         self.tool_tabs.setEnabled(False)
         if hasattr(self, 'model_commands'):
             self.model_commands.setEnabled(False)
@@ -6506,7 +6508,7 @@ class LayoutManager:
             manager.interaction_locked = False
             if scene_pick:
                 manager.operation_scene_click = None
-            if fillet_hover or chamfer_hover:
+            if fillet_hover or chamfer_hover or hole_hover:
                 manager.operation_scene_hover = None
             self.tool_tabs.setEnabled(True)
             if hasattr(self, 'model_commands'):
@@ -6726,7 +6728,11 @@ class LayoutManager:
         self.operation_panel.setProperty('verticallyCentered',
                                          not (dialog.property('anchorUnderCube')
                                               or getattr(manager, 'sketch_editing', False)))
-        self.operation_title.setText(dialog.windowTitle())
+        local_panel = getattr(dialog, 'kind', None) in ('hole', 'thread') and hasattr(self, 'shell_language')
+        if local_panel:
+            dialog.panel_translate = self.shell_language.translate_hole_thread_panel
+            dialog.panel_translate(dialog)
+        self.operation_title.setText(self.shell_language.text(dialog.windowTitle()) if local_panel else dialog.windowTitle())
         self.operation_title.setChecked(True)
         self.operation_title.setArrowType(QtCore.Qt.DownArrow)
         dialog.setParent(self.operation_content, QtCore.Qt.Widget)
