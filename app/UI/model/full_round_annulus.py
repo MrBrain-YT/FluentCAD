@@ -16,6 +16,7 @@ class Cut:
     band: cad.Solid
     chips: tuple
     volume: float
+    isolate_input: bool = False
 
 
 def _part(value):
@@ -122,8 +123,8 @@ def prepare_annular_round(solid, cap, walls):
     return Cut(band, chips, loss)
 
 
-def cut_independent_bands(solid, cuts, *, isolate=False):
-    if isolate:
+def cut_independent_bands(solid, cuts):
+    if any(cut.isolate_input for cut in cuts):
         copy = BRepBuilderAPI_Copy(solid.wrapped,True,False)
         if not copy.IsDone() or copy.Shape().IsNull():
             raise ValueError('Could not isolate the original Full Round solid.')

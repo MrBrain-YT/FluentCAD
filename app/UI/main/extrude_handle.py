@@ -4,6 +4,7 @@ import numpy as np
 import pyvista as pv
 import vtk
 from PySide6 import QtCore, QtWidgets
+from shiboken6 import isValid
 
 from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, plane_axes, plane_quad, pointer_on_plane
 from UI.main.move_ring_layout import move_ring_layout
@@ -940,6 +941,10 @@ class OperationHandle:
 
     def sync(self, render=True):
         if self.updating:
+            return
+        # A queued camera callback can arrive after Qt deletes the editor.
+        if any(isinstance(widget, QtCore.QObject) and not isValid(widget)
+               for widget in (self.dialog, self.field)):
             return
         allowed = getattr(self.dialog, 'operation_handle_available', lambda: True)
         enabled = self.field.isEnabled() and allowed()

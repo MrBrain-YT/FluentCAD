@@ -135,5 +135,5 @@ def full_round_cap(shape, indices, *, extended=False, tapered=False):
     from UI.model.full_round_annulus import cut_independent_bands
 
     solid, cut = prepare_round_cap(shape, indices, extended=extended, tapered=tapered)
-    rounded = cut_independent_bands(solid, [cut], isolate=tapered)
+    rounded = cut_independent_bands(solid, [cut])
     return _validate(cad.Part([rounded if member.is_same(solid) else member for member in shape.solids()]))

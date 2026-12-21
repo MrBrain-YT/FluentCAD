@@ -208,6 +208,6 @@ def prepare_tapered_round(solid,cap,walls):
         if (len(chips)!=2 or expected<=tol**3 or not math.isclose(sum(c.volume for c in chips),expected,rel_tol=5.e-8)
                 or not math.isclose(band.volume-sleeve.volume,expected,rel_tol=5.e-8)):
             raise ValueError('The tapered Full Round did not form two verified tangent cuts.')
-        return Cut(band,chips,expected)
+        return Cut(band,chips,expected,isolate_input=True)
     except (RuntimeError, Standard_Failure, np.linalg.LinAlgError) as exc:
         raise ValueError('OpenCascade could not round the reviewed tapered side walls.') from exc

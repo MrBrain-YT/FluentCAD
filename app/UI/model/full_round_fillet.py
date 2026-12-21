@@ -145,7 +145,7 @@ def preview_full_round_sets(shape, groups, *, extended=True, tapered=True):
             raise ValueError('Use a different solid body for each legacy Full Round set.')
         else:
             cuts = [prepare_round_cap(stock, group, extended=True, tapered=tapered)[1] for group in groups]
-            rounds[owner] = cut_independent_bands(originals[owner], cuts, isolate=tapered)
+            rounds[owner] = cut_independent_bands(originals[owner], cuts)
     combined = cad.Part([rounds.get(i, original) for i, original in enumerate(originals)])
     if not combined.is_valid:
         raise ValueError('The Full Round sets did not leave valid solid bodies.')
