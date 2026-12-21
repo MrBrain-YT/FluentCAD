@@ -66,7 +66,7 @@ def sketch_path_references(sketch, feature_id, token):
             {'kind': 'sketch_point', 'feature_id': feature_id, 'name': names[0]}]
 
 
-def resolve_path_frame(references, results, names, *, extended=False):
+def resolve_path_frame(references, results, names, *, extended=False, tolerance=0.05):
     if (not isinstance(references, (list, tuple)) or len(references) != 2
             or any(not isinstance(ref, dict) for ref in references)
             or references[0].get('feature_id') != references[1].get('feature_id')):
@@ -91,9 +91,9 @@ def resolve_path_frame(references, results, names, *, extended=False):
     shape, names = results.get(source), names.get(source, ())
     if shape is None or not hasattr(shape, 'edges'):
         raise ValueError('The selected path edge is unavailable.')
-    edge = list(shape.edges())[resolve_reference(edge_ref, shape, source, body_names=names)]
+    edge = list(shape.edges())[resolve_reference(edge_ref, shape, source, tolerance=tolerance, body_names=names)]
     _require_path_edge(edge, extended=extended)
-    start = list(shape.vertices())[resolve_reference(start_ref, shape, source, body_names=names)]
+    start = list(shape.vertices())[resolve_reference(start_ref, shape, source, tolerance=tolerance, body_names=names)]
     if not any(vertex.is_same(start) for vertex in edge.vertices()):
         raise ValueError('The saved start vertex is no longer an endpoint of the path.')
     identity = edge_ref.get('body_id')
@@ -393,7 +393,7 @@ def _solid_chain_frame(edges, location):
     return frame
 
 
-def _resolve_solid_path_chain(references, results, names):
+def _resolve_solid_path_chain(references, results, names, *, tolerance=0.05):
     shape_id = references[0].get('feature_id')
     body_id = references[0].get('body_id')
     if (not isinstance(shape_id, str) or not isinstance(body_id, str)
@@ -406,11 +406,13 @@ def _resolve_solid_path_chain(references, results, names):
     if shape is None or body_names.count(body_id) != 1:
         raise ValueError('The solid path chain body is no longer available.')
     all_edges, all_vertices = list(shape.edges()), list(shape.vertices())
-    indices = tuple(resolve_reference(ref, shape, shape_id, body_names=body_names) for ref in references[:-1])
+    indices = tuple(resolve_reference(ref, shape, shape_id, tolerance=tolerance, body_names=body_names)
+                    for ref in references[:-1])
     if len(set(indices)) != len(indices):
         raise ValueError('Solid path chain edges merged or became ambiguous.')
     order, edges = _solid_chain_order({str(index): all_edges[index] for index in indices})
-    vertex = all_vertices[resolve_reference(references[-1], shape, shape_id, body_names=body_names)]
+    vertex = all_vertices[resolve_reference(references[-1], shape, shape_id, tolerance=tolerance,
+                                           body_names=body_names)]
     start = vertex.center()
     first = (edges[0].position_at(0) - start).length <= 1.e-7
     last = (edges[-1].position_at(1) - start).length <= 1.e-7
@@ -425,12 +427,12 @@ def _resolve_solid_path_chain(references, results, names):
     return edges, _solid_chain_frame(edges, location)
 
 
-def resolve_path_chain(references, results, names):
+def resolve_path_chain(references, results, names, *, tolerance=0.05):
     if not (isinstance(references, (list, tuple)) and 3 <= len(references) <= 33
             and all(isinstance(ref, dict) for ref in references)):
         raise ValueError('Select one open path chain of 2–32 curves and its saved start point.')
     if references[0].get('kind') == 'edge':
-        return _resolve_solid_path_chain(references, results, names)
+        return _resolve_solid_path_chain(references, results, names, tolerance=tolerance)
     return _resolve_sketch_path_chain(references, results)
 
 

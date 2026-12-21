@@ -209,8 +209,16 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
             expected, actual = reference.get('vertices'), _normalised_vertices(frame, item)
             if not isinstance(expected, list) or len(expected) != len(actual):
                 continue
-            expected = sorted(tuple(_vector(point, 'vertex')) for point in expected)
-            if any(np.linalg.norm(np.asarray(a) - np.asarray(b)) > tolerance for a, b in zip(expected, actual)):
+            expected = [_vector(point, 'vertex') for point in expected]
+
+            def same_ends(candidate):
+                return all(np.linalg.norm(a - np.asarray(b)) <= tolerance
+                           for a, b in zip(expected, candidate, strict=True))
+
+            # Endpoints are an unordered identity witness. Exact lexical
+            # order can reverse after a rigid rotation followed by inverse
+            # placement, when the first coordinates differ by roundoff.
+            if not same_ends(actual) and not (len(actual) == 2 and same_ends(actual[::-1])):
                 continue
         if version == 2 and kind == 'face' and geometry == 'PLANE':
             if not changed and reference.get('boundary_edges') != len(item.edges()):

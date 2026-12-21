@@ -1281,6 +1281,60 @@ _RU = {
     'Open placement options…': 'Настроить размещение…',
     'Carry the current size and center into the placement editor.':
         'Перенести текущие размеры и координаты центра в редактор размещения.',
+    'The model changed. Reopen Sweep to review the selected curves.':
+        'Модель изменилась. Откройте протяжку снова и проверьте выбранные кривые.',
+    'Follow path': 'Вдоль траектории',
+    'Parallel to profile': 'Параллельно профилю',
+    'Frenet': 'По нормали Френе',
+    'Select Guide Rail': 'Направляющая эскиза',
+    'Done picking rail': 'Завершить выбор направляющей',
+    'Guide Rail · {count}': 'Направляющая: {count}',
+    'Select Guide Surface': 'Выбрать направляющую грань',
+    'Guide Surface · Change': 'Изменить направляющую грань',
+    'Cancel surface selection': 'Отменить выбор грани',
+    'Clear Guide Surface': 'Убрать направляющую грань',
+    'Path segments: {count}. Click OK to apply the sweep.': 'Звеньев траектории: {count}. Нажмите OK для протяжки.',
+    'Click segments for the guide rail.': 'Выберите звенья направляющей.',
+    'Select Profile': 'Профиль эскиза',
+    'Taper Angle': 'Угол конусности',
+    'No scaling': 'Без масштаба',
+    'Path fraction': 'Доля хода',
+    'Select Model Rail Edges': 'Рёбра направляющей',
+    'Planar Face': 'Плоская грань',
+    'Change Rail': 'Изменить рёбра',
+    'Clear Rail': 'Убрать рёбра',
+    'Exact circular sweep over {fraction:.1%} of the matched arcs.':
+        'Точная дуговая протяжка на {fraction:.1%} длины соосных дуг.',
+    'Use Rail': 'Принять',
+    'Clear Guide Rail': 'Убрать направляющую',
+    'Cancel native rail selection': 'Отмена выбора направляющей',
+    'Exact Concentric Arcs': 'Точные соосные дуги',
+    'Use one path arc and one coaxial guide arc with matching end angles. Distance trims both.':
+        'Траектория и направляющая должны иметь общую ось и одинаковые угловые границы. Доля хода сокращает обе дуги.',
+    'Verify Exact Guide Trim': 'Проверять точные границы грани',
+    'Verify the path against every planar trim boundary, or use native face edges on a curved guide.':
+        'Проверять траекторию по всем контурам плоской грани. На кривой грани нужны её собственные рёбра.',
+    'Select connected rail edges on one body, then use the rail.':
+        'Выберите связные рёбра направляющей на одном теле, затем нажмите «Принять».',
+    'Limit the model guide to 16 edges.': 'Допускается не более 16 рёбер направляющей.',
+    'A native guide rail must stay on one body in one model step.':
+        'Рёбра направляющей должны принадлежать одному телу и одному шагу истории.',
+    'Choose one sketch guide or one native model guide.':
+        'Выберите либо направляющую из эскиза, либо рёбра модели.',
+    'The circular path and rail must share the same rotation axis.':
+        'Траектория и направляющая должны иметь общую ось вращения.',
+    'The circular path and rail must cover the same angle.':
+        'Угловой размах траектории и направляющей должен совпадать.',
+    'The guide arc must start and end at the same angular stations as the path.':
+        'Дуги должны начинаться и заканчиваться на одинаковых углах.',
+    'The sweep path leaves the exact guide trim or crosses a hole.':
+        'Траектория выходит за точный контур грани или пересекает отверстие.',
+    'Exact curved guide trim needs native boundary edges of the selected guide face.':
+        'Для точной проверки кривой направляющей грани выберите её собственные рёбра.',
+    'The model guide must meet the start and end planes of the sweep.':
+        'Направляющая должна доходить до начального и конечного сечения протяжки.',
+    'The native guide direction is ambiguous at the two end stations.':
+        'Не удалось однозначно определить направление направляющей.',
     'Placed Primitive': 'Примитив по опоре',
     'Placed Primitive…': 'Примитив по опоре…',
     'Edit Placed Primitive': 'Изменить примитив по опоре',

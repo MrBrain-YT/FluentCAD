@@ -1,4 +1,5 @@
 """Conservative profile identity from sketch boundary provenance."""
+from collections import Counter
 from hashlib import sha256
 import json
 import numpy as np
@@ -10,6 +11,13 @@ from UI.model.sketch_projection_curves import sketch_curve_name
 def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edges=(), corner_sources=None):
     candidates, source_tokens = [], {}
     has_text = False
+    # Multiple concentric authored circles can deliberately share one
+    # named center. Different saved expressions disambiguate those source
+    # boundaries without relying on evaluated radii, face order or pixels.
+    # Truly identical declarations remain ambiguous.
+    concentric = Counter(entity.get('center') for entity, tool in zip(entities, tools)
+                         if entity.get('type') == 'circle' and isinstance(entity.get('center'), str)
+                         and not getattr(tool, 'is_construction', False))
     for entity, tool in zip(entities, tools):
         if getattr(tool, 'is_construction', False): continue
         kind = entity.get('type')
@@ -37,7 +45,13 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
         if not isinstance(references, list) or not all(isinstance(name, str) for name in references): continue
         for ordinal, (segment, edge) in enumerate(indexed_sketch_edges(tool, normal)):
             index = segment if 'curve_spans' in entity else ordinal
-            identity = json.dumps([kind, references, index], separators=(',', ':'), ensure_ascii=True)
+            signature = [kind, references, index]
+            if kind == 'circle' and concentric[entity.get('center')] > 1:
+                radius = entity.get('radius')
+                if type(radius) in (str, int, float):
+                    expression = ''.join(str(radius).split()) if isinstance(radius, str) else format(float(radius), '.17g')
+                    signature.append(['radius_source', sha256(expression.encode('utf-8')).hexdigest()])
+            identity = json.dumps(signature, separators=(',', ':'), ensure_ascii=True)
             candidates.append((identity, edge, kind))
             if corner_sources:
                 source_tokens[sketch_curve_name(entity, segment)] = identity
@@ -96,3 +110,18 @@ def has_text_profile_boundary(key):
         return any(json.loads(token)[0] == 'text' for token in json.loads(key)[0])
     except (TypeError, ValueError, IndexError, KeyError):
         return False
+
+
+def has_radius_source_boundary(key):
+    """Recognize the persistent identity of a formerly ambiguous concentric profile."""
+    if not isinstance(key, str) or 'radius_source' not in key:
+        return False
+    try:
+        for token in json.loads(key)[0]:
+            item = json.loads(token)
+            if (isinstance(item, list) and len(item) == 4 and item[0] == 'circle'
+                    and isinstance(item[3], list) and len(item[3]) == 2 and item[3][0] == 'radius_source'):
+                return True
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False
+    return False

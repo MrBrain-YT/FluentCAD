@@ -1953,6 +1953,9 @@ class FeatureGraph:
                     result = build_linear_solid_sweep(source, feature.input_id, results, body_names, args, number)
                 elif feature.kind == 'sweep':
                     from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, build_sketch_sweep, sweep_model_path
+                    from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_RAIL, rebuild_model_guide, validate_model_guide
+                    from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
+
                     face_profile = args.get('face_profile')
                     if face_profile is not None:
                         if (not isinstance(face_profile, dict) or face_profile.get('kind') != 'face'
@@ -1982,7 +1985,19 @@ class FeatureGraph:
                             not all(isinstance(item, str) for item in ref) for ref in guide):
                         raise ValueError('Invalid sweep guide references.')
                     dependencies.update(ref[0] for ref in guide)
+                    native_guide = args.get(MODEL_GUIDE_RAIL)
+                    if MODEL_GUIDE_RAIL in args:
+                        validate_model_guide(native_guide)
+                        dependencies.update(ref['feature_id'] for ref in native_guide)
+                        if guide:
+                            raise ValueError('Choose one sketch guide or one native model guide.')
+                    if CIRCULAR_RAIL in args and args[CIRCULAR_RAIL] is not True:
+                        raise ValueError('Invalid synchronized circular guide mode.')
                     support_selection = args.get('guide_surface')
+                    if CERTIFIED_GUIDE_SURFACE in args:
+                        if args[CERTIFIED_GUIDE_SURFACE] is not True:
+                            raise ValueError('Invalid exact guide trim setting.')
+                        exact_guide_ref(support_selection)
                     support_id = None
                     if support_selection is not None:
                         if not isinstance(support_selection, dict) or support_selection.get('kind') != 'face':
@@ -2023,7 +2038,11 @@ class FeatureGraph:
                                                fraction=number(args.get('fraction', 1.)), model_path=model_path,
                                                taper=number(args.get('sweep_taper', 0.)),
                                                scaling=args.get('rail_scaling', 'none'), scope_indices=indices,
-                                               rail_prefix=args.get(RAIL_PREFIX, False))
+                                               rail_prefix=args.get(RAIL_PREFIX, False),
+                                               model_guide=None if native_guide is None else
+                                               rebuild_model_guide(native_guide, results, body_names),
+                                               circular_rail=args.get(CIRCULAR_RAIL, False),
+                                               certified_surface=args.get(CERTIFIED_GUIDE_SURFACE, False))
                     if indices is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices

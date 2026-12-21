@@ -65,6 +65,8 @@ from UI.model.thin_tangent_chain import has_v44_thin_chain_manifest
 from UI.model.extrude_cut_scope import has_v44_extrude_options
 from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
+from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_GUIDE_RAIL, validate_model_guide
+from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, has_v45_sweep_options
 from UI.model.surface_body import SURFACE_PATH_FRACTION
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
@@ -513,6 +515,45 @@ def _feature_records(manifest, kind):
                         and isinstance(args := step.get('parameters'), dict)):
                     yield args
 
+
+
+
+def _uses_concentric_profile_identity(manifest):
+    from UI.model.profile_identity import has_radius_source_boundary
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict):
+            continue
+        pending = graph.get('features', [])
+        if not isinstance(pending, list):
+            continue
+        nodes = list(pending)
+        while nodes:
+            data = nodes.pop()
+            if isinstance(data, dict):
+                if has_radius_source_boundary(data.get('profile_key')):
+                    return True
+                nodes.extend(x for x in data.values() if isinstance(x, (list, dict)))
+            elif isinstance(data, list):
+                nodes.extend(x for x in data if isinstance(x, (list, dict)))
+    return False
+
+def _uses_native_sweep_guide(manifest):
+    used = False
+    for args in _feature_records(manifest, 'sweep'):
+        if MODEL_GUIDE_RAIL in args:
+            validate_model_guide(args[MODEL_GUIDE_RAIL])
+            used = True
+        if CIRCULAR_RAIL in args:
+            if args[CIRCULAR_RAIL] is not True:
+                raise ValueError('Invalid synchronized circular guide mode.')
+            used = True
+        if CERTIFIED_GUIDE_SURFACE in args:
+            if args[CERTIFIED_GUIDE_SURFACE] is not True:
+                raise ValueError('Invalid exact guide trim setting.')
+            exact_guide_ref(args.get('guide_surface'))
+            used = True
+    return used or _uses_concentric_profile_identity(manifest)
 
 def _uses_placed_primitive(manifest):
     options = tuple(_feature_records(manifest, PLACED_PRIMITIVE_KIND))
@@ -1277,6 +1318,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
+                              MODEL_GUIDE_ARCHIVE if _uses_native_sweep_guide(manifest) else 0,
                               _sketch_construction_archive_version(manifest),
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
@@ -1673,6 +1715,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ROUND_PATTERN_ARCHIVE_VERSION,
                                                                          TORUS_SURFACE_ARCHIVE_VERSION,
                                                                          PLACED_PRIMITIVE_ARCHIVE,
+                                                                         MODEL_GUIDE_ARCHIVE,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          _FULL_REVOLUTION_ARCHIVE_VERSION,
                                                                          _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION,
@@ -1850,6 +1893,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SECTION_SUPPORT_ARCHIVE_VERSION
                     and has_section_support_manifest(manifest) != (version == SECTION_SUPPORT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid linked section support data version.')
+            if (version <= MODEL_GUIDE_ARCHIVE
+                    and _uses_native_sweep_guide(manifest) != (version == MODEL_GUIDE_ARCHIVE)):
+                raise ValueError('Invalid native Sweep guide archive version.')
             if (version <= PLACED_PRIMITIVE_ARCHIVE
                     and _uses_placed_primitive(manifest) != (version == PLACED_PRIMITIVE_ARCHIVE)):
                 raise ValueError('Invalid placed primitive archive version.')

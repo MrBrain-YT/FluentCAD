@@ -16,7 +16,7 @@ RAIL_PREFIX = 'synchronized_rail_prefix'
 MAX_MODEL_SWEEP_EDGES = 16
 
 
-def sweep_model_path(references, chain, results, names):
+def sweep_model_path(references, chain, results, names, *, tolerance=0.05):
     from UI.model.plane_along_path import resolve_path_chain, resolve_path_frame
 
     if type(chain) is not bool:
@@ -27,9 +27,9 @@ def sweep_model_path(references, chain, results, names):
             or references[-1].get('kind') != 'vertex'):
         raise ValueError('Select stable model edges and one saved start vertex for Sweep.')
     if chain:
-        edges, _ = resolve_path_chain(references, results, names)
+        edges, _ = resolve_path_chain(references, results, names, tolerance=tolerance)
         return tuple(edges)
-    edge, start, _ = resolve_path_frame(references, results, names, extended=True)
+    edge, start, _ = resolve_path_frame(references, results, names, extended=True, tolerance=tolerance)
     return (edge if (edge.position_at(0.) - start).length <= 1.e-7 else edge.reversed(),)
 
 
@@ -63,7 +63,8 @@ def sweep_chain(path, results):
 
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
                        support=None, operation='new_body', fraction=1., model_edge=None, model_path=None,
-                       taper=0., scaling='none', scope_indices=None, rail_prefix=False):
+                       taper=0., scaling='none', scope_indices=None, rail_prefix=False,
+                       model_guide=None, circular_rail=False, certified_surface=False):
     if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
         raise ValueError('Sweep Distance must be greater than zero and at most one.')
     if model_edge is not None and path:
@@ -78,6 +79,15 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     else:
         segments = [model_edge] if model_edge is not None else sweep_chain(path, results)
 
+    if guide and model_guide is not None:
+        raise ValueError('Choose one sketch guide or one native model guide.')
+    native_guide = model_guide is not None
+    has_guide = bool(guide) or native_guide
+    if type(circular_rail) is not bool or circular_rail and not has_guide:
+        raise ValueError('The circular guide mode needs one guide rail.')
+    if native_guide and (not isinstance(model_guide, (tuple, list)) or not model_guide
+                         or any(not isinstance(edge, cad.Edge) or edge.is_closed for edge in model_guide)):
+        raise ValueError('Choose an open native model guide.')
     normal = profile.normal_at()
     origin = profile.center()
 
@@ -89,10 +99,22 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         if not starts_on_profile(segments[-1], 1):
             raise ValueError('The sweep path must start or end on the profile plane and leave it at that point.')
         segments = [edge.reversed() for edge in reversed(segments)]
-    if type(rail_prefix) is not bool or rail_prefix and not guide:
+    if type(rail_prefix) is not bool or rail_prefix and not has_guide:
         raise ValueError('Synchronized Sweep trimming requires a guide rail.')
-    if fraction < 1 and not guide:
+    if type(certified_surface) is not bool or certified_surface and support is None:
+        raise ValueError('Exact guide trim requires a selected support face.')
+    if certified_surface and support.geom_type != cad.GeomType.PLANE:
+        from UI.model.sweep_guide_certificate import certify_native_curved_edges
+
+        # Certify the original native incidences before shortening creates
+        # new edges. Every prefix of a native face edge remains on the face.
+        certify_native_curved_edges(segments, support)
+    if fraction < 1 and not has_guide:
         segments = finite_path_prefix(segments, fraction)
+    if certified_surface and support.geom_type == cad.GeomType.PLANE:
+        from UI.model.sweep_guide_certificate import certify_planar_guide
+
+        certify_planar_guide(segments, support)
     wire = cad.Wire(segments)
     if not wire.is_valid or len(wire.edges()) != len(segments):
         raise ValueError('The selected segments do not form a valid sweep path.')
@@ -102,31 +124,57 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         raise ValueError('Sweep twist must be between −3600° and 3600°.')
     if (type(taper) not in (int, float) or not math.isfinite(taper) or not -89 < taper < 89):
         raise ValueError('Sweep taper must be between −89° and 89°.')
-    if scaling not in ('none', 'scale', 'stretch') or scaling != 'none' and not guide:
+    if scaling not in ('none', 'scale', 'stretch') or scaling != 'none' and not has_guide:
         raise ValueError('Choose a guide rail before enabling profile scaling.')
-    if taper and (guide or support is not None or twist or orientation == 'parallel'):
+    if taper and (has_guide or support is not None or twist or orientation == 'parallel'):
         raise ValueError('Use Sweep Taper with one perpendicular path and no twist or guide.')
-    controls = sum((bool(guide), bool(twist), support is not None))
+    controls = sum((has_guide, bool(twist), support is not None))
     if controls > 1 or controls and orientation != 'follow':
         raise ValueError('Use Follow path and choose one of twist, guide rail or guide surface.')
     rail = None
-    if guide:
-        if set(map(tuple, guide)) & set(map(tuple, path)):
+    exact_round = None
+    if has_guide:
+        if guide and set(map(tuple, guide)) & set(map(tuple, path)):
             raise ValueError('Choose a guide rail distinct from the main path.')
-        rail = cad.Wire(sweep_chain(guide, results))
-        if fraction < 1.:
-            if not rail_prefix:
-                raise ValueError('Use the full path with a guide rail.')
-            segments, rail = _synchronized_straight_prefix(profile, segments, rail, fraction)
-            wire = cad.Wire(segments)
-        elif (rail.position_at(1) - wire.position_at(0)).length < (rail.position_at(0) - wire.position_at(0)).length:
-            rail = rail.reversed()
-    if taper:
+        guide_edges = tuple(model_guide) if native_guide else tuple(sweep_chain(guide, results))
+        if circular_rail:
+            from UI.model.sweep_model_rail import matched_circular_transport
+
+            exact_round = matched_circular_transport(profile, segments, guide_edges)
+        else:
+            if native_guide:
+                from UI.model.sweep_model_rail import collinear_rail_chain, oriented_native_wire
+
+                rail = oriented_native_wire(profile, segments, guide_edges)
+                if fraction < 1. or scaling != 'none':
+                    first = rail.position_at(0.)
+                    ordered = tuple(rail.order_edges())
+                    if (ordered[0].position_at(0.)-first).length > 1.e-7:
+                        ordered = tuple(edge.reversed() for edge in reversed(ordered))
+                    merged = collinear_rail_chain(ordered)
+                    if len(merged) == 1:
+                        rail = cad.Wire(merged)
+                    segments = collinear_rail_chain(segments)
+            else:
+                rail = cad.Wire(guide_edges)
+            if fraction < 1.:
+                if not rail_prefix:
+                    raise ValueError('Use the full path with a guide rail.')
+                segments, rail = _synchronized_straight_prefix(profile, segments, rail, fraction)
+                wire = cad.Wire(segments)
+            elif not native_guide and (rail.position_at(1) - wire.position_at(0)).length < (
+                    rail.position_at(0) - wire.position_at(0)).length:
+                rail = rail.reversed()
+    if exact_round is not None:
+        # Constant spacing on matched concentric arcs makes both Scale and
+        # Stretch identical to the unscaled analytic transport.
+        solid = exact_round.result(profile, fraction)
+    elif taper:
         solid = _tapered_straight_sweep(profile, segments, taper)
     elif scaling != 'none':
         solid = _scaled_straight_rail_sweep(profile, segments, rail, scaling)
     elif support is not None:
-        solid = _surface_sweep(profile, segments, support)
+        solid = _surface_sweep(profile, segments, support, certified=certified_surface)
     else:
         try:
             if twist:
@@ -220,6 +268,11 @@ def _scaled_straight_rail_sweep(profile, segments, rail, scaling):
     scale = last.length / first.length
     if not 1.e-3 <= scale <= 1.e3:
         raise ValueError('The guide rail creates a section scale outside 0.001 to 1000.')
+    if math.isclose(scale, 1., abs_tol=1.e-12, rel_tol=0.):
+        # Constant spacing produces an exact prismatic sweep, not a
+        # rational loft between two equal sections. Keep native circles
+        # and avoid coarse mass quadrature for unchanged inner contours.
+        return cad.Solid.extrude(profile, direction * length)
     y_scale = scale if scaling == 'scale' else 1.
     frame = cad.Plane(start, x_dir=first.normalized(), z_dir=direction)
     matrix = cad.Matrix([[scale, 0, 0, 0], [0, y_scale, 0, 0], [0, 0, 1, length]])
@@ -265,14 +318,14 @@ def _scaled_straight_rail_sweep(profile, segments, rail, scaling):
     return result
 
 
-def _surface_sweep(profile, segments, support):
+def _surface_sweep(profile, segments, support, *, certified=False):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_RightCorner
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
     from OCP.ShapeFix import ShapeFix_Edge
 
     tolerance = max(support.bounding_box().diagonal * 1.e-7, 1.e-6)
-    if any(support.distance_to(cad.Vertex(*edge.position_at(i / 16))) > tolerance
-           for edge in segments for i in range(17)):
+    if not certified and any(support.distance_to(cad.Vertex(*edge.position_at(i / 16))) > tolerance
+                             for edge in segments for i in range(17)):
         raise ValueError('The entire sweep path must lie on the guide surface.')
     edges = deepcopy(segments)
     edge_fix = ShapeFix_Edge()
