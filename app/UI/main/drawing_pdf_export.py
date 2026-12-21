@@ -6,6 +6,7 @@ from tempfile import NamedTemporaryFile
 from PySide6 import QtCore, QtGui
 from PySide6.QtSvg import QSvgRenderer
 
+from UI.main.theme import bootstrap_windows_ui_font
 from UI.model.drawing_base_view import PAPER_HEIGHT,PAPER_WIDTH
 
 _PDF_DPI=254  # integral tenth-millimetre page units on a real A4 sheet
@@ -13,6 +14,9 @@ _PDF_DPI=254  # integral tenth-millimetre page units on a real A4 sheet
 
 def render_reviewed_pdf(path,svg):
     path=Path(path)
+    # The PDF writer can run before the window theme is applied. On Windows
+    # offscreen this may leave Qt with no font faces, dropping every SVG label.
+    bootstrap_windows_ui_font()
     renderer=QSvgRenderer(QtCore.QByteArray(svg))
     if not renderer.isValid():
         raise ValueError('The reviewed drawing cannot be rendered as vector PDF.')

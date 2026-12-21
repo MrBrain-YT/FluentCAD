@@ -379,6 +379,18 @@ class DrawingVectorPdfTest(unittest.TestCase):
         graph,_=stage(g,b,[table_for(g.results[b.id]),title(),note('Проверка 48 мм',-75.,51.)])
         return sheet_svg(graph,b.id)
 
+    def test_pdf_bootstraps_fonts_before_parsing_svg(self):
+        svg=self.source()
+        with TemporaryDirectory() as work, \
+                patch('UI.main.drawing_pdf_export.bootstrap_windows_ui_font') as bootstrap, \
+                patch('UI.main.drawing_pdf_export.QSvgRenderer') as renderer:
+            def parse(_data):
+                bootstrap.assert_called_once_with()
+                return Mock(isValid=lambda:False)
+            renderer.side_effect=parse
+            with self.assertRaisesRegex(ValueError,'cannot be rendered'):
+                render_reviewed_pdf(Path(work)/'sheet.pdf',svg)
+
     def test_pdf_reopens_one_landscape_a4_vector_page_with_expected_text(self):
         with TemporaryDirectory() as work:
             path=Path(work)/'sheet.pdf'

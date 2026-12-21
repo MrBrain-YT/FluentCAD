@@ -44,15 +44,23 @@ def theme_palette(colors):
     return palette
 
 
+def bootstrap_windows_ui_font():
+    """Register a system font if Windows Qt started without any fonts."""
+    if os.name != 'nt' or QtGui.QFontDatabase.families():
+        return None
+    fonts = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Fonts'
+    font_id = QtGui.QFontDatabase.addApplicationFont(str(fonts / 'segoeui.ttf'))
+    if font_id < 0:
+        return None
+    families = QtGui.QFontDatabase.applicationFontFamilies(font_id)
+    return families[0] if families else None
+
+
 def apply_theme(window, dark, high_contrast=False):
-    if os.name == 'nt' and not QtGui.QFontDatabase.families():
-        font_file = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Fonts' / 'segoeui.ttf'
-        font_id = QtGui.QFontDatabase.addApplicationFont(str(font_file))
-        families = QtGui.QFontDatabase.applicationFontFamilies(font_id)
-        if families:
-            font = QtWidgets.QApplication.font()
-            font.setFamily(families[0])
-            QtWidgets.QApplication.setFont(font)
+    if family := bootstrap_windows_ui_font():
+        font = QtWidgets.QApplication.font()
+        font.setFamily(family)
+        QtWidgets.QApplication.setFont(font)
     c = DARK if dark else LIGHT
     if high_contrast:
         c = {**c, 'text': '#ffffff', 'muted': '#ebf1f5', 'border': '#a0b7cb', 'tool_border': '#ffdf74'}
