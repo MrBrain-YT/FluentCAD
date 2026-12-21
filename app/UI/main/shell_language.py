@@ -2922,8 +2922,9 @@ _RU = {
     'Measure Stations': 'Рассчитать сечения',
     'Combined section area at measured offsets (left to right).':
         'Площади сечений по смещениям слева направо.',
-    'Use Selected Offset': 'Показать выбранное сечение',
-    'Export Station CSV…': 'Экспорт таблицы CSV…',
+    'Use Selected Offset': 'К сечению',
+    'Show selected section offset': 'Показать выбранное сечение',
+    'Export Station CSV…': 'Экспорт CSV…',
     'Export Station CSV': 'Экспорт серии сечений в CSV',
     'Replace Station CSV?': 'Заменить таблицу сечений?',
     'Replace the selected station CSV file?': 'Перезаписать выбранный файл CSV?',
@@ -2940,7 +2941,7 @@ _RU = {
         'Смещения должны увеличиваться минимум на один микрометр.',
     'There are too many body/station combinations. Reduce stations or hide bodies.':
         'Слишком много сочетаний тел и сечений. Уменьшите число сечений или скройте часть тел.',
-    'Create Sketch Copy…': 'Создать копию эскиза…',
+    'Create Sketch Copy…': 'В эскиз…',
     'Create Section Sketch Copy': 'Создание эскиза сечения',
     'Section Sketch': 'Эскиз сечения', 'Section Sketch Plane': 'Плоскость эскиза сечения',
     'Use a parametric solid model to create a section sketch.':
@@ -2965,7 +2966,7 @@ _RU = {
         'точных рёбер {edges}. Эскиз не связан с сечением. Несохранённые настройки сечения будут отброшены.',
     'Review Section Contours': 'Контуры сечения',
     'Section contour preview': 'Предпросмотр контуров сечения',
-    'Region': 'Область',
+    'Body': 'Тело', 'Region': 'Область', 'Holes': 'Отверстия', 'Close': 'Закрыть',
     'Separate body layers': 'По слоям тел',
     'Export Section DXF…': 'Экспорт DXF…',
     'Export Section DXF': 'Экспорт сечения в DXF',

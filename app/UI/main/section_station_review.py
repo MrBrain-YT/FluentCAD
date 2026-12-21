@@ -116,10 +116,13 @@ class SectionStationReview(QtWidgets.QDialog):
 
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
+        buttons.button(QtWidgets.QDialogButtonBox.Close).setText(self.text('Close'))
         self.export = buttons.addButton(self.text('Export Station CSV…'), QtWidgets.QDialogButtonBox.ActionRole)
         self.export.clicked.connect(self.choose_export)
         self.use_station = buttons.addButton(self.text('Use Selected Offset'), QtWidgets.QDialogButtonBox.ActionRole)
         self.use_station.clicked.connect(self.use_selected_offset)
+        self.use_station.setToolTip(self.text('Show selected section offset'))
+        self.use_station.setAccessibleName(self.text('Show selected section offset'))
         self.export.setAutoDefault(False)
         self.use_station.setAutoDefault(False)
         layout.addWidget(buttons)
