@@ -75,3 +75,48 @@ can be replaced while the result keeps its original identity. If the sources
 still exist but no longer define an unambiguous supported curve, the edit is
 rejected rather than saving a fake result. New live recipes use archive
 version 251; older recipes retain their previous archive versions.
+
+### Closest Point on trimmed round faces
+
+The following modes keep **exact circles or circular arcs** and work in
+body-local face coordinates. Open **Project to Surface → Closest Point**
+while editing the destination sketch and select an earlier named curve
+and the exact target face. On a toroidal solid, Closest Point is selected
+initially. **Show closest endpoint guides** displays the correspondence of
+the endpoints without adding lines to the sketch. The panel reports the
+length of the verified preview in the active document units.
+
+- **Ring torus:** a coaxial circle/arc produces a parallel. A straight
+  segment contained in one radial half-plane produces a meridian arc.
+  A straight line in the equatorial plane works when the whole span stays
+  outside the torus core, or when it stays inside it without reaching the
+  rotation axis. The outside and inside cases land on the distinct outer
+  and inner equatorial rims. Native sectors can cross the U/V seams.
+- **Spherical band, cap, or sector:** a straight segment produces a
+  great-circle arc. A circle/arc with its axis through the sphere center
+  produces a small circle, including an oblique one. A line or coaxial
+  circle entirely outside a latitude rim can project onto that rim if
+  all of its azimuths stay on the face. A source crossing a latitude
+  rim or a pole direction is not split automatically.
+- **Cylindrical or conical sector:** a coaxial circular arc keeps its
+  signed span and maps to an exact parallel. The nearest axial or
+  generator position is clamped to the native rim as needed.
+
+A curve that crosses an angular edge, projects to a single point, touches
+the torus core or its rotation axis, or needs a general curved trim is
+refused instead of silently jumping to another branch. Boundary checks
+cover entire curve intervals, not just the visible endpoints. The new
+links use .fcad v266; legacy full sphere, cylinder and cone links
+retain their existing recipe and format. The result is a spatial
+reference, not a profile boundary. Change an earlier source to rebuild it,
+or Break Link to keep its exact last shape independently.
+
+**Along Vector** also accepts a named straight segment and a regular
+trimmed spherical band, cap or sector. Where the front root never enters
+the selected face, the preview may use the farther root if it is
+forward and usable across the entire source. If the front root is valid
+for only part of the source, the tool refuses to mix roots. Longitude,
+latitude and positive ray length are checked at all analytic boundary
+events. The exact chosen root is stored; later edits cannot silently
+switch to the other one. This new trimmed-sphere vector recipe uses the
+same archive version 266.

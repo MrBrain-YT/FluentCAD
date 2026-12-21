@@ -25,8 +25,9 @@ from UI.model.sketch_corners import has_v40_sketch_corner_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
-from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, CIRCULAR_CLOSEST_MODES, PARALLEL_CURVE_MODES
+from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, PARALLEL_CURVE_MODES
 from UI.model.project_to_surface import SECTION_GROUP_MODES, has_sketch_surface_projection_manifest
+from UI.model.sketch_trimmed_round_closest import NEW_ROUND_PATCH_ARCHIVE_MODES, ROUND_PATCH_PROJECTION_VERSION
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
 from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
@@ -519,7 +520,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (108, ('intersection_cylinder',)),
     (109, PARALLEL_CURVE_MODES),
     (135, ('intersection_sphere',)),
-    (143, tuple(mode for mode in CIRCULAR_CLOSEST_MODES if mode != 'closest_circle_cone')),
+    (143, ('closest_circle_cylinder', 'closest_circle_sphere')),
     (170, ('intersection_cone',)),
     (174, ('closest_circle_cone',)),
     (175, ('closest_cone',)),
@@ -527,6 +528,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (192, ('closest_sector_arc_cylinder',)),
     (251, ADVANCED_SURFACE_SKETCH_MODES),
     (261, SECTION_GROUP_MODES),
+    (ROUND_PATCH_PROJECTION_VERSION, NEW_ROUND_PATCH_ARCHIVE_MODES),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
@@ -549,10 +551,10 @@ def _has_detached_intersection_group(manifest):
 
 
 def _advanced_projection_archive_version(manifest):
-    if _has_detached_intersection_group(manifest):
-        return 261
+    detached_group_version = 261 if _has_detached_intersection_group(manifest) else 0
     version = next((version for version, modes in reversed(_PROJECTION_ARCHIVE_MODES)
                     if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), 0)
+    version = max(version, detached_group_version)
     if version < 96 and any(isinstance(links := args.get('links'), list)
                              and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
                                      for link in links)

@@ -15,8 +15,13 @@ from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_projection_curves import sketch_curve_name
 from UI.model.sketch_cylinder_closest import CLOSEST_SPATIAL_CYLINDER, closest_projection_of_oblique_segment
 from UI.model.sketch_round_vector import (
-    VECTOR_CYLINDER_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES, complete_sphere as _complete_sphere,
+    VECTOR_CYLINDER_MODES, VECTOR_SPHERE_MODES as FULL_VECTOR_SPHERE_MODES, complete_sphere as _complete_sphere,
     project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere,
+)
+from UI.model.sketch_trimmed_round_closest import (
+    CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, SPHERE_PATCH_CIRCLE_CLOSEST, SPHERE_PATCH_LINE_CLOSEST,
+    TORUS_CIRCLE_CLOSEST, TORUS_LINE_CLOSEST, VECTOR_PATCH_SPHERE_MODES, closest_circle_on_radial_patch,
+    closest_on_sphere_patch, closest_on_torus, vector_on_sphere_patch,
 )
 from UI.model.sketch_surface_intersections import (
     CURTAIN_KINDS, PLANAR_CURVE_KINDS, intersect_sketch_curtain, intersect_sketch_curtain_pieces,
@@ -41,6 +46,8 @@ SECTION_GROUP_MODES = (*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, FACE_PAIR_GROUP)
 INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES, *SKETCH_PAIR_MODES, FACE_PAIR_GROUP)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
 PLANAR_CLOSEST = 'closest_planar'
+VECTOR_SPHERE_MODES = (*FULL_VECTOR_SPHERE_MODES, *VECTOR_PATCH_SPHERE_MODES)
+VECTOR_ROUND_MODES = (*VECTOR_CYLINDER_MODES, *VECTOR_SPHERE_MODES)
 VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES)
 ADVANCED_SURFACE_SKETCH_MODES = (*CURTAIN_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST, SKETCH_PAIR,
                                  *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
@@ -50,17 +57,20 @@ _CIRCULAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.CYLINDER: 'closest_circle_cylinder',
     cad.GeomType.SPHERE: 'closest_circle_sphere',
     cad.GeomType.CONE: 'closest_circle_cone',
+    cad.GeomType.TORUS: TORUS_CIRCLE_CLOSEST,
 }
-CIRCULAR_CLOSEST_MODES = tuple(_CIRCULAR_CLOSEST_TARGET_MODES.values())
+CIRCULAR_CLOSEST_MODES = (*_CIRCULAR_CLOSEST_TARGET_MODES.values(), SPHERE_PATCH_CIRCLE_CLOSEST,
+                          CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST)
 _LINEAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.CYLINDER: 'closest',
     cad.GeomType.SPHERE: 'closest_sphere',
     cad.GeomType.CONE: 'closest_cone',
+    cad.GeomType.TORUS: TORUS_LINE_CLOSEST,
 }
 CLOSEST_CYLINDER_TRIM = 'closest_trim_cylinder'
 CLOSEST_CYLINDER_SECTOR_ARC = 'closest_sector_arc_cylinder'
 LINEAR_CLOSEST_MODES = (*_LINEAR_CLOSEST_TARGET_MODES.values(), CLOSEST_CYLINDER_TRIM,
-                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER)
+                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER, SPHERE_PATCH_LINE_CLOSEST)
 
 
 def named_surface_projection_lines(sketch):
@@ -890,7 +900,9 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
             raise ValueError('Cylindrical Along Vector requires a cylindrical face.')
         result, _ = project_line_along_vector_to_cylinder(
             source, face, _direction(link['vector']), expected_mode=mode)
-    elif mode in VECTOR_SPHERE_MODES:
+    elif mode in VECTOR_PATCH_SPHERE_MODES:
+        result, _ = vector_on_sphere_patch(source, face, _direction(link['vector']), expected_mode=mode)
+    elif mode in FULL_VECTOR_SPHERE_MODES:
         result, _ = project_line_along_vector_to_sphere(
             source, face, _direction(link['vector']), expected_mode=mode)
     elif mode == PLANAR_CLOSEST:
@@ -901,6 +913,15 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
         if _CURTAIN_TARGET_MODES.get(face.geom_type) != mode:
             raise ValueError('The selected intersection support changed type.')
         result = intersect_sketch_curtain(source, tuple(sketch.plane.z_dir), face)
+    elif mode in (TORUS_LINE_CLOSEST, TORUS_CIRCLE_CLOSEST):
+        result = closest_on_torus(source, face, circle=mode == TORUS_CIRCLE_CLOSEST)
+    elif mode in (SPHERE_PATCH_LINE_CLOSEST, SPHERE_PATCH_CIRCLE_CLOSEST):
+        result = closest_on_sphere_patch(source, face, circle=mode == SPHERE_PATCH_CIRCLE_CLOSEST)
+    elif mode in (CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST):
+        expected = cad.GeomType.CONE if mode == CONE_PATCH_CIRCLE_CLOSEST else cad.GeomType.CYLINDER
+        if face.geom_type != expected:
+            raise ValueError('The selected circular projection support changed type.')
+        result = closest_circle_on_radial_patch(source, face)
     elif mode in CIRCULAR_CLOSEST_MODES:
         if _CIRCULAR_CLOSEST_TARGET_MODES.get(face.geom_type) != mode:
             raise ValueError('The selected circular projection support changed type.')
@@ -948,9 +969,9 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     if intersection:
         accepted.update(_CURTAIN_TARGET_MODES)
     if not 0 <= face_index < len(target_shape.faces()) or target_shape.faces()[face_index].geom_type not in accepted:
-        raise ValueError('Select a planar, cylindrical, spherical or conical solid face for Closest Point.' if closest
+        raise ValueError('Select a planar, cylindrical, spherical, conical or toroidal solid face for Closest Point.' if closest
                          else 'Select a planar, cylindrical, spherical, conical or toroidal solid face for Intersection Curve.'
-                         if intersection else 'Along Vector supports planes, regular cylindrical sides and complete spheres.'
+                         if intersection else 'Along Vector supports planes, regular cylindrical sides and regular spherical faces.'
                          if vector is not None else 'Select an actual planar solid face.')
     face = target_shape.faces()[face_index]
     target_kind = face.geom_type
@@ -977,9 +998,25 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                 else CLOSEST_CYLINDER_SECTOR_ARC if preserve_sector_arc
                 else CLOSEST_CYLINDER_TRIM if preserve_trim
                 else _LINEAR_CLOSEST_TARGET_MODES[target_kind])
+        if target_kind == cad.GeomType.SPHERE:
+            try:
+                _complete_sphere(face)
+            except ValueError:
+                mode = SPHERE_PATCH_CIRCLE_CLOSEST if curved else SPHERE_PATCH_LINE_CLOSEST
+        elif curved and target_kind == cad.GeomType.CYLINDER and not cylindrical_rectangle(face)[2]:
+            mode = CYLINDER_PATCH_CIRCLE_CLOSEST
+        elif curved and target_kind == cad.GeomType.CONE and not conical_sector(face)[4]:
+            mode = CONE_PATCH_CIRCLE_CLOSEST
     elif target_kind in (cad.GeomType.CYLINDER, cad.GeomType.SPHERE):
-        projector = (project_line_along_vector_to_cylinder if target_kind == cad.GeomType.CYLINDER
-                     else project_line_along_vector_to_sphere)
+        if target_kind == cad.GeomType.CYLINDER:
+            projector = project_line_along_vector_to_cylinder
+        else:
+            try:
+                _complete_sphere(face)
+            except ValueError:
+                projector = vector_on_sphere_patch
+            else:
+                projector = project_line_along_vector_to_sphere
         _, mode = projector(source, face, _direction(vector))
     elif curved:
         skew = preserve_skew or sketch.plane.z_dir.cross(face.normal_at()).length > 1.e-10

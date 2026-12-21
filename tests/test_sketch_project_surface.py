@@ -180,7 +180,7 @@ class ProjectToSurfaceTest(unittest.TestCase):
         owner = projection_fixture.IndependentSketchProjectionTest.owner(self, manager)
         self.assertTrue(owner.start_sketch_surface_projection())
         panel, session = owner.sketch_modifier_panel, manager.sketch_modifier
-        multi = panel.findChild(QtWidgets.QCheckBox)
+        multi = panel.findChild(QtWidgets.QCheckBox, 'sketchProjectionMultipleFaces')
         self.assertIsNotNone(multi)
         multi.setChecked(True)
         (source_key, _), = named_surface_projection_lines(graph.results[source.id])

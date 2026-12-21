@@ -11101,7 +11101,7 @@ class LayoutManager:
             original = None
             original_mode = None
             section_types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS')
-            types = section_types if intersection or face_pair else section_types[:-1]
+            types = section_types
             if repair_id is not None:
                 from UI.model.sketch_lost_projections import lost_projections
 
@@ -11120,7 +11120,8 @@ class LayoutManager:
                         else 'CYLINDER' if original_mode == 'closest' or original_mode.endswith('cylinder')
                         or original_mode in VECTOR_CYLINDER_MODES
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
-                        else 'CONE' if original_mode.endswith('_cone') else 'PLANE')
+                        else 'CONE' if original_mode.endswith('_cone')
+                        else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
                 types = section_types if face_pair else (kind,)
 
             def usable_sources(sketch):
@@ -11227,13 +11228,28 @@ class LayoutManager:
                 for label, mode in (('Face Normal', 'normal'), ('Along Vector', 'vector'),
                                     ('Closest Point', 'closest')):
                     combo.addItem(tr(label), mode)
+                if any(face.geom_type.name == 'TORUS' for face in graph.results[target_id].faces()):
+                    combo.setCurrentIndex(combo.findData('closest'))
+                combo.setObjectName('sketchSurfaceProjectionDirection')
+                combo.setToolTip(tr('For a toroidal face, choose Closest Point.'))
                 panel.label_field(tr('Direction'), combo)
                 fields = tuple(panel.number(tr(f'World {axis}'), value, -1000000., 1000000.)
                                for axis, value in zip('XYZ', (0., 0., -1.)))
 
+                guides = QtWidgets.QCheckBox(tr('Show closest endpoint guides'))
+                guides.setObjectName('sketchClosestEndpointGuides')
+                guides.setToolTip(tr('Show the correspondence of source and projected endpoints on regular round faces.'))
+                panel.form.addRow(guides)
+                guides.toggled.connect(lambda enabled: panel.session.set_closest_guides(enabled)
+                                       if panel.session is not None else None)
+
                 def mode_changed():
                     for field in fields:
-                        field.setEnabled(combo.currentData() == 'vector')
+                        vector_active = combo.currentData() == 'vector'
+                        field.setEnabled(vector_active)
+                        panel.form.setRowVisible(field, vector_active)
+                    guides.setEnabled(combo.currentData() == 'closest')
+                    panel.form.setRowVisible(guides, combo.currentData() == 'closest')
                     panel.refresh()
 
                 combo.currentIndexChanged.connect(mode_changed)
@@ -11245,6 +11261,7 @@ class LayoutManager:
 
             if original is None and not sketch_pair and not face_pair:
                 multiple = QtWidgets.QCheckBox(tr('Select multiple target faces'))
+                multiple.setObjectName('sketchProjectionMultipleFaces')
                 multiple.setToolTip(tr('Click faces on the same target to add or remove them. Apply saves all curves together.'))
                 panel.form.addRow(multiple)
                 multiple.toggled.connect(lambda enabled: panel.session.set_multiple_faces(enabled)

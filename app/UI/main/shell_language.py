@@ -1266,6 +1266,35 @@ _RU = {
     'Project Component Origin…': 'Спроецировать начало координат компонента…',
     'Component origin projected onto the sketch plane.': 'Начало координат компонента спроецировано в эскиз.',
     'Project to Surface': 'Проецировать на поверхность',
+    'Show closest endpoint guides': 'Показать связь концов',
+    'Show the correspondence of source and projected endpoints on regular round faces.':
+        'Показать, куда проецируются концы исходной кривой на круглой грани.',
+    'Exact circular projection: {length:.6g} {unit}. Click Apply Projection.':
+        'Точная круговая проекция: {length:.6g} {unit}. Нажмите «Применить проекцию».',
+    'Exact circular projection: {length:.6g} {unit}. Click the face to select it.':
+        'Точная круговая проекция: {length:.6g} {unit}. Щёлкните по грани для выбора.',
+    'The first forward hit changes branch or leaves the selected spherical trim.':
+        'Первое пересечение меняет ветвь или выходит за границу выбранной сферической грани.',
+    'World X': 'Мировая X', 'World Y': 'Мировая Y', 'World Z': 'Мировая Z',
+    'Along Vector supports planes, regular cylindrical sides and regular spherical faces.':
+        'Проекция вдоль вектора поддерживает плоские грани и регулярные цилиндрические и сферические участки.',
+    'For a toroidal face, choose Closest Point.': 'Для тороидальной грани выберите «Ближайшая точка».',
+    'Select a planar, cylindrical, spherical, conical or toroidal solid face for Closest Point.':
+        'Для режима «Ближайшая точка» выберите плоскую, цилиндрическую, сферическую, коническую или тороидальную грань.',
+    'The closest curve crosses the selected face boundary. Split the source before projecting.':
+        'Ближайшая кривая выходит за границу грани. Разделите исходную кривую по границе.',
+    'Closest Point is not unique on the core of the torus.':
+        'На центральной окружности тора ближайшая точка неоднозначна.',
+    'Closest Point is not unique on the torus rotation axis.':
+        'На оси вращения тора ближайшая точка неоднозначна.',
+    'Use a coaxial circle, a radial-plane line, or an equatorial line on a torus.':
+        'Для тора выберите соосную окружность или отрезок в меридиональной либо экваториальной плоскости.',
+    'The circular source must share the rotation axis of the selected face.':
+        'Исходная окружность должна иметь ту же ось вращения, что и грань.',
+    'Could not preserve the circular source direction.': 'Не удалось сохранить направление исходной дуги.',
+    'Could not construct a verified directed circular projection.': 'Не удалось построить точную дугу в исходном направлении.',
+    'Split the source before crossing the trimmed sphere pole direction.':
+        'Разделите источник перед пересечением направления на полюс сферической грани.',
     'Intersection Curve': 'Кривая пересечения',
     'Select a planar, cylindrical, spherical or conical solid face for Intersection Curve.': 'Выберите плоскую, цилиндрическую, сферическую или коническую грань для кривой пересечения.',
     'Intersection Curve needs a complete conical side with two circular rims and no holes.': 'Нужна полная коническая боковая грань с двумя круговыми кромками и без отверстий.',
