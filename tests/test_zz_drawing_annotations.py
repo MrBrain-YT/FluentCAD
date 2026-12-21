@@ -1,5 +1,6 @@
 """Exact sheet annotations, revision safety, native PDF and hosted review."""
 
+from base64 import b64encode
 from copy import deepcopy
 from dataclasses import replace
 import io
@@ -399,15 +400,27 @@ class DrawingVectorPdfTest(unittest.TestCase):
                 size=reader.pagePointSize(0)
                 self.assertAlmostEqual(size.width()/72.*25.4,297.,delta=.32)
                 self.assertAlmostEqual(size.height()/72.*25.4,210.,delta=.32)
-                text=reader.getAllText(0).text()
-                self.assertIn('Проверка',text)
-                self.assertIn('FC-032',text)
-                self.assertIn('P10',text)
-                image=reader.render(0,QtCore.QSize(594,420))
-                self.assertFalse(image.isNull())
-                painted=sum(1 for y in range(175,235) for x in range(245,350)
-                            if image.pixelColor(x,y).alpha()>0 and image.pixelColor(x,y).value()<120)
-                self.assertGreater(painted,150)
+                with self.subTest(check='searchable text'):
+                    text=reader.getAllText(0).text()
+                    expected=('Проверка','FC-032','P10')
+                    if any(label not in text for label in expected):
+                        # This is a fixed synthetic sheet, never a user's PDF.
+                        # Preserve bounded bytes so a second reader can check
+                        # a failing runner's output without rerunning export.
+                        if len(data)<=48*1024:
+                            encoded=b64encode(data).decode('ascii')
+                            for offset in range(0,len(encoded),3072):
+                                print(f'FluentCAD synthetic PDF base64[{offset}]: {encoded[offset:offset+3072]}',flush=True)
+                        print(f'PDF bytes={len(data)}, platform={self.app.platformName()}, '
+                              f'Qt font families={len(QtGui.QFontDatabase.families())}',flush=True)
+                    for label in expected:
+                        self.assertIn(label,text)
+                with self.subTest(check='visible vector geometry'):
+                    image=reader.render(0,QtCore.QSize(594,420))
+                    self.assertFalse(image.isNull())
+                    painted=sum(1 for y in range(175,235) for x in range(245,350)
+                                if image.pixelColor(x,y).alpha()>0 and image.pixelColor(x,y).value()<120)
+                    self.assertGreater(painted,150)
             finally:
                 reader.close()
                 device.close()

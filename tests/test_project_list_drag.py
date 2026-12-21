@@ -24,11 +24,21 @@ class ProjectListDragTests(unittest.TestCase):
         self.list = ProjectFileList()
         self.list.show()
         self.addCleanup(self.list.close)
+        self.addCleanup(self.wait_for_thumbnails)
         item = QtWidgets.QListWidgetItem('Part', self.list)
         item.setData(QtCore.Qt.UserRole, str(self.file))
         self.list.setCurrentItem(item)
         self.drops = QtTest.QSignalSpy(self.list.internal_paths_dropped)
         self.overlay = QtTest.QSignalSpy(self.list.project_drag_started)
+
+    def wait_for_thumbnails(self):
+        # Closing the list does not close an archive already opened by the
+        # preview worker. Drain its result before removing the fixture file.
+        thumbnails = self.list.thumbnails
+        timeout = QtCore.QDeadlineTimer(5000)
+        while thumbnails.running is not None or thumbnails.pending:
+            self.assertFalse(timeout.hasExpired(), 'Project thumbnail worker did not finish')
+            QtTest.QTest.qWait(20)
 
     def pointer(self, event_type, x, button, buttons):
         point = QtCore.QPointF(x, 100)
