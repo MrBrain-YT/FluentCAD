@@ -18,7 +18,7 @@ def slot_for(field):
 
 def link_fields(step):
     """Only fields whose saved expression drives the reviewed replay path."""
-    if step.kind == 'primitive':
+    if step.kind in ('primitive', 'placed_primitive'):
         return tuple(model_parameter_fields(step))
     if step.kind == 'extrude' and step.parameters.get('extent', 'distance') == 'distance':
         if not any(step.parameters.get(key) for key in
@@ -49,7 +49,8 @@ def alias_sources(features, parameters):
                 raise ValueError(f'{step.name}: invalid model dimension name.')
             if alias in catalog or alias in reserved:
                 raise ValueError(f'{step.name}: the parameter name {alias} is already in use.')
-            signature = f'primitive/{step.parameters["type"]}/{slot}' if step.kind == 'primitive' else f'extrude/{slot}'
+            signature = (f'{step.kind}/{step.parameters["type"]}/{slot}'
+                         if step.kind in ('primitive', 'placed_primitive') else f'extrude/{slot}')
             catalog[alias] = (step.id, signature, fields[slot])
     return catalog
 

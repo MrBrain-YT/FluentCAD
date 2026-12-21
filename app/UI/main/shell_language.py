@@ -1278,6 +1278,85 @@ _RU = {
     'World X': 'Мировая X', 'World Y': 'Мировая Y', 'World Z': 'Мировая Z',
     'Along Vector supports planes, regular cylindrical sides and regular spherical faces.':
         'Проекция вдоль вектора поддерживает плоские грани и регулярные цилиндрические и сферические участки.',
+    'Open placement options…': 'Настроить размещение…',
+    'Carry the current size and center into the placement editor.':
+        'Перенести текущие размеры и координаты центра в редактор размещения.',
+    'Placed Primitive': 'Примитив по опоре',
+    'Placed Primitive…': 'Примитив по опоре…',
+    'Edit Placed Primitive': 'Изменить примитив по опоре',
+    'Shape': 'Форма',
+    'Placement': 'Размещение',
+    'Placement support': 'Опора примитива',
+    'Primitive': 'Примитив',
+    'Origin {plane}': 'Начало координат: {plane}',
+    '{body}: Face {number} ({x:.4g}, {y:.4g}, {z:.4g})': '{body}: грань {number} ({x:.4g}, {y:.4g}, {z:.4g})',
+    'Local {axis}': 'Локальная {axis}',
+    'Frame roll': 'Поворот вокруг W',
+    'Flip normal': 'Обратить нормаль',
+    'Seat on support': 'Опирается на плоскость',
+    'The lowest point along the local normal touches the offset support plane.':
+        'Нижняя точка по локальной нормали касается опорной плоскости со смещением.',
+    'Show local axes': 'Показать локальные оси',
+    'Sweep angle': 'Угол сектора',
+    'Start angle': 'Начальный угол',
+    'Lower latitude': 'Нижняя широта',
+    'Upper latitude': 'Верхняя широта',
+    'Tube start angle': 'Угол начала сечения тора',
+    'Tube end angle': 'Угол конца сечения тора',
+    'Band start': 'Начало угловой полосы',
+    'Band end': 'Конец угловой полосы',
+    'Select a target body…': 'Выберите целевое тело…',
+    'Join, Cut and Intersect affect only the named target body.':
+        'Объединение, вырез и пересечение меняют только выбранное тело.',
+    'Apply Placement': 'Применить размещение',
+    'Review the placement before applying.': 'Проверьте размещение перед применением.',
+    'Height up to plane': 'Высота до плоскости',
+    'Height limit': 'Ограничивающая плоскость',
+    'Choose a height limit…': 'Выберите опору для высоты…',
+    'End clearance': 'Зазор до конца',
+    'A plane-limited height needs a seated box, cylinder or cone.':
+        'Высота до плоскости доступна для параллелепипеда, цилиндра и конуса на опоре.',
+    'End clearance needs an explicit support plane.': 'Укажите опорную плоскость для конечного зазора.',
+    'The height limit plane must be parallel to the placement plane.':
+        'Ограничивающая плоскость должна быть параллельна опорной.',
+    'The reviewed height limit must be ahead of the placement plane.':
+        'Ограничивающая плоскость должна находиться впереди по локальной нормали.',
+    'Pick placement face in 3D': 'Выбрать грань в 3D',
+    'Place U and V at the picked point': 'Поставить U и V в точку щелчка',
+    'Pick target body in 3D': 'Выбрать тело в 3D',
+    'Click a planar face on the displayed stock.': 'Щёлкните по плоской грани видимого тела.',
+    'Click the one body to use as the Boolean target.': 'Щёлкните по одному телу для операции.',
+    'Choose a visible planar face for placement.': 'Выберите видимую плоскую грань.',
+    'The picked point was not on the exact planar face.': 'Выбранная точка не лежит на точной плоской грани.',
+    'Picked face {number}': 'Выбранная грань {number}',
+    'Choose one visible body to use as the target.': 'Выберите одно видимое целевое тело.',
+    'Original support unavailable': 'Исходная опора недоступна',
+    'Original target unavailable': 'Исходное тело недоступно',
+    'Enter valid numeric expressions before applying placement.': 'Исправьте числовые выражения перед применением.',
+    'Choose a valid placement support.': 'Выберите доступную опору.',
+    'The document or model changed. Reopen Placed Primitive.':
+        'Документ или модель изменились. Откройте команду размещения снова.',
+    'New solid volume: {volume:.6g} {unit}³.': 'Объём нового тела: {volume:.6g} {unit}³.',
+    'Selected body after operation: {volume:.6g} {unit}³. Other bodies stay unchanged.':
+        'Объём выбранного тела после операции: {volume:.6g} {unit}³. Остальные тела не меняются.',
+    'Activate Root before placing a primitive.': 'Перед размещением примитива активируйте корневой компонент.',
+    'Convert the snapshot to parametric mode before placing a primitive.':
+        'Перед размещением примитива переведите модель в параметрический режим.',
+    'Choose an active placed primitive to edit.': 'Выберите активный примитив по опоре.',
+    'Placed primitive updated.': 'Размещение примитива обновлено.',
+    'Placed primitive added.': 'Примитив по опоре создан.',
+    'Choose a native placement support.': 'Выберите опору для размещения.',
+    'Choose an origin plane, an earlier work plane, or one exact planar face.':
+        'Выберите плоскость начала координат, более раннюю рабочую плоскость или точную плоскую грань.',
+    'The selected face needs an exact body-local identity.': 'Для выбранной грани нет точной привязки к телу.',
+    'The original placement direction is no longer valid on the face.':
+        'Исходное направление размещения недоступно для этой грани.',
+    'The primitive must overlap the selected body with positive volume.':
+        'Примитив должен пересекать выбранное тело с ненулевым объёмом.',
+    'The primitive operation would split or remove the selected body.':
+        'Операция разделила бы или полностью удалила выбранное тело.',
+    'Placement would leave a dependent operation or projection unresolved.':
+        'После размещения не удалось бы перестроить зависимую операцию или проекцию.',
     'For a toroidal face, choose Closest Point.': 'Для тороидальной грани выберите «Ближайшая точка».',
     'Select a planar, cylindrical, spherical, conical or toroidal solid face for Closest Point.':
         'Для режима «Ближайшая точка» выберите плоскую, цилиндрическую, сферическую, коническую или тороидальную грань.',

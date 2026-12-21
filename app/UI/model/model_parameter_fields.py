@@ -39,18 +39,33 @@ class ModelParameterField:
 
 def model_parameter_fields(feature):
     args = feature.parameters
-    if feature.kind == 'primitive':
+    if feature.kind in ('primitive', 'placed_primitive'):
         dims = args.get('dimensions')
-        labels = _PRIMITIVES.get(args.get('type'), ())
+        if feature.kind == 'placed_primitive':
+            from UI.model.placed_primitive import DIMENSION_NAMES
+
+            labels = DIMENSION_NAMES.get(args.get('type'), ())
+        else:
+            labels = _PRIMITIVES.get(args.get('type'), ())
         if isinstance(dims, (list, tuple)) and len(dims) == len(labels):
             for index, (label, value) in enumerate(zip(labels, dims, strict=True)):
+                if feature.kind == 'placed_primitive' and args.get('extent_support') and index == len(labels)-1:
+                    continue  # The active height comes from the reviewed stop plane.
                 if type(value) in (str, int, float):
                     yield ModelParameterField('dimensions', label, 'length', value, index)
         position = args.get('position')
         if isinstance(position, (list, tuple)) and len(position) == 3:
-            for index, (axis, value) in enumerate(zip('XYZ', position, strict=True)):
+            coordinates = 'UVW' if feature.kind == 'placed_primitive' else 'XYZ'
+            for index, (axis, value) in enumerate(zip(coordinates, position, strict=True)):
                 if type(value) in (str, int, float):
                     yield ModelParameterField('position', f'Position {axis}', 'length', value, index)
+        if feature.kind == 'placed_primitive':
+            for key, label in (('roll', 'Frame roll'), ('start_angle', 'Start angle'), ('sweep', 'Sweep angle'),
+                               ('lower_angle', 'Band start'), ('upper_angle', 'Band end')):
+                if type(value := args.get(key)) in (str, int, float):
+                    yield ModelParameterField(key, label, 'angle', value)
+            if type(clearance := args.get('end_clearance')) in (str, int, float):
+                yield ModelParameterField('end_clearance', 'End clearance', 'length', clearance)
         return
 
     fields = ()

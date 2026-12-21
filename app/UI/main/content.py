@@ -1281,6 +1281,8 @@ class LayoutManager:
         if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
             saved = graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
             return None if from_preview or saved is None else lambda: self.open_construction_pattern(editing=saved)
+        if feature.kind == 'placed_primitive':
+            return None if from_preview else lambda: self.open_placed_primitive(editing=feature)
         if feature.kind == 'emboss' and 'native_emboss' in feature.parameters:
             return None if from_preview else lambda: self.open_native_emboss(editing=feature)
         if feature.kind == 'face_pattern':
@@ -1801,6 +1803,11 @@ class LayoutManager:
                 name=record[1].definition.name))
         return True
 
+    def open_placed_primitive(self, *, editing=None, default_kind='box', initial=None):
+        from UI.main.placed_primitive_dialog import open_placed_primitive
+
+        return open_placed_primitive(self, editing=editing, default_kind=default_kind, initial=initial)
+
     def open_primitive_command(self, kind):
         from UI.model.component_graph import active_component_creation
 
@@ -1816,6 +1823,33 @@ class LayoutManager:
             return False
         dialog = PrimitiveDialog(manager, kind, self.window, parametric=graph is not None,
                                  context_name=record[1].definition.name if record is not None else None)
+        if occurrence is None and (graph is not None or manager.current_part is None):
+            text = getattr(getattr(self, 'shell_language', None), 'text', str)
+            button = QtWidgets.QPushButton(text('Open placement options…'))
+            button.setObjectName('primitivePlacementOptions')
+            button.setToolTip(text('Carry the current size and center into the placement editor.'))
+            dialog.layout().insertWidget(dialog.layout().indexOf(dialog.buttons), button)
+            document = getattr(getattr(self, 'documents', None), 'current', None)
+
+            def transfer():
+                fields = (*dialog.dimensions, *dialog.position)
+                if any(not field.hasAcceptableInput() for field in fields):
+                    self.report_status(text('Enter valid numeric expressions before applying placement.'))
+                    return
+                for field in fields:
+                    field.interpretText()
+                initial = dialog.primitive_parameters()
+                dialog.reject()
+
+                def show():
+                    if (getattr(getattr(self, 'documents', None), 'current', None) is document
+                            and self.action_manager is manager and manager.parametric_graph is graph
+                            and manager.active_component_occurrence is None and self._direct_model_allowed()):
+                        self.open_placed_primitive(default_kind=kind, initial=initial)
+
+                QtCore.QTimer.singleShot(0, show)
+
+            button.clicked.connect(transfer)
         self.show_scene_operation(dialog, 'Create solid')
         return True
 
@@ -2330,6 +2364,8 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'placed_primitive':
+            return self.open_placed_primitive(editing=feature)
         if feature.kind == 'drawing_annotations':
             from UI.main.drawing_annotation_editor import open_drawing_annotations
 
@@ -9985,6 +10021,7 @@ class LayoutManager:
             ("sphere", "Sphere", lambda: self.open_primitive_command("sphere")),
             ("cone", "Cone / frustum", lambda: self.open_primitive_command("cone")),
             ("torus", "Torus", lambda: self.open_primitive_command("torus")),
+            ("placed_primitive", "Placed Primitive…", self.open_placed_primitive),
             ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
         ] + pattern_commands, {"sketch", "extrude", "revolve", "sweep", "loft", "hole"},
             families=(('Pattern', pattern_keys),),

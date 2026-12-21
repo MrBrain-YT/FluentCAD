@@ -198,6 +198,10 @@ def feature_dependencies(feature):
     if feature.kind == 'trim_surface_with_solid' and isinstance(tool := args.get('tool'), dict):
         if isinstance(signature := tool.get('feature_id'), str):
             dependencies.add(signature)
+    if feature.kind == 'placed_primitive':
+        from UI.model.placed_primitive import primitive_dependencies
+
+        dependencies.update(primitive_dependencies(args))
     if feature.kind == 'drawing_annotations':
         from UI.model.drawing_annotations import annotation_dependencies
 
@@ -2198,6 +2202,23 @@ class FeatureGraph:
                             not a.is_same(b) for a, b in zip(output, (*stock, solid), strict=True)):
                         raise ValueError('Form Box could not preserve the exact previous bodies.')
                     reviewed_pattern_names = (*previous_names, f'body:{feature.id}')
+                elif feature.kind == 'placed_primitive':
+                    from UI.model.placed_primitive import primitive_dependencies, rebuild_placed_primitive
+
+                    supports = primitive_dependencies(args)
+                    if feature.id in supports or supports - seen:
+                        raise ValueError('Placement must use an earlier work plane or solid face.')
+                    if supports - results.keys():
+                        blocked[feature.id] = 'The placement support is suppressed or blocked.'
+                        continue
+                    expected_input = FeatureGraph._solid_id(features, results, index)
+                    if feature.input_id != expected_input:
+                        raise ValueError('The placed primitive needs the active stock at its Timeline position.')
+                    names = tuple(body_names.get(feature.input_id, ()))
+                    preview = rebuild_placed_primitive(feature.id, args, source, names, results, body_names, number)
+                    result, reviewed_pattern_names = preview.result, preview.body_names
+                    if preview.changed_body is not None:
+                        reviewed_touched[feature.id] = (preview.changed_body,)
                 elif feature.kind == 'primitive':
                     result = build_primitive(args['type'], [number(x, 'length') for x in args['dimensions']],
                         [number(x, 'length') for x in args.get('position', (0, 0, 0))],

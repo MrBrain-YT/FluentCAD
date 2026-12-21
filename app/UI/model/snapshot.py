@@ -25,6 +25,7 @@ from UI.model.sketch_corners import has_v40_sketch_corner_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
+from UI.model.placed_primitive import PLACED_PRIMITIVE_ARCHIVE, PLACED_PRIMITIVE_KIND, validate_primitive_options
 from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, PARALLEL_CURVE_MODES
 from UI.model.project_to_surface import SECTION_GROUP_MODES, has_sketch_surface_projection_manifest
 from UI.model.sketch_trimmed_round_closest import NEW_ROUND_PATCH_ARCHIVE_MODES, ROUND_PATCH_PROJECTION_VERSION
@@ -511,6 +512,14 @@ def _feature_records(manifest, kind):
                 if (isinstance(step, dict) and step.get('kind') == kind
                         and isinstance(args := step.get('parameters'), dict)):
                     yield args
+
+
+def _uses_placed_primitive(manifest):
+    options = tuple(_feature_records(manifest, PLACED_PRIMITIVE_KIND))
+    for args in options:
+        validate_primitive_options({key: value for key, value in args.items()
+                                    if key not in ('model_dimension_aliases', 'model_dimension_bindings')})
+    return bool(options)
 
 
 _PROJECTION_ARCHIVE_MODES = (
@@ -1267,6 +1276,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 79
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
+                              PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
                               _sketch_construction_archive_version(manifest),
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
@@ -1662,6 +1672,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          SECTION_SUPPORT_ARCHIVE_VERSION,
                                                                          ROUND_PATTERN_ARCHIVE_VERSION,
                                                                          TORUS_SURFACE_ARCHIVE_VERSION,
+                                                                         PLACED_PRIMITIVE_ARCHIVE,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          _FULL_REVOLUTION_ARCHIVE_VERSION,
                                                                          _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION,
@@ -1839,6 +1850,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SECTION_SUPPORT_ARCHIVE_VERSION
                     and has_section_support_manifest(manifest) != (version == SECTION_SUPPORT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid linked section support data version.')
+            if (version <= PLACED_PRIMITIVE_ARCHIVE
+                    and _uses_placed_primitive(manifest) != (version == PLACED_PRIMITIVE_ARCHIVE)):
+                raise ValueError('Invalid placed primitive archive version.')
             if (version <= TORUS_SURFACE_ARCHIVE_VERSION
                     and _uses_toroidal_surface(manifest) != (version == TORUS_SURFACE_ARCHIVE_VERSION)):
                 raise ValueError('Invalid toroidal surface feature data version.')
