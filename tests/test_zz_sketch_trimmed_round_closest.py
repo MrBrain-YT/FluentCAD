@@ -371,7 +371,7 @@ class RoundClosestControlTest(unittest.TestCase):
 
         def choose(kind, _title, *, allowed):
             prompts.append(kind)
-            expected = source.id if kind == 'sketch_curve' else frozen.id
+            expected = {'sketch_curve': source.id, 'projection_face': frozen.id}[kind]
             self.assertIn(expected, allowed)
             return expected
 
@@ -394,7 +394,7 @@ class RoundClosestControlTest(unittest.TestCase):
             self.assertEqual(len(session.preview), 3)
             self.assertTrue(all(not actor.GetPickable() for actor in session.preview))
             self.assertEqual(manager.history_edit_graph.to_data(), before)
-            self.assertEqual(prompts, ['sketch_curve', 'face'])
+            self.assertEqual(prompts, ['sketch_curve', 'projection_face'])
             guides.setChecked(False)
             self.assertEqual(len(session.preview), 1)
             panel.apply_button.click()
