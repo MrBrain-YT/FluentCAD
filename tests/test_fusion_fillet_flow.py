@@ -3244,7 +3244,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         self.assertEqual(dialog.pick_role, 'c')
         self.assertFalse(ok.isEnabled())
-        self.assertFalse(dialog.form.isRowVisible(dialog.inputs['center_x']))
+        self.assertFalse(dialog.layout_form.isRowVisible(dialog.inputs['center_x']))
         plotter = manager.plotter
         camera = plotter.camera
         camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
@@ -3420,7 +3420,10 @@ class FusionModifyFlowTest(unittest.TestCase):
         dialog.modes['x'].setCurrentIndex(dialog.modes['x'].findData('extent'))
         self.assertAlmostEqual(c['x'].value(), 12.)
         dialog.flush_preview()
-        self.assertEqual(dialog.form.labelForField(c['x']).text(), 'Extent X')
+        self.assertEqual(dialog.pattern_type.currentData(), 'rectangular')
+        self.assertTrue(dialog.common_form.isRowVisible(dialog.pattern_type))
+        self.assertTrue(dialog.layout_form.isRowVisible(c['x']))
+        self.assertEqual(dialog.layout_form.labelForField(c['x']).text(), 'Extent X')
         c['x'].setValue(18.)
 
         def centers(shape):
@@ -3495,7 +3498,14 @@ class FusionModifyFlowTest(unittest.TestCase):
         index = min(range(2), key=lambda i: part.solids()[i].center().X)
         owner.command_actions['path_pattern'].trigger()
         dialog = owner.active_operation_dialog
-        self.assertEqual(dialog.windowTitle(), 'Pattern on Path')
+        self.assertEqual(dialog.windowTitle(), 'Body Pattern')
+        self.assertEqual(dialog.pattern_type.currentData(), 'path')
+        self.assertEqual(dialog.pattern_type.currentText(), 'Pattern on Path')
+        self.assertTrue(dialog.common_form.isRowVisible(dialog.pattern_type))
+        self.assertTrue(dialog.layout_form.isRowVisible(dialog.path_picker))
+        self.assertEqual(owner.operation_title.text(), 'Body Pattern')
+        for layout, (page, _) in dialog.layout_pages.items():
+            self.assertEqual(dialog.common_form.isRowVisible(page), layout == 'path')
         self.assertEqual(dialog.path_picker.count(), 3)
         self.assertEqual(dialog.path_picker.itemData(2), 'model')
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
