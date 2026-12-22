@@ -209,7 +209,7 @@ class TwoPointPatchRenderedTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         output = browser._object_menu(browser.groups['Surface Bodies'].child(1))
         self.addCleanup(output.deleteLater)
-        self.assertEqual([item.text() for item in output.actions()], ['Edit Two-Point Patch…', 'Surface Body Pattern…', 'Mirror Surface Body…'])
+        self.assertEqual([item.text() for item in output.actions()], ['Edit Two-Point Patch…', 'Isocurve Analysis…', 'Surface Body Pattern…', 'Mirror Surface Body…'])
         with patch.object(TwoPointPatchDialog, 'exec', lambda dialog: select(dialog, alt)):
             output.actions()[0].trigger()
         self.assertEqual(manager.parametric_graph.features[-1].parameters['point_ids'], [first.id, alt.id])
