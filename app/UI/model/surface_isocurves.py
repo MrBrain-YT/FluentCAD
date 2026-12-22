@@ -186,9 +186,9 @@ def face_isocurves(face, count_u, count_v):
     kinds = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.TORUS, cad.GeomType.SPHERE,
              *spline_kinds)
     if not isinstance(face, cad.Face) or face.geom_type not in kinds:
-        raise ValueError('Isocurve Analysis supports bounded planes, simple cylinder, cone or sphere trims, '
-                         'regular torus trims and bounded nonperiodic Bézier or B-spline faces.')
+        raise ValueError('Isocurve Analysis supports bounded analytic, Bézier and B-spline faces.')
     planar_edges, radius, full = None, None, False
+    analytic_trim = False
     toroidal = face.geom_type == cad.GeomType.TORUS
     spherical = face.geom_type == cad.GeomType.SPHERE
     if face.geom_type == cad.GeomType.PLANE:
@@ -199,14 +199,15 @@ def face_isocurves(face, count_u, count_v):
     elif face.geom_type == cad.GeomType.CYLINDER:
         try:
             cylinder, _, full, _, _ = cylindrical_rectangle(face)
-        except ValueError as exc:
-            raise ValueError('Cylindrical Isocurve Analysis needs a cylindrical side without holes or irregular trims.') from exc
+        except ValueError:
+            analytic_trim = True
+            cylinder = BRepAdaptor_Surface(face.wrapped, True).Cylinder()
         radius = cylinder.Radius()
     elif face.geom_type == cad.GeomType.CONE:
         try:
             _, _, _, _, full, _ = conical_sector(face)
-        except ValueError as exc:
-            raise ValueError('Conical Isocurve Analysis needs two circular trims away from the apex, without holes.') from exc
+        except ValueError:
+            analytic_trim = True
 
     adaptor = BRepAdaptor_Surface(face.wrapped, True)
     bounds = ((adaptor.FirstUParameter(), adaptor.LastUParameter()),
@@ -217,9 +218,27 @@ def face_isocurves(face, count_u, count_v):
         return FaceIsocurves(*spline_isocurve_families(face, (count_u, count_v), bounds), None)
     if face.geom_type == cad.GeomType.PLANE and planar_edges is None:
         return _clipped_planar_isos(face, adaptor, bounds, (count_u, count_v))
-    torus_periodic = _torus_trim(face, adaptor, bounds) if toroidal else (False, False)
+    torus_periodic = (False, False)
+    if toroidal:
+        try:
+            torus_periodic = _torus_trim(face, adaptor, bounds)
+        except ValueError:
+            torus = adaptor.Torus()
+            if not 1.e-7 < torus.MinorRadius() < torus.MajorRadius() - 1.e-7:
+                raise
+            analytic_trim = True
     if spherical:
-        full = _sphere_trim(face, adaptor, bounds)
+        try:
+            full = _sphere_trim(face, adaptor, bounds)
+        except ValueError:
+            analytic_trim = True
+    if analytic_trim:
+        if face.geom_type == cad.GeomType.CONE:
+            cone = adaptor.Cone()
+            radii = [cone.RefRadius() + v * math.sin(cone.SemiAngle()) for v in bounds[1]]
+            if min(radii) < -_TOL and max(radii) > _TOL:
+                raise ValueError('Conical isocurves cannot cross the singular apex inside the face.')
+        return FaceIsocurves(*spline_isocurve_families(face, (count_u, count_v), bounds, analytic=True), radius)
     support = BRep_Tool.Surface_s(face.wrapped)  # global native surface, including TopLoc
     result = []
     for index, count in enumerate((count_u, count_v)):

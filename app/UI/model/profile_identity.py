@@ -7,6 +7,26 @@ import build123d as cad
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_projection_curves import sketch_curve_name
 
+ELLIPSE_PROFILE_ARCHIVE = 340
+ELLIPSE_SOURCE = 'ellipse_source'
+
+
+def _authored_dimension(value):
+    if isinstance(value, str):
+        return ''.join(value.split())
+    if type(value) in (int, float):
+        return format(float(value), '.17g')
+    return None
+
+
+def _ellipse_signature(entity):
+    components = tuple(_authored_dimension(entity.get(key, default)) for key, default in
+                       (('radius_x', None), ('radius_y', None), ('rotation', 0)))
+    if None in components:
+        return None
+    data = json.dumps(components, separators=(',', ':'), ensure_ascii=True)
+    return sha256(data.encode('ascii')).hexdigest()
+
 
 def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edges=(), corner_sources=None):
     candidates, source_tokens = [], {}
@@ -18,6 +38,10 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
     concentric = Counter(entity.get('center') for entity, tool in zip(entities, tools)
                          if entity.get('type') == 'circle' and isinstance(entity.get('center'), str)
                          and not getattr(tool, 'is_construction', False))
+    nested_ellipses = Counter(entity.get('center') for entity, tool in zip(entities, tools)
+                              if entity.get('type') == 'ellipse' and entity.get('is_closed', True) is True
+                              and isinstance(entity.get('center'), str)
+                              and not getattr(tool, 'is_construction', False))
     for entity, tool in zip(entities, tools):
         if getattr(tool, 'is_construction', False): continue
         kind = entity.get('type')
@@ -51,6 +75,11 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
                 if type(radius) in (str, int, float):
                     expression = ''.join(str(radius).split()) if isinstance(radius, str) else format(float(radius), '.17g')
                     signature.append(['radius_source', sha256(expression.encode('utf-8')).hexdigest()])
+            if (kind == 'ellipse' and entity.get('is_closed', True) is True
+                    and nested_ellipses[entity.get('center')] > 1):
+                source = _ellipse_signature(entity)
+                if source is not None:
+                    signature.append([ELLIPSE_SOURCE, source])
             identity = json.dumps(signature, separators=(',', ':'), ensure_ascii=True)
             candidates.append((identity, edge, kind))
             if corner_sources:
@@ -121,6 +150,22 @@ def has_radius_source_boundary(key):
             item = json.loads(token)
             if (isinstance(item, list) and len(item) == 4 and item[0] == 'circle'
                     and isinstance(item[3], list) and len(item[3]) == 2 and item[3][0] == 'radius_source'):
+                return True
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False
+    return False
+
+
+
+def has_ellipse_source_boundary(key):
+    """Recognize explicitly disambiguated concentric closed ellipse identities."""
+    if not isinstance(key, str) or ELLIPSE_SOURCE not in key:
+        return False
+    try:
+        for token in json.loads(key)[0]:
+            item = json.loads(token)
+            if (isinstance(item, list) and len(item) == 4 and item[0] == 'ellipse'
+                    and isinstance(item[3], list) and len(item[3]) == 2 and item[3][0] == ELLIPSE_SOURCE):
                 return True
     except (TypeError, ValueError, IndexError, KeyError):
         return False

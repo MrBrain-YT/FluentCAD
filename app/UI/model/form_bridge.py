@@ -10,6 +10,7 @@ from UI.model.form_plane import (
 
 FORM_BRIDGE_KIND = 'form_bridge'
 UNION_TRANSVERSE = 'union_transverse'
+from UI.model.form_warped_bridge import WARPED_BRIDGE, CURVATURE_BRIDGE
 
 
 def _raise_transverse(knots, controls, target):
@@ -25,9 +26,16 @@ def _raise_transverse(knots, controls, target):
     return controls
 
 
-def form_bridge_arguments(start, end, *, axis='u', refine=False, union=False):
+def form_bridge_arguments(start, end, *, axis='u', refine=False, union=False, warped=False, curvature=False):
     if type(refine) is not bool or type(union) is not bool or refine and union or axis not in ('u', 'v'):
         raise ValueError('Choose the +U or +V bridge direction.')
+    if (type(warped) is not bool or type(curvature) is not bool
+            or curvature and not warped or warped and (refine or union)):
+        raise ValueError('Choose one Form Bridge station and continuity mode.')
+    if warped:
+        from UI.model.form_warped_bridge import warped_form_bridge_arguments
+
+        return warped_form_bridge_arguments(start,end,axis=axis,curvature=curvature)
     unsupported = {'offsets_uv', *CREASE_FIELDS, 'local_row', 'extension', 'interior_point'}
     if not union:
         unsupported.add('global_knots')
@@ -94,26 +102,31 @@ def _source(features, results, identity):
 
 
 def bridge_options(params):
-    if (not isinstance(params, dict) or not {'end'} <= set(params) <= {'end', 'axis', 'refine_transverse', UNION_TRANSVERSE}
+    if (not isinstance(params, dict) or not {'end'} <= set(params) <= {'end', 'axis', 'refine_transverse', UNION_TRANSVERSE, WARPED_BRIDGE, CURVATURE_BRIDGE}
             or not isinstance(params['end'], str) or not params['end']
             or ('axis' in params and params['axis'] != 'v')
             or ('refine_transverse' in params and params['refine_transverse'] is not True)
-            or (UNION_TRANSVERSE in params and (params[UNION_TRANSVERSE] is not True or 'refine_transverse' in params))):
+            or (UNION_TRANSVERSE in params and (params[UNION_TRANSVERSE] is not True or 'refine_transverse' in params))
+            or (WARPED_BRIDGE in params and (params[WARPED_BRIDGE] is not True
+                                            or 'refine_transverse' in params or UNION_TRANSVERSE in params))
+            or (CURVATURE_BRIDGE in params and (params[CURVATURE_BRIDGE] is not True
+                                               or WARPED_BRIDGE not in params))):
         raise ValueError('Choose two different Form Planes with valid bridge options.')
     return (params['end'], params.get('axis', 'u'), params.get('refine_transverse', False),
-            params.get(UNION_TRANSVERSE, False))
+            params.get(UNION_TRANSVERSE, False), params.get(WARPED_BRIDGE, False),
+            params.get(CURVATURE_BRIDGE, False))
 
 
 def build_form_bridge(feature, features, results):
     from UI.model.surface_body import SurfaceBody
 
-    end, axis, refine, union = bridge_options(feature.parameters)
+    end, axis, refine, union, warped, curvature = bridge_options(feature.parameters)
     if end == feature.input_id:
         raise ValueError('Choose two different Form Planes for the bridge.')
     a = _source(features, results, feature.input_id)
     b = _source(features, results, end)
     if a.input_id != b.input_id or a.input_id is not None and a.input_id not in results:
         raise ValueError('Both Form Planes must use the same earlier support plane.')
-    args = form_bridge_arguments(a.parameters, b.parameters, axis=axis, refine=refine, union=union)
+    args = form_bridge_arguments(a.parameters, b.parameters, axis=axis, refine=refine, union=union, warped=warped, curvature=curvature)
     support = results.get(a.input_id)
     return SurfaceBody(build_form_plane(args, support).face, FORM_BRIDGE_KIND)

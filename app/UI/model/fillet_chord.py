@@ -23,7 +23,7 @@ def circular_chord_used(args):
     return used
 
 
-def planar_chord_radii(shape, indices, chord, *, rims=None):
+def planar_chord_radii(shape, indices, chord, *, rims=None,native_rims=None):
     """Return one circular radius per straight edge, in the supplied order.
 
     In a section normal to the edge, the chord joins the tangent points.
@@ -42,11 +42,19 @@ def planar_chord_radii(shape, indices, chord, *, rims=None):
     for index in indices:
         edge = edges[index]
         native = edge.wrapped
-        if (edge.geom_type != GeomType.LINE and (rims is None or edge.geom_type != GeomType.CIRCLE)
+        native_curve=native_rims is not None and edge.geom_type in (GeomType.ELLIPSE,GeomType.BEZIER,GeomType.BSPLINE,GeomType.CIRCLE)
+        if (edge.geom_type != GeomType.LINE and (rims is None or edge.geom_type != GeomType.CIRCLE) and not native_curve
                 or BRep_Tool.Degenerated_s(native) or not adjacent.Contains(native)):
             raise ValueError('Chord length needs straight edges between two planar faces.')
         ancestors = tuple(adjacent.FindFromKey(native))
         supports = [face for face in faces if any(face.wrapped.IsSame(a) for a in ancestors)]
+        if native_curve and len(ancestors)==2:
+            from UI.model.native_chord_fillet import native_chord_rim
+
+            rim=native_chord_rim(shape,edge,supports,chord)
+            native_rims[index]=rim
+            radii.append(rim.radius)
+            continue
         if edge.geom_type == GeomType.CIRCLE and len(ancestors) == 2:
             from UI.model.circular_chamfer import circular_rim
 

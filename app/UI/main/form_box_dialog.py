@@ -16,8 +16,10 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.form_box import (FACE_AXES, FACE_LABELS, FORM_BOX_KIND, FormBoxPatchError, box_cage_selection,
-                               box_patches, box_pick_sites, interior_count, sew_box_patches, transform_box_cage)
+                               box_patches, box_pick_sites, interior_count, sew_box_patches, transform_box_cage,
+                               FORM_BOX_INWARD_UV, FORM_BOX_AXIS_KNOTS, insert_box_axis_knot)
 from UI.model.form_plane import DEGREE, MAX_SPANS, adjacent_face_strip, form_chart
+from UI.model.form_shared_box import SHARED_VOLUME_CAGE, convert_box_to_shared
 
 
 _PREVIEW = ('form-box-preview', *(f'form-box-cage-{i}' for i in range(6)), 'form-box-active-pole')
@@ -41,6 +43,9 @@ def open_form_box(owner, *, edit_id=None):
     editing = graph.feature_step(edit_id) if edit_id is not None else None
     if edit_id is not None and (editing is None or editing.kind != FORM_BOX_KIND or editing.suppressed):
         return False
+    if editing is not None and SHARED_VOLUME_CAGE in editing.parameters:
+        from UI.main.form_shared_box_dialog import open_shared_form_box
+        return open_shared_form_box(owner, edit_id=edit_id)
     source = graph.latest_solid_id if editing is None else editing.input_id
     before = None if original is None else original.to_data()
     document = getattr(getattr(owner, 'documents', None), 'current', None)
@@ -101,6 +106,31 @@ def open_form_box(owner, *, edit_id=None):
         layout.addRow(tr(f'{axis} spans'), field)
         spans.append(field)
 
+    inward_uv = QtWidgets.QCheckBox(tr('Reviewed inward and U/V edits'))
+    inward_uv.setObjectName('formBoxReviewedInwardUV')
+    inward_uv.setToolTip(tr('Allow combined inward and in-plane movements only when the exact face projection and clearance bounds pass.'))
+    inward_uv.setChecked(initial.get(FORM_BOX_INWARD_UV, False))
+    layout.addRow(inward_uv)
+    shared_axis = QtWidgets.QComboBox()
+    shared_axis.setObjectName('formBoxSharedAxis')
+    for axis_index,axis_label in enumerate('XYZ'):
+        shared_axis.addItem(axis_label,axis_index)
+    shared_knot = QtWidgets.QDoubleSpinBox()
+    shared_knot.setObjectName('formBoxSharedKnot')
+    shared_knot.setDecimals(5)
+    shared_knot.setRange(.00001,.99999)
+    shared_knot.setValue(.5)
+    shared_knot.setSingleStep(.05)
+    shared_knot.setKeyboardTracking(False)
+    insert_shared = QtWidgets.QPushButton(tr('Insert shared cage station'))
+    insert_shared.setObjectName('formBoxInsertSharedKnot')
+    insert_shared.setToolTip(tr('Refine all four faces that share the selected axis without changing the solid.'))
+    shared_row = QtWidgets.QHBoxLayout()
+    shared_row.addWidget(shared_axis)
+    shared_row.addWidget(shared_knot)
+    shared_row.addWidget(insert_shared)
+    layout.addRow(tr('Shared station'),shared_row)
+
     face = QtWidgets.QComboBox()
     face.setObjectName('formBoxFace')
     face.addItems(FACE_LABELS)
@@ -125,6 +155,10 @@ def open_form_box(owner, *, edit_id=None):
     transform_button = QtWidgets.QPushButton(tr('Edit Form Selection…'))
     transform_button.setObjectName('formBoxEditSelection')
     layout.addRow(transform_button)
+    shared_editor = QtWidgets.QPushButton(tr('Convert draft to shared 3D cage…'))
+    shared_editor.setObjectName('formBoxConvertShared')
+    shared_editor.setToolTip(tr('Open a fully shared cage editor with the exact current shape; Cancel discards the draft.'))
+    layout.addRow(shared_editor)
 
     display = QtWidgets.QComboBox()
     for key, label in (('cage', 'Box Display'), ('frame', 'Control Frame Display'), ('smooth', 'Smooth Display')):
@@ -145,6 +179,7 @@ def open_form_box(owner, *, edit_id=None):
     buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
     layout.addRow(buttons)
 
+    axis_knots = [list(row) for row in initial[FORM_BOX_AXIS_KNOTS]] if FORM_BOX_AXIS_KNOTS in initial else None
     heights = [list(values) for values in initial['faces']]
     uv = [[list(pair) for pair in row] for row in initial.get('face_uv', [
         [(0., 0.)] * len(values) for values in heights
@@ -153,6 +188,7 @@ def open_form_box(owner, *, edit_id=None):
     prior_face = latest_face = None
     pointer = None
     candidate = None
+    shared_handoff = None
     timer = QtCore.QTimer(dialog, singleShot=True, interval=65)
 
     def intact(after=False):
@@ -165,6 +201,10 @@ def open_form_box(owner, *, edit_id=None):
     def arguments():
         values = {'origin': [x.value() * scale for x in origin], 'size': [x.value() * scale for x in size],
                   'spans': [x.value() for x in spans], 'faces': [row.copy() for row in heights]}
+        if inward_uv.isChecked():
+            values[FORM_BOX_INWARD_UV]=True
+        if axis_knots is not None:
+            values[FORM_BOX_AXIS_KNOTS]=[row.copy() for row in axis_knots]
         if any(value for row in uv for pair in row for value in pair):
             values['face_uv'] = [[pair.copy() for pair in row] for row in uv]
         return values
@@ -192,6 +232,8 @@ def open_form_box(owner, *, edit_id=None):
         pick_keys = pick_points = ()
         finish.setEnabled(False)
         transform_button.setEnabled(False)
+        shared_editor.setEnabled(False)
+        insert_shared.setEnabled(False)
         preview = failure = None
         try:
             if not intact():
@@ -237,6 +279,8 @@ def open_form_box(owner, *, edit_id=None):
                                          color='#e8f879', point_size=10., lighting=False, pickable=False,
                                          reset_camera=False, render=False)
             finish.setEnabled(True)
+            shared_editor.setEnabled(True)
+            insert_shared.setEnabled(spans[shared_axis.currentData()].value()<MAX_SPANS)
             status.setText(warning or tr('Exact closed preview. Finish Form saves one solid.'))
         except (ValueError, RuntimeError) as error:
             clear()
@@ -256,6 +300,8 @@ def open_form_box(owner, *, edit_id=None):
     def queue(*_):
         finish.setEnabled(False)
         transform_button.setEnabled(False)
+        shared_editor.setEnabled(False)
+        insert_shared.setEnabled(False)
         timer.start()
 
     def show_point(*_):
@@ -284,7 +330,8 @@ def open_form_box(owner, *, edit_id=None):
         queue()
 
     def reset_counts(*_):
-        nonlocal heights, uv
+        nonlocal heights, uv, axis_knots
+        axis_knots=None
         values = [field.value() for field in spans]
         heights = [[0.] * interior_count(values, i) for i in range(6)]
         uv = [[[0., 0.] for _ in row] for row in heights]
@@ -321,6 +368,50 @@ def open_form_box(owner, *, edit_id=None):
             field.setEnabled(False)
         show_point()
         refresh()
+
+    def insert_station():
+        nonlocal heights, uv, axis_knots
+        if not intact() or (pointer is not None and pointer.drag is not None):
+            return
+        if not shared_knot.hasAcceptableInput():
+            status.setText(tr('Choose a shared Form Box axis and internal knot.'))
+            return
+        shared_knot.interpretText()
+        timer.stop()
+        try:
+            amended=insert_box_axis_knot(arguments(),shared_axis.currentData(),shared_knot.value())
+        except (ValueError,RuntimeError) as error:
+            status.setText(tr(str(error)))
+            return
+        # Commit the refined draft as one transactional change. The native
+        # operation still goes into history only after Finish Form.
+        for field,value in zip(spans,amended['spans'],strict=True):
+            with QtCore.QSignalBlocker(field):
+                field.setValue(value)
+            field.setEnabled(False)
+        heights=[list(row) for row in amended['faces']]
+        uv=[[list(pair) for pair in row] for row in amended.get('face_uv',[
+            [(0.,0.)]*len(row) for row in heights])]
+        axis_knots=[list(row) for row in amended[FORM_BOX_AXIS_KNOTS]]
+        change_face()
+        timer.stop()
+        refresh()
+        if preview is not None:
+            status.setText(tr('Shared cage station inserted. Exact solid preserved.'))
+
+    def convert_shared():
+        nonlocal shared_handoff
+        if not intact() or (pointer is not None and pointer.drag is not None):
+            return
+        try:
+            proposal=convert_box_to_shared(arguments())
+            from UI.model.form_shared_box import build_shared_form_box
+            build_shared_form_box(proposal)
+        except (ValueError,RuntimeError) as error:
+            status.setText(tr(str(error)))
+            return
+        shared_handoff=proposal
+        dialog.reject()
 
     def picked(position):
         panel = getattr(owner, 'panel_inputs', None)
@@ -472,6 +563,10 @@ def open_form_box(owner, *, edit_id=None):
     display.currentIndexChanged.connect(queue)
     selection.currentIndexChanged.connect(reset_face_gesture)
     transform_button.clicked.connect(edit_selection)
+    inward_uv.toggled.connect(queue)
+    shared_axis.currentIndexChanged.connect(queue)
+    insert_shared.clicked.connect(insert_station)
+    shared_editor.clicked.connect(convert_shared)
     diagnose.clicked.connect(repair_body)
     buttons.accepted.connect(accept)
     buttons.rejected.connect(dialog.reject)
@@ -501,6 +596,9 @@ def open_form_box(owner, *, edit_id=None):
         manager.refresh_camera_clipping()
         plotter.render()
         dialog.deleteLater()
+    if shared_handoff is not None and intact(after=True):
+        from UI.main.form_shared_box_dialog import open_shared_form_box
+        return open_shared_form_box(owner,edit_id=edit_id,initial_args=shared_handoff)
     if not approved or candidate is None or not intact(after=True) or candidate.to_data() == graph.to_data():
         return False
     manager.install_parametric_graph(candidate, preserve_camera=part is not None,

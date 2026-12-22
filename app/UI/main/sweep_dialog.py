@@ -15,6 +15,8 @@ from UI.model.thin_tangent_chain import resolve_tangent_plan
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, sweep_curves, sweep_model_path
 from UI.model.sweep_scope import BOOL_OPERATIONS, SCOPE, available_sweep_targets
+from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_TAPER
+from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sweep_model_rail import (
     CIRCULAR_RAIL, MAX_RAIL_EDGES, MODEL_GUIDE_RAIL, native_guide_references, rebuild_model_guide,
@@ -144,6 +146,27 @@ class SweepDialog(QtWidgets.QDialog):
         self.orientation.setCurrentIndex(self.orientation.findData(settings.get('orientation', 'follow')))
         self.orientation.currentIndexChanged.connect(self._settings_changed)
         form.addRow(self.translate('Orientation'), self.orientation)
+        self.exact_parallel = QtWidgets.QCheckBox(self.translate('Exact Parallel Translation'), self)
+        self.exact_parallel.setObjectName('sweep-exact-parallel-translation')
+        self.exact_parallel.setToolTip(self.translate(
+            'Keep the section orientation fixed along an advancing path. Circles, ellipses, splines and holes are preserved.'))
+        self.exact_parallel.setChecked(settings.get(EXACT_PARALLEL_SWEEP, False))
+        self.exact_parallel.toggled.connect(self._settings_changed)
+        form.addRow(self.exact_parallel)
+        self.exact_parallel_taper = QtWidgets.QCheckBox(self.translate('Circular taper by plane height'), self)
+        self.exact_parallel_taper.setObjectName('sweep-exact-parallel-taper')
+        self.exact_parallel_taper.setToolTip(self.translate(
+            'Change circular outer and hole radii by the normal distance between profile planes, not by travel length.'))
+        self.exact_parallel_taper.setChecked(settings.get(EXACT_PARALLEL_TAPER, False))
+        form.addRow(self.exact_parallel_taper)
+        self.polygon_parallel_taper = QtWidgets.QCheckBox(self.translate('Polygon taper by plane height'), self)
+        self.polygon_parallel_taper.setObjectName('sweep-exact-polygon-taper')
+        self.polygon_parallel_taper.setToolTip(self.translate(
+            'Offset each straight side of a convex profile while keeping its corners and convex holes.'))
+        self.polygon_parallel_taper.setChecked(settings.get(POLYGON_PARALLEL_TAPER, False))
+        self.exact_parallel_taper.toggled.connect(self._switch_parallel_taper)
+        self.polygon_parallel_taper.toggled.connect(self._switch_parallel_taper)
+        form.addRow(self.polygon_parallel_taper)
         self.fraction = ExpressionSpinBox(self)
         self.fraction.setObjectName('sweep-distance-fraction')
         self.fraction.setDecimals(5)
@@ -778,6 +801,14 @@ class SweepDialog(QtWidgets.QDialog):
         self.choosing_surface = False
         self._refresh_preview()
 
+    def _switch_parallel_taper(self, checked):
+        if checked:
+            other = (self.polygon_parallel_taper if self.sender() is self.exact_parallel_taper
+                     else self.exact_parallel_taper)
+            with QtCore.QSignalBlocker(other):
+                other.setChecked(False)
+        self._settings_changed()
+
     def _settings_changed(self):
         if not self.choosing_profile:
             self._refresh_preview()
@@ -827,6 +858,9 @@ class SweepDialog(QtWidgets.QDialog):
         self._sync_pick_fields()
         self.analysis_group.setVisible(self.show_preview.isChecked())
         self.form.setRowVisible(self.certified_guide, self.guide_surface is not None)
+        self.form.setRowVisible(self.exact_parallel, self.orientation.currentData() == 'parallel')
+        self.form.setRowVisible(self.exact_parallel_taper, self.orientation.currentData() == 'parallel' and self.exact_parallel.isChecked())
+        self.form.setRowVisible(self.polygon_parallel_taper, self.orientation.currentData() == 'parallel' and self.exact_parallel.isChecked())
         has_rail = bool(self.guide or self.model_guide)
         self.form.setRowVisible(self.scaling, has_rail or self.choosing_guide)
         self.form.setRowVisible(self.exact_round_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
@@ -880,6 +914,12 @@ class SweepDialog(QtWidgets.QDialog):
                 if fraction != 1.:
                     selection['fraction'] = fraction
                 selection['orientation'] = self.orientation.currentData()
+                if selection['orientation'] == 'parallel' and self.exact_parallel.isChecked():
+                    selection[EXACT_PARALLEL_SWEEP] = True
+                    if self.exact_parallel_taper.isChecked():
+                        selection[EXACT_PARALLEL_TAPER] = True
+                    elif self.polygon_parallel_taper.isChecked():
+                        selection[POLYGON_PARALLEL_TAPER] = True
                 taper = self.taper.stored_expression() or self.taper.value()
                 if taper:
                     selection['sweep_taper'] = taper

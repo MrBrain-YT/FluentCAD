@@ -117,6 +117,9 @@ class PreferencesDialog(QtWidgets.QDialog):
                 label = self._field_labels[key] = QtWidgets.QLabel(title)
                 label.setBuddy(field)
                 field.setAccessibleName(title)
+                if key == 'quality':
+                    self._field_tips[key] = ('Automatic adjusts optional visual effects using measured native frames. '
+                                             'It does not change model geometry, picking or transparent display.')
                 if key == 'adaptive_navigation_graphics':
                     self._field_tips[key] = ('Temporarily pauses anti-aliasing only when dragging is slow; '
                                              'full quality returns on release.')

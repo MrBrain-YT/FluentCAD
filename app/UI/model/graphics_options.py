@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 
-GRAPHICS_PRESET_NAMES = ('Performance', 'Balanced', 'Quality', 'Custom')
+GRAPHICS_PRESET_NAMES = ('Performance', 'Balanced', 'Quality', 'Automatic', 'Custom')
 EFFECT_KEYS = ('edges', 'advanced_transparency')
 SCENE_LIGHTING = ('Off', 'Object Shadows', 'Ambient Occlusion')
 
@@ -20,6 +20,10 @@ class GraphicsOptions:
         preset = values.get('quality', 'Balanced')
         if preset == 'Performance':
             return cls(preset, False, False, 4)
+        if preset=='Automatic':
+            lighting=values.get('scene_lighting','Off')
+            return cls(preset,bool(values.get('edges',True)),bool(values.get('advanced_transparency',True)),8,
+                       lighting if lighting in SCENE_LIGHTING else 'Off')
         if preset not in GRAPHICS_PRESET_NAMES:
             preset = 'Balanced'
         lighting = values.get('scene_lighting', 'Off')

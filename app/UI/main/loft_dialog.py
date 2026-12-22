@@ -14,6 +14,10 @@ from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.axial_point_loft import AXIAL_POINT_TIPS
+from UI.model.polygon_point_loft import POLYGON_POINT_TIPS
+from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION
+from UI.model.elliptical_direction_bore import ELLIPTICAL_DIRECTION_BORE
+from UI.model.variable_axial_point_loft import VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS
 from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
 from UI.model.closed_rectangular_loft import RECTANGULAR_RING
 from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
@@ -389,6 +393,38 @@ class LoftDialog(QtWidgets.QDialog):
             mode.currentIndexChanged.connect(self._refresh_preview)
             weight.valueChanged.connect(self._refresh_preview)
             weight.editingFinished.connect(self._refresh_preview)
+        self.variable_axial = QtWidgets.QCheckBox(self.translate('Independent ellipse axes'), self)
+        self.variable_axial.setObjectName('loftVariableAxialPointTangency')
+        self.variable_axial.setToolTip(self.translate(
+            'Allow different ellipse widths and heights at coaxial stations. At least one point must be rounded.'))
+        self.variable_axial.setChecked(bool(self.edited_feature and
+                                            self.edited_feature.parameters.get(VARIABLE_AXIAL_TIPS, False)))
+        self.tip_form.addRow(self.variable_axial)
+        self.offset_axial = QtWidgets.QCheckBox(self.translate('Offset section centers'), self)
+        self.offset_axial.setObjectName('loftOffsetAxialCenters')
+        self.offset_axial.setToolTip(self.translate(
+            'Allow different centers and offset point tips while the section planes remain parallel.'))
+        self.offset_axial.setChecked(bool(self.edited_feature and
+                                          self.edited_feature.parameters.get(OFFSET_AXIAL_CENTERS, False)))
+        self.offset_axial.toggled.connect(self._refresh_preview)
+        self.tip_form.addRow(self.offset_axial)
+        self.rotated_axial = QtWidgets.QCheckBox(self.translate('Rotated ellipse sections'), self)
+        self.rotated_axial.setObjectName('loftRotatedAxialSections')
+        self.rotated_axial.setToolTip(self.translate(
+            'Allow different ellipse directions in parallel planes, with smooth changes in the section shape.'))
+        self.rotated_axial.setChecked(bool(self.edited_feature and
+                                           self.edited_feature.parameters.get(ROTATED_AXIAL_SECTIONS, False)))
+        self.rotated_axial.toggled.connect(self._refresh_preview)
+        self.tip_form.addRow(self.rotated_axial)
+        self.polygon_point = QtWidgets.QCheckBox(self.translate('Matched polygon point ends'), self)
+        self.polygon_point.setObjectName('loftPolygonPointTangency')
+        self.polygon_point.setToolTip(self.translate(
+            'Round the point of matching convex polygons. Match a corner in each section; side creases remain.'))
+        self.polygon_point.setChecked(bool(self.edited_feature and
+                                            self.edited_feature.parameters.get(POLYGON_POINT_TIPS, False)))
+        self.variable_axial.toggled.connect(self._change_point_section_law)
+        self.polygon_point.toggled.connect(self._change_point_section_law)
+        self.tip_form.addRow(self.polygon_point)
         layout.addLayout(self.tip_form)
         self.direction_form = QtWidgets.QFormLayout()
         self.direction_widgets = {}
@@ -426,6 +462,20 @@ class LoftDialog(QtWidgets.QDialog):
             for spin in (angle, weight, tangent_weight):
                 spin.valueChanged.connect(self._refresh_preview)
                 spin.editingFinished.connect(self._refresh_preview)
+        self.ellipse_end_conditions = QtWidgets.QCheckBox(self.translate('Ellipse End Conditions'), self)
+        self.ellipse_end_conditions.setObjectName('loftEllipseEndConditions')
+        self.ellipse_end_conditions.setToolTip(self.translate(
+            'Direction sets the angle in both principal-axis meridians. Tangent and Smooth use complete extrusion walls.'))
+        self.ellipse_end_conditions.setChecked(bool(params.get(ELLIPTICAL_DIRECTION, False)))
+        self.ellipse_end_conditions.toggled.connect(self._refresh_preview)
+        self.direction_form.addRow(self.ellipse_end_conditions)
+        self.ellipse_bore = QtWidgets.QCheckBox(self.translate('Concentric elliptical bore'), self)
+        self.ellipse_bore.setObjectName('loftEllipseDirectionBore')
+        self.ellipse_bore.setToolTip(self.translate(
+            'Keep one concentric hole with opposite inner and outer takeoff slopes. Direction only.'))
+        self.ellipse_bore.setChecked(bool(params.get(ELLIPTICAL_DIRECTION_BORE, False)))
+        self.ellipse_bore.toggled.connect(self._refresh_preview)
+        self.direction_form.addRow(self.ellipse_bore)
         layout.addLayout(self.direction_form)
         self.preview_analysis = SolidPreviewAnalysisPanel(self.manager, self, translate=self.translate)
         self.show_preview = preview_checkbox(self, self.translate, self._refresh_preview)
@@ -660,6 +710,18 @@ class LoftDialog(QtWidgets.QDialog):
             combo.setCurrentIndex(0)
         self._refresh_preview()
 
+    def _change_point_section_law(self, checked):
+        if checked:
+            if self.sender() is self.variable_axial:
+                with QtCore.QSignalBlocker(self.polygon_point):
+                    self.polygon_point.setChecked(False)
+            elif self.sender() is self.polygon_point:
+                with QtCore.QSignalBlocker(self.variable_axial):
+                    self.variable_axial.setChecked(False)
+                if not self.match_corners.isChecked():
+                    self.match_corners.setChecked(True)
+        self._refresh_preview()
+
     def _tip_parameters(self):
         selections = {}
         for side, (point, mode, weight) in self.tip_widgets.items():
@@ -673,15 +735,22 @@ class LoftDialog(QtWidgets.QDialog):
             if entry['mode'] == 'point_tangent':
                 entry['weight'] = weight.stored_expression() or weight.value()
             selections[side] = entry
+        rounded = any(entry['mode'] == 'point_tangent' for entry in selections.values())
+        self.tip_form.setRowVisible(self.variable_axial, rounded)
+        self.tip_form.setRowVisible(self.polygon_point, rounded)
+        self.tip_form.setRowVisible(self.offset_axial, rounded and self.variable_axial.isChecked())
+        self.tip_form.setRowVisible(self.rotated_axial, rounded and self.variable_axial.isChecked())
         return selections
 
     def _direction_parameters(self):
         takeoff, weights = {}, {}
+        any_support = False
         for side, (enabled, angle, weight, tangent_weight) in self.direction_widgets.items():
             angle.setVisible(enabled.isChecked())
             weight.setVisible(enabled.isChecked())
             active_end = self.end_sections.get(side)
             supported = any(rim[0] == side and rim[1] == active_end for rim in self.rim_modes)
+            any_support = any_support or supported
             tangent_weight.setVisible(supported)
             if enabled.isChecked():
                 takeoff[side] = {'angle': angle.stored_expression() or angle.value(),
@@ -690,6 +759,8 @@ class LoftDialog(QtWidgets.QDialog):
                 value = tangent_weight.stored_expression() or tangent_weight.value()
                 if value != 1.:
                     weights[side] = value
+        self.direction_form.setRowVisible(self.ellipse_end_conditions, bool(takeoff) or any_support)
+        self.direction_form.setRowVisible(self.ellipse_bore, bool(takeoff) and self.ellipse_end_conditions.isChecked())
         return takeoff, weights
 
     def _open_scene(self, profiles):
@@ -1584,7 +1655,7 @@ class LoftDialog(QtWidgets.QDialog):
                                     'rim_ends', 'closed', 'loft_tangent_edges', 'loft_point_tips',
                                     'loft_takeoff', 'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains',
                                     'loft_corner_refs', MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING,
-                                    AXIAL_POINT_TIPS, RECTANGLE_DIRECTION)}
+                                    AXIAL_POINT_TIPS, VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS, POLYGON_POINT_TIPS, ELLIPTICAL_DIRECTION, ELLIPTICAL_DIRECTION_BORE, RECTANGLE_DIRECTION)}
             feature = replace(self.edited_feature, parameters={**saved, **params})
         prefix = [*self.source_features, feature]
         preview = FeatureGraph(prefix, self.graph.parameters, previous=self.source_graph)
@@ -1660,14 +1731,22 @@ class LoftDialog(QtWidgets.QDialog):
                     if any(item['mode'] == 'point_tangent' for item in point_tips.values()):
                         first_wire = self._section_face(self.sections[0]).outer_wire().edges()
                         elliptical = len(first_wire) == 1 and first_wire[0].geom_type == cad.GeomType.ELLIPSE
-                        if (len(sections) > 1 or len(point_tips) > 1 or elliptical
+                        if self.polygon_point.isChecked():
+                            params[POLYGON_POINT_TIPS] = True
+                        elif self.variable_axial.isChecked():
+                            params[VARIABLE_AXIAL_TIPS] = True
+                            if self.offset_axial.isChecked():
+                                params[OFFSET_AXIAL_CENTERS] = True
+                            if self.rotated_axial.isChecked():
+                                params[ROTATED_AXIAL_SECTIONS] = True
+                        elif (len(sections) > 1 or len(point_tips) > 1 or elliptical
                                 or self.edited_feature is not None
                                 and self.edited_feature.parameters.get(AXIAL_POINT_TIPS, False)):
                             params[AXIAL_POINT_TIPS] = True
                 if takeoff:
                     params['loft_takeoff'] = takeoff
                     boundary = self._section_face(self.sections[0]).outer_wire().edges()
-                    if len(boundary) == 4 and all(edge.geom_type == cad.GeomType.LINE for edge in boundary):
+                    if not self.ellipse_end_conditions.isChecked() and len(boundary) == 4 and all(edge.geom_type == cad.GeomType.LINE for edge in boundary):
                         params[RECTANGLE_DIRECTION] = True
                 if weights:
                     params['loft_tangency_weights'] = weights
@@ -1701,6 +1780,10 @@ class LoftDialog(QtWidgets.QDialog):
                         raise ValueError(f'Pick a support face for {label} on the {name} section.')
                     params.setdefault('rim_ends', {}).setdefault(side, {})[rim] = {
                         'mode': mode, 'face': self.support_faces[key]}
+                if self.ellipse_end_conditions.isChecked() and (takeoff or params.get('rim_ends')):
+                    params[ELLIPTICAL_DIRECTION] = True
+                    if self.ellipse_bore.isChecked() and takeoff:
+                        params[ELLIPTICAL_DIRECTION_BORE] = True
                 shape, prefix, feature_id, candidate, rebuild_error = self._rebuild_preview(params)
                 if self.show_preview.isChecked():
                     preview = shape.solids()[-1] if params['operation'] == 'new_body' else shape

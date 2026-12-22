@@ -14,6 +14,17 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from UI.model.derive_solid import DERIVED_KINDS
+from UI.model.sheet_edge_flange import TEARDROP_HEM_ARCHIVE
+from UI.model.polygon_point_loft import POLYGON_POINT_ARCHIVE, POLYGON_POINT_TIPS
+from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION_ARCHIVE, ELLIPTICAL_DIRECTION
+from UI.model.elliptical_direction_bore import ELLIPTICAL_BORE_ARCHIVE, ELLIPTICAL_DIRECTION_BORE
+from UI.model.profile_identity import ELLIPSE_PROFILE_ARCHIVE
+from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER_ARCHIVE, POLYGON_PARALLEL_TAPER
+from UI.model.parallel_sweep_native import (EXACT_PARALLEL_ARCHIVE, EXACT_PARALLEL_SWEEP,
+                                           EXACT_PARALLEL_TAPER_ARCHIVE, EXACT_PARALLEL_TAPER)
+from UI.model.variable_axial_point_loft import (VARIABLE_AXIAL_ARCHIVE, VARIABLE_AXIAL_TIPS,
+                                               OFFSET_AXIAL_ARCHIVE, OFFSET_AXIAL_CENTERS,
+                                               ROTATED_AXIAL_ARCHIVE, ROTATED_AXIAL_SECTIONS)
 from UI.model.derive_parameters import DERIVE_PARAMETER_ARCHIVE, DERIVE_LINK_KINDS, PARAMETER_LINKS
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.model.timeline import validate_timeline
@@ -131,7 +142,8 @@ from UI.model.split_face_projected_edges import (
     NATIVE_EDGE_SPLIT_VERSION, NATIVE_SPLIT_EDGE,
 )
 from UI.model.fillet_chord import CIRCULAR_CHORD_ARCHIVE, circular_chord_used
-from UI.model.fillet_radius_law import ARC_RADIUS_ARCHIVE, arc_radius_archive_used
+from UI.model.native_chord_fillet import NATIVE_CHORD_ARCHIVE,native_chord_used
+from UI.model.fillet_radius_law import (ARC_RADIUS_ARCHIVE, arc_radius_archive_used,NATIVE_RADIUS_ARCHIVE,native_radius_archive_used)
 from UI.model.circular_chamfer import CIRCULAR_CHAMFER_ARCHIVE, circular_chamfer_used
 from UI.model.full_round_fillet import EXTENDED_ROUND_ARCHIVE, extended_full_round_used
 from UI.model.thread_stations import THREAD_STATION_ARCHIVE, uses_thread_stations
@@ -659,8 +671,10 @@ def _feature_records(manifest, kind):
 
 
 
-def _uses_concentric_profile_identity(manifest):
-    from UI.model.profile_identity import has_radius_source_boundary
+def _uses_concentric_profile_identity(manifest, *, ellipse=False):
+    from UI.model.profile_identity import has_radius_source_boundary, has_ellipse_source_boundary
+
+    test_boundary = has_ellipse_source_boundary if ellipse else has_radius_source_boundary
 
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict):
@@ -672,7 +686,7 @@ def _uses_concentric_profile_identity(manifest):
         while nodes:
             data = nodes.pop()
             if isinstance(data, dict):
-                if has_radius_source_boundary(data.get('profile_key')):
+                if test_boundary(data.get('profile_key')):
                     return True
                 nodes.extend(x for x in data.values() if isinstance(x, (list, dict)))
             elif isinstance(data, list):
@@ -697,6 +711,20 @@ def _uses_arc_radius(manifest):
     used = False
     for args in _feature_records(manifest, 'fillet'):
         used |= arc_radius_archive_used(args)
+    return used
+
+
+def _uses_native_chord(manifest):
+    used=False
+    for args in _feature_records(manifest,'fillet'):
+        used|=native_chord_used(args)
+    return used
+
+
+def _uses_native_radius(manifest):
+    used=False
+    for args in _feature_records(manifest,'fillet'):
+        used|=native_radius_archive_used(args)
     return used
 
 
@@ -918,7 +946,15 @@ def _sketch_construction_archive_version(manifest):
     return version
 
 
-_FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211)
+from UI.model.form_box import (FORM_BOX_INWARD_UV, FORM_BOX_INWARD_UV_ARCHIVE,
+                               FORM_BOX_AXIS_KNOTS, FORM_BOX_AXIS_KNOTS_ARCHIVE)
+
+from UI.model.form_warped_bridge import WARPED_BRIDGE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE, CURVATURE_BRIDGE_ARCHIVE
+from UI.model.form_shared_box import (SHARED_VOLUME_CAGE, SHARED_BOX_ARCHIVE, SHARED_EXTENDED_CAGE, SHARED_EXTENDED_ARCHIVE)
+from UI.model.multi_rail_patch import (MULTI_RAILS, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINTS, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAILS, NATIVE_RAIL_PATCH_ARCHIVE)
+
+_FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211, FORM_BOX_INWARD_UV_ARCHIVE,
+                           FORM_BOX_AXIS_KNOTS_ARCHIVE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE_ARCHIVE, SHARED_BOX_ARCHIVE, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAIL_PATCH_ARCHIVE, SHARED_EXTENDED_ARCHIVE)
 
 
 def _form_archive_version(manifest):
@@ -934,13 +970,20 @@ def _form_archive_version(manifest):
             kind = step.get('kind')
             required = 0
             if kind in ('bezier_surface', 'patch_rectangular_bezier_rail'):
-                required = 150
+                required = (NATIVE_RAIL_PATCH_ARCHIVE if kind == 'patch_rectangular_bezier_rail' and NATIVE_RAILS in args
+                            else RAIL_POINT_PATCH_ARCHIVE if kind == 'patch_rectangular_bezier_rail' and RAIL_POINTS in args
+                            else MULTI_RAIL_PATCH_ARCHIVE if kind == 'patch_rectangular_bezier_rail' and MULTI_RAILS in args else 150)
             elif kind == 'form_box':
-                required = 151
+                required = (SHARED_EXTENDED_ARCHIVE if SHARED_EXTENDED_CAGE in args else
+                            SHARED_BOX_ARCHIVE if SHARED_VOLUME_CAGE in args else
+                            FORM_BOX_AXIS_KNOTS_ARCHIVE if FORM_BOX_AXIS_KNOTS in args else
+                            FORM_BOX_INWARD_UV_ARCHIVE if FORM_BOX_INWARD_UV in args else 151)
             elif kind == 'form_plane':
                 required = 211 if 'extension_side' in args else 193 if 'creases' in args else 151
             elif kind == 'form_bridge':
-                required = 194 if UNION_TRANSVERSE in args else 154
+                required = (CURVATURE_BRIDGE_ARCHIVE if CURVATURE_BRIDGE in args else
+                            WARPED_BRIDGE_ARCHIVE if WARPED_BRIDGE in args else
+                            194 if UNION_TRANSVERSE in args else 154)
             version = max(version, required)
     return version
 
@@ -1424,13 +1467,18 @@ def _legacy_relief_archive_version(manifest):
 
 
 
-_SHEET_ARCHIVE_VERSIONS = (145, 146, 147, 148, 152, 153, 158, 167, 168, 169, 180, 181, 182, 183, 214)
+from UI.model.sheet_corner_relief import ASYMMETRIC_RELIEF_ARCHIVE
+from UI.model.sheet_perimeter_relief import PERIMETER_RELIEF, PERIMETER_RELIEF_ARCHIVE
+
+_SHEET_ARCHIVE_VERSIONS = (145, 146, 147, 148, 152, 153, 158, 167, 168, 169, 180, 181, 182, 183, 214,
+                           TEARDROP_HEM_ARCHIVE, ASYMMETRIC_RELIEF_ARCHIVE, PERIMETER_RELIEF_ARCHIVE)
 
 
 def _sheet_archive_version(manifest):
     from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
-    from UI.model.sheet_corner_relief import CORNER_BASE_CUTOUTS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH
-    from UI.model.sheet_edge_flange import FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT, FLANGE_TARGET_PLANE
+    from UI.model.sheet_corner_relief import (CORNER_BASE_CUTOUTS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH,
+                                              CORNER_Y_SETBACK)
+    from UI.model.sheet_edge_flange import FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT, FLANGE_TARGET_PLANE, TEARDROP_HEM
     from UI.model.sheet_unfold import FOLD_HISTORY_KINDS, UNFOLD_HOLE_KIND
 
     required = 0
@@ -1440,7 +1488,8 @@ def _sheet_archive_version(manifest):
                            else 145)
     for args in _feature_records(manifest, 'sheet_edge_flange'):
         relieved = bool((RELIEF_KEYS | {RELIEF_MODE}) & args.keys())
-        required = max(required, 181 if FLANGE_PROJECTED_HEIGHT in args and relieved
+        required = max(required, TEARDROP_HEM_ARCHIVE if TEARDROP_HEM in args
+                       else 181 if FLANGE_PROJECTED_HEIGHT in args and relieved
                        else 180 if FLANGE_PROJECTED_HEIGHT in args
                        else 153 if FLANGE_HEIGHT_DATUM in args
                        else 152 if FLANGE_TARGET_PLANE in args
@@ -1453,14 +1502,18 @@ def _sheet_archive_version(manifest):
     if any(_feature_records(manifest, 'sheet_line_bend')):
         required = max(required, 168)
     for args in _feature_records(manifest, 'sheet_corner_relief'):
-        required = max(required, 214 if CORNER_Y_LENGTH in args or args.get(CORNER_RELIEF_PROFILE) == 'triangle'
+        required = max(required, PERIMETER_RELIEF_ARCHIVE if PERIMETER_RELIEF in args
+                       else ASYMMETRIC_RELIEF_ARCHIVE if CORNER_Y_SETBACK in args
+                       else 214 if CORNER_Y_LENGTH in args or args.get(CORNER_RELIEF_PROFILE) == 'triangle'
                        else 183 if CORNER_BASE_CUTOUTS in args else 182 if CORNER_RELIEF_PROFILE in args else 169)
     return required
 
 
+from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY,COONS_PATCH_ARCHIVE
+
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
                              202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
-                             PARAMETRIC_SURFACE_EXTEND_VERSION, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE)
+                             PARAMETRIC_SURFACE_EXTEND_VERSION, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE)
 
 
 def _surface_archive_version(manifest):
@@ -1478,6 +1531,7 @@ def _surface_archive_version(manifest):
         (161, ('offset_conical_surface',), None),
         (187, (BOUNDARY_PATCH_KIND,), lambda args: ANALYTIC_PATCH_BOUNDARY in args),
         (188, (BOUNDARY_PATCH_KIND,), lambda args: SPATIAL_PATCH_BOUNDARY in args),
+        (COONS_PATCH_ARCHIVE,(BOUNDARY_PATCH_KIND,),lambda args: COONS_SPATIAL_BOUNDARY in args),
         (189, CYLINDRICAL_THICKEN_KINDS, lambda args: CYLINDRICAL_SECTOR_THICKEN in args),
         (190, (CYLINDER_EXTEND_KIND,), lambda args: CYLINDER_SECTOR_EXTEND in args),
         (191, (UNTRIM_KIND,), lambda args: args.get('remove') == SELECTIVE_UNTRIM),
@@ -1778,6 +1832,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               MIXED_RULE_ARCHIVE if _uses_mixed_rule(manifest) else 0,
                               CIRCULAR_CHORD_ARCHIVE if _uses_circular_chord(manifest) else 0,
                               ARC_RADIUS_ARCHIVE if _uses_arc_radius(manifest) else 0,
+                              NATIVE_RADIUS_ARCHIVE if _uses_native_radius(manifest) else 0,
+                              NATIVE_CHORD_ARCHIVE if _uses_native_chord(manifest) else 0,
                               CIRCULAR_CHAMFER_ARCHIVE if _uses_circular_chamfer(manifest) else 0,
                               EXTENDED_ROUND_ARCHIVE if _uses_extended_round(manifest) else 0,
                               THREAD_STATION_ARCHIVE if _uses_thread_stations(manifest) else 0,
@@ -1787,6 +1843,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               ROUND_HOLE_LIMIT_ARCHIVE if _uses_round_hole_limit(manifest) else 0,
                               HOLE_REFERENCE_ARCHIVE if _uses_circular_hole_reference(manifest) else 0,
                               MODEL_GUIDE_ARCHIVE if _uses_native_sweep_guide(manifest) else 0,
+                              EXACT_PARALLEL_ARCHIVE if any(EXACT_PARALLEL_SWEEP in args for args in _feature_records(manifest, 'sweep')) else 0,
+                              EXACT_PARALLEL_TAPER_ARCHIVE if any(EXACT_PARALLEL_TAPER in args for args in _feature_records(manifest, 'sweep')) else 0,
+                              POLYGON_PARALLEL_TAPER_ARCHIVE if any(POLYGON_PARALLEL_TAPER in args for args in _feature_records(manifest, 'sweep')) else 0,
                               _sketch_construction_archive_version(manifest),
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
@@ -1831,6 +1890,13 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
                               _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
                               _EXTENDED_LOFT_ARCHIVE_VERSION if _uses_extended_loft(manifest) else 0,
+                              VARIABLE_AXIAL_ARCHIVE if any(VARIABLE_AXIAL_TIPS in args for args in _feature_records(manifest, 'loft')) else 0,
+                              OFFSET_AXIAL_ARCHIVE if any(OFFSET_AXIAL_CENTERS in args for args in _feature_records(manifest, 'loft')) else 0,
+                              ROTATED_AXIAL_ARCHIVE if any(ROTATED_AXIAL_SECTIONS in args for args in _feature_records(manifest, 'loft')) else 0,
+                              POLYGON_POINT_ARCHIVE if any(POLYGON_POINT_TIPS in args for args in _feature_records(manifest, 'loft')) else 0,
+                              ELLIPTICAL_DIRECTION_ARCHIVE if any(ELLIPTICAL_DIRECTION in args for args in _feature_records(manifest, 'loft')) else 0,
+                              ELLIPTICAL_BORE_ARCHIVE if any(ELLIPTICAL_DIRECTION_BORE in args for args in _feature_records(manifest, 'loft')) else 0,
+                              ELLIPSE_PROFILE_ARCHIVE if _uses_concentric_profile_identity(manifest, ellipse=True) else 0,
                               _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0,
                               _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION if _uses_reviewed_pattern_compute(manifest) else 0,
                               _PARALLEL_JOINT_ARCHIVE_VERSION if _uses_parallel_joints(manifest) else 0,
@@ -2211,7 +2277,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          MESH_COMPONENT_POSE_ARCHIVE,
                                                                          ORIGIN_WITNESS_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
-                                                                         ARC_RADIUS_ARCHIVE,
+                                                                         ARC_RADIUS_ARCHIVE,NATIVE_RADIUS_ARCHIVE,NATIVE_CHORD_ARCHIVE,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
                                                                          EXTENDED_ROUND_ARCHIVE,
                                                                          THREAD_STATION_ARCHIVE,
@@ -2221,6 +2287,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ROUND_HOLE_LIMIT_ARCHIVE,
                                                                          HOLE_REFERENCE_ARCHIVE,
                                                                          MODEL_GUIDE_ARCHIVE,
+                                                                         EXACT_PARALLEL_ARCHIVE,
+                                                                         EXACT_PARALLEL_TAPER_ARCHIVE,
+                                                                         POLYGON_PARALLEL_TAPER_ARCHIVE,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          TRANSLATION_ARCHIVE,
                                                                          DERIVE_PARAMETER_ARCHIVE,
@@ -2238,6 +2307,13 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _LINKED_COIL_ARCHIVE_VERSION,
                                                                          _TRI_CORNER_ARCHIVE_VERSION,
                                                                          _EXTENDED_LOFT_ARCHIVE_VERSION,
+                                                                         VARIABLE_AXIAL_ARCHIVE,
+                                                                         OFFSET_AXIAL_ARCHIVE,
+                                                                         ROTATED_AXIAL_ARCHIVE,
+                                                                         POLYGON_POINT_ARCHIVE,
+                                                                         ELLIPTICAL_DIRECTION_ARCHIVE,
+                                                                         ELLIPTICAL_BORE_ARCHIVE,
+                                                                         ELLIPSE_PROFILE_ARCHIVE,
                                                                          _SPATIAL_PATTERN_ARCHIVE_VERSION,
                                                                          _REVIEWED_PATTERN_COMPUTE_ARCHIVE_VERSION,
                                                                          _PARALLEL_JOINT_ARCHIVE_VERSION,
@@ -2434,6 +2510,27 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _SPATIAL_PATTERN_ARCHIVE_VERSION
                     and _uses_spatial_component_pattern(manifest) != (version == _SPATIAL_PATTERN_ARCHIVE_VERSION)):
                 raise ValueError('Invalid spatial component pattern archive version.')
+            ellipse_identity = _uses_concentric_profile_identity(manifest, ellipse=True)
+            if version <= ELLIPSE_PROFILE_ARCHIVE and ellipse_identity != (version == ELLIPSE_PROFILE_ARCHIVE):
+                raise ValueError('Invalid concentric ellipse profile identity archive version.')
+            ellipse_bore = any(ELLIPTICAL_DIRECTION_BORE in args for args in _feature_records(manifest, 'loft'))
+            if version <= ELLIPTICAL_BORE_ARCHIVE and ellipse_bore != (version == ELLIPTICAL_BORE_ARCHIVE):
+                raise ValueError('Invalid elliptical Direction bore archive version.')
+            ellipse_end = any(ELLIPTICAL_DIRECTION in args for args in _feature_records(manifest, 'loft'))
+            if version <= ELLIPTICAL_DIRECTION_ARCHIVE and ellipse_end != (version == ELLIPTICAL_DIRECTION_ARCHIVE):
+                raise ValueError('Invalid Ellipse End Conditions archive version.')
+            polygon_point = any(POLYGON_POINT_TIPS in args for args in _feature_records(manifest, 'loft'))
+            if version <= POLYGON_POINT_ARCHIVE and polygon_point != (version == POLYGON_POINT_ARCHIVE):
+                raise ValueError('Invalid polygon Point Tangent archive version.')
+            rotated_axial = any(ROTATED_AXIAL_SECTIONS in args for args in _feature_records(manifest, 'loft'))
+            if version <= ROTATED_AXIAL_ARCHIVE and rotated_axial != (version == ROTATED_AXIAL_ARCHIVE):
+                raise ValueError('Invalid rotated Point Tangent archive version.')
+            offset_axial = any(OFFSET_AXIAL_CENTERS in args for args in _feature_records(manifest, 'loft'))
+            if version <= OFFSET_AXIAL_ARCHIVE and offset_axial != (version == OFFSET_AXIAL_ARCHIVE):
+                raise ValueError('Invalid offset Point Tangent archive version.')
+            variable_axial = any(VARIABLE_AXIAL_TIPS in args for args in _feature_records(manifest, 'loft'))
+            if version <= VARIABLE_AXIAL_ARCHIVE and variable_axial != (version == VARIABLE_AXIAL_ARCHIVE):
+                raise ValueError('Invalid variable Point Tangent archive version.')
             if (version <= _EXTENDED_LOFT_ARCHIVE_VERSION
                     and _uses_extended_loft(manifest) != (version == _EXTENDED_LOFT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid extended Loft archive version.')
@@ -2535,6 +2632,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= ARC_RADIUS_ARCHIVE
                     and _uses_arc_radius(manifest) != (version == ARC_RADIUS_ARCHIVE)):
                 raise ValueError('Invalid circular-arc radius law archive version.')
+            if ((version < NATIVE_RADIUS_ARCHIVE and _uses_native_radius(manifest))
+                    or (version == NATIVE_RADIUS_ARCHIVE and not _uses_native_radius(manifest))):
+                raise ValueError('Invalid native varying-radius law archive version.')
+            if ((version < NATIVE_CHORD_ARCHIVE and _uses_native_chord(manifest))
+                    or (version == NATIVE_CHORD_ARCHIVE and not _uses_native_chord(manifest))):
+                raise ValueError('Invalid native chord Fillet archive version.')
             if (version <= CIRCULAR_CHAMFER_ARCHIVE
                     and _uses_circular_chamfer(manifest) != (version == CIRCULAR_CHAMFER_ARCHIVE)):
                 raise ValueError('Invalid circular Chamfer archive version.')
@@ -2559,6 +2662,15 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= HOLE_REFERENCE_ARCHIVE
                     and _uses_circular_hole_reference(manifest) != (version == HOLE_REFERENCE_ARCHIVE)):
                 raise ValueError('Invalid circular Hole position reference archive version.')
+            polygon_taper = any(POLYGON_PARALLEL_TAPER in args for args in _feature_records(manifest, 'sweep'))
+            if version <= POLYGON_PARALLEL_TAPER_ARCHIVE and polygon_taper != (version == POLYGON_PARALLEL_TAPER_ARCHIVE):
+                raise ValueError('Invalid Exact Polygon Taper archive version.')
+            exact_taper = any(EXACT_PARALLEL_TAPER in args for args in _feature_records(manifest, 'sweep'))
+            if version <= EXACT_PARALLEL_TAPER_ARCHIVE and exact_taper != (version == EXACT_PARALLEL_TAPER_ARCHIVE):
+                raise ValueError('Invalid Exact Parallel Taper archive version.')
+            exact_parallel = any(EXACT_PARALLEL_SWEEP in args for args in _feature_records(manifest, 'sweep'))
+            if version <= EXACT_PARALLEL_ARCHIVE and exact_parallel != (version == EXACT_PARALLEL_ARCHIVE):
+                raise ValueError('Invalid Exact Parallel Sweep archive version.')
             if (version <= MODEL_GUIDE_ARCHIVE
                     and _uses_native_sweep_guide(manifest) != (version == MODEL_GUIDE_ARCHIVE)):
                 raise ValueError('Invalid native Sweep guide archive version.')

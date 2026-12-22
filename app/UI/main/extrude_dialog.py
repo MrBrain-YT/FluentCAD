@@ -3299,9 +3299,27 @@ class SolidFeatureDialog(ExtrudeDialog):
                  group.radius, group.end_radius if group.variable else None,
                  tuple(group.points) if group.variable else (), group.chord,
                  not group.variable or not group.tangent,
-                 group.variable and len(group.edges) == 1 and self._edge_is_circular(group.edges[0]),
-                 group.chord and any(self._edge_is_circular(i) for i in self._fillet_selection(group)))
+                 group.variable and len(group.edges) == 1 and self._radius_curve_kind(group.edges[0]),
+                 group.chord and self._chord_curve_kind(self._fillet_selection(group)))
                 for group in self.fillet_sets]
+
+    def _radius_curve_kind(self,index):
+        edges=self.manager.current_part.edges()
+        if not 0<=index<len(edges):return False
+        kind=edges[index].geom_type
+        if kind==cad.GeomType.CIRCLE:return True
+        if kind==cad.GeomType.ELLIPSE:return 'ellipse'
+        if kind in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE):return 'polynomial'
+        return False
+
+    def _chord_curve_kind(self,indices):
+        edges=self.manager.current_part.edges()
+        native=any(isinstance(self._radius_curve_kind(i),str) or
+                   self._edge_is_circular(i) and not edges[i].is_closed for i in indices)
+        circular=any(self._edge_is_circular(i) and edges[i].is_closed for i in indices)
+        if native and circular:
+            raise ValueError('Use separate chord groups for circular and native spline rims.')
+        return 'native' if native else circular
 
     def _edge_is_circular(self, index):
         edges = self.manager.current_part.edges()
@@ -3367,7 +3385,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         cache = getattr(self, '_radius_point_edge_cache', None)
         if cache is None or cache[0] is not shape or cache[1] != index:
             try:
-                ends = radius_point_endpoints(shape, index, circular=self._edge_is_circular(index))
+                kind=self._radius_curve_kind(index)
+                ends = radius_point_endpoints(shape,index,circular=kind is True,native=kind if isinstance(kind,str) else None)
             except (ValueError, RuntimeError, IndexError):
                 ends = None
             cache = self._radius_point_edge_cache = shape, index, ends
@@ -3386,7 +3405,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             return
         start, end = map(np.asarray, endpoints)
         percentages = [0., *(point[0] for point in group.points), 100.]
-        if self._edge_is_circular(self.edge_indices[0]):
+        if self._radius_curve_kind(self.edge_indices[0]):
             positions = arc_station_positions(self.manager.current_part, self.edge_indices[0], start, end, percentages)
         else:
             positions = [start + (end - start) * p / 100 for p in percentages]

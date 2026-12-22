@@ -93,7 +93,8 @@ def commit_parametric_operation(manager, dialog):
                                             'second_setback': second, 'flip': flip}}
     elif kind == 'fillet_selected':
         from UI.model.fillet_chord import CIRCULAR_CHORD
-        from UI.model.fillet_radius_law import ARC_RADIUS_LAW
+        from UI.model.native_chord_fillet import NATIVE_CHORD
+        from UI.model.fillet_radius_law import ARC_RADIUS_LAW,NATIVE_RADIUS_LAW
 
         kind = 'fillet'
         groups = []
@@ -101,15 +102,19 @@ def commit_parametric_operation(manager, dialog):
             curved = len(points) > 3 and points[3]
             round_chord = len(points) > 4 and points[4]
             group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names,
-                                               body_frame=curved or round_chord or bool(corner and corner.active)) for i in indices],
+                                               body_frame=bool(curved or round_chord or (corner and corner.active))) for i in indices],
                      'radius': radius}
             if len(points) > 1 and points[1]:
                 group['chord_length'] = group.pop('radius')
             if len(points) > 2 and points[2]:
                 group['reviewed_edges'] = True
-            if curved:
+            if isinstance(curved,str):
+                group[NATIVE_RADIUS_LAW]=curved
+            elif curved:
                 group[ARC_RADIUS_LAW] = True
-            if round_chord:
+            if round_chord=='native':
+                group[NATIVE_CHORD]=True
+            elif round_chord:
                 group[CIRCULAR_CHORD] = True
             if end is not None:
                 group['end_radius'] = end

@@ -181,7 +181,7 @@ class CornerFlatPattern:
     area: float
     allowance: float
     outline: tuple
-    bend_guides: tuple[BendGuide, BendGuide]
+    bend_guides: tuple[BendGuide, ...]
     outline_arcs: tuple = ()
     holes: tuple = ()
     rectangles: tuple = ()
@@ -209,6 +209,7 @@ class CornerFlatPatternInput:
         x, y = layout.stock
         sx, sy = layout.outward
         s = layout.setback
+        ys = layout.y_setback
         length, width = x + extension_x, y + extension_y
 
         def point(u, v):
@@ -217,9 +218,9 @@ class CornerFlatPatternInput:
             return u if sx > 0 else length - u, v if sy > 0 else width - v
 
         outline_arcs = ()
-        profile_start = ((0., 0.), (length, 0.), (length, y - s))
+        profile_start = ((0., 0.), (length, 0.), (length, y - ys))
         profile_end = ((x - s, width), (0., width))
-        middle = ((x, y - s), (x - s, y)) if layout.round_cutout or layout.triangular_cutout else ((x - s, y - s),)
+        middle = ((x, y - ys), (x - s, y)) if layout.round_cutout or layout.triangular_cutout else ((x - s, y - ys),)
         profile = (*profile_start, *middle, *profile_end)
         if sx != sy:
             profile = (profile[0], *reversed(profile[1:]))
@@ -232,7 +233,7 @@ class CornerFlatPatternInput:
             outline_arcs = ((profile.index(arc_start), point(x - diagonal, y - diagonal)),)
 
         def x_guide(at):
-            return point(x + at, 0.), point(x + at, y - s)
+            return point(x + at, 0.), point(x + at, y - ys)
 
         def y_guide(at):
             return point(0., y + at), point(x - s, y + at)
@@ -246,7 +247,7 @@ class CornerFlatPatternInput:
         dx, dy = extension_x if sx < 0 else 0., extension_y if sy < 0 else 0.
         holes = tuple((u + dx, v + dy, r) for u, v, r in layout.holes)
         rectangles = tuple((u + dx, v + dy, w, h, angle) for u, v, w, h, angle in layout.rectangles)
-        area = x * y - layout.cutout_area + extension_x * (y - s) + extension_y * (x - s)
+        area = x * y - layout.cutout_area + extension_x * (y - ys) + extension_y * (x - s)
         area -= sum(math.pi * r * r for _, _, r in holes)
         area -= sum(w * h for _, _, w, h, _ in rectangles)
         # Preserve the legacy shared per-bend readout for symmetric
@@ -330,6 +331,13 @@ def pattern_input_from_history(features, results, feature_id, values_for):
             return line_bend_flat_source(base, edge, results, values_for)[1]
         base_values, edge_values = values_for(base.id), values_for(edge.id)
         if edge.kind == SHEET_CORNER_RELIEF_KIND:
+            from UI.model.sheet_perimeter_relief import PERIMETER_RELIEF, PerimeterFlatPatternInput, perimeter_layout
+
+            if PERIMETER_RELIEF in edge.parameters:
+                layout = perimeter_layout(results[base.input_id], base.parameters, edge.parameters,
+                                          lambda value: number(value, edge_values),
+                                          lambda value: number(value, base_values))
+                return PerimeterFlatPatternInput(layout, base.parameters['rule'].get('k_factor', .5))
             layout = corner_relief_layout(results[base.input_id], base.parameters, edge.parameters,
                                           lambda value: number(value, edge_values),
                                           lambda value: number(value, base_values))
@@ -530,7 +538,9 @@ def export_bend_table_csv(spec, k, path, *, before_write=None):
     """Export every visible bend with the same developed coordinates as the DXF."""
     from UI.model.sheet_parallel_bends import StripSpec
 
-    if not isinstance(spec, (FlatPatternInput, CornerFlatPatternInput, StripSpec)):
+    from UI.model.sheet_perimeter_relief import PerimeterFlatPatternInput
+
+    if not isinstance(spec, (FlatPatternInput, CornerFlatPatternInput, PerimeterFlatPatternInput, StripSpec)):
         raise ValueError('Choose a supported flat pattern for the bend table.')
     options = flat_pattern_parameters(k, True, False)
     pattern = spec.develop(options['k'])
@@ -546,7 +556,7 @@ def export_bend_table_csv(spec, k, path, *, before_write=None):
                               for point in segment for coord in point))
                 for index, (guide, bend, allowance) in enumerate(
                     zip(pattern.bend_guides, spec.bends, pattern.allowances, strict=True), 1)]
-    elif isinstance(spec, CornerFlatPatternInput):
+    elif isinstance(spec, (CornerFlatPatternInput, PerimeterFlatPatternInput)):
         columns = MULTI_BEND_TABLE_COLUMNS
         allowances = pattern.allowances or (pattern.allowance, pattern.allowance)
         rows = [(index, directions[guide.direction], angle, radius, spec.layout.thickness, options['k'],

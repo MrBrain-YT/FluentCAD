@@ -80,9 +80,25 @@ def _loft_result(solid, operation, base, tangent_edges, scope_indices):
 def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=None, hole_matches=None,
                       centerline=(), operation='new_body', closed=False, tangent_edges=None, point_tips=None,
                       takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None, ordered_centerline=False, closed_rectangle=False, closed_rotating_ellipse=False,
-                      axial_point_tangent=False, rectangle_direction=False):
+                      axial_point_tangent=False, rectangle_direction=False, variable_axial_tangent=False, offset_axial_centers=False, rotated_axial_sections=False, polygon_point_tangent=False, elliptical_direction=False, elliptical_direction_bore=False):
+    if (type(polygon_point_tangent) is not bool
+            or polygon_point_tangent and (not point_tips or axial_point_tangent or variable_axial_tangent)):
+        raise ValueError('Choose one Point Tangent section law.')
+    if (type(elliptical_direction_bore) is not bool
+            or elliptical_direction_bore and not elliptical_direction):
+        raise ValueError('Concentric bore requires Ellipse End Conditions.')
+    if (type(elliptical_direction) is not bool or elliptical_direction and
+            (rectangle_direction or point_tips or closed or matched_corners is not None)):
+        raise ValueError('Ellipse End Conditions use an open Loft without point ends or matching corners.')
     if type(rectangle_direction) is not bool or rectangle_direction and not takeoff:
         raise ValueError('Choose a Takeoff Angle for Rectangular Direction.')
+    if type(rotated_axial_sections) is not bool or rotated_axial_sections and not variable_axial_tangent:
+        raise ValueError('Rotated sections require independent ellipse axes.')
+    if type(offset_axial_centers) is not bool or offset_axial_centers and not variable_axial_tangent:
+        raise ValueError('Offset section centers require independent ellipse axes.')
+    if (type(variable_axial_tangent) is not bool
+            or variable_axial_tangent and (not point_tips or axial_point_tangent)):
+        raise ValueError('Choose one Point Tangent section law.')
     if type(axial_point_tangent) is not bool or axial_point_tangent and not point_tips:
         raise ValueError('Choose at least one Point Tangent end for an axial point Loft.')
     if type(closed_rectangle) is not bool or closed_rectangle and not closed:
@@ -94,6 +110,15 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
         raise ValueError('Choose a valid Closed Loft setting.')
     if tangent_edges not in (None, 'merge', 'keep'):
         raise ValueError('Choose Merge or Keep for Loft Tangent Edges.')
+    if polygon_point_tangent:
+        from UI.model.polygon_point_loft import polygon_point_tangent_loft
+
+        if matched_corners is None:
+            raise ValueError('Match one corner in each polygon Point Tangent section.')
+        if closed or guides or ends or rim_ends or hole_matches or centerline or takeoff or tangency_weights:
+            raise ValueError('Polygon Point Tangent does not use guides or other end conditions.')
+        solid = polygon_point_tangent_loft(profiles, matched_corners, point_tips)
+        return _loft_result(solid, operation, base, tangent_edges, scope_indices)
     if matched_corners is not None:
         from UI.model.loft_corner_mapping import build_corner_matched_loft
 
@@ -122,7 +147,12 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
 
         if guides or ends or rim_ends or hole_matches or centerline or takeoff or tangency_weights:
             raise ValueError('Loft point ends do not use guides, hole matching or face continuity.')
-        if axial_point_tangent:
+        if variable_axial_tangent:
+            from UI.model.variable_axial_point_loft import variable_axial_point_loft
+
+            solid = variable_axial_point_loft(profiles, point_tips, allow_offset=offset_axial_centers,
+                                               allow_rotation=rotated_axial_sections)
+        elif axial_point_tangent:
             from UI.model.axial_point_loft import axial_point_tangent_loft
 
             solid = axial_point_tangent_loft(profiles, point_tips)
@@ -134,6 +164,26 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
     rim_ends = rim_ends or {}
     hole_matches = hole_matches or {}
     try:
+        if elliptical_direction_bore:
+            from UI.model.elliptical_direction_bore import elliptical_direction_bore_loft
+
+            if guides or centerline or hole_matches or ends or rim_ends or tangency_weights:
+                raise ValueError('Elliptical Direction bore uses one concentric hole and no guides or face continuity.')
+            solid = elliptical_direction_bore_loft(profiles, takeoff or {})
+            return _loft_result(solid, operation, base, tangent_edges, scope_indices)
+        if elliptical_direction:
+            from UI.model.elliptical_direction_loft import elliptical_direction_loft
+
+            if guides or centerline or hole_matches or any(profile.inner_wires() for profile in profiles):
+                raise ValueError('Ellipse End Conditions use no guides or holes.')
+            conditions = dict(ends or {})
+            for side, rims in rim_ends.items():
+                if rims.keys() - {0}:
+                    raise ValueError('Ellipse End Conditions use the outer contour only.')
+                if 0 in rims:
+                    conditions[side] = rims[0]
+            solid = elliptical_direction_loft(profiles, takeoff or {}, conditions, tangency_weights or {})
+            return _loft_result(solid, operation, base, tangent_edges, scope_indices)
         if rectangle_direction:
             from UI.model.rectangular_loft_direction import rectangular_direction_loft
 

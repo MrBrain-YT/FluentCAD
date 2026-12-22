@@ -64,7 +64,7 @@ def sweep_chain(path, results):
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
                        support=None, operation='new_body', fraction=1., model_edge=None, model_path=None,
                        taper=0., scaling='none', scope_indices=None, rail_prefix=False,
-                       model_guide=None, circular_rail=False, certified_surface=False):
+                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False):
     if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
         raise ValueError('Sweep Distance must be greater than zero and at most one.')
     if model_edge is not None and path:
@@ -118,6 +118,16 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     wire = cad.Wire(segments)
     if not wire.is_valid or len(wire.edges()) != len(segments):
         raise ValueError('The selected segments do not form a valid sweep path.')
+    if (type(polygon_parallel_taper) is not bool
+            or polygon_parallel_taper and (not exact_parallel or exact_parallel_taper)):
+        raise ValueError('Choose one taper law with Exact Parallel Translation.')
+    if (type(exact_parallel_taper) is not bool
+            or exact_parallel_taper and not exact_parallel):
+        raise ValueError('Exact Parallel Taper requires Exact Parallel Translation.')
+    if (type(exact_parallel) is not bool or exact_parallel and
+            (orientation != 'parallel' or has_guide or support is not None or twist
+             or taper and not (exact_parallel_taper or polygon_parallel_taper))):
+        raise ValueError('Exact Parallel Sweep requires Parallel orientation without twist, taper or guides.')
     if orientation not in ('follow', 'parallel', 'frenet'):
         raise ValueError('Choose a sweep orientation.')
     if not math.isfinite(twist) or abs(twist) > 3600:
@@ -126,7 +136,7 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         raise ValueError('Sweep taper must be between −89° and 89°.')
     if scaling not in ('none', 'scale', 'stretch') or scaling != 'none' and not has_guide:
         raise ValueError('Choose a guide rail before enabling profile scaling.')
-    if taper and (has_guide or support is not None or twist or orientation == 'parallel'):
+    if taper and (has_guide or support is not None or twist or orientation == 'parallel' and not (exact_parallel_taper or polygon_parallel_taper)):
         raise ValueError('Use Sweep Taper with one perpendicular path and no twist or guide.')
     controls = sum((has_guide, bool(twist), support is not None))
     if controls > 1 or controls and orientation != 'follow':
@@ -165,7 +175,13 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
             elif not native_guide and (rail.position_at(1) - wire.position_at(0)).length < (
                     rail.position_at(0) - wire.position_at(0)).length:
                 rail = rail.reversed()
-    if exact_round is not None:
+    if exact_parallel:
+        from UI.model.parallel_sweep_native import exact_parallel_sweep
+
+        solid = exact_parallel_sweep(profile, segments,
+                                     taper=taper if exact_parallel_taper or polygon_parallel_taper else None,
+                                     polygon_taper=polygon_parallel_taper)
+    elif exact_round is not None:
         # Constant spacing on matched concentric arcs makes both Scale and
         # Stretch identical to the unscaled analytic transport.
         solid = exact_round.result(profile, fraction)

@@ -48,6 +48,7 @@ def _certify_projection(rows, u, v, origin, span):
     # bounds for both coordinates prove a uniform contraction for d.
     # This proves global injectivity, not just absence of sampled folds.
     uu, vv = _greville(u), _greville(v)
+    bounds = []
     for axis, (x0, length, grev) in enumerate(zip(origin, span, (uu, vv))):
         disp = tuple(tuple((p[axis] - x0) / length - grev[(i, j)[axis]]
                            for i, p in enumerate(row)) for j, row in enumerate(rows))
@@ -57,6 +58,8 @@ def _certify_projection(rows, u, v, origin, span):
                  for j in range(len(vv) - 1) for i in range(len(uu)))
         if du + dv > .85:
             raise ValueError('This cage movement would risk folding the surface. Reduce the transform.')
+        bounds.append((du, dv))
+    return tuple(bounds)
 
 
 def _insert_row(knots, poles, at):
@@ -364,6 +367,87 @@ def insert_global_form_edge(args, axis, at):
         result.pop('offsets_uv', None)
     form_chart(result)
     return result
+
+
+def bake_form_refinement(args):
+    """Expose the exact refined native tensor net as the editable cage.
+
+    This is not a resampling or shape fit. Local-row refinement and Insert
+    Point already produce derived cubic tensor control nets; retain those
+    exact controls, knot vectors and authored in-plane/height offsets.
+    """
+    from copy import deepcopy
+
+    if ({*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys()
+            or not {'local_row','interior_point'} & args.keys()):
+        raise ValueError('Bake a local or point refinement on an uncreased, unextended Form Plane.')
+    chart=form_chart(args)
+    u,v=chart.u_knots,chart.v_knots
+    spans=[len(u)-7,len(v)-7]
+    if any(not 1<=count<=MAX_SPANS for count in spans):
+        raise ValueError('The refined tensor cage would exceed eight spans in a direction.')
+    result=deepcopy(args)
+    result.pop('local_row',None)
+    result.pop('interior_point',None)
+    result['spans']=spans
+    result['global_knots']={'u':list(u[4:-4]),'v':list(v[4:-4])}
+    x,y,z=args['origin']
+    width,length=args['span']
+    heights,offsets=[],[]
+    for row,vy in zip(chart.native_rows,_greville(v),strict=True):
+        for (px,py,pz),ux in zip(row,_greville(u),strict=True):
+            heights.append(pz-z)
+            offsets.append([px-(x+width*ux),py-(y+length*vy)])
+    result['heights']=heights
+    if any(abs(value)>1.e-12 for pair in offsets for value in pair):
+        result['offsets_uv']=offsets
+    else:
+        result.pop('offsets_uv',None)
+    form_chart(result)
+    return result
+
+
+def refine_form_cell(args,row,column,at_u=None,at_v=None):
+    """Insert exact full tensor knots through one selected cage cell.
+
+    Returns the independently editable refined cage and the control point
+    nearest the two specified new parameters inside the selected cell.
+    Unlike the one-point presentation, the full tensor cage can be
+    refined again and every new control remains editable.
+    """
+    chart=form_chart(args)
+    if {'local_row','interior_point',*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys():
+        raise ValueError('Bake any local refinement before refining another regular control cell.')
+    if (type(row) is not int or type(column) is not int
+            or not 0<=row<len(chart.native_rows)-1 or not 0<=column<len(chart.native_rows[0])-1):
+        raise ValueError('Choose an interior control cell.')
+    if any(count>=MAX_SPANS for count in args['spans']):
+        raise ValueError('Cell refinement needs space for another span in both directions.')
+    parameters=[]
+    for chosen,idx,knots in ((at_u,column,chart.u_knots),(at_v,row,chart.v_knots)):
+        greville=_greville(knots)
+        left,right=greville[idx:idx+2]
+        def available(value):
+            return (type(value) in (float,int) and math.isfinite(value)
+                    and left+MIN_KNOT_GAP<value<right-MIN_KNOT_GAP
+                    and all(abs(value-knot)>MIN_KNOT_GAP for knot in knots))
+        if chosen is None:
+            chosen=next((left+(right-left)*t for t in (.5,.47,.53,.37,.63,.24,.76)
+                         if available(left+(right-left)*t)),None)
+        if not available(chosen):
+            raise ValueError('Choose a new U/V knot strictly inside the selected cell and away from existing knots.')
+        parameters.append((float(chosen),left,right))
+    result=insert_global_form_edge(args,'u',parameters[0][0])
+    result=insert_global_form_edge(result,'v',parameters[1][0])
+    refined=form_chart(result)
+    anchor=[]
+    for knots,(chosen,left,right) in zip((refined.u_knots,refined.v_knots),parameters,strict=True):
+        greville=_greville(knots)
+        candidates=[i for i,value in enumerate(greville) if left<value<right]
+        if not candidates:
+            raise ValueError('No new control pole fits inside this cell.')
+        anchor.append(min(candidates,key=lambda i:(abs(greville[i]-chosen),i)))
+    return result,(anchor[1],anchor[0])
 
 
 def slide_regular_form_edge(args, axis, index, fraction):

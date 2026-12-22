@@ -2110,6 +2110,7 @@ class LayoutManager:
             convert.setEnabled(self._direct_model_allowed())
         grouping = menu.addMenu('Timeline group')
         create_group = None
+        group_actions=[]
         group = next((group for group in getattr(self, 'timeline_groups', ()) if feature.id in group['features']), None)
         if group is not None and self.timeline_widget.item(index + 1).data(GROUP_ROLE) == 'collapsed':
             menu.deleteLater()
@@ -2119,9 +2120,11 @@ class LayoutManager:
             if len(self.timeline_group_selection(feature.id)) >= 2:
                 create_group = menu.addAction('Create Group', lambda: self.create_timeline_group(feature.id))
         else:
-            grouping.addAction('Expand' if group['collapsed'] else 'Collapse', lambda: self.toggle_timeline_group(group))
-            grouping.addAction('Rename…', lambda: self.rename_timeline_group(group))
-            grouping.addAction('Ungroup', lambda: self.remove_timeline_group(group))
+            group_actions.append(grouping.addAction('Expand' if group['collapsed'] else 'Collapse',
+                                                     lambda: self.toggle_timeline_group(group)))
+            group_actions.append(self.add_timeline_group_edit_menu(grouping,group))
+            group_actions.append(grouping.addAction('Rename…', lambda: self.rename_timeline_group(group)))
+            group_actions.append(grouping.addAction('Ungroup', lambda: self.remove_timeline_group(group)))
         sketch_action = menu.addAction('Edit sketch in scene') if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') else None
         redefine_plane_action = (menu.addAction('Redefine Sketch Plane…')
                                  if feature.kind == 'planar_sketch' and feature.id in graph.results else None)
@@ -2242,7 +2245,7 @@ class LayoutManager:
         if chosen is None:
             return
         try:
-            if chosen == create_group:
+            if chosen == create_group or chosen in group_actions:
                 return
             if animate_joint is not None and chosen == animate_joint:
                 self.animate_revolute_joint(feature.id)
@@ -2807,6 +2810,7 @@ class LayoutManager:
         menu = QtWidgets.QMenu(timeline)
         menu.addAction('Expand Group', lambda: self.toggle_timeline_group(group))
         if self.timeline_preview is None:
+            self.add_timeline_group_edit_menu(menu,group)
             menu.addAction('Rename Group…', lambda: self.rename_timeline_group(group))
             menu.addAction('Ungroup', lambda: self.remove_timeline_group(group))
         menu.addSeparator()
@@ -2865,9 +2869,39 @@ class LayoutManager:
             group['name'] = name.strip()
             self.apply_timeline_groups()
 
+    def add_timeline_group_edit_menu(self,menu,group):
+        text=getattr(getattr(self,'shell_language',None),'text',str)
+        edit=QtWidgets.QMenu(text('Edit Group'),menu)
+        menu.addMenu(edit)
+        menu._timeline_group_edit_menu=edit
+        action=edit.addAction(text('Expand'))
+        edit._timeline_expand_group_action=action
+        action.setObjectName('timelineExpandGroupWrapper')
+        action.setToolTip(text('Remove the group wrapper and keep all its operations.'))
+        graph=self.action_manager.parametric_graph
+        document=getattr(getattr(self,'documents',None),'current',None)
+        action.triggered.connect(lambda _checked=False:self.expand_timeline_group(group,graph,document))
+        return action
+
+    def expand_timeline_group(self,group,graph,document):
+        # The Edit Group command is distinct from the ribbon toggle,
+        # which merely shows/hides members. A stale context menu must
+        # never remove a wrapper from a different document.
+        if (self.timeline_preview is not None or self.action_manager.parametric_graph is not graph
+                or getattr(getattr(self,'documents',None),'current',None) is not document
+                or not any(item is group for item in self.timeline_groups)):
+            return False
+        return self.remove_timeline_group(group)
+
     def remove_timeline_group(self, group):
-        self.timeline_groups.remove(group)
+        if self.timeline_preview is not None:
+            return False
+        index=next((i for i,item in enumerate(self.timeline_groups) if item is group),None)
+        if index is None:
+            return False
+        del self.timeline_groups[index]
         self.apply_timeline_groups()
+        return True
 
     def edit_loft(self, feature_id):
         manager = self.action_manager
@@ -3866,11 +3900,13 @@ class LayoutManager:
         if not self._direct_model_allowed():
             return False
         from UI.model.surface_body import ANALYTIC_PATCH_BOUNDARY, PATCH_CONIC_EDGES, SPATIAL_PATCH_BOUNDARY
+        from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY
+        from build123d import GeomType
 
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose = ('Spatial Patch needs exactly four connected straight solid edges.' if spatial else
+        choose = ('Spatial Patch needs exactly four connected straight or polynomial solid edges.' if spatial else
                   'Select the edges of one closed planar boundary on a solid body.')
         if (graph is None or graph.latest_solid is None or graph.latest_solid is not manager.current_part
                 or not manager.selected_edge_indices):
@@ -3883,7 +3919,7 @@ class LayoutManager:
             if editing is None or edit_id not in graph.results or editing.input_id != graph.latest_solid_id:
                 self.report_status(translate('To reselect a Patch boundary, show its original solid result.'))
                 return False
-            spatial = editing.parameters.get(SPATIAL_PATCH_BOUNDARY) is True
+            spatial = editing.parameters.get(SPATIAL_PATCH_BOUNDARY) is True or editing.parameters.get(COONS_SPATIAL_BOUNDARY) is True
         try:
             edges = tuple(graph.latest_solid.edges())
             indices = manager.selected_edge_indices
@@ -3895,7 +3931,8 @@ class LayoutManager:
             source_id, refs = boundary_patch_references(graph, indices, curved=curved)
             params = {'edges': refs}
             if spatial:
-                params[SPATIAL_PATCH_BOUNDARY] = True
+                polynomial=any(edges[index].geom_type in (GeomType.BEZIER,GeomType.BSPLINE) for index in indices)
+                params[COONS_SPATIAL_BOUNDARY if polynomial else SPATIAL_PATCH_BOUNDARY] = True
             elif curved:
                 params[ANALYTIC_PATCH_BOUNDARY] = True
             if editing is None:
@@ -4166,6 +4203,11 @@ class LayoutManager:
         from UI.main.form_box_dialog import open_form_box
 
         return open_form_box(self, edit_id=edit_id)
+
+    def open_shared_form_box(self, *, edit_id=None):
+        from UI.main.form_shared_box_dialog import open_shared_form_box
+
+        return open_shared_form_box(self, edit_id=edit_id)
 
     def open_bezier_surface(self, *, edit_id=None):
         from UI.main.bezier_surface_dialog import open_bezier_surface
@@ -7480,6 +7522,7 @@ class LayoutManager:
         from UI.main.sheet_parallel_bend_dialog import open_parallel_bend
         from UI.main.sheet_opposite_returns_dialog import open_opposite_returns
         from UI.main.sheet_corner_relief_dialog import open_sheet_corner_relief
+        from UI.main.sheet_perimeter_relief_dialog import open_sheet_perimeter_relief
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'sheet_metal')
         self.ribbon_group(layout, 'create', 'Create', [
@@ -7494,6 +7537,7 @@ class LayoutManager:
         ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange', 'sheet_hem', 'sheet_line_bend'})
         self.ribbon_group(layout, 'modify', 'Modify', [
             ('sheet_corner_relief', 'Corner Relief', lambda: open_sheet_corner_relief(self)),
+            ('sheet_perimeter_relief', 'Four-sided Perimeter Relief…', lambda: open_sheet_perimeter_relief(self)),
             ('sheet_unfold', 'Unfold', lambda: open_sheet_unfold_operation(self, UNFOLD_KIND)),
             ('sheet_unfold_hole', 'Cut Unfolded Sheet', lambda: open_sheet_unfold_operation(self, UNFOLD_HOLE_KIND)),
             ('sheet_refold', 'Refold', lambda: open_sheet_unfold_operation(self, REFOLD_KIND)),
@@ -7557,6 +7601,7 @@ class LayoutManager:
         self.ribbon_group(layout, 'create', 'Create', [
             ('form_plane', 'Form Plane…', self.open_form_plane),
             ('form_box', 'Form Box…', self.open_form_box),
+            ('form_shared_box', 'Shared Cage Form Box…', self.open_shared_form_box),
         ], {'form_plane', 'form_box'})
         self.ribbon_group(layout, 'modify', 'Modify', [
             ('form_edit', 'Edit Form Feature…', self.open_form_feature_picker),
@@ -7565,7 +7610,7 @@ class LayoutManager:
         self.ribbon_group(layout, 'workspace', 'Workspace', [
             ('form_return', 'Return to Design', self.leave_form_workspace),
         ], {'form_return'})
-        icon_keys = {'form_plane': 'form_plane', 'form_box': 'form_box',
+        icon_keys = {'form_plane': 'form_plane', 'form_box': 'form_box', 'form_shared_box': 'form_box',
                      'form_edit': 'surface_bezier', 'form_bridge': 'form_bridge',
                      'form_return': 'patch_surface'}
         for group in ribbon.findChildren(RibbonGroup):

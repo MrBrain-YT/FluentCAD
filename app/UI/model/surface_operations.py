@@ -160,7 +160,7 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
     builder = make_fillet(body.wrapped)
     from UI.model.fillet_chord import planar_chord_radii, verify_rim_fillet
 
-    contours, verify_rims = {}, []
+    contours, verify_rims, verify_laws, verify_native_rims = {}, [], [], []
     try:
         for group_index, (indices, radius, end, points, chord, reviewed, curved, round_chord) in enumerate(groups):
             # Input indices are global on compounds. Resolve local edges by
@@ -170,8 +170,11 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                 chosen = [edges[i].wrapped for i in indices]
                 local_indices = [next(j for j, candidate in enumerate(local_edges)
                                       if candidate.wrapped.IsSame(edge)) for edge in chosen]
-                targets = {} if round_chord else None
-                chord_radii = list(zip(chosen, planar_chord_radii(body, local_indices, radius, rims=targets)))
+                targets = {} if round_chord is True else None
+                native_targets={} if round_chord=='native' else None
+                chord_radii = list(zip(chosen, planar_chord_radii(body, local_indices, radius, rims=targets,
+                                                                 native_rims=native_targets)))
+                if native_targets:verify_native_rims.extend(native_targets.values())
                 if targets:
                     verify_rims.extend(targets.values())
             variable = end is not None and (end != radius or points or curved)
@@ -185,8 +188,10 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                         raise ValueError('Select only one edge per tangent contour for a variable radius.')
                     continue
                 if points or curved:
-                    add_point_radius_law(builder, edges[index], radius, end, points,
-                                         curved_source=body if curved else None)
+                    native=curved if isinstance(curved,str) else None
+                    law_contour,spans=add_point_radius_law(builder, edges[index], radius, end, points,
+                                         curved_source=body if curved else None,native=native)
+                    if native:verify_laws.append((edges[index],law_contour,spans,native))
                 elif variable:
                     builder.Add(radius, end, edge)
                 elif chord:
@@ -214,8 +219,13 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
         if builder.IsDone():
             result = _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
             if len(result.solids()) == 1:
+                from UI.model.fillet_radius_law import verify_native_law
+                for edge,contour,spans,mode in verify_laws:verify_native_law(builder,edge,contour,spans,mode)
                 for rim, radius in verify_rims:
                     verify_rim_fillet(result, rim, radius)
+                if verify_native_rims:
+                    from UI.model.native_chord_fillet import verify_native_chord
+                    for rim in verify_native_rims:verify_native_chord(builder,result,rim)
                 if generated_faces is not None:
                     # OCCT's generated history, unlike a radius comparison,
                     # distinguishes sets even when their numeric radii match.

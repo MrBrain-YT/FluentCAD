@@ -2,6 +2,36 @@
 from PySide6 import QtCore, QtWidgets
 
 
+def clearable_selection(form,label,selector,text):
+    """One clear control per named geometry selection, never global Cancel."""
+    row=QtWidgets.QWidget()
+    row.setObjectName(selector.objectName()+'Row')
+    layout=QtWidgets.QHBoxLayout(row)
+    layout.setContentsMargins(0,0,0,0)
+    layout.setSpacing(4)
+    selector.setSizePolicy(QtWidgets.QSizePolicy.Expanding,QtWidgets.QSizePolicy.Fixed)
+    layout.addWidget(selector,1)
+    clear=QtWidgets.QToolButton(row)
+    clear.setObjectName(selector.objectName()+'Clear')
+    clear.setText('×')
+    clear.setAccessibleName(text('Clear selection'))
+    clear.setToolTip(text('Clear only this selection'))
+    clear.setEnabled(selector.currentData() is not None)
+    def sync(*_):
+        clear.setEnabled(selector.currentData() is not None)
+    def reset():
+        if selector.currentData() is not None:
+            selector.setCurrentIndex(0)
+            selector.setFocus(QtCore.Qt.OtherFocusReason)
+    selector.currentIndexChanged.connect(sync)
+    clear.clicked.connect(reset)
+    layout.addWidget(clear)
+    form.addRow(label,row)
+    buddy=form.labelForField(row)
+    if buddy is not None:buddy.setBuddy(selector)
+    return row,clear
+
+
 class PointPatchDialog(QtWidgets.QDialog):
     title = 'Patch Rectangle to Interior Point'
     labels = ('Construction point',)
@@ -22,12 +52,15 @@ class PointPatchDialog(QtWidgets.QDialog):
         name.setTextFormat(QtCore.Qt.PlainText)
         form.addRow(text('Boundary surface'), name)
         self.selectors = []
-        for label in self.labels:
+        self.clear_buttons=[]
+        for i,label in enumerate(self.labels):
             selector = QtWidgets.QComboBox()
+            selector.setObjectName(f'pointPatchSource{i}')
             selector.addItem(text('Select an interior construction point'), None)
             for name, identity in points:
                 selector.addItem(name, identity)
-            form.addRow(text(label), selector)
+            _,clear=clearable_selection(form,text(label),selector,text)
+            self.clear_buttons.append(clear)
             self.selectors.append(selector)
         self.point = self.selectors[0]
         note = QtWidgets.QLabel(text(self.description))
@@ -82,12 +115,116 @@ class TwoPointPatchDialog(PointPatchDialog):
                    'The boundary stays unchanged; rails are not supported.')
 
 
-class RailPatchDialog(PointPatchDialog):
+class RailPatchDialog(QtWidgets.QDialog):
     title = 'Patch Rectangle to Interior Rail'
-    labels = ('Bézier boundary rail',)
-    placeholder = 'Select a compatible cubic rail'
-    description = ('Creates a separate surface through the exact selected cubic rail. The selected rail '
-                   'must span two opposite sides of the rectangular boundary.')
+
+    def __init__(self, candidate, boundary, options, selected, preview, parent, *,
+                 translate=None, point_options=(), selected_points=()):
+        super().__init__(parent)
+        text=self.translate=translate or str
+        self.build_candidate=candidate
+        self.preview=preview
+        self.candidate=None
+        self.setObjectName('railPatchOperationPanel')
+        self.setWindowTitle(text(self.title))
+        self.setProperty('anchorUnderCube',True)
+        form=QtWidgets.QFormLayout(self)
+        label=QtWidgets.QLabel(boundary)
+        label.setTextFormat(QtCore.Qt.PlainText)
+        form.addRow(text('Boundary surface'),label)
+        self.count=QtWidgets.QSpinBox()
+        self.count.setObjectName('railPatchCount')
+        self.count.setRange(1,8)
+        self.count.setValue(len(selected or ()) or 1)
+        form.addRow(text('Interior rail count'),self.count)
+        self.selectors=[]
+        self.rail_rows=[]
+        self.clear_buttons=[]
+        for i in range(8):
+            selector=QtWidgets.QComboBox()
+            selector.setObjectName(f'railPatchSource{i}')
+            selector.addItem(text('Select a compatible cubic rail'),None)
+            for name,identity in options:
+                selector.addItem(name,identity)
+            if selected and i<len(selected):
+                selector.setCurrentIndex(next((j for j in range(selector.count())
+                                               if selector.itemData(j)==selected[i]),0))
+            row,clear=clearable_selection(form,text('Interior rail {number}').format(number=i+1),selector,text)
+            self.rail_rows.append(row);self.clear_buttons.append(clear)
+            self.selectors.append(selector)
+        self.point=self.selectors[0]
+        self.point_count=QtWidgets.QSpinBox()
+        self.point_count.setObjectName('railPatchPointCount')
+        self.point_count.setRange(0,min(4,len(point_options)))
+        self.point_count.setValue(len(selected_points))
+        self.point_count.setEnabled(bool(point_options))
+        form.addRow(text('Interior construction point count'),self.point_count)
+        self.point_selectors=[]
+        self.point_rows=[]
+        self.point_clear_buttons=[]
+        for i in range(4):
+            selector=QtWidgets.QComboBox()
+            selector.setObjectName(f'railPatchPoint{i}')
+            selector.addItem(text('Select an interior construction point'),None)
+            for name,identity in point_options:
+                selector.addItem(name,identity)
+            if i<len(selected_points):
+                selector.setCurrentIndex(max(0,selector.findData(selected_points[i])))
+            row,clear=clearable_selection(form,text('Interior construction point {number}').format(number=i+1),selector,text)
+            self.point_rows.append(row);self.point_clear_buttons.append(clear)
+            self.point_selectors.append(selector)
+        self.note=QtWidgets.QLabel(text(
+            'Exact cubic Bézier or Form Plane rails may span opposite edges of the rectangle. '
+            'Use up to four rails in each direction; crossing rails must agree at the intersection. '
+            'Up to four construction points may shape the surface without changing the rails.'))
+        self.note.setWordWrap(True)
+        form.addRow(self.note)
+        self.message=QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        self.message.setTextFormat(QtCore.Qt.PlainText)
+        form.addRow(self.message)
+        self.buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok|QtWidgets.QDialogButtonBox.Cancel)
+        form.addRow(self.buttons)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+
+        def visibility(*_):
+            for i,row in enumerate(self.rail_rows):
+                form.setRowVisible(row,i<self.count.value())
+            for i,row in enumerate(self.point_rows):
+                form.setRowVisible(row,i<self.point_count.value())
+            self.refresh_preview()
+        self.count.valueChanged.connect(visibility)
+        self.point_count.valueChanged.connect(visibility)
+        for selector in (*self.selectors,*self.point_selectors):
+            selector.currentIndexChanged.connect(self.refresh_preview)
+        visibility()
+
+    def refresh_preview(self,*_):
+        selected=tuple(selector.currentData() for selector in self.selectors[:self.count.value()])
+        points=tuple(selector.currentData() for selector in self.point_selectors[:self.point_count.value()])
+        self.candidate=None
+        self.message.clear()
+        face=None
+        if all(value is not None for value in (*selected,*points)):
+            try:
+                if len(set(selected))!=len(selected):
+                    raise ValueError('Choose distinct interior rails.')
+                if len(set(points))!=len(points):
+                    raise ValueError('Choose one to four distinct interior construction points.')
+                self.candidate,face=self.build_candidate(selected,points)
+            except (ValueError,RuntimeError) as error:
+                message=str(error)
+                _,sep,reason=message.partition(': ')
+                translated=self.translate(reason) if sep else reason
+                self.message.setText(translated if sep and translated!=reason else self.translate(message))
+        self.preview(face,selected)
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
+
+    def accept(self):
+        if self.candidate is not None:
+            super().accept()
+
 
 class UntrimCircularHoleDialog(PointPatchDialog):
     title = 'Untrim Selected Circular Hole'

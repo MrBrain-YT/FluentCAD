@@ -149,6 +149,8 @@ class FlatPatternDialog(QtWidgets.QDialog):
         if isinstance(spec, StripSpec):
             note_text = translate('{count} parallel bends. The folded model stays unchanged. DXF is written in millimeters.').format(
                 count=spec.bend_count)
+        elif getattr(spec, 'bend_count', 1) == 4:
+            note_text = translate('Four perimeter bends. The folded model stays unchanged. DXF is written in millimeters.')
         else:
             note_text = translate('Two corner bends. The folded model stays unchanged. DXF is written in millimeters.' if two else
                                   'One supported bend. The folded model stays unchanged. DXF is written in millimeters.')
@@ -196,7 +198,7 @@ class FlatPatternDialog(QtWidgets.QDialog):
         scale = LENGTH_UNITS[self.unit]
         label = ('Blank: {length} × {width} {unit} · Allowance per bend: {allowance} {unit}'
                  if len(self.pattern.bend_guides) > 1 else 'Blank: {length} × {width} {unit} · Bend allowance: {allowance} {unit}')
-        if isinstance(self.spec, StripSpec):
+        if isinstance(self.spec, StripSpec) or getattr(self.pattern, 'allowances', ()):
             label = 'Blank: {length} × {width} {unit} · Total bend allowance: {allowance} {unit}'
         self.dimensions.setText(self.translate(label).format(
             length=f'{self.pattern.length / scale:.6g}', width=f'{self.pattern.width / scale:.6g}',

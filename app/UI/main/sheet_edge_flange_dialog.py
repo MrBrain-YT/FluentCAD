@@ -11,7 +11,7 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.sheet_edge_flange import (EDGE_FLANGE_KIND, FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT,
                                        FLANGE_TARGET_PLANE,
                                        edge_flange_parameters, flat_edge_side, has_base_cutouts,
-                                       open_hem_parameters, rolled_hem_parameters)
+                                       open_hem_parameters, rolled_hem_parameters, teardrop_hem_parameters, TEARDROP_HEM)
 
 
 _DEFAULTS = {'side': 'x-max', 'direction': 'positive', 'radius': 1., 'length': 10., 'angle': 90.}
@@ -30,9 +30,10 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
         source.setTextFormat(QtCore.Qt.PlainText)
         form.addRow(translate('Base Flange'), source)
         self.mode = QtWidgets.QComboBox()
-        for label, key in (('Edge Flange', 'bend'), ('Open Hem', 'open'), ('Rolled Hem', 'rolled')):
+        for label, key in (('Edge Flange', 'bend'), ('Open Hem', 'open'), ('Teardrop Hem', 'teardrop'), ('Rolled Hem', 'rolled')):
             self.mode.addItem(translate(label), key)
         self.mode.setCurrentIndex(self.mode.findData('rolled' if self.original.get('rolled_hem') else
+                                                    'teardrop' if self.original.get(TEARDROP_HEM) else
                                                     'open' if self.original.get('open_hem') else 'bend'))
         form.addRow(translate('Type'), self.mode)
         self.side = QtWidgets.QComboBox()
@@ -79,6 +80,28 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             entry.textChanged.connect(self.invalidate)
             self.fields[key] = entry
             self.initial_text[key] = entry.text()
+        # Ordinary bend and teardrop use disjoint angle ranges. Store each
+        # input independently; switching modes must never silently clamp it.
+        self._last_mode = self.mode.currentData()
+        self._mode_fields = {
+            'bend': {'angle': str(_DEFAULTS['angle']), 'length': f'{10. / LENGTH_UNITS[unit]:.12g}'},
+            'open': {'length': f'{10. / LENGTH_UNITS[unit]:.12g}'},
+            'teardrop': {'angle': '225', 'length': f'{2. / LENGTH_UNITS[unit]:.12g}'},
+            'rolled': {},
+        }
+        for key in self._mode_fields[self._last_mode]:
+            self._mode_fields[self._last_mode][key] = self.fields[key].text()
+
+        def switch_mode():
+            previous, current = self._last_mode, self.mode.currentData()
+            for key in self._mode_fields[previous]:
+                self._mode_fields[previous][key] = self.fields[key].text()
+            self._last_mode = current
+            for key, value in self._mode_fields[current].items():
+                with QtCore.QSignalBlocker(self.fields[key]):
+                    self.fields[key].setText(value)
+            update_relief()
+
         self.relief_mode = QtWidgets.QComboBox()
         for label, key in (('None', 'none'), ('Straight', 'straight'), ('Rounded', 'rounded')):
             self.relief_mode.addItem(translate(label), key)
@@ -107,6 +130,8 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                 'The height is measured normal to the chosen stock face up to the matching flange tip.'
                 if by_face else 'The square end of the flange must sit on the selected plane.'
                 if to_plane else
+                'The teardrop curl uses a 185° to 265° bend and a straight tangent return that must clear the base sheet.'
+                if mode == 'teardrop' else
                 'One full straight edge of a rectangular flat sheet. Straight length starts at the end of the bend.'))
             form.setRowVisible(self.extent, mode == 'bend')
             form.setRowVisible(self.target, to_plane)
@@ -116,12 +141,13 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                 form.setRowVisible(entry, allow_relief and self.relief_mode.currentData() != 'none')
             for key, entry in self.fields.items():
                 keep = key in (('radius', 'length', 'angle') if mode == 'bend' else
-                               ('gap', 'length') if mode == 'open' else ('gap',))
+                               ('gap', 'length') if mode == 'open' else
+                               ('gap', 'length', 'angle') if mode == 'teardrop' else ('gap',))
                 form.setRowVisible(entry, keep and not (to_plane and key == 'length'))
             self.invalidate()
         self.extent.currentIndexChanged.connect(update_relief)
         self.relief_mode.currentIndexChanged.connect(update_relief)
-        self.mode.currentIndexChanged.connect(update_relief)
+        self.mode.currentIndexChanged.connect(switch_mode)
 
         self.side.currentIndexChanged.connect(self.invalidate)
         self.direction.currentIndexChanged.connect(self.invalidate)
@@ -155,7 +181,8 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             values = {}
             shape = self.mode.currentData()
             keys = ('radius', 'length', 'angle') if shape == 'bend' else (
-                ('gap', 'length') if shape == 'open' else ('gap',))
+                ('gap', 'length') if shape == 'open' else
+                ('gap', 'length', 'angle') if shape == 'teardrop' else ('gap',))
             extent = self.extent.currentData()
             to_plane = shape == 'bend' and extent == 'plane'
             by_face = shape == 'bend' and extent in ('inner', 'outer')
@@ -194,7 +221,7 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                     values[RELIEF_MODE] = mode
             if self.original.get('base_cutouts', False):
                 values['base_cutouts'] = True
-            builder = {'bend': edge_flange_parameters, 'open': open_hem_parameters, 'rolled': rolled_hem_parameters}[shape]
+            builder = {'bend': edge_flange_parameters, 'open': open_hem_parameters, 'teardrop': teardrop_hem_parameters, 'rolled': rolled_hem_parameters}[shape]
             params = builder(self.side.currentData(), self.direction.currentData(), **values)
             if self.candidate is None or params != self.accepted_values:
                 self.candidate = self.rebuild(params)

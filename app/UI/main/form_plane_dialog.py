@@ -21,6 +21,7 @@ from UI.model.form_plane import (
     CREASE_FIELDS, DEGREE, FORM_EXTENSION_FIELDS, FORM_EXTENSION_SIDES, FORM_PLANE_KIND, MAX_SPANS, MIN_KNOT_GAP,
     _greville, build_form_plane, cage_selection, form_chart, form_crease_specs, form_extension_side,
     adjacent_face_strip, form_pick_sites, insert_global_form_edge, insert_local_knot, slide_local_knot,
+    bake_form_refinement, refine_form_cell,
     can_symmetrize_cage, slide_regular_form_edge, symmetrize_cage, transform_cage,
 )
 
@@ -298,6 +299,14 @@ def open_form_plane(owner, *, edit_id=None):
     point_in_cell = QtWidgets.QPushButton(tr('Insert Point in Selected Cell'))
     point_in_cell.setObjectName('formPlaneInsertPoint')
     form.addRow(point_in_cell)
+    bake_refinement = QtWidgets.QPushButton(tr('Make refined cage fully editable'))
+    bake_refinement.setObjectName('formPlaneBakeRefinement')
+    bake_refinement.setToolTip(tr('Keep the exact native surface and expose all refined control points.'))
+    form.addRow(bake_refinement)
+    refine_cell = QtWidgets.QPushButton(tr('Refine cell and select point'))
+    refine_cell.setObjectName('formPlaneRefineCell')
+    refine_cell.setToolTip(tr('Insert full U/V stations and select a new editable vertex. This can be repeated.'))
+    form.addRow(refine_cell)
     message = QtWidgets.QLabel()
     message.setWordWrap(True)
     form.addRow(message)
@@ -400,6 +409,9 @@ def open_form_plane(owner, *, edit_id=None):
         transform_button.setEnabled(False)
         row_mode = selection_mode.currentData() in ('u_row', 'v_col')
         regular = local is None and not creases and extension is None and interior_point is None
+        bake_refinement.setEnabled((local is not None or interior_point is not None) and not creases and extension is None)
+        refine_cell.setEnabled(regular and selection_mode.currentData() == 'face'
+                               and all(field.value()<MAX_SPANS for field in dimensions))
         symmetrize.setEnabled(False)
         global_insert.setEnabled(regular)
         regular_slide.setEnabled(regular and row_mode)
@@ -730,6 +742,48 @@ def open_form_plane(owner, *, edit_id=None):
         refresh()
         return True
 
+    def apply_regular_refinement(result,anchor):
+        nonlocal heights,base_uv,global_knots,local,interior_point
+        heights=result['heights']
+        base_uv=result.get('offsets_uv')
+        global_knots=result['global_knots']
+        local=interior_point=None
+        for field,count in zip(dimensions,result['spans'],strict=True):
+            with QtCore.QSignalBlocker(field):
+                field.setValue(count)
+                field.setEnabled(False)
+        populate_rows(anchor[0])
+        set_anchor(anchor,mode='vertex')
+        refresh()
+
+    def expose_refinement():
+        if not current():
+            return
+        try:
+            args=arguments()
+            result=bake_form_refinement(args)
+            chart=form_chart(result)
+            anchor=(min(max(0,row.currentIndex()),len(chart.control_rows)-1),
+                    min(max(0,point.currentIndex()),len(chart.control_rows[0])-1))
+            build_form_plane(result,plane())
+        except (ValueError,RuntimeError) as error:
+            message.setText(tr(str(error)))
+            return
+        apply_regular_refinement(result,anchor)
+        message.setText(tr('Exact refined cage is now fully editable.'))
+
+    def refine_selected_cell():
+        if not current() or selection_mode.currentData()!='face':
+            return
+        try:
+            result,anchor=refine_form_cell(arguments(),row.currentIndex(),point.currentIndex())
+            build_form_plane(result,plane())
+        except (ValueError,RuntimeError) as error:
+            message.setText(tr(str(error)))
+            return
+        apply_regular_refinement(result,anchor)
+        message.setText(tr('Cell refined exactly; the new control vertex is selected.'))
+
     def add_interior_point():
         nonlocal interior_point
         if not current() or interior_point is not None or selection_mode.currentData() != 'face':
@@ -923,6 +977,8 @@ def open_form_plane(owner, *, edit_id=None):
     uncrease.clicked.connect(remove_crease)
     check.clicked.connect(check_form)
     point_in_cell.clicked.connect(add_interior_point)
+    bake_refinement.clicked.connect(expose_refinement)
+    refine_cell.clicked.connect(refine_selected_cell)
     new_height.valueChanged.connect(move_inserted_pole)
     extend.clicked.connect(lambda: apply_extension())
     buttons.accepted.connect(accept)

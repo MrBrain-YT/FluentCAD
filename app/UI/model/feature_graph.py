@@ -253,8 +253,15 @@ def feature_dependencies(feature):
                             and isinstance(target.get('feature_id'), str))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
-    if feature.kind == 'patch_rectangular_bezier_rail' and isinstance(rail := args.get('rail_source'), str):
-        dependencies.add(rail)
+    if feature.kind == 'patch_rectangular_bezier_rail':
+        if isinstance(rail := args.get('rail_source'), str):
+            dependencies.add(rail)
+        if isinstance(rails := args.get('rails'), (list, tuple)):
+            dependencies.update(reference[0] for reference in rails
+                                if isinstance(reference, (list, tuple)) and len(reference)==2
+                                and isinstance(reference[0], str))
+        if isinstance(points := args.get('rail_points'), (list, tuple)):
+            dependencies.update(identity for identity in points if isinstance(identity, str))
     for field in ('guides', 'path', 'guide', 'curves'):
         refs = args.get(field)
         if isinstance(refs, list):
@@ -1081,7 +1088,7 @@ class FeatureGraph:
                 elif feature.kind == 'form_bridge':
                     from UI.model.form_bridge import bridge_options, build_form_bridge
 
-                    end_id, _axis, _refine, _union = bridge_options(args)
+                    end_id, _axis, _refine, _union, _warped, _curvature = bridge_options(args)
                     prefix = features[:index]
                     if feature.input_id is None or end_id == feature.input_id or not {
                             feature.input_id, end_id}.issubset(
@@ -1114,14 +1121,40 @@ class FeatureGraph:
                     result = bezier_surface(args)
                 elif feature.kind == 'patch_rectangular_bezier_rail':
                     from UI.model.rail_patch import rail_arguments, rectangular_rail_patch
+                    from UI.model.multi_rail_patch import (MULTI_RAILS,NATIVE_RAILS,multi_rail_arguments,rail_point_arguments,
+                                                          rectangular_multi_rail_patch)
 
-                    rail_id, side = rail_arguments(args)
-                    if rail_id == feature.id or rail_id == feature.input_id or rail_id not in seen:
-                        raise ValueError('The Bézier rail must come from a distinct earlier surface.')
-                    if rail_id not in results:
-                        blocked[feature.id] = 'The source Bézier rail is suppressed or blocked.'
-                        continue
-                    result = rectangular_rail_patch(source, results[rail_id], side)
+                    if MULTI_RAILS in args:
+                        references=multi_rail_arguments(args)
+                        point_ids=rail_point_arguments(args)
+                        if any(identity in (feature.id,feature.input_id) or identity not in seen
+                               for identity,_ in references):
+                            raise ValueError('Every Bézier rail must come from a distinct earlier surface.')
+                        if any(identity not in results for identity,_ in references):
+                            blocked[feature.id]='A source Bézier rail is suppressed or blocked.'
+                            continue
+                        if any(not any(item.id==identity and item.kind=='datum_point'
+                                       for item in features[:index]) for identity in point_ids):
+                            raise ValueError('Choose earlier construction points for the rail patch.')
+                        if any(identity not in results for identity in point_ids):
+                            blocked[feature.id]='A source construction point is suppressed or blocked.'
+                            continue
+                        if NATIVE_RAILS in args:
+                            from UI.model.native_rail_patch import rectangular_native_rail_patch
+                            builder=rectangular_native_rail_patch
+                        else:
+                            builder=rectangular_multi_rail_patch
+                        result=builder(source,[(results[identity],side) for identity,side in references],
+                                       [results[identity] for identity in point_ids])
+                    else:
+                        rail_id, side = rail_arguments(args)
+                        if rail_id == feature.id or rail_id == feature.input_id or rail_id not in seen:
+                            raise ValueError('The Bézier rail must come from a distinct earlier surface.')
+                        if rail_id not in results:
+                            blocked[feature.id] = 'The source Bézier rail is suppressed or blocked.'
+                            continue
+                        result = rectangular_rail_patch(source, results[rail_id], side)
+
                 elif feature.kind == 'patch_interior_point':
                     from UI.model.surface_body import interior_patch_point_id, patch_interior_point
                     point_id = interior_patch_point_id(args)
@@ -1828,6 +1861,10 @@ class FeatureGraph:
                     from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
                     from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
                     from UI.model.axial_point_loft import AXIAL_POINT_TIPS
+                    from UI.model.polygon_point_loft import POLYGON_POINT_TIPS
+                    from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION
+                    from UI.model.elliptical_direction_bore import ELLIPTICAL_DIRECTION_BORE
+                    from UI.model.variable_axial_point_loft import VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS
                     from UI.model.closed_rectangular_loft import RECTANGULAR_RING
                     from UI.model.loft_end_conditions import loft_direction_options, resolve_loft_support
                     from UI.model.loft_rims import resolve_hole_matches, section_rims
@@ -1985,6 +2022,12 @@ class FeatureGraph:
                         closed_rotating_ellipse=args.get(ROTATING_ELLIPSE_RING, False),
                         tangent_edges=args.get('loft_tangent_edges'), point_tips=resolve_loft_tips(tip_args, results, number),
                         axial_point_tangent=args.get(AXIAL_POINT_TIPS, False),
+                        variable_axial_tangent=args.get(VARIABLE_AXIAL_TIPS, False),
+                        offset_axial_centers=args.get(OFFSET_AXIAL_CENTERS, False),
+                        rotated_axial_sections=args.get(ROTATED_AXIAL_SECTIONS, False),
+                        polygon_point_tangent=args.get(POLYGON_POINT_TIPS, False),
+                        elliptical_direction=args.get(ELLIPTICAL_DIRECTION, False),
+                        elliptical_direction_bore=args.get(ELLIPTICAL_DIRECTION_BORE, False),
                         rectangle_direction=args.get(RECTANGLE_DIRECTION, False),
                         takeoff=takeoff, tangency_weights=tangency_weights, scope_indices=indices, matched_corners=matched)
                     if indices is not None:
@@ -2042,6 +2085,8 @@ class FeatureGraph:
                         continue
                     result = build_linear_solid_sweep(source, feature.input_id, results, body_names, args, number)
                 elif feature.kind == 'sweep':
+                    from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_TAPER
+                    from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER
                     from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, build_sketch_sweep, sweep_model_path
                     from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_RAIL, rebuild_model_guide, validate_model_guide
                     from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
@@ -2132,7 +2177,10 @@ class FeatureGraph:
                                                model_guide=None if native_guide is None else
                                                rebuild_model_guide(native_guide, results, body_names),
                                                circular_rail=args.get(CIRCULAR_RAIL, False),
-                                               certified_surface=args.get(CERTIFIED_GUIDE_SURFACE, False))
+                                               certified_surface=args.get(CERTIFIED_GUIDE_SURFACE, False),
+                                               exact_parallel=args.get(EXACT_PARALLEL_SWEEP, False),
+                                               exact_parallel_taper=args.get(EXACT_PARALLEL_TAPER, False),
+                                               polygon_parallel_taper=args.get(POLYGON_PARALLEL_TAPER, False))
                     if indices is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
@@ -2586,10 +2634,13 @@ class FeatureGraph:
                                                      graph=SimpleNamespace(features=features[:index], results=results))
                     elif feature.kind == 'fillet' and 'edge_groups' in args:
                         from UI.model.fillet_chord import CIRCULAR_CHORD, circular_chord_used
-                        from UI.model.fillet_radius_law import ARC_RADIUS_LAW, arc_radius_archive_used
+                        from UI.model.native_chord_fillet import NATIVE_CHORD,native_chord_used
+                        from UI.model.fillet_radius_law import (ARC_RADIUS_LAW, arc_radius_archive_used,NATIVE_RADIUS_LAW,native_radius_archive_used)
 
                         arc_radius_archive_used(args)
+                        native_radius_archive_used(args)
                         circular_chord_used(args)
+                        native_chord_used(args)
                         groups = args['edge_groups']
                         if not isinstance(groups, list) or not groups or any(
                                 not isinstance(group, dict) for group in groups):
@@ -2610,8 +2661,8 @@ class FeatureGraph:
                             return (selected_edges(group['edges']),
                                     number(group['chord_length' if chord else 'radius']),
                                     number(group['end_radius']) if group.get('end_radius') is not None else None,
-                                    radius_points(group), chord, reviewed, group.get(ARC_RADIUS_LAW, False),
-                                    group.get(CIRCULAR_CHORD, False))
+                                    radius_points(group), chord, reviewed, group.get(NATIVE_RADIUS_LAW,group.get(ARC_RADIUS_LAW, False)),
+                                    'native' if group.get(NATIVE_CHORD) else group.get(CIRCULAR_CHORD, False))
 
                         groups = [fillet_group(group) for group in groups]
                         if corner == SETBACK_FILLET:

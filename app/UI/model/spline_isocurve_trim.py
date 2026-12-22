@@ -13,7 +13,9 @@ from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
 from OCP.Geom2dInt import Geom2dInt_GInter
 from OCP.Precision import Precision
 from OCP.Standard import Standard_Failure
-from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_OUT
+from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_OUT, TopAbs_EDGE, TopAbs_FORWARD
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Dir2d, gp_Pnt2d
 
 
@@ -22,8 +24,9 @@ _MAX_STATIONS = 256
 _MAX_SEGMENTS = 256
 _MAX_POLES = 4096
 _WORLD_TOL = 1.e-7
-_TRIM_ERROR = 'The native spline trimming boundary could not be resolved.'
-_DOMAIN_ERROR = 'Isocurve Analysis requires a valid bounded nonperiodic Bézier or B-spline face.'
+_TRIM_ERROR = 'The native surface trimming boundary could not be resolved.'
+_ANALYTIC_DOMAIN_ERROR = 'Isocurve Analysis requires a valid bounded analytic face with resolved trim curves.'
+_DOMAIN_ERROR = 'Isocurve Analysis requires a valid bounded Bézier or B-spline face.'
 
 
 @dataclass(frozen=True)
@@ -46,19 +49,45 @@ class _IsoLine:
         return Geom2d_TrimmedCurve(line, self.low, self.high)
 
 
-def _trim_curves(face):
-    edges = list(face.edges())
+def _trim_curves(face, *, analytic=False, periodic=False):
+    seam_aware = analytic or periodic
+    if seam_aware:
+        # Keep both oriented seam occurrences. Collapsing edges through
+        # cad.Face.edges() drops one of the opposing UV boundary curves.
+        forward = TopoDS.Face_s(face.wrapped.Oriented(TopAbs_FORWARD))
+        explorer = TopExp_Explorer(forward, TopAbs_EDGE)
+        edges = []
+        while explorer.More():
+            edges.append(TopoDS.Edge_s(explorer.Current()))
+            explorer.Next()
+    else:
+        forward = face.wrapped
+        edges = [edge.wrapped for edge in face.edges()]
     if not 1 <= len(edges) <= _MAX_TRIMS:
-        raise ValueError(_DOMAIN_ERROR)
+        raise ValueError(_ANALYTIC_DOMAIN_ERROR if analytic else _DOMAIN_ERROR)
     retained = []
+    seams = []
     for edge in edges:
-        if BRep_Tool.Degenerated_s(edge.wrapped) or BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped):
+        seam = BRep_Tool.IsClosed_s(edge, forward)
+        degenerate = BRep_Tool.Degenerated_s(edge)
+        if (degenerate and not analytic) or (seam and not seam_aware):
             raise ValueError(_DOMAIN_ERROR)
-        curve = BRep_Tool.CurveOnSurface_s(edge.wrapped, face.wrapped, 0., 0.)
-        low, high = BRep_Tool.Range_s(edge.wrapped, face.wrapped)
+        curve = BRep_Tool.CurveOnSurface_s(edge, forward, 0., 0.)
+        low, high = BRep_Tool.Range_s(edge, forward)
         if curve is None or not all(map(math.isfinite, (low, high))) or high <= low:
             raise ValueError(_TRIM_ERROR)
-        retained.append(Geom2d_TrimmedCurve(curve, low, high, True, False))
+        trimmed = Geom2d_TrimmedCurve(curve, low, high, True, False)
+        retained.append(trimmed)
+        if seam_aware and seam and not degenerate:
+            midpoint = trimmed.Value((low + high) / 2.)
+            matching = next((record for record in seams if record[0].IsSame(edge)), None)
+            if matching is None:
+                seams.append((edge, [midpoint]))
+            else:
+                matching[1].append(midpoint)
+    if any(len(points) != 2 or points[0].Distance(points[1]) <= Precision.PConfusion_s()
+           for _, points in seams):
+        raise ValueError(_TRIM_ERROR)
     return retained
 
 
@@ -89,7 +118,7 @@ def _stations(line, boundaries):
                 raise ValueError(_TRIM_ERROR)
             intersections.extend(_station(line, item) for item in (segment.FirstPoint(), segment.LastPoint()))
         if len(intersections) > _MAX_STATIONS:
-            raise ValueError('The selected spline face has too many trim intersections.')
+            raise ValueError('The selected surface has too many trim intersections.')
     intersections.sort()
     result = []
     for value in intersections:
@@ -115,6 +144,20 @@ def _intervals(face, line, boundaries):
         yield low, high
 
 
+def _periodic_intervals(face, line, boundaries, period):
+    intervals = list(_intervals(face, line, boundaries))
+    # A true full-period line on a cylinder or torus can cross the CAD
+    # representation seam without encountering a material boundary.
+    # Join the terminal pieces so the user sees one connected isocurve,
+    # not two arbitrary pieces separated by the parameter chart seam.
+    if (period is not None and len(intervals) > 1 and
+            abs(line.high - line.low - period) <= line.tolerance * 4. and
+            abs(intervals[0][0] - line.low) <= line.tolerance * 4. and
+            abs(intervals[-1][1] - line.high) <= line.tolerance * 4.):
+        return (*intervals[1:-1], (intervals[-1][0], intervals[0][1] + period))
+    return intervals
+
+
 def _make_segment(adaptor, line, fixed_curve, low, high):
     builder = BRepBuilderAPI_MakeEdge(fixed_curve, low, high)
     if not builder.IsDone():
@@ -132,17 +175,23 @@ def _make_segment(adaptor, line, fixed_curve, low, high):
     return edge
 
 
-def spline_isocurve_families(face, counts, bounds):
+def spline_isocurve_families(face, counts, bounds, *, analytic=False):
     """Use native face pcurves for trimming, not a sampled UV polygon."""
     try:
         if not face.is_valid:
-            raise ValueError(_DOMAIN_ERROR)
+            raise ValueError(_ANALYTIC_DOMAIN_ERROR if analytic else _DOMAIN_ERROR)
         adaptor = BRepAdaptor_Surface(face.wrapped, True)
         surface = BRep_Tool.Surface_s(face.wrapped)
-        if (surface is None or surface.IsUPeriodic() or surface.IsVPeriodic()
-                or surface.NbUPoles() * surface.NbVPoles() > _MAX_POLES):
+        if surface is None:
+            raise ValueError(_ANALYTIC_DOMAIN_ERROR if analytic else _DOMAIN_ERROR)
+        periods = (surface.UPeriod() if surface.IsUPeriodic() else None,
+                   surface.VPeriod() if surface.IsVPeriodic() else None)
+        for index, period in enumerate(periods):
+            if period is not None and bounds[index][1] - bounds[index][0] > period + 1.e-7:
+                raise ValueError('The face spans more than one native parameter period.')
+        if not analytic and surface.NbUPoles() * surface.NbVPoles() > _MAX_POLES:
             raise ValueError(_DOMAIN_ERROR)
-        boundaries = _trim_curves(face)
+        boundaries = _trim_curves(face, analytic=analytic, periodic=any(periods))
         families = []
         segments = 0
         for index, count in enumerate(counts):
@@ -154,11 +203,11 @@ def spline_isocurve_families(face, counts, bounds):
             for i in range(1, count + 1):
                 line = _IsoLine(index, start + (end - start) * i / (count + 1), low, high, tolerance)
                 native = surface.UIso(line.fixed) if index == 0 else surface.VIso(line.fixed)
-                for first, last in _intervals(face, line, boundaries):
+                for first, last in _periodic_intervals(face, line, boundaries, periods[1-index]):
                     cuts.append(_make_segment(adaptor, line, native, first, last))
                     segments += 1
                     if segments > _MAX_SEGMENTS:
-                        raise ValueError('Reduce the curve count on this heavily trimmed spline face.')
+                        raise ValueError('Reduce the curve count on this heavily trimmed surface.')
             families.append(tuple(cuts))
         return tuple(families)
     except Standard_Failure as error:

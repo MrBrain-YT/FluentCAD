@@ -11,6 +11,7 @@ from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.rail_patch import RAIL_PATCH_KIND, RAIL_SIDES, rail_arguments
+from UI.model.multi_rail_patch import MULTI_RAILS,RAIL_POINTS,NATIVE_RAILS,multi_rail_arguments,rail_point_arguments
 from UI.model.surface_body import rectangular_surface_edges
 
 
@@ -156,33 +157,57 @@ def open_rail_patch(owner, *, surface_id=None, edit_id=None):
         rectangular_surface_edges(graph.results.get(surface_id))
         options = [(f'{step.name} · {tr(side)}', (step.id, side))
                    for step in features[:features.index(saved) if saved is not None else len(features)]
-                   if step.kind == BEZIER_SURFACE_KIND and step.id in graph.results for side in RAIL_SIDES]
+                   if step.kind in (BEZIER_SURFACE_KIND,'form_plane') and step.id in graph.results for side in RAIL_SIDES]
         if not options:
             raise ValueError('Create a cubic Bézier surface before choosing an interior rail.')
+        point_options=[(step.name,step.id)
+                       for step in features[:features.index(saved) if saved is not None else len(features)]
+                       if step.kind=='datum_point' and step.id in graph.results]
     except ValueError as exc:
         owner.report_status(tr(str(exc)))
         return False
     preview_name = 'bezier-interior-rail-patch-preview'
+    before=graph.to_data()
+    document=getattr(getattr(owner,'documents',None),'current',None)
 
     def intact():
-        return manager.parametric_graph is graph and manager.current_part is part
+        return (owner.action_manager is manager and manager.parametric_graph is graph
+                and manager.current_part is part and graph.to_data()==before
+                and getattr(getattr(owner,'documents',None),'current',None) is document
+                and manager.active_component_occurrence is None)
 
-    def build_candidate(selection):
+    def build_candidate(selection,points):
         if not intact():
             raise ValueError('The model changed while editing the surface.')
-        rail, side = selection
-        args = {'rail_source': rail, 'rail_side': side}
+        native=any(graph.feature_step(identity).kind=='form_plane' for identity,_ in selection)
+        if len(selection)==1 and not points and not native:
+            rail,side=selection[0]
+            args={'rail_source':rail,'rail_side':side}
+        else:
+            args={MULTI_RAILS:[list(reference) for reference in selection]}
+            if points:
+                args[RAIL_POINTS]=list(points)
+            if native:
+                args[NATIVE_RAILS]=True
+            multi_rail_arguments(args)
+            rail_point_arguments(args)
         step = (replace(saved, parameters=args) if saved is not None
                 else Feature.create(tr(RailPatchDialog.title), RAIL_PATCH_KIND, args, surface_id))
         candidate = graph.replacing(step) if saved is not None else graph.inserting(len(features), [step])
-        if step.id not in candidate.results or candidate.latest_solid is not part:
-            raise ValueError('The rail patch could not be created without changing the solid.')
+        if (step.id not in candidate.results or candidate.latest_solid is not part
+                or candidate.blocked.keys()-graph.blocked.keys()):
+            raise ValueError('The rail patch could not be created without changing the solid or blocking a later feature.')
         return candidate, candidate.results[step.id].face
 
+    selected=None
+    if saved is not None:
+        selected=(multi_rail_arguments(saved.parameters) if MULTI_RAILS in saved.parameters
+                  else (rail_arguments(saved.parameters),))
     dialog = RailPatchDialog(build_candidate, graph.feature_name(surface_id), options,
-                             rail_arguments(saved.parameters) if saved is not None else None,
+                             selected,
                              lambda face, _selected: _preview(owner, preview_name, face),
-                             owner.window, translate=tr)
+                             owner.window, translate=tr, point_options=point_options,
+                             selected_points=rail_point_arguments(saved.parameters) if saved is not None else ())
     try:
         if (run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None
                 or not intact() or dialog.candidate.to_data() == graph.to_data()):

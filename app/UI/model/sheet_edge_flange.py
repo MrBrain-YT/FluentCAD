@@ -11,6 +11,8 @@ from UI.model.transforms import apply_to_body
 
 
 EDGE_FLANGE_KIND = 'sheet_edge_flange'
+TEARDROP_HEM = 'teardrop_hem'
+TEARDROP_HEM_ARCHIVE = 333
 EDGE_FLANGE_SIDES = ('x-min', 'x-max', 'y-min', 'y-max')
 EDGE_FLANGE_DIRECTIONS = ('positive', 'negative')
 FLANGE_TARGET_PLANE = 'target_plane_id'
@@ -79,24 +81,59 @@ def rolled_hem_parameters(side, direction, gap, *, base_cutouts=False):
     return {**settings, 'rolled_hem': True}
 
 
+def teardrop_hem_parameters(side, direction, gap, length, angle, *, base_cutouts=False):
+    """Use a circular curl and a straight tangent return beyond 180 degrees."""
+    check = edge_flange_parameters(side, direction, gap, length, angle, base_cutouts=base_cutouts)
+    return {**open_hem_parameters(side, direction, gap, length, base_cutouts=base_cutouts),
+            TEARDROP_HEM: True, 'angle': check['angle']}
+
+
 def open_hem_dimensions(args, number):
-    rolled = 'rolled_hem' in args
+    rolled, teardrop = 'rolled_hem' in args, TEARDROP_HEM in args
     common = {'side', 'direction', 'open_hem', 'gap'}
-    if (set(args) - {'base_cutouts'} != common | ({'rolled_hem'} if rolled else {'length'})
+    needed = {'rolled_hem'} if rolled else {TEARDROP_HEM, 'length', 'angle'} if teardrop else {'length'}
+    if (rolled and teardrop or set(args) - {'base_cutouts'} != common | needed
             or args.get('open_hem') is not True or (rolled and args['rolled_hem'] is not True)
+            or (teardrop and args[TEARDROP_HEM] is not True)
             or ('base_cutouts' in args and args['base_cutouts'] is not True)):
         raise ValueError('Invalid open hem settings.')
+    side, direction, gap = (args[key] for key in ('side', 'direction', 'gap'))
+    cutouts = args.get('base_cutouts', False)
     if rolled:
-        rolled_hem_parameters(args['side'], args['direction'], args['gap'],
-                              base_cutouts=args.get('base_cutouts', False))
+        rolled_hem_parameters(side, direction, gap, base_cutouts=cutouts)
+    elif teardrop:
+        teardrop_hem_parameters(side, direction, gap, args['length'], args['angle'], base_cutouts=cutouts)
     else:
-        open_hem_parameters(args['side'], args['direction'], args['gap'], args['length'],
-                            base_cutouts=args.get('base_cutouts', False))
-    radius = number(args['gap']) / 2.
+        open_hem_parameters(side, direction, gap, args['length'], base_cutouts=cutouts)
+    radius = number(gap) / 2.
     straight = 0. if rolled else number(args['length'])
+    angle = number(args['angle']) if teardrop else 270. if rolled else 180.
+    if teardrop and not (1.e-5 <= radius <= 1.e5 and 1.e-5 <= straight <= 1.e5 and 185. <= angle <= 265.):
+        raise ValueError('Use a positive gap and return length, and a teardrop angle from 185° to 265°.')
     if not 1.e-5 <= radius <= 1.e5 or not rolled and not 1.e-5 <= straight <= 1.e5:
         raise ValueError('Use a positive hem gap and, for an open hem, a positive return length.')
-    return radius, straight, 270. if rolled else 180.
+    return radius, straight, angle
+
+
+def teardrop_return_footprint(radius, thickness, length, degrees):
+    """Certified inward reach of the curl/return and separation from flat stock.
+
+    Angles are confined to (180, 270) degrees. On the returning tangent
+    both across and rise decrease monotonically; the innermost terminal
+    vertex is the outer-radius tip and the lowest is the inner-radius tip.
+    The preceding circular arc only reaches the base interface at its
+    intended start. Thus the whole returning leg clears the flat stock if
+    its lowest tip lies strictly above the stock's outer face.
+    """
+    if not (math.isfinite(thickness) and thickness > 0. and 185. <= degrees <= 265.):
+        raise ValueError('Invalid teardrop hem dimensions.')
+    theta = math.radians(degrees)
+    outer = radius + thickness
+    inner_tip_height = outer - radius * math.cos(theta) + length * math.sin(theta)
+    tolerance = max(2.e-5, thickness * 2.e-5)
+    if inner_tip_height <= thickness + tolerance:
+        raise ValueError('The teardrop return must leave a clear gap above the base sheet.')
+    return -outer * math.sin(theta) - length * math.cos(theta)
 
 
 def _rectangular_local_bounds(sketch, face, *, allow_cutouts=False):
@@ -329,7 +366,8 @@ def build_edge_flange(sketch, base_args, base, args, number, *, target_plane=Non
     relief = relief_size(settings, number, depth_along_base, width, thickness, degrees)
     setback = 0. if relief is None else relief[0]
     rounded = RELIEF_MODE in settings
-    footprint = radius + thickness if degrees == 270. else length
+    footprint = (teardrop_return_footprint(radius, thickness, length, degrees) if TEARDROP_HEM in settings
+                 else radius + thickness if degrees == 270. else length)
     if hem:
         if footprint >= depth_along_base - 1.e-6:
             raise ValueError('The hem must end before the opposite edge.')

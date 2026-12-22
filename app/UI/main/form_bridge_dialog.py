@@ -8,6 +8,7 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import Feature
 from UI.model.form_bridge import FORM_BRIDGE_KIND, UNION_TRANSVERSE, build_form_bridge
+from UI.model.form_warped_bridge import WARPED_BRIDGE, CURVATURE_BRIDGE
 from UI.model.form_plane import FORM_PLANE_KIND
 
 
@@ -67,6 +68,15 @@ def open_form_bridge(owner, *, edit_id=None):
     union.setObjectName('formBridgeUnionStations')
     union.setChecked(bool(editing is not None and editing.parameters.get(UNION_TRANSVERSE)))
     layout.addRow(union)
+    warped = QtWidgets.QCheckBox(tr('Bridge warped cage boundaries'))
+    warped.setObjectName('formBridgeWarped')
+    warped.setToolTip(tr('Match the actual 3D seam curves of both source cages and verify a fold-free combined projection.'))
+    warped.setChecked(bool(editing is not None and editing.parameters.get(WARPED_BRIDGE)))
+    layout.addRow(warped)
+    curvature = QtWidgets.QCheckBox(tr('Match curvature at both ends'))
+    curvature.setObjectName('formBridgeCurvature')
+    curvature.setChecked(bool(editing is not None and editing.parameters.get(CURVATURE_BRIDGE)))
+    layout.addRow(curvature)
     status = QtWidgets.QLabel()
     status.setWordWrap(True)
     status.setTextFormat(QtCore.Qt.PlainText)
@@ -96,6 +106,7 @@ def open_form_bridge(owner, *, edit_id=None):
         manager.plotter.remove_actor(name, render=False)
         accept.setEnabled(False)
         proposed = None
+        curvature.setEnabled(warped.isChecked())
         try:
             if not current():
                 raise ValueError('The model changed while editing the surface.')
@@ -103,7 +114,11 @@ def open_form_bridge(owner, *, edit_id=None):
             params = {'end': source_b.currentData()}
             if direction.currentData() == 'v':
                 params['axis'] = 'v'
-            if union.isChecked():
+            if warped.isChecked():
+                params[WARPED_BRIDGE] = True
+                if curvature.isChecked():
+                    params[CURVATURE_BRIDGE] = True
+            elif union.isChecked():
                 params[UNION_TRANSVERSE] = True
             elif refine.isChecked():
                 params['refine_transverse'] = True
@@ -114,7 +129,8 @@ def open_form_bridge(owner, *, edit_id=None):
                                      opacity=.6, pickable=False, reset_camera=False, render=False)
             proposed = feature
             accept.setEnabled(True)
-            status.setText(tr('Exact bridge with matched tangent planes at both seams.'))
+            status.setText(tr('Exact bridge with matched second derivatives at both seams.')
+                           if params.get(CURVATURE_BRIDGE) else tr('Exact bridge with matched tangent planes at both seams.'))
         except (ValueError, RuntimeError) as error:
             status.setText(tr(str(error)))
         manager.refresh_camera_clipping()
@@ -138,14 +154,17 @@ def open_form_bridge(owner, *, edit_id=None):
     source_a.currentIndexChanged.connect(preview)
     source_b.currentIndexChanged.connect(preview)
     direction.currentIndexChanged.connect(preview)
-    def select_station_mode(active, other):
+    def select_station_mode(active, *others):
         if active:
-            with QtCore.QSignalBlocker(other):
-                other.setChecked(False)
+            for other in others:
+                with QtCore.QSignalBlocker(other):
+                    other.setChecked(False)
         preview()
 
-    refine.toggled.connect(lambda checked: select_station_mode(checked, union))
-    union.toggled.connect(lambda checked: select_station_mode(checked, refine))
+    refine.toggled.connect(lambda checked: select_station_mode(checked, union, warped))
+    union.toggled.connect(lambda checked: select_station_mode(checked, refine, warped))
+    warped.toggled.connect(lambda checked: select_station_mode(checked, refine, union))
+    curvature.toggled.connect(preview)
     try:
         if old_visible:
             old_actor.SetVisibility(False)

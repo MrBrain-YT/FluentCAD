@@ -116,8 +116,13 @@ class IsocurveModelTest(unittest.TestCase):
         self.assertEqual(_brep(sector), before)
         vertical = next(f for f in cad.Cylinder(5., 6.).faces() if f.geom_type == cad.GeomType.CYLINDER)
         pierced = vertical.cut(cad.Box(3., 2., 2.).moved(cad.Pos(0., 4.8, 0.)))
-        with self.assertRaisesRegex(ValueError, 'without holes or irregular trims'):
-            face_isocurves(pierced, 1, 1)
+        clipped = face_isocurves(pierced, 1, 1)
+        self.assertEqual(len(clipped.constant_u), 1)
+        self.assertEqual(len(clipped.constant_v), 1)
+        self.assertFalse(clipped.constant_v[0].is_closed)
+        self.assertAlmostEqual(clipped.constant_v[0].length, 5.*(math.tau-2.*math.asin(1.5/5.)), places=6)
+        for t in (0., .2, .5, .8, 1.):
+            self.assertLess(pierced.distance_to(cad.Vertex(*clipped.constant_v[0].position_at(t))), 1.e-6)
         for count in (-1, True, 17):
             with self.assertRaisesRegex(ValueError, '0–16'):
                 face_isocurves(native, count, 2)
@@ -171,8 +176,13 @@ class IsocurveModelTest(unittest.TestCase):
                 self.assertAlmostEqual(tooth.magnitude_per_mm, 1. / edge.radius)
         self.assertEqual(_brep(moved), before)
         cap = cad.Face(BRepBuilderAPI_MakeFace(sphere, 0., math.tau, 0., math.pi / 2.).Face())
-        with self.assertRaisesRegex(ValueError, 'away from the poles'):
-            face_isocurves(cap, 3, 3)
+        clipped = face_isocurves(cap, 3, 3)
+        self.assertEqual((len(clipped.constant_u), len(clipped.constant_v)), (3, 3))
+        for edge in clipped.constant_u:
+            self.assertAlmostEqual(edge.length, math.pi * radius / 2.)
+        for edge, latitude in zip(clipped.constant_v, (math.pi/8., math.pi/4., 3.*math.pi/8.), strict=True):
+            self.assertTrue(edge.is_closed)
+            self.assertAlmostEqual(edge.radius, radius*math.cos(latitude))
 
     def test_regular_sphere_patch_has_exact_open_meridians_and_latitudes(self):
         frame = gp_Ax3(gp_Pnt(2., 4., 8.), gp_Dir(1., 0., 2.), gp_Dir(0., 1., 0.))

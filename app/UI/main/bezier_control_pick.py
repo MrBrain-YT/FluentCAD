@@ -36,7 +36,8 @@ class BezierControlPick(QtCore.QObject):
     """Observe normal clicks and own only an accepted modifier-left drag."""
 
     def __init__(self, view, navigation, on_click, begin_drag, move_drag, cancel_drag, *,
-                 on_double_click=None, drag_modifier=QtCore.Qt.ShiftModifier):
+                 on_double_click=None, drag_modifier=QtCore.Qt.ShiftModifier,
+                 alternate_drag_modifier=None, alternate_begin_drag=None):
         super().__init__(view)
         self.view = view
         self.navigation = navigation
@@ -46,6 +47,9 @@ class BezierControlPick(QtCore.QObject):
         self.cancel_drag = cancel_drag
         self.on_double_click = on_double_click
         self.drag_modifier = drag_modifier
+        self.alternate_drag_modifier = alternate_drag_modifier
+        self.alternate_begin_drag = alternate_begin_drag
+        self.active_modifier = drag_modifier
         self.press = self.drag = None
         self.swallow_release = False
         self.window = view.window()
@@ -73,7 +77,7 @@ class BezierControlPick(QtCore.QObject):
         et = QtCore.QEvent.Type
         left = QtCore.Qt.LeftButton
         plain = QtCore.Qt.NoModifier
-        modifier_key = QtCore.Qt.Key_Alt if self.drag_modifier == QtCore.Qt.AltModifier else QtCore.Qt.Key_Shift
+        modifier_key = QtCore.Qt.Key_Alt if self.active_modifier == QtCore.Qt.AltModifier else QtCore.Qt.Key_Shift
         navigating = getattr(self.navigation, 'mode', None) is not None
         if kind in (et.WindowDeactivate, et.Hide):
             self.press = None
@@ -94,7 +98,7 @@ class BezierControlPick(QtCore.QObject):
                 self._end_drag(restore=True)
             elif kind in (et.MouseMove, et.MouseButtonRelease):
                 inside = self.view.rect().contains(event.position().toPoint())
-                if not inside or event.modifiers() != self.drag_modifier:
+                if not inside or event.modifiers() != self.active_modifier:
                     self._end_drag(restore=True)
                 elif ((kind == et.MouseMove and event.buttons() == left)
                       or (kind == et.MouseButtonRelease and event.button() == left)):
@@ -116,8 +120,11 @@ class BezierControlPick(QtCore.QObject):
             if not navigating and event.button() == left and event.buttons() == left:
                 if event.modifiers() == plain:
                     self.press = (event.position(), camera_pose(self.view))
-                elif event.modifiers() == self.drag_modifier:
-                    self.drag = self.begin_drag(event.position())
+                elif event.modifiers() == self.drag_modifier or (
+                        self.alternate_begin_drag is not None and event.modifiers() == self.alternate_drag_modifier):
+                    self.active_modifier = event.modifiers()
+                    begin = self.begin_drag if self.active_modifier == self.drag_modifier else self.alternate_begin_drag
+                    self.drag = begin(event.position())
                     if self.drag is not None:
                         self.swallow_release = True
                         self.view.setFocus(QtCore.Qt.MouseFocusReason)

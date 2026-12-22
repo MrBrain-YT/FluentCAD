@@ -402,13 +402,15 @@ SPATIAL_PATCH_BOUNDARY = 'bilinear_spatial_boundary'
 PATCH_CONIC_EDGES = frozenset((cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE))
 
 
-def _ordered_patch_boundary(edges, *, curved=False):
+def _ordered_patch_boundary(edges, *, curved=False, polynomial=False):
     minimum = 1 if curved else 3
-    kinds = PATCH_CONIC_EDGES | {cad.GeomType.LINE} if curved else {cad.GeomType.LINE}
+    kinds = ({cad.GeomType.LINE,cad.GeomType.BEZIER,cad.GeomType.BSPLINE} if polynomial else
+             PATCH_CONIC_EDGES | {cad.GeomType.LINE} if curved else {cad.GeomType.LINE})
     if not minimum <= len(edges) <= _MAX_BOUNDARY_EDGES or any(
             not isinstance(edge, cad.Edge) or edge.geom_type not in kinds or not edge.is_valid
             or not math.isfinite(edge.length) or edge.length <= 1.e-7 for edge in edges):
-        raise ValueError('Select straight, circular or elliptical solid edges for one closed planar Patch boundary.'
+        raise ValueError('Select straight or polynomial solid edges for one closed Spatial Patch boundary.' if polynomial else
+                         'Select straight, circular or elliptical solid edges for one closed planar Patch boundary.'
                          if curved else 'Select 3–64 straight solid edges for one closed planar Patch boundary.')
     if curved and len(edges) == 1 and edges[0].is_closed and edges[0].geom_type in PATCH_CONIC_EDGES:
         return list(edges)
@@ -582,10 +584,14 @@ def boundary_patch_references(graph, indices, *, curved=False):
 
 
 def rebuild_boundary_patch(solid, source_id, selection, names):
+    from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY,coons_spatial_patch
+
     refs = selection.get('edges')
     curved = selection.get(ANALYTIC_PATCH_BOUNDARY) is True
     spatial = selection.get(SPATIAL_PATCH_BOUNDARY) is True
-    allowed = ({'edges', SPATIAL_PATCH_BOUNDARY} if spatial else
+    coons = selection.get(COONS_SPATIAL_BOUNDARY) is True
+    allowed = ({'edges', COONS_SPATIAL_BOUNDARY} if coons else
+               {'edges', SPATIAL_PATCH_BOUNDARY} if spatial else
                {'edges', ANALYTIC_PATCH_BOUNDARY} if curved else {'edges'})
     if (set(selection) != allowed or not isinstance(refs, list)
             or not (1 if curved else 3) <= len(refs) <= _MAX_BOUNDARY_EDGES
@@ -602,6 +608,8 @@ def rebuild_boundary_patch(solid, source_id, selection, names):
     edges = list(solid.edges())
     body = solid.solids()[list(names).index(refs[0]['body_id'])]
     selected = [edges[index] for index in indices]
+    if coons:
+        return coons_spatial_patch(selected,body_location=body.location)
     if spatial:
         return spatial_patch_boundary(selected, body_location=body.location)
     return patch_boundary_edges(selected, body_location=body.location, curved=curved)

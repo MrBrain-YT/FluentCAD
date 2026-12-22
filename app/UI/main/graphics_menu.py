@@ -3,6 +3,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.scene_lighting import SceneLighting
 from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, SCENE_LIGHTING, GraphicsOptions
+from UI.model.automatic_graphics import AutomaticGraphics
 
 
 class GraphicsMenu:
@@ -35,6 +36,12 @@ class GraphicsMenu:
             action.triggered.connect(lambda enabled, key=key: self.set_effect(key, enabled))
             self.effects[key] = action
         self.lighting = SceneLighting(owner, owner.plotter.renderer, self.effects_menu)
+        self.automatic=None
+        if (window:=getattr(owner.plotter,'ren_win',None)) is not None and hasattr(window,'AddObserver'):
+            self.automatic=AutomaticGraphics(window,owner.plotter.renderer,self._automatic_context,lighting=self.lighting)
+            self.effects_menu.destroyed.connect(self.automatic.close)
+        self.presets['Automatic'].setToolTip(
+            'Adapts optional effects to sustained native render pressure, then restores them after fast frames.')
         self.lighting_actions = {}
         self.effects_menu.addSeparator()
         for label in SCENE_LIGHTING[1:]:
@@ -46,6 +53,19 @@ class GraphicsMenu:
         self.preset_menu.aboutToShow.connect(self.sync)
         self.effects_menu.aboutToShow.connect(self.sync)
         self.sync()
+
+    def _automatic_context(self):
+        owner=self.owner
+        # The same narrow eligibility conditions as native scene lighting:
+        # ordinary opaque single-pane shaded modeling, never sketch/preview,
+        # analysis, transparency or a separate visualization renderer.
+        active=self.lighting._active_model(owner)
+        if active is None:
+            return None
+        view,manager,_=active
+        document=getattr(getattr(owner,'documents',None),'current',None)
+        return (id(document),id(getattr(manager,'parametric_graph',None)),id(manager.current_part),
+                id(owner.plotter.renderer),view.display)
 
     def state(self):
         return GraphicsOptions.from_preferences(getattr(self.owner, 'preferences', {}))
@@ -66,12 +86,18 @@ class GraphicsMenu:
 
     def apply_preferences(self):
         owner = self.owner
+        options=self.sync()
+        automatic=options.preset=='Automatic' and self.automatic is not None
+        # Release prior effective overrides before applying manual settings;
+        # the automatic observer and temporary navigation adapter must
+        # never own the same renderer flag at the same time.
+        if self.automatic is not None:self.automatic.configure(False)
         if configure := getattr(getattr(owner, 'mouse_navigation', None), 'set_adaptive_graphics', None):
-            configure(getattr(owner, 'preferences', {}).get('adaptive_navigation_graphics', False),
+            configure(getattr(owner,'preferences',{}).get('adaptive_navigation_graphics',False) and not automatic,
                       lighting=self.lighting)
-        options = self.sync()
         options.apply(owner.plotter.renderer)
         self.lighting.apply(options.scene_lighting)
+        if automatic:self.automatic.configure(True)
 
     def _commit(self, options):
         owner = self.owner

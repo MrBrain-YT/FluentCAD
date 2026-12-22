@@ -91,7 +91,7 @@ def edge_comb(edge, count):
         if intervals > 1:
             bounds = TColStd_Array1OfReal(1, intervals + 1)
             adaptor.Intervals(bounds, GeomAbs_C2)
-            breaks = tuple(bounds.Value(i) for i in range(2, intervals + 1))
+            breaks = tuple(bounds)[1:-1]  # OCP arrays expose iteration, not Value, in pinned bindings.
         output = []
         previous = None
         for parameter in parameters:

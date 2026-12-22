@@ -10,7 +10,7 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature, RebuildError
 from UI.model.sheet_corner_relief import (
-    CORNER_BEND_SETTINGS, CORNER_RELIEF_CORNERS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH,
+    CORNER_BEND_SETTINGS, CORNER_RELIEF_CORNERS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH, CORNER_Y_SETBACK,
     SHEET_CORNER_RELIEF_KIND, corner_relief_parameters,
 )
 from UI.model.sheet_edge_flange import has_base_cutouts
@@ -29,6 +29,11 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     editing = graph.feature_step(edit_id) if edit_id is not None else None
     if edit_id is not None and (editing is None or editing.kind != SHEET_CORNER_RELIEF_KIND or editing.suppressed):
         return False
+    if editing is not None:
+        from UI.model.sheet_perimeter_relief import PERIMETER_RELIEF
+        if PERIMETER_RELIEF in editing.parameters:
+            from UI.main.sheet_perimeter_relief_dialog import open_sheet_perimeter_relief
+            return open_sheet_perimeter_relief(owner, edit_id=edit_id)
     prefix = graph.before(editing.id) if editing else graph
     base = prefix.feature_step(prefix.latest_solid_id)
     if base is None or base.kind != 'sheet_base_flange' or editing is not None and editing.input_id != base.id:
@@ -66,14 +71,21 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     shape.addItem(tr('Triangular cutout'), 'triangle')
     shape.setCurrentIndex(max(0, shape.findData(args.get(CORNER_RELIEF_PROFILE))))
     layout.addRow(tr('Cutout shape'), shape)
+    def display_value(value, factor):
+        try:
+            return f'{float(value) / factor:.12g}'
+        except (ValueError, TypeError):
+            return str(value)
+
     fields = {}
     for key, label, default in (
             ('radius', 'Inside bend radius', base.parameters['rule'].get('bend_radius', 1.)),
             ('length', 'Flange leg length at X edge', 8.),
             (CORNER_Y_LENGTH, 'Flange leg length at Y edge', args.get('length', 8.)),
-            ('setback', 'Square cutout size', 2.)):
+            ('setback', 'Square cutout size', 2.),
+            (CORNER_Y_SETBACK, 'Cutout size along Y', args.get('setback', 2.))):
         raw = args.get(key, default)
-        shown = str(raw) if isinstance(raw, str) else f'{float(raw) / scale:.12g}'
+        shown = display_value(raw, scale)
         edit = QtWidgets.QLineEdit(shown)
         edit.setObjectName('sheetCornerRelief' + key.title())
         edit.setMaxLength(256)
@@ -83,9 +95,21 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     independent = QtWidgets.QCheckBox(tr('Use different flange lengths'))
     independent.setObjectName('sheetCornerReliefDifferentLengths')
     independent.setChecked(CORNER_Y_LENGTH in args)
-    layout.insertRow(layout.rowCount() - 2, independent)
+    layout.insertRow(layout.rowCount() - 3, independent)
     fields[CORNER_Y_LENGTH][0].setEnabled(independent.isChecked())
     independent.toggled.connect(fields[CORNER_Y_LENGTH][0].setEnabled)
+
+    independent_cut = QtWidgets.QCheckBox(tr('Set X and Y corner setbacks separately'))
+    independent_cut.setObjectName('sheetCornerReliefDifferentSetbacks')
+    independent_cut.setChecked(CORNER_Y_SETBACK in args)
+    layout.insertRow(layout.rowCount() - 1, independent_cut)
+    def show_setbacks(*_):
+        allowed = shape.currentData() != 'round'
+        independent_cut.setEnabled(allowed)
+        visible = allowed and independent_cut.isChecked()
+        fields[CORNER_Y_SETBACK][0].setEnabled(visible)
+        layout.setRowVisible(fields[CORNER_Y_SETBACK][0], visible)
+        update_shape_label()
 
     bend_data = args.get(CORNER_BEND_SETTINGS, {})
     change_bends = QtWidgets.QCheckBox(tr('Set each corner bend separately'))
@@ -104,7 +128,7 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
                                 args.get('radius', base.parameters['rule'].get('bend_radius', 1.))),
                                ('angle_x', 'Bend angle at X edge', 90.), ('angle_y', 'Bend angle at Y edge', 90.)):
         raw = bend_data.get(key, default)
-        shown = str(raw) if isinstance(raw, str) else f'{float(raw) / (scale if key == "radius_y" else 1.):.12g}'
+        shown = display_value(raw, scale if key == 'radius_y' else 1.)
         edit = QtWidgets.QLineEdit(shown)
         edit.setObjectName('sheetCornerRelief' + key.title())
         edit.setMaxLength(256)
@@ -124,10 +148,13 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     def update_shape_label():
         key = {'round': 'Round cutout radius', 'triangle': 'Triangular cutout setback'}.get(
             shape.currentData(), 'Square cutout size')
+        if independent_cut.isEnabled() and independent_cut.isChecked():
+            key = 'Cutout size along X'
         layout.labelForField(fields['setback'][0]).setText(f'{tr(key)} ({unit})')
 
-    update_shape_label()
-    shape.currentIndexChanged.connect(update_shape_label)
+    show_setbacks()
+    shape.currentIndexChanged.connect(show_setbacks)
+    independent_cut.toggled.connect(show_setbacks)
     message = QtWidgets.QLabel()
     message.setTextFormat(QtCore.Qt.PlainText)
     message.setWordWrap(True)
@@ -173,6 +200,8 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
             values = {}
             for key, (edit, raw, shown) in fields.items():
                 if key == CORNER_Y_LENGTH and not independent.isChecked():
+                    continue
+                if key == CORNER_Y_SETBACK and not (independent_cut.isEnabled() and independent_cut.isChecked()):
                     continue
                 text = edit.text().strip()
                 values[key] = raw if text == shown else length_expression(text.replace(',', '.'), unit)
@@ -228,6 +257,7 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
             return False
 
     independent.toggled.connect(invalidate)
+    independent_cut.toggled.connect(invalidate)
     change_bends.toggled.connect(invalidate)
     for combo in (corner, direction, shape, second_direction):
         combo.currentIndexChanged.connect(invalidate)
