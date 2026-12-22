@@ -16,6 +16,7 @@ from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.offset_face_sets import MAX_OFFSET_SETS, load_offset_sets, pack_offset_sets, set_members
 from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
 from UI.model.advanced_solid_offsets import PRISMATIC_OFFSET_PROFILE
+from UI.model.stepped_round_offsets import STEPPED_ROUND_PROFILE
 
 
 _SUPPORTED = {cad.GeomType.PLANE,cad.GeomType.TORUS,*ROUND_SUPPORT_TYPES}
@@ -108,6 +109,10 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.advanced.setToolTip(tr('Offset planar side walls and end caps while keeping untouched through openings.'))
         self.advanced.setChecked(bool(editing and editing.parameters.get(PRISMATIC_OFFSET_PROFILE)))
         form.addRow('',self.advanced)
+        self.stepped_round=QtWidgets.QCheckBox(tr('Preserve stepped round profile'))
+        self.stepped_round.setToolTip(tr('Offset complete coaxial cylindrical or conical walls and planar shoulders together.'))
+        self.stepped_round.setChecked(bool(editing and editing.parameters.get(STEPPED_ROUND_PROFILE)))
+        form.addRow('',self.stepped_round)
         self.show_result = QtWidgets.QCheckBox(tr('Preview Result'))
         self.show_result.setChecked(True)
         form.addRow('', self.show_result)
@@ -130,10 +135,18 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.distance.valueChanged.connect(self.changed)
         self.distance.editingFinished.connect(self.changed)
         self.chain.toggled.connect(self.changed)
-        self.advanced.toggled.connect(self.changed)
+        self.advanced.toggled.connect(self.change_profile_mode)
+        self.stepped_round.toggled.connect(self.change_profile_mode)
         self.show_result.toggled.connect(self.preview_toggled)
         self._load_set()
         self.review()
+
+    def change_profile_mode(self,checked):
+        if checked:
+            other=self.stepped_round if self.sender() is self.advanced else self.advanced
+            with QtCore.QSignalBlocker(other):
+                other.setChecked(False)
+        self.changed()
 
     def _supported(self, i):
         if not 0 <= i < len(self.topology.faces):
@@ -309,7 +322,7 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
                     self.highlights.append(self.manager._highlight_geometry(mesh, tint, opacity=opacity))
             args = pack_offset_sets(self.source, self.source_id, self.names,
                                     [(sorted(g.seeds),g.distance,g.chain) for g in self.groups],
-                                    prismatic=self.advanced.isChecked(), advanced=any(
+                                    prismatic=self.advanced.isChecked(), stepped_round=self.stepped_round.isChecked(), advanced=any(
                                         self.topology.faces[i].geom_type==cad.GeomType.TORUS
                                         for group in self.groups for i in group.seeds))
             feature = replace(self.feature, parameters=args)
@@ -334,7 +347,7 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self._render()
 
     def _records(self):
-        return self.advanced.isChecked(),tuple((tuple(sorted(group.seeds)),group.distance,group.chain) for group in self.groups)
+        return self.advanced.isChecked(),self.stepped_round.isChecked(),tuple((tuple(sorted(group.seeds)),group.distance,group.chain) for group in self.groups)
 
     def accept(self):
         self.distance.interpretText()

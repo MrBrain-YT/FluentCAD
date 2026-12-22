@@ -24,7 +24,7 @@ from UI.model.hole_round_limit import (ROUND_HOLE_LIMIT, is_round_limit_face, is
 from UI.model.hole_position_refs import (hole_reference_branch, hole_reference_distance, hole_reference_offsets,
                                          hole_reference_witness, is_circular_hole_edge, is_hole_reference_edge)
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available, hole_tip_length
-from UI.main.operation_fields import OperationType, SelectionInput, compact_form, operation_heading
+from UI.main.operation_fields import OperationType, SelectionInput, compact_form, operation_heading, preview_checkbox
 
 
 def body_scope_menu(manager, changed):
@@ -60,10 +60,12 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def __init__(self, manager, index, parent=None, *, target=None, curves=(), automatic_profile=None,
                  tangent_chain=None, hidden_body_ids=None, saved_cut_scope=None, saved_intersect_scope=None, editing=False,
-                 directional_all=False, saved_wall=None, allow_active_component=False):
+                 directional_all=False, saved_wall=None, allow_active_component=False, saved_component_target=None):
         super().__init__(parent)
         self.manager = manager
         self.component_context = None
+        self.component_review = None
+        component_targets = ()
         context_name = None
         if allow_active_component and (occurrence := getattr(manager, 'active_component_occurrence', None)) is not None:
             from UI.model.component_graph import active_component_creation
@@ -73,7 +75,27 @@ class ExtrudeDialog(QtWidgets.QDialog):
             if record is None or graph.latest_solid is not manager.current_part:
                 raise ValueError('The modeling context changed. Open Extrude again.')
             self.component_context = graph, occurrence
+            self.component_review = graph, occurrence
             context_name = record[1].definition.name
+        elif saved_component_target is not None:
+            from UI.model.component_extrude_scope import validate_component_extrude_target
+            from UI.model.component_graph import active_component_creation
+
+            saved_component_target=validate_component_extrude_target(saved_component_target)
+            graph=manager.parametric_graph
+            occurrence=saved_component_target['occurrence']
+            record=active_component_creation(graph,occurrence)
+            if record is None or record[0]!=saved_component_target['component']:
+                raise ValueError('The reviewed editable component is no longer available.')
+            self.component_review=graph,occurrence
+            context_name=record[1].definition.name
+        if self.component_review is not None and manager.current_part is not None:
+            from UI.model.component_extrude_scope import active_extrude_targets
+            try:
+                component_targets=active_extrude_targets(*self.component_review)
+            except ValueError:
+                if saved_component_target is not None:
+                    raise
         self._automatic_profile = automatic_profile
         self._new_through_all = not editing or directional_all
         if automatic_profile is not None:
@@ -188,25 +210,38 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.measurement.addItem('Whole Length', 'whole')
         self.measurement.setToolTip('Choose whether Distance measures one side or the complete extrusion.')
         self.operation = QtWidgets.QComboBox()
-        self.operation.addItem('New body', 'new_body')
+        if saved_component_target is None:
+            self.operation.addItem('New body', 'new_body')
         if not editing and getattr(self.manager, 'parametric_graph', None) is not None and getattr(
                 self.manager, 'active_component_occurrence', None) is None:
             self.operation.addItem('New Component', 'new_component')
         self.component_name = QtWidgets.QLineEdit()
         self.component_name.setMaxLength(80)
         self.component_name.setPlaceholderText('Extruded Component')
-        if self.component_context is None:
+        if self.component_review is None or component_targets:
             self.operation.addItem('Join', 'join')
             self.operation.addItem('Cut', 'cut')
             self.operation.addItem('Intersect', 'intersect')
-            if getattr(manager, 'current_part', None) is not None:
+            if self.component_review is None and getattr(manager,'current_part',None) is not None:
                 self.operation.setCurrentIndex(self.operation.findData('join'))
+        self.component_target=QtWidgets.QComboBox()
+        self.component_target.setObjectName('extrude-component-owned-body')
+        self.component_target.addItem('Select an owned body',None)
+        for index,record in component_targets:
+            self.component_target.addItem(f'Body {index+1}',record)
+        if saved_component_target is not None:
+            selected=self.component_target.findData(saved_component_target)
+            if selected<0:
+                raise ValueError('The reviewed Extrude body no longer belongs to the original component.')
+            self.component_target.setCurrentIndex(selected)
+        elif len(component_targets)==1:
+            self.component_target.setCurrentIndex(1)
         if target is not None:
             self.target_selection, face_index = target
             self.target_label = f'Face {face_index + 1}'
             self.extent.setCurrentIndex(self.extent.findData('to_object'))
             self._update_target_button()
-        self.affected = body_scope_menu(manager, self.request_preview)
+        self.affected = None if self.component_review is not None else body_scope_menu(manager, self.request_preview)
         for button, selection_name in ((self.pick_target, 'target_selection'), (self.pick_start, 'start_selection'),
                                        (self.pick_second, 'second_selection')):
             allow_clear(button, lambda button=button, key=selection_name: self.clear_pick_field(button, key))
@@ -248,6 +283,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             component_label.setWordWrap(True)
             form.addRow('Active Component', component_label)
         form.addRow('Component name', self.component_name)
+        form.addRow('Owned target body',self.component_target)
         if self.affected is not None:
             form.addRow('Affected bodies', self.affected)
         form.addRow('Objects To Cut', self.cut_scope_mode)
@@ -289,6 +325,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.direction.currentIndexChanged.connect(self._direction_changed)
         self.measurement.currentIndexChanged.connect(self.request_preview)
         self.operation.currentIndexChanged.connect(self.request_preview)
+        self.component_target.currentIndexChanged.connect(self.request_preview)
         self.handle = None
         self.finished.connect(self.clear_preview)
         self._update_profile_count()
@@ -481,6 +518,10 @@ class ExtrudeDialog(QtWidgets.QDialog):
         body = self.preview_body()
         if body is not None:
             body.SetVisibility(getattr(self, '_body_original_visibility', True))
+        if not self._result_preview_enabled():
+            self._clear_distance_guide()
+            self.message.setText('Release to update the exact result.')
+            return
         limits = self._distance_guide_range()
         if limits is None or self._handle_frame is None or self.picking_geometry:
             self._clear_distance_guide()
@@ -604,6 +645,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if self.affected is not None:
             self.form.setRowVisible(self.affected, self.operation.currentData() not in ('new_body', 'new_component'))
         self.form.setRowVisible(self.component_name, self.operation.currentData() == 'new_component')
+        self.form.setRowVisible(self.component_target,self.component_review is not None
+                                and self.operation.currentData() in ('join','cut','intersect'))
         active = self.active_body_scope_control()
         self.form.setRowVisible(self.cut_scope_mode, active is self.cut_scope_mode)
         self.form.setRowVisible(self.intersect_scope_mode, active is self.intersect_scope_mode)
@@ -620,7 +663,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self._sync_geometry_pickers()
         self._restore_face_stock()
         self._update_common_preview(discard_stale=True)
-        if self._face_profile_mode() and not self.picking_geometry and not self.show_changes.isChecked():
+        if (self._result_preview_enabled() and self._face_profile_mode()
+                and not self.picking_geometry and not self.show_changes.isChecked()):
             if (body := self.preview_body()) is not None and self.result_shape is not None:
                 prop = body.GetProperty()
                 opacity = prop.GetOpacity()
@@ -966,7 +1010,38 @@ class ExtrudeDialog(QtWidgets.QDialog):
         history = getattr(self.manager, 'operation_history_preview', None)
         return history.actor if history is not None else self.manager.plotter.actors.get('main_part')
 
+    def _result_preview_enabled(self):
+        control=getattr(self,'show_result_preview',None)
+        return control is None or control.isChecked()
+
+    def add_result_preview_control(self,form):
+        self.show_result_preview=preview_checkbox(self,str,self._toggle_result_preview)
+        form.addRow(self.show_result_preview)
+
+    def _toggle_result_preview(self):
+        visible=self._result_preview_enabled()
+        if (changes:=getattr(self,'show_changes',None)) is not None:
+            changes.setEnabled(visible)
+        if not visible:
+            self._restore_face_stock()
+            if hasattr(self,'_distance_guide'):
+                self._clear_distance_guide()
+            if hasattr(self,'show_changes'):
+                self._clear_material_preview()
+            self.manager.plotter.remove_actor('extrude_preview',render=False)
+            body=self.preview_body()
+            if body is not None:
+                body.SetVisibility(getattr(self,'_body_original_visibility',True))
+            self.manager.plotter.render()
+        # The result geometry remains validated even when its overlay is
+        # hidden. Never apply the previous candidate after a field change.
+        if getattr(self,'_distance_dragging',False):
+            self.request_preview()
+        elif not self.flush_preview():
+            self.update_preview()
+
     def add_preview_control(self, form):
+        self.add_result_preview_control(form)
         self.show_changes = QtWidgets.QCheckBox('Highlight added and removed material')
         self.show_changes.toggled.connect(self.request_preview)
         form.addRow(self.show_changes)
@@ -1052,6 +1127,18 @@ class ExtrudeDialog(QtWidgets.QDialog):
             return
         try:
             shape = self.build_shape()
+            if not self._result_preview_enabled():
+                if hasattr(self,'show_changes'):
+                    self._clear_material_preview()
+                self.manager.plotter.remove_actor('extrude_preview',render=False)
+                if body is not None:
+                    body.SetVisibility(getattr(self,'_body_original_visibility',True))
+                    if hasattr(self,'_body_original_opacity'):
+                        body.GetProperty().SetOpacity(self._body_original_opacity)
+                self.result_shape=shape
+                self.message.clear()
+                self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
+                return
             mesh = self.preview_mesh(shape)
             changes = False
             if (control := getattr(self, 'show_changes', None)) is not None:
@@ -1135,10 +1222,12 @@ class ExtrudeDialog(QtWidgets.QDialog):
             return
         self._hidden_cut_ids = hidden
         scope = self._active_body_policy()
-        if scope is not None and scope[1] == 'auto':
+        if self.component_review is not None or scope is not None and scope[1] == 'auto':
             self.request_preview()
 
     def active_body_scope_control(self):
+        if self.component_review is not None:
+            return None
         operation = self.operation.currentData()
         if operation == 'cut' and self.cut_scope_mode.count():
             return self.cut_scope_mode
@@ -1239,7 +1328,16 @@ class ExtrudeDialog(QtWidgets.QDialog):
                     options['second_target_extend'] = extend
         elif self.direction.currentData() == 'symmetric' and self.extent.currentData() != 'distance':
             raise ValueError('Use Distance for a symmetric extrusion.')
-        if self.operation.currentData() not in ('new_body', 'new_component') and (affected := chosen_body_faces(self.manager, self.affected)):
+        if self.component_review is not None and self.operation.currentData() in ('join','cut','intersect'):
+            from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET
+
+            record=self.component_target.currentData()
+            if record is None:
+                raise ValueError('Select one owned target body for the component Extrude.')
+            if self._hidden_cut_ids is not None and record['body'] in self._hidden_cut_ids:
+                raise ValueError('Show the reviewed component Extrude target body before applying.')
+            options[COMPONENT_EXTRUDE_TARGET]=record
+        elif self.operation.currentData() not in ('new_body', 'new_component') and (affected := chosen_body_faces(self.manager, self.affected)):
             options['affected'] = affected
         return options
 
@@ -1304,10 +1402,12 @@ class RevolveDialog(ExtrudeDialog):
         for label, key in [('Partial', 'one'), ('Full (360°)', 'full'),
                            ('Symmetric (angle per side)', 'symmetric'), ('Two sides', 'two'),
                            ('To face', 'to_face'), ('To body', 'to_body'), ('To plane', 'to_plane'),
-                           ('To vertex', 'to_vertex')]:
+                           ('To vertex', 'to_vertex'), ('To surface', 'to_surface')]:
             self.direction.addItem(label, key)
         self.pick_limit = QtWidgets.QPushButton('Select in scene')
         self.limit_plane = QtWidgets.QComboBox()
+        self.limit_surface = QtWidgets.QComboBox()
+        self.limit_surface.setObjectName('revolveLimitSurface')
         self.flip_limit = QtWidgets.QCheckBox('Flip direction')
         self.axis = QtWidgets.QComboBox()
         self.axis.addItem('Sketch horizontal axis', 'horizontal')
@@ -1336,6 +1436,8 @@ class RevolveDialog(ExtrudeDialog):
         form.addRow('Opposite angle', self.second_angle)
         form.addRow('Limit object', self.pick_limit)
         form.addRow('Limit plane', self.limit_plane)
+        allow_clear(self.limit_surface,lambda:self.limit_surface.setCurrentIndex(0))
+        form.addRow('Limit surface',self.limit_surface)
         form.addRow(self.flip_limit)
         form.addRow('Operation', self.operation)
         if self.affected is not None:
@@ -1355,6 +1457,7 @@ class RevolveDialog(ExtrudeDialog):
         self.configure_expressions()
         self.flip_limit.toggled.connect(self.request_preview)
         self.limit_plane.currentIndexChanged.connect(self.request_preview)
+        self.limit_surface.currentIndexChanged.connect(self.request_preview)
         self.direction.currentIndexChanged.connect(self._limit_mode_changed)
         self.pick_limit.clicked.connect(self._toggle_limit_picker)
         self.axis.currentIndexChanged.connect(self._axis_mode_changed)
@@ -1399,8 +1502,9 @@ class RevolveDialog(ExtrudeDialog):
             options['second_angle'] = self.angle.value()
         elif direction == 'two':
             options['second_angle'] = self.second_angle.value()
-        elif direction == 'to_plane' or direction in self.SCENE_LIMITS:
-            limit = self.limit_plane.currentData() if direction == 'to_plane' else self.limit_selection
+        elif direction in ('to_plane','to_surface') or direction in self.SCENE_LIMITS:
+            limit = (self.limit_plane.currentData() if direction=='to_plane' else
+                     self.limit_surface.currentData() if direction=='to_surface' else self.limit_selection)
             if limit is None:
                 raise ValueError('Select the revolution limit.')
             options.update(target=limit, reverse=self.flip_limit.isChecked())
@@ -1419,6 +1523,10 @@ class RevolveDialog(ExtrudeDialog):
             self.limit_plane.addItem('Select a plane', None)
             for label, selection in self.manager.extrusion_planes():
                 self.limit_plane.addItem(label, selection)
+        if direction=='to_surface' and not self.limit_surface.count():
+            self.limit_surface.addItem('Select a stopping surface',None)
+            for label,selection in self.manager.revolution_surfaces():
+                self.limit_surface.addItem(label,selection)
         self.request_preview()
 
     def _toggle_limit_picker(self):
@@ -1502,12 +1610,13 @@ class RevolveDialog(ExtrudeDialog):
         self.profile_count.setText(f'{len(self.indices)} selected · Click profiles in the scene')
         custom = self.axis.currentData() in ('sketch_line', 'model_geometry')
         direction = self.direction.currentData()
-        limited = direction == 'to_plane' or direction in self.SCENE_LIMITS
+        limited = direction in ('to_plane','to_surface') or direction in self.SCENE_LIMITS
         self.form.setRowVisible(self.pick_axis, custom)
         self.form.setRowVisible(self.angle, not limited and direction != 'full')
         self.form.setRowVisible(self.second_angle, direction == 'two')
         self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS)
         self.form.setRowVisible(self.limit_plane, direction == 'to_plane')
+        self.form.setRowVisible(self.limit_surface,direction=='to_surface')
         self.form.setRowVisible(self.flip_limit, limited)
         if self.affected is not None:
             self.form.setRowVisible(self.affected, self.operation.currentData() != 'new_body')
@@ -1567,6 +1676,7 @@ class PrimitiveDialog(ExtrudeDialog):
         for label, key in options:
             self.operation.addItem(label, key)
         form.addRow('Operation', self.operation)
+        self.add_result_preview_control(form)
         layout.addLayout(form)
         if self.model_dimension_scope:
             names = sorted(self.model_dimension_scope, key=lambda name: int(name[1:]))
@@ -3202,6 +3312,11 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.controls['custom_taper_length'] = custom_taper
             form.addRow(custom_taper)
             number('taper_length', 'Thread Length', NPT_THREADS['1/8'].default_length, 0.)
+            taper_modeled=QtWidgets.QCheckBox('Modeled taper thread')
+            taper_modeled.setToolTip('Create nominal helical geometry for a Simple NPT tap, limited to 12 turns; not gauge-certified.')
+            taper_modeled.toggled.connect(self.request_preview)
+            self.controls['modeled_taper']=taper_modeled
+            form.addRow(taper_modeled)
             for key, default in (('clearance_size', 'M6'), ('clearance_fit', 'medium'), ('designation', 'M6x1'),
                                  ('inch_designation', '1/4-20 UNC')):
                 field = self.controls[key]
@@ -4096,14 +4211,16 @@ class SolidFeatureDialog(ExtrudeDialog):
             return None
         return {'standard': 'npt', 'size': c['taper_size'].currentData()}
 
-    def update_taper_description(self, unit):
+    def update_taper_description(self, unit, translate=str):
         from UI.model.taper_pipe_threads import taper_pipe_thread
 
         if selection := self.hole_taper_tap():
             tap = taper_pipe_thread(selection)
             norm = LENGTH_UNITS[unit]
-            self.taper_description.setText(f'Cosmetic · Ø{2 * tap.minor_radius() / norm:.5g} {unit} at entry · '
-                                           f'Default length {tap.default_length / norm:.5g} {unit}')
+            mode='Modeled nominal' if self.controls['modeled_taper'].isChecked() else 'Cosmetic'
+            template=translate('{mode} · Ø{diameter} {unit} at entry · Default length {length} {unit}')
+            self.taper_description.setText(template.format(mode=translate(mode),
+                diameter=f'{2*tap.minor_radius()/norm:.5g}',unit=unit,length=f'{tap.default_length/norm:.5g}'))
 
     def update_clearance_diameter(self, unit):
         from UI.model.hole_clearance import clearance_diameter
@@ -4182,6 +4299,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         if taper_tap := self.hole_taper_tap():
             params['taper_tap'] = taper_tap
             params['left'] = c['left'].isChecked()
+            if c['modeled_taper'].isChecked():
+                params['modeled_taper']=True
             if c['custom_taper_length'].isChecked():
                 params['taper_length'] = value('taper_length')
         return params
@@ -4456,6 +4575,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.controls['diameter'].setEnabled(not threaded and not clearance and not tapered)
             self.form.setRowVisible(self.controls['diameter'], not threaded and not clearance and not tapered)
             self.form.setRowVisible(self.controls['taper_size'], tapered)
+            self.form.setRowVisible(self.controls['modeled_taper'],tapered)
             self.form.setRowVisible(self.controls['custom_taper_length'], tapered)
             self.form.setRowVisible(self.controls['taper_length'],
                                     tapered and self.controls['custom_taper_length'].isChecked())

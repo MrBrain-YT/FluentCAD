@@ -45,6 +45,9 @@ def move_sketch_point(graph, feature_id, point_name, position):
     _apply_solution(params, before, solved)
     result = FeatureGraph.from_data(graph.to_data())
     result.edit(feature_id, parameters=params)
+    final = result.results[feature_id].constraint_status
+    if np.linalg.norm(final.points[point_name] - position) > 1e-6:
+        raise ValueError('The sketch constraints prevent the requested point position.')
     return result
 
 

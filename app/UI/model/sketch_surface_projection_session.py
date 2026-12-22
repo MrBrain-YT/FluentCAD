@@ -11,7 +11,7 @@ from UI.model.sketch_trimmed_round_closest import ROUND_PATCH_PROJECTION_MODES
 from UI.model.project_to_surface import (
     ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
     ELLIPTICAL_CYLINDER_CLOSEST, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
-    LINEAR_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST,
+    LINEAR_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
     named_surface_projection_lines, same_surface_projection,
 )
@@ -59,8 +59,11 @@ class SketchSurfaceProjectionSession:
         self.source_mesh = self.source_actor = None
         self.lines = {} if face_pair else dict(named(graph.results[source_id]))
         if self.original_mode in CIRCULAR_CLOSEST_MODES:
-            curve_type = 'ELLIPSE' if self.original_mode == ELLIPTICAL_CYLINDER_CLOSEST else 'CIRCLE'
-            self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name == curve_type}
+            curve_types = ('CIRCLE','ELLIPSE') if self.original_mode in (PLANAR_CONIC_CONVEX_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
+                'ELLIPSE',) if self.original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)
+            self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name in curve_types}
+        if self.original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST,*PLANAR_SPLINE_ROUND_MODES,SPLINE_CYLINDER_CLOSEST):
+            self.lines={name:edge for name,edge in self.lines.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
         if self.original_mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
             self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name != 'LINE'}
         if not self.lines and not face_pair:
@@ -198,6 +201,10 @@ class SketchSurfaceProjectionSession:
             preserve_rectangle=self.original_mode == PLANAR_RECTANGLE_CLOSEST,
             preserve_disk=self.original_mode == PLANAR_DISK_CLOSEST,
             preserve_convex=self.original_mode == PLANAR_CONVEX_CLOSEST,
+            preserve_conic_convex=self.original_mode==PLANAR_CONIC_CONVEX_CLOSEST,
+            preserve_conic_round=self.original_mode if self.original_mode in PLANAR_CONIC_ROUND_MODES else None,
+            preserve_spline_convex=self.original_mode==PLANAR_SPLINE_CONVEX_CLOSEST,
+            preserve_spline_round=self.original_mode if self.original_mode in PLANAR_SPLINE_ROUND_MODES else None,
             preserve_polygon=self.original_mode == PLANAR_POLYGON_CLOSEST,
             preserve_annulus=self.original_mode == PLANAR_ANNULUS_CLOSEST)
         if self.original_mode is not None and link['direction_mode'] != self.original_mode:
@@ -232,7 +239,7 @@ class SketchSurfaceProjectionSession:
                 rows, circular_results = [], []
                 for support, (link, geometry) in enumerate(pairs, 1):
                     topology = link.get('section_topology', ())
-                    if self.closest_guides and link['direction_mode'] in (PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                    if self.closest_guides and link['direction_mode'] in (*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
                         self._closest_path_guides(self.lines[self.source], geometry.edges)
                     by_branch = {}
                     for name, edge in geometry.edges:
@@ -242,7 +249,7 @@ class SketchSurfaceProjectionSession:
                             color = ('#d77a22', '#39b5ab', '#bc85de', '#90b557')[(branch - 1) % 4]
                         actor = manager.draw_sketch_edge(edge, color, 5, pickable=False)
                         self.preview.append(actor)
-                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST):
+                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, SPLINE_CYLINDER_CLOSEST):
                             circular_results.append(edge)
                             if self.closest_guides:
                                 self._closest_guides(self.lines[self.source], edge)

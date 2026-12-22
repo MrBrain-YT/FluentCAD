@@ -28,6 +28,7 @@ from UI.model.split_face_native_edge import NATIVE_EDGE_KINDS
 from UI.model.split_body_surface import split_tool_geometry
 from UI.model.split_face_analytic_rays import AXIAL_SPLIT_TARGETS
 from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT,ROUND_CURVE_TARGETS
 from UI.model.split_face_projected_edges import (
     CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, NATIVE_SPLIT_EDGE,
     uses_extended_round_projection,
@@ -119,6 +120,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.cone_lines = QtWidgets.QCheckBox(self.text('Exact cone line projection'))
         self.cone_lines.setToolTip(self.text('Project a straight source in the chosen direction onto one exact cone section.'))
         self.cone_lines.setChecked(bool((saved or {}).get(CONE_VECTOR_SPLIT)))
+        self.closest_round_curves=QtWidgets.QCheckBox(self.text('Extended closest round curves'))
+        self.closest_round_curves.setToolTip(self.text('Project native conics or transverse splines onto supported finite round faces; only dividing seams are accepted.'))
+        self.closest_round_curves.setChecked(bool((saved or {}).get(CLOSEST_ROUND_CURVES_SPLIT)))
         self.vector = QtWidgets.QComboBox()
         for axis in 'XYZ':
             self.vector.addItem(axis, {'kind': 'world', 'axis': axis})
@@ -211,6 +215,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.form.addRow('', self.clip_planar)
         self.form.addRow('', self.reverse_vector)
         self.form.addRow('',self.cone_lines)
+        self.form.addRow('',self.closest_round_curves)
         self.form.addRow(self.text('Direction'), self.vector)
         self.form.addRow(self.text('Add from list'), self.tool_choices)
         self.form.addRow(self.tool_button)
@@ -258,6 +263,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.clip_planar.toggled.connect(self.update_preview)
         self.reverse_vector.toggled.connect(self.update_preview)
         self.cone_lines.toggled.connect(self.update_preview)
+        self.closest_round_curves.toggled.connect(self.update_preview)
         self.tool_choices.currentIndexChanged.connect(self._add_tool_from_list)
         self.finished.connect(self.clear_preview)
         self.update_preview()
@@ -575,7 +581,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             for selection in recipe['faces']}
         self.selected_tools = [] if recipe is None else list(recipe['tools'])
         options = group_options(recipe or {})
-        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines)
+        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines,self.closest_round_curves)
         with ExitStack() as stack:
             for control in controls:
                 stack.enter_context(QtCore.QSignalBlocker(control))
@@ -588,6 +594,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self.clip_planar.setChecked(options['clip_planar'] or options['clip_axial'])
             self.reverse_vector.setChecked(options['reverse_vector'])
             self.cone_lines.setChecked(options['cone_lines'])
+            self.closest_round_curves.setChecked(options['closest_round_curves'])
             if self.selected_tools:
                 index = self.tool_kind.findData(self.selected_tools[0]['kind'])
                 if index >= 0:
@@ -657,7 +664,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 result[EXACT_SPLIT_PROJECTION] = True
                 if any(uses_extended_round_projection(self.source.faces()[i], mode) for i in self.face_indices):
                     result[EXTENDED_ROUND_SPLIT] = True
-                if self.cone_lines.isChecked() and self._cone_targets():
+                if self.closest_round_curves.isChecked() and self._closest_round_targets():
+                    result[CLOSEST_ROUND_CURVES_SPLIT]=True
+                elif self.cone_lines.isChecked() and self._cone_targets():
                     result[CONE_VECTOR_SPLIT] = True
                 elif self.clip_planar.isChecked() and self._planar_targets():
                     result[CLIP_PLANAR_SPLIT] = True
@@ -670,6 +679,11 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 if EXACT_SPLIT_PROJECTION in result and self.reverse_vector.isChecked():
                     result['split_reverse_vector'] = True
         return result
+
+    def _closest_round_targets(self):
+        faces=self.source.faces()
+        return (bool(self.face_indices) and self.projection.currentData()=='closest'
+                and all(faces[i].geom_type in ROUND_CURVE_TARGETS for i in self.face_indices))
 
     def _cone_targets(self):
         faces = self.source.faces()
@@ -767,6 +781,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.exact_projected, sketch_modes and self.projection.currentData() != 'sketch_normal')
         self.form.setRowVisible(self.clip_planar, sketch_modes and self.projection.currentData() != 'sketch_normal'
                                 and self.exact_projected.isChecked() and (self._planar_targets() or self._axial_targets()))
+        self.form.setRowVisible(self.closest_round_curves,sketch_modes and self.exact_projected.isChecked() and self._closest_round_targets())
         self.form.setRowVisible(self.cone_lines,sketch_modes and self.exact_projected.isChecked() and self._cone_targets())
         self.clip_planar.setEnabled(not (self.cone_lines.isChecked() and self._cone_targets()))
         self.form.setRowVisible(self.reverse_vector, sketch_modes and self.projection.currentData() == 'vector'

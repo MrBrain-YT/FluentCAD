@@ -13,6 +13,10 @@ from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.plane_along_path import NATIVE_PATH_TYPES, path_plane_references, solid_chain_references
 from UI.model.thin_tangent_chain import resolve_tangent_plan
 from UI.model.parametric_sketch import ParametricSketch
+from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE
+from UI.model.sweep_interior_guide import INTERIOR_GUIDE
+from UI.model.sweep_surface_guide import guide_choices, is_independent_guide, resolve_independent_guide
+from UI.model.sweep_surface_isopath import ISO_GUIDE_PATH, ISO_PATH_FIELDS, isopath_available, native_isopath
 from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, sweep_curves, sweep_model_path
 from UI.model.sweep_scope import BOOL_OPERATIONS, SCOPE, available_sweep_targets
 from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_TAPER
@@ -25,7 +29,7 @@ from UI.model.sweep_model_rail import (
 
 class SweepDialog(QtWidgets.QDialog):
     kind = 'sweep'
-    def __init__(self, manager, parent=None, *, feature=None, hidden_body_ids=(), translate=None):
+    def __init__(self, manager, parent=None, *, feature=None, hidden_body_ids=(), hidden_surface_ids=(), translate=None):
         super().__init__(parent)
         self.translate = translate or (lambda text: text)
         self.setWindowTitle(self.translate('Edit Sweep' if feature is not None else 'Sweep'))
@@ -45,6 +49,10 @@ class SweepDialog(QtWidgets.QDialog):
         self.choosing_model_guide = False
         self.rail_pending = set()
         self.guide_surface = settings.get('guide_surface')
+        self.hidden_surface_ids = frozenset(hidden_surface_ids or ())
+        self.surface_choices = ()
+        self.surface_choice_error = None
+        self.guide_highlight = self.isopath_actor = None
         self.face_profile = settings.get('face_profile')
         self.solid_path = settings.get('solid_path')
         self.solid_chain = settings.get(SOLID_PATH_CHAIN) is True
@@ -137,6 +145,12 @@ class SweepDialog(QtWidgets.QDialog):
         self.surface_button = self.surface_picker.button
         self.clear_surface = self.surface_picker.clear_button
         layout.addWidget(self.surface_picker)
+        self.independent_surface = QtWidgets.QComboBox(self)
+        self.independent_surface.setObjectName('sweep-independent-surface')
+        self.independent_surface.setAccessibleName(self.translate('Independent Guide Surface'))
+        self._reload_surface_choices()
+        self.independent_surface.currentIndexChanged.connect(self._select_independent_guide)
+        layout.addWidget(self.independent_surface)
         form = QtWidgets.QFormLayout()
         form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
@@ -202,8 +216,15 @@ class SweepDialog(QtWidgets.QDialog):
         self.exact_round_rail.setToolTip(self.translate(
             'Use one path arc and one coaxial guide arc with matching end angles. Distance trims both.'))
         self.exact_round_rail.setChecked(settings.get(CIRCULAR_RAIL, False))
-        self.exact_round_rail.toggled.connect(self._settings_changed)
         form.addRow(self.exact_round_rail)
+        self.exact_curved_rail = QtWidgets.QCheckBox(self.translate('Exact Curved Rail Scaling'), self)
+        self.exact_curved_rail.setObjectName('sweep-exact-curved-rail')
+        self.exact_curved_rail.setToolTip(self.translate(
+            'Scale or stretch along a straight path using a curved rail in one axial plane. Distance trims at the same axial station.'))
+        self.exact_curved_rail.setChecked(settings.get(CURVED_RAIL_SCALE, False))
+        self.exact_round_rail.toggled.connect(self._switch_rail_mode)
+        self.exact_curved_rail.toggled.connect(self._switch_rail_mode)
+        form.addRow(self.exact_curved_rail)
         self.certified_guide = QtWidgets.QCheckBox(self.translate('Verify Exact Guide Trim'), self)
         self.certified_guide.setObjectName('sweep-certified-guide-surface')
         self.certified_guide.setToolTip(self.translate(
@@ -211,6 +232,39 @@ class SweepDialog(QtWidgets.QDialog):
         self.certified_guide.setChecked(settings.get(CERTIFIED_GUIDE_SURFACE, False))
         self.certified_guide.toggled.connect(self._settings_changed)
         form.addRow(self.certified_guide)
+        self.interior_guide=QtWidgets.QCheckBox(self.translate('Exact Interior Isocurve Guide'),self)
+        self.interior_guide.setObjectName('sweep-exact-interior-guide')
+        self.interior_guide.setToolTip(self.translate('Accept a complete native interior U/V curve only if it stays inside the actual curved face trim.'))
+        self.interior_guide.setChecked(settings.get(INTERIOR_GUIDE,False))
+        self.interior_guide.toggled.connect(self._settings_changed)
+        form.addRow(self.interior_guide)
+        iso_settings = settings.get(ISO_GUIDE_PATH,{})
+        self.iso_path = QtWidgets.QCheckBox(self.translate('Path from Surface Isocurve'),self)
+        self.iso_path.setObjectName('sweep-path-from-isocurve')
+        self.iso_path.setChecked(bool(iso_settings))
+        self.iso_path.toggled.connect(self._toggle_isopath)
+        form.addRow(self.iso_path)
+        self.iso_family = QtWidgets.QComboBox(self)
+        self.iso_family.setObjectName('sweep-isocurve-family')
+        self.iso_family.addItem(self.translate('Constant U'),'u')
+        self.iso_family.addItem(self.translate('Constant V'),'v')
+        self.iso_family.setCurrentIndex(self.iso_family.findData(iso_settings.get('family','u')))
+        self.iso_family.currentIndexChanged.connect(self._settings_changed)
+        form.addRow(self.translate('Native parameter family'),self.iso_family)
+        self.iso_fields = {}
+        for field,label,default in (('constant','Constant parameter fraction',.5),
+                                    ('start','Path start parameter fraction',.1),
+                                    ('end','Path end parameter fraction',.9)):
+            spin = ExpressionSpinBox(self)
+            spin.setObjectName('sweep-iso-'+field)
+            spin.setDecimals(6)
+            spin.setRange(.000001,.999999) if field=='constant' else spin.setRange(0.,1.)
+            spin.setSingleStep(.05)
+            spin.load_parameter(iso_settings.get(field,default),self.source.values_for())
+            spin.valueChanged.connect(self._settings_changed)
+            spin.editingFinished.connect(self._settings_changed)
+            self.iso_fields[field]=spin
+            form.addRow(self.translate(label),spin)
         form.setRowVisible(self.certified_guide, self.guide_surface is not None)
         self.form = form
         self.operation = QtWidgets.QComboBox()
@@ -305,14 +359,15 @@ class SweepDialog(QtWidgets.QDialog):
         return field
 
     def _sync_pick_fields(self):
+        self._sync_independent_guide()
         section = bool(self.profile or self.face_profile)
-        path_count = len(self.solid_path) - 1 if self.solid_chain and self.solid_path else (
+        path_count = 1 if self.iso_path.isChecked() else len(self.solid_path) - 1 if self.solid_chain and self.solid_path else (
             1 if self.solid_path else len(self.path))
         self.section_picker.set_selection(
             self.translate('Profile selected' if section else 'Select Profile'), section,
             picking=self.choosing_profile and not self.choosing_face)
         self.path_picker.set_selection(
-            self.translate('Path · {count}' if path_count else 'Select Sweep Path').format(count=path_count),
+            self.translate('Native isocurve path' if self.iso_path.isChecked() else 'Path · {count}' if path_count else 'Select Sweep Path').format(count=path_count),
             bool(path_count), picking=self.choosing_chain or self.choosing_edge)
         self.path_picker.button.setEnabled(section and bool(self.curves))
         rail_label = ('Done picking rail' if self.choosing_guide else 'Guide Rail selected' if self.model_guide
@@ -324,6 +379,151 @@ class SweepDialog(QtWidgets.QDialog):
             self.translate('Cancel surface selection' if self.choosing_surface else
                            'Guide Surface · Change' if self.guide_surface else 'Select Guide Surface'),
             self.guide_surface is not None, picking=self.choosing_surface)
+
+    def _reload_surface_choices(self):
+        self.surface_choice_error = None
+        try:
+            self.surface_choices = guide_choices(self.source,self.hidden_surface_ids,self.guide_surface)
+        except ValueError as exc:
+            self.surface_choice_error = self.translate(str(exc))
+            # Too many visible faces must not prevent a stock or previously
+            # authored Sweep from being opened. Retain only the exact saved
+            # independent selection until the visible set is narrowed.
+            all_ids = {identity for _,identity,_,_ in self.source.surface_body_steps()}
+            self.surface_choices = guide_choices(self.source,all_ids,self.guide_surface)
+        with QtCore.QSignalBlocker(self.independent_surface):
+            self.independent_surface.clear()
+            self.independent_surface.addItem(self.surface_choice_error or
+                                            self.translate('Select an independent guide surface'),None)
+            for choice in self.surface_choices:
+                caption = self.translate('{name} · Timeline {row} · Face {face}').format(
+                    name=choice.name,row=choice.row,face=choice.face_number)
+                self.independent_surface.addItem(caption,choice.reference)
+        self.independent_surface.setToolTip(self.surface_choice_error or
+                                            self.translate('Independent Guide Surface'))
+        self.independent_surface.setVisible(bool(self.surface_choices) or
+                                            bool(self.surface_choice_error) or is_independent_guide(self.guide_surface))
+
+    def update_surface_visibility(self,hidden_ids):
+        hidden = frozenset(hidden_ids or ())
+        if hidden == self.hidden_surface_ids:
+            return
+        self.hidden_surface_ids = hidden
+        self._reload_surface_choices()
+        self._sync_pick_fields()
+        if not self.choosing_profile:
+            self._refresh_preview()
+
+    def _sync_independent_guide(self):
+        if any(choice.feature_id in self.hidden_surface_ids and choice.reference!=self.guide_surface
+               for choice in self.surface_choices):
+            self._reload_surface_choices()
+        independent = is_independent_guide(self.guide_surface)
+        with QtCore.QSignalBlocker(self.independent_surface):
+            index = next((i for i in range(1, self.independent_surface.count())
+                          if self.independent_surface.itemData(i) == self.guide_surface), 0)
+            self.independent_surface.setCurrentIndex(index)
+        self.independent_surface.setEnabled(not self.choosing_profile and bool(self.surface_choices))
+        self.certified_guide.setEnabled(not independent)
+        available = isopath_available(self.guide_surface)
+        self.iso_path.setEnabled(available and not self.choosing_profile)
+        if not available:
+            self._disable_isopath()
+        self.form.setRowVisible(self.iso_path,available)
+        active = self.iso_path.isChecked()
+        for widget in (self.iso_family,*self.iso_fields.values()):
+            self.form.setRowVisible(widget,active)
+        self.interior_guide.setEnabled(not active)
+        if active:
+            with QtCore.QSignalBlocker(self.interior_guide):
+                self.interior_guide.setChecked(True)
+        with QtCore.QSignalBlocker(self.certified_guide):
+            if independent:
+                self.certified_guide.setChecked(True)
+
+    def _disable_isopath(self):
+        with QtCore.QSignalBlocker(self.iso_path):
+            self.iso_path.setChecked(False)
+
+    def _isopath_record(self,*,expressions=True):
+        record = {'family':self.iso_family.currentData()}
+        for field in ISO_PATH_FIELDS:
+            spin = self.iso_fields[field]
+            record[field]=(spin.stored_expression() if expressions else None) or spin.value()
+        return record
+
+    def _toggle_isopath(self,enabled):
+        if enabled and not isopath_available(self.guide_surface):
+            self._disable_isopath()
+            return
+        if enabled:
+            self.path.clear()
+            self.guide.clear()
+            self.solid_path = self.model_guide = None
+            self.solid_chain = False
+            self.choosing_face = self.choosing_edge = self.choosing_chain = False
+            self.choosing_guide = self.choosing_surface = self.choosing_model_guide = False
+            self.chain_pending.clear()
+            self.rail_pending.clear()
+            with QtCore.QSignalBlocker(self.interior_guide):
+                self.interior_guide.setChecked(True)
+        if not self.choosing_profile and not self.choosing_face:
+            self._show_path()
+        self._refresh_preview()
+
+    def _clear_guide_highlight(self):
+        if self.isopath_actor is not None:
+            self.manager.plotter.remove_actor(self.isopath_actor,render=False)
+            self.isopath_actor = None
+        if self.guide_highlight is not None:
+            self.manager.plotter.remove_actor(self.guide_highlight, render=False)
+            self.guide_highlight = None
+
+    def _show_guide_highlight(self):
+        self._clear_guide_highlight()
+        if self.choosing_profile or not is_independent_guide(self.guide_surface):
+            return
+        reference = self.guide_surface['reference']
+        try:
+            face = resolve_independent_guide(self.guide_surface, self.source.results[reference['feature_id']])
+            self.guide_highlight = self.manager.plotter.add_mesh(
+                b123d_to_pro_mesh(face), color='#b482e0', opacity=.32, pickable=False,
+                reset_camera=False, render=False)
+            if self.iso_path.isChecked():
+                path = native_isopath(face,self._isopath_record(expressions=False),lambda value:value)
+                self.isopath_actor = self.manager.draw_sketch_edge(path,'#ffb03b',4,pickable=False)
+        except (ValueError, KeyError, RuntimeError):
+            # Candidate validation reports a missing/changed saved face.
+            return
+
+    def _select_independent_guide(self, index):
+        if self.choosing_profile:
+            self._sync_independent_guide()
+            return
+        selection = self.independent_surface.itemData(index)
+        if selection is None:
+            if is_independent_guide(self.guide_surface):
+                self.remove_surface()
+            return
+        self.guide_surface = selection
+        self._reload_surface_choices()
+        if not isopath_available(selection):
+            self._disable_isopath()
+        self.guide.clear()
+        self.model_guide = None
+        self.choosing_surface = self.choosing_guide = self.choosing_face = False
+        self.choosing_edge = self.choosing_chain = self.choosing_model_guide = False
+        self.chain_pending.clear()
+        self.rail_pending.clear()
+        with QtCore.QSignalBlocker(self.certified_guide), QtCore.QSignalBlocker(self.interior_guide):
+            self.certified_guide.setChecked(True)
+            self.interior_guide.setChecked(selection['reference']['geometry'] != 'PLANE')
+        with QtCore.QSignalBlocker(self.exact_round_rail), QtCore.QSignalBlocker(self.exact_curved_rail), QtCore.QSignalBlocker(self.scaling):
+            self.exact_round_rail.setChecked(False)
+            self.exact_curved_rail.setChecked(False)
+            self.scaling.setCurrentIndex(self.scaling.findData('none'))
+        self._show_path()
+        self._refresh_preview()
 
     def accept(self):
         if self.manager.parametric_graph is not self.graph or self.graph.to_data() != self.revision:
@@ -404,6 +604,7 @@ class SweepDialog(QtWidgets.QDialog):
     def toggle_edge(self):
         if self.choosing_profile or not self.stock_edges:
             return
+        self._disable_isopath()
         self.choosing_edge = not self.choosing_edge
         self.choosing_model_guide = False
         self.rail_pending.clear()
@@ -415,6 +616,7 @@ class SweepDialog(QtWidgets.QDialog):
     def toggle_chain(self):
         if self.choosing_profile or not self.stock_edges:
             return False
+        self._disable_isopath()
         self.choosing_chain = not self.choosing_chain
         self.choosing_model_guide = False
         self.rail_pending.clear()
@@ -449,6 +651,7 @@ class SweepDialog(QtWidgets.QDialog):
         return True
 
     def toggle_model_guide(self):
+        self._disable_isopath()
         if self.choosing_profile or not self.stock_edges:
             return False
         self.choosing_model_guide = not self.choosing_model_guide
@@ -483,12 +686,24 @@ class SweepDialog(QtWidgets.QDialog):
         self._refresh_preview()
         return True
 
+    def _switch_rail_mode(self,checked):
+        if checked:
+            sender=self.sender()
+            other=self.exact_curved_rail if sender is self.exact_round_rail else self.exact_round_rail
+            with QtCore.QSignalBlocker(other):
+                other.setChecked(False)
+            if sender is self.exact_curved_rail and self.scaling.currentData()=='none':
+                with QtCore.QSignalBlocker(self.scaling):
+                    self.scaling.setCurrentIndex(self.scaling.findData('scale'))
+        self._settings_changed()
+
     def remove_rail(self):
         self.model_guide = None
         self.guide.clear()
         self.choosing_model_guide = self.choosing_guide = False
         self.rail_pending.clear()
         self.exact_round_rail.setChecked(False)
+        self.exact_curved_rail.setChecked(False)
         self.scaling.setCurrentIndex(self.scaling.findData('none'))
         if not (self.choosing_profile or self.choosing_face):
             self._show_path()
@@ -497,6 +712,7 @@ class SweepDialog(QtWidgets.QDialog):
     def select_sketch_path(self):
         if self.choosing_profile or not self.curves:
             return
+        self._disable_isopath()
         self.choosing_face = self.choosing_edge = self.choosing_chain = self.choosing_model_guide = False
         self.choosing_guide = self.choosing_surface = False
         self.chain_pending.clear()
@@ -505,6 +721,7 @@ class SweepDialog(QtWidgets.QDialog):
         self._refresh_preview()
 
     def remove_path(self):
+        self._disable_isopath()
         self.path.clear()
         self.solid_path = None
         self.solid_chain = False
@@ -550,6 +767,7 @@ class SweepDialog(QtWidgets.QDialog):
         self.ok.setEnabled(False)
 
     def _cleanup(self, result):
+        self._clear_guide_highlight()
         self.inspection.clear()
         self._restore_base_visibility()
         self._clear_actors()
@@ -564,6 +782,7 @@ class SweepDialog(QtWidgets.QDialog):
         self.manager.plotter.render()
 
     def select_profile(self):
+        self._clear_guide_highlight()
         self._clear_actors()
         self._clear_preview()
         self.choosing_profile = True
@@ -627,7 +846,7 @@ class SweepDialog(QtWidgets.QDialog):
                         self.actors[self.manager.draw_sketch_edge(edge, '#b482e0', 4, pickable=False)] = None
                 except (ValueError, RuntimeError):
                     pass  # Preview rebuild will report the invalid reference.
-            for ref, edge in self.curves.items():
+            for ref, edge in (() if self.iso_path.isChecked() else self.curves.items()):
                 color = '#ffb03b' if ref in self.path else '#b482e0' if ref in self.guide else '#258399'
                 actor = self.manager.draw_sketch_edge(edge, color, 3)
                 self.actors[actor] = ref
@@ -707,15 +926,20 @@ class SweepDialog(QtWidgets.QDialog):
                     if reference.get('body_frame') is True:
                         reference['track_survivors'] = False
                     self.guide_surface = {'kind': 'face', 'reference': reference}
+                    self._reload_surface_choices()
+                    self._disable_isopath()
                 except (ValueError, RuntimeError) as exc:
                     self.message.setText(self.translate(str(exc)))
                     return
+                with QtCore.QSignalBlocker(self.interior_guide):
+                    self.interior_guide.setChecked(False)
                 with QtCore.QSignalBlocker(self.certified_guide):
                     self.certified_guide.setChecked(body.faces()[index].geom_type == cad.GeomType.PLANE
                                                    and reference.get('body_frame') is True)
                 self.guide.clear()
                 self.model_guide = None
                 self.exact_round_rail.setChecked(False)
+                self.exact_curved_rail.setChecked(False)
                 self.scaling.setCurrentIndex(self.scaling.findData('none'))
                 self.choosing_surface = False
                 self._show_path()
@@ -764,6 +988,7 @@ class SweepDialog(QtWidgets.QDialog):
         self._refresh_preview()
 
     def toggle_guide(self):
+        self._disable_isopath()
         self.choosing_guide = not self.choosing_guide
         self.choosing_face = self.choosing_edge = self.choosing_surface = self.choosing_chain = self.choosing_model_guide = False
         self.rail_pending.clear()
@@ -797,8 +1022,13 @@ class SweepDialog(QtWidgets.QDialog):
         return True
 
     def remove_surface(self):
+        was_iso = self.iso_path.isChecked()
+        self._disable_isopath()
         self.guide_surface = None
+        self._reload_surface_choices()
         self.choosing_surface = False
+        if was_iso and not (self.choosing_profile or self.choosing_face):
+            self._show_path()
         self._refresh_preview()
 
     def _switch_parallel_taper(self, checked):
@@ -856,14 +1086,19 @@ class SweepDialog(QtWidgets.QDialog):
     def _refresh_preview(self):
         self._clear_preview()
         self._sync_pick_fields()
+        self._show_guide_highlight()
         self.analysis_group.setVisible(self.show_preview.isChecked())
         self.form.setRowVisible(self.certified_guide, self.guide_surface is not None)
+        self.form.setRowVisible(self.interior_guide,self.guide_surface is not None and self.certified_guide.isChecked()
+                                and self.guide_surface.get('reference',{}).get(
+                                    'geometry',self.guide_surface.get('reference',{}).get('local',{}).get('geometry'))!='PLANE')
         self.form.setRowVisible(self.exact_parallel, self.orientation.currentData() == 'parallel')
         self.form.setRowVisible(self.exact_parallel_taper, self.orientation.currentData() == 'parallel' and self.exact_parallel.isChecked())
         self.form.setRowVisible(self.polygon_parallel_taper, self.orientation.currentData() == 'parallel' and self.exact_parallel.isChecked())
         has_rail = bool(self.guide or self.model_guide)
         self.form.setRowVisible(self.scaling, has_rail or self.choosing_guide)
         self.form.setRowVisible(self.exact_round_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
+        self.form.setRowVisible(self.exact_curved_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
         # A zero twist or taper has no effect in a guided sweep. Keep a
         # nonzero value visible so an incompatible draft can be corrected.
         guided = has_rail or self.guide_surface is not None
@@ -895,7 +1130,7 @@ class SweepDialog(QtWidgets.QDialog):
             self.message.setText('Click one finite edge to use as the sweep path.')
         elif self.choosing_surface:
             self.message.setText('Click the face that contains the sweep path.')
-        elif not self.path and not self.solid_path:
+        elif not self.path and not self.solid_path and not self.iso_path.isChecked():
             self.message.setText('Click the segments of a connected path. Click again to remove a segment.')
         else:
             try:
@@ -904,7 +1139,9 @@ class SweepDialog(QtWidgets.QDialog):
                     selection = {'face_profile': self.face_profile}
                 else:
                     selection = self.manager.profile_selection_parameters(self.source.results[source_id], self.profile[1])
-                if self.solid_path:
+                if self.iso_path.isChecked():
+                    selection[ISO_GUIDE_PATH]=self._isopath_record()
+                elif self.solid_path:
                     selection['solid_path'] = self.solid_path
                     if self.solid_chain:
                         selection[SOLID_PATH_CHAIN] = True
@@ -935,6 +1172,8 @@ class SweepDialog(QtWidgets.QDialog):
                     selection[MODEL_GUIDE_RAIL] = self.model_guide
                 if has_rail and self.exact_round_rail.isChecked():
                     selection[CIRCULAR_RAIL] = True
+                elif has_rail and self.exact_curved_rail.isChecked():
+                    selection[CURVED_RAIL_SCALE] = True
                 elif has_rail and fraction != 1.:
                     selection[RAIL_PREFIX] = True
                 if self.guide_surface:
@@ -942,6 +1181,8 @@ class SweepDialog(QtWidgets.QDialog):
                     if self.certified_guide.isChecked():
                         exact_guide_ref(self.guide_surface)
                         selection[CERTIFIED_GUIDE_SURFACE] = True
+                        if self.interior_guide.isChecked() and self.form.isRowVisible(self.interior_guide):
+                            selection[INTERIOR_GUIDE]=True
                 if self.base_id:
                     selection['base_id'] = self.base_id
                 if self.feature is not None:
@@ -974,6 +1215,9 @@ class SweepDialog(QtWidgets.QDialog):
                 count = len(self.path) or len(self.solid_path or [None, None]) - 1
                 if selection.get(CIRCULAR_RAIL) and not self.choosing_guide:
                     message = self.translate('Exact circular sweep over {fraction:.1%} of the matched arcs.').format(
+                        fraction=self.fraction.value())
+                elif selection.get(CURVED_RAIL_SCALE) and not self.choosing_guide:
+                    message = self.translate('Exact curved guide scaling over {fraction:.1%} of the axial path.').format(
                         fraction=self.fraction.value())
                 else:
                     message = self.translate('Click segments for the guide rail.' if self.choosing_guide else

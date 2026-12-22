@@ -182,6 +182,21 @@ def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
         if kind == 'line' and not construction and getattr(tool, 'is_centerline', False):
             entity['centerline'] = True
         entered = _precision_constraints(tool, entity, len(entities), points)
+        # A Center Rectangle placed at the actual sketch origin must remain
+        # centered there after editing either width or height. Keep the
+        # center as a real named point and constrain it to the midpoint of
+        # opposite corners; the four ordinary horizontal/vertical relations
+        # ensure the second diagonal shares that same center.
+        if getattr(tool,'kind',None)=='center_rectangle' and len(entity.get('points',()))==5:
+            clicks=getattr(tool,'clicks',())
+            if len(clicks)==2 and np.linalg.norm(np.asarray(local(clicks[0])))<=1.e-9:
+                center_name=f'L{index}.Center'
+                corners=entity['points']
+                points[center_name]=[0.,0.]
+                entered.extend((
+                    {'kind':'coincident_origin','entities':[center_name]},
+                    {'kind':'midpoint','entities':[center_name,[corners[0],corners[2]]]},
+                ))
         dimensions.extend(entered)
         entities.append(entity)
     constraints = []

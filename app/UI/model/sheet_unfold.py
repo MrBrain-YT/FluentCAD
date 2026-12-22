@@ -187,7 +187,11 @@ def cut_flat_sheet(source, frame, args, *, refold=False):
 
     x, y, hx, hy, side = flat_cut_station(args, frame)
     t = frame.spec.thickness
-    over = max(1.e-5, t * 1.e-4)
+    # A closed hem has touching base and return layers. An overshoot
+    # would remove a sliver of the unselected layer. Stop the folded
+    # punch on the exact shared interface; the native removed-volume
+    # certificate still verifies precisely one sheet thickness.
+    over=0. if refold and isinstance(frame,FoldFrame) and frame.spec.radius==0. else max(1.e-5,t*1.e-4)
 
     def mapped(px, py):
         if isinstance(frame, StripFoldFrame):

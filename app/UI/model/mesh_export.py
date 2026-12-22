@@ -158,7 +158,12 @@ def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False
                                 copy, format_name, max_edge_length, max_aspect_ratio,
                                 MAX_CONSTRAINED_TRIANGLES - count)
                         except UnsupportedRectangularMesh:
-                            raise original from None
+                            from UI.model.mesh_turned_quality import turned_quality_grid
+                            try:
+                                points,triangles=turned_quality_grid(copy,format_name,max_edge_length,max_aspect_ratio,
+                                    MAX_CONSTRAINED_TRIANGLES-count,deviation,angle)
+                            except UnsupportedRectangularMesh:
+                                raise original from None
                 dtype = points.dtype
             count += len(triangles)
             if include_preview and count > MAX_PREVIEW_TRIANGLES:

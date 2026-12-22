@@ -178,6 +178,74 @@ class SharedCombineViewportTest(unittest.TestCase):
             dialog.reject()
         dispose_viewport_test_widget(dialog)
 
+    def test_clear_each_combine_field_and_toggle_result_keep_reviewed_scope(self):
+        source=_frozen(*batch_stock())
+        graph=FeatureGraph([source])
+        owner,manager=self.owner,self.owner.action_manager
+        manager.install_parametric_graph(graph,reset_history=True)
+        shape=manager.current_part
+        picker_ids=[next(i for i,face in enumerate(shape.faces())
+                         if any(face.is_same(f) for f in body.faces())) for body in shape.solids()]
+        owner.command_actions['combine'].trigger()
+        dialog=owner.active_operation_dialog
+        self.addCleanup(self.close_owned,dialog)
+        ok=dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+
+        def pick(kind,index):
+            if dialog.pick_mode!=kind:
+                dialog.pick(kind)
+            with patch.object(manager,'_get_face_under_mouse',return_value=(picker_ids[index],None)):
+                dialog.scene_click()
+
+        dialog.batch.setChecked(True)
+        pick('target',0)
+        pick('target',1)
+        pick('tools',2)
+        self.assertTrue(ok.isEnabled(),dialog.message.text())
+        self.assertEqual(dialog.review_rows.count(),2)
+        self.assertTrue(dialog.target_input.clear_button.isEnabled())
+        self.assertTrue(dialog.tools_input.clear_button.isEnabled())
+        dialog.target_input.clear_button.click()
+        self.assertEqual(dialog.batch_targets,set())
+        self.assertEqual(dialog.tools,{2})
+        self.assertFalse(ok.isEnabled())
+        self.assertFalse(dialog.target_input.clear_button.isEnabled())
+        self.assertTrue(dialog.tools_input.clear_button.isEnabled())
+        self.assertNotIn('extrude_preview',manager.plotter.actors)
+        pick('target',0)
+        pick('target',1)
+        dialog.pick('target')  # finish batch selecting, keep the tool
+        self.assertTrue(ok.isEnabled(),dialog.message.text())
+        dialog.tools_input.clear_button.click()
+        self.assertEqual(dialog.batch_targets,{0,1})
+        self.assertEqual(dialog.tools,set())
+        self.assertFalse(ok.isEnabled())
+        pick('tools',2)
+        self.assertTrue(ok.isEnabled(),dialog.message.text())
+        reviewed=dialog.result_shape.volume
+        dialog.show_result_preview.setChecked(False)
+        self.assertTrue(ok.isEnabled())
+        self.assertEqual(dialog.review_rows.count(),2)
+        self.assertAlmostEqual(dialog.result_shape.volume,reviewed)
+        self.assertNotIn('extrude_preview',manager.plotter.actors)
+        self.assertTrue(manager.plotter.actors['main_part'].GetVisibility())
+        self.assertIs(manager.parametric_graph,graph)
+        dialog.show_result_preview.setChecked(True)
+        self.assertIn('extrude_preview',manager.plotter.actors)
+        dialog.accept()
+        result=manager.parametric_graph.features[-1]
+        self.assertIn(COMBINE_BODY_BATCH,result.parameters)
+        editor=CombineDialog(manager,owner.window,feature_id=result.id)
+        owner.show_scene_operation(editor,'Edit Combine')
+        self.addCleanup(self.close_owned,editor)
+        editor.show_result_preview.setChecked(False)
+        self.assertTrue(editor.input_actor.GetVisibility())
+        self.assertNotIn('extrude_preview',manager.plotter.actors)
+        self.assertTrue(editor.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        editor.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(),graph.to_data())
+
     def test_select_independent_targets_review_volumes_commit_and_edit(self):
         source = _frozen(*batch_stock())
         graph = FeatureGraph([source])

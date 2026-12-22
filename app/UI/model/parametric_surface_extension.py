@@ -1,7 +1,7 @@
 """Extend a trimmed tensor-product face on its exact existing B-rep support."""
 
 from dataclasses import dataclass
-from math import hypot, isclose, isfinite
+from math import hypot, isclose, isfinite, tau
 
 import build123d as cad
 from OCP.BOPAlgo import BOPAlgo_ArgumentAnalyzer
@@ -10,7 +10,8 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve2d
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.BRepTools import BRepTools
 from OCP.GCPnts import GCPnts_AbscissaPoint
-from OCP.Geom import Geom_BezierSurface, Geom_BSplineSurface, Geom_RectangularTrimmedSurface
+from OCP.Geom import (Geom_BezierSurface, Geom_BSplineSurface, Geom_RectangularTrimmedSurface,
+                      Geom_SurfaceOfLinearExtrusion,Geom_SurfaceOfRevolution)
 from OCP.GeomAbs import GeomAbs_Line
 from OCP.GeomAdaptor import GeomAdaptor_Curve
 from OCP.Standard import Standard_Failure
@@ -20,6 +21,8 @@ from OCP.TopLoc import TopLoc_Location
 EXTEND_PARAMETRIC_SURFACE_KIND = 'extend_parametric_surface'
 TRIM_PARAMETRIC_SURFACE_KIND = 'trim_parametric_surface'
 PARAMETRIC_SURFACE_EXTEND_VERSION = 315
+GENERATED_SURFACE_RANGE='generated_surface_range'
+GENERATED_SURFACE_RANGE_ARCHIVE=378
 _SIDES = ('u_min', 'u_max', 'v_min', 'v_max')
 _UV_EPS = 2.e-9
 _LENGTH_EPS = 1.e-7
@@ -42,6 +45,7 @@ class _Support:
     domain: tuple
     trim: tuple
     edges: dict
+    generated: bool = False
 
 
 def _bounds(raw):
@@ -80,7 +84,35 @@ def _trim_edges(face, trim, tol):
     return {_SIDES[i]: sides[i] for i in range(4)}
 
 
-def _support(body):
+def is_generated_surface(body):
+    return getattr(getattr(body,'face',None),'geom_type',None) in (cad.GeomType.EXTRUSION,cad.GeomType.REVOLUTION)
+
+
+def _generated_domain(geometry,trim):
+    u0,u1,v0,v1=trim
+    if isinstance(geometry,Geom_SurfaceOfLinearExtrusion):
+        # The axial direction is mathematically infinite. Limit any one
+        # operation to the application's explicit 1e6 mm travel budget.
+        # The original generator's parameter range is still finite.
+        basis=geometry.BasisCurve()
+        return _bounds((basis.FirstParameter(),basis.LastParameter(),v0-1.e6,v1+1.e6))
+    if isinstance(geometry,Geom_SurfaceOfRevolution):
+        if u1-u0>=tau-1.e-6:
+            raise ValueError('Choose an open rectangular revolution trim below a full turn.')
+        basis=geometry.BasisCurve()
+        # A partial revolution may grow around either angular edge,
+        # including across parameter zero, but never overlap its own seam.
+        return _bounds((u1-tau+1.e-6,u0+tau-1.e-6,basis.FirstParameter(),basis.LastParameter()))
+    raise ValueError('Choose a native extrusion or revolution face with a rectangular trim.')
+
+
+def _certify_generated_face(face,trim):
+    from UI.model.generated_isocurve_support import certify_generated_surface_range
+
+    certify_generated_surface_range(face,((trim[0],trim[1]),(trim[2],trim[3])))
+
+
+def _support(body, *, generated=False):
     from UI.model.surface_body import SurfaceBody
 
     if not isinstance(body, SurfaceBody) or not body.face.is_valid:
@@ -90,21 +122,28 @@ def _support(body):
     geometry = BRep_Tool.Surface_s(face.wrapped, location)
     # A rectangular wrapper intentionally bounds its mathematical surface.
     # Its basis is the existing untrimmed support, not a fitted substitute.
-    if isinstance(geometry, Geom_RectangularTrimmedSurface):
+    while isinstance(geometry, Geom_RectangularTrimmedSurface):
         geometry = geometry.BasisSurface()
-    if (not isinstance(geometry, (Geom_BezierSurface, Geom_BSplineSurface))
-            or geometry.IsUPeriodic() or geometry.IsVPeriodic()
-            or geometry.IsUClosed() or geometry.IsVClosed()
-            or abs(location.Transformation().ScaleFactor() - 1.) > 1.e-9):
+    if abs(location.Transformation().ScaleFactor()-1.)>1.e-9:
         raise ValueError(_DOMAIN_ERROR)
-    domain = _bounds(geometry.Bounds())
     trim = _bounds(BRepTools.UVBounds_s(face.wrapped))
+    if generated:
+        if not is_generated_surface(body):
+            raise ValueError('Choose a native extrusion or revolution face with a rectangular trim.')
+        domain=_generated_domain(geometry,trim)
+        _certify_generated_face(face,trim)
+    else:
+        if (not isinstance(geometry, (Geom_BezierSurface, Geom_BSplineSurface))
+                or geometry.IsUPeriodic() or geometry.IsVPeriodic()
+                or geometry.IsUClosed() or geometry.IsVClosed()):
+            raise ValueError(_DOMAIN_ERROR)
+        domain=_bounds(geometry.Bounds())
     tol = _uv_scale(domain)
     if any((value < bound - tol if i % 2 == 0 else value > bound + tol)
            for i, (value, bound) in enumerate(zip(trim, domain, strict=True))):
         raise ValueError(_DOMAIN_ERROR)
     edges = _trim_edges(face, trim, tol)
-    return _Support(face, geometry, location, domain, trim, edges)
+    return _Support(face, geometry, location, domain, trim, edges, generated)
 
 
 def _distance_path(support, side):
@@ -148,9 +187,9 @@ def _destination(path, distance):
     return index, target
 
 
-def parametric_extension_edges(body):
+def parametric_extension_edges(body,*,generated=False):
     try:
-        support = _support(body)
+        support = _support(body,generated=generated)
         choices = tuple(SurfaceExtent(side, support.edges[side], path[-1])
                         for side in _SIDES if (path := _distance_path(support, side)) is not None)
     except Standard_Failure as error:
@@ -168,11 +207,28 @@ def _build_face(support, bounds, *, growing):
     native.Location(support.location)
     native.Orientation(support.face.wrapped.Orientation())
     result = cad.Face(native)
+    if support.generated:
+        actual=_bounds(BRepTools.UVBounds_s(native))
+        expected=list(bounds)
+        if isinstance(support.geometry,Geom_SurfaceOfRevolution):
+            # OCC may shift a partial periodic chart by a whole turn.
+            shift=round((actual[0]-expected[0])/tau)*tau
+            expected[0]+=shift
+            expected[1]+=shift
+        if any(abs(a-b)>_uv_scale(support.domain) for a,b in zip(actual,expected,strict=True)):
+            raise ValueError('The generated surface changed the requested native parameter range.')
+        bounds=actual
+        _certify_generated_face(result,bounds)
     area = result.area
     change = area - support.face.area if growing else support.face.area - area
     if not result.is_valid or not isfinite(area) or area <= 1.e-9 or change <= 1.e-9:
         raise ValueError('The requested spline range did not create a valid change in surface area.')
     _trim_edges(result, bounds, _uv_scale(support.domain))
+    # Generated supports have a stronger whole-domain injectivity proof
+    # (above) than OCC's general approximate face/edge self-intersection
+    # check, which can falsely reject native rational ruled trims.
+    if support.generated:
+        return result
     analyzer = BOPAlgo_ArgumentAnalyzer()
     analyzer.SetShape1(native)
     analyzer.SelfInterMode = True
@@ -185,13 +241,13 @@ def _build_face(support, bounds, *, growing):
     return result
 
 
-def extend_parametric_surface(body, side, distance):
+def extend_parametric_surface(body, side, distance,*,generated=False):
     from UI.model.surface_body import SurfaceBody
 
     if type(distance) not in (int, float) or not isfinite(distance) or not 1.e-6 <= distance <= 1.e6:
         raise ValueError('Enter an extension distance between 0.000001 and 1000000 mm.')
     try:
-        support = _support(body)
+        support = _support(body,generated=generated)
         path = _distance_path(support, side)
         if path is None:
             raise ValueError(_LIMIT_ERROR)
@@ -204,7 +260,7 @@ def extend_parametric_surface(body, side, distance):
 
 
 
-def trim_parametric_surface(body, limits):
+def trim_parametric_surface(body, limits,*,generated=False):
     """Keep a strict rectangle given by fractions of the current trim range."""
     from UI.model.surface_body import SurfaceBody
 
@@ -215,7 +271,7 @@ def trim_parametric_surface(body, limits):
             or tuple(limits) == (0., 1., 0., 1.)):
         raise ValueError('Choose a smaller nonempty range between 0 and 100 percent in U and V.')
     try:
-        support = _support(body)
+        support = _support(body,generated=generated)
         u0, u1, v0, v1 = support.trim
         u_min, u_max, v_min, v_max = limits
         bounds = [u0 + (u1 - u0) * u_min, u0 + (u1 - u0) * u_max,
@@ -225,16 +281,22 @@ def trim_parametric_surface(body, limits):
         raise ValueError('Could not build the smaller trim on the original spline support.') from error
 
 
-def parametric_extension_strip(original, extended, side):
+def parametric_extension_strip(original, extended, side,*,generated=False):
     """Return just the newly added part on the same support for preview."""
     if side not in _SIDES:
         raise ValueError('Choose a native spline extension edge.')
-    old, new = _support(original), _support(extended)
+    old, new = _support(original,generated=generated), _support(extended,generated=generated)
     index = _SIDES.index(side)
+    aligned=list(new.trim)
+    if generated and isinstance(old.geometry,Geom_SurfaceOfRevolution):
+        fixed=1 if index==0 else 0
+        shift=round((old.trim[fixed]-aligned[fixed])/tau)*tau
+        aligned[0]+=shift
+        aligned[1]+=shift
     if any(not isclose(a, b, abs_tol=_uv_scale(old.domain), rel_tol=0.) for i, (a, b) in
-           enumerate(zip(old.trim, new.trim, strict=True)) if i != index):
+           enumerate(zip(old.trim, aligned, strict=True)) if i != index):
         raise ValueError('The spline extension changed an unrelated boundary.')
-    bounds = list(new.trim)
+    bounds = aligned
     bounds[index ^ 1] = old.trim[index]
     builder = BRepBuilderAPI_MakeFace(old.geometry, *bounds, _LENGTH_EPS)
     if not builder.IsDone():
@@ -245,13 +307,23 @@ def parametric_extension_strip(original, extended, side):
     return cad.Face(native)
 
 
-def parametric_trim_edges(body):
-    return _support(body).edges
+def parametric_trim_edges(body,*,generated=False):
+    return _support(body,generated=generated).edges
+
+
+def generated_range_used(args):
+    if GENERATED_SURFACE_RANGE not in args:
+        return False
+    if args[GENERATED_SURFACE_RANGE] is not True:
+        raise ValueError('Invalid native generated surface range settings.')
+    return True
 
 
 def rebuild_parametric_surface(source, kind, args, number):
-    if kind == EXTEND_PARAMETRIC_SURFACE_KIND and set(args) == {'side', 'distance'}:
-        return extend_parametric_surface(source, args['side'], number(args['distance']))
-    if kind == TRIM_PARAMETRIC_SURFACE_KIND and set(args) == {'ranges'}:
-        return trim_parametric_surface(source, args['ranges'])
+    generated=generated_range_used(args)
+    marker={GENERATED_SURFACE_RANGE} if generated else set()
+    if kind == EXTEND_PARAMETRIC_SURFACE_KIND and set(args) == {'side', 'distance'}|marker:
+        return extend_parametric_surface(source, args['side'], number(args['distance']),generated=generated)
+    if kind == TRIM_PARAMETRIC_SURFACE_KIND and set(args) == {'ranges'}|marker:
+        return trim_parametric_surface(source, args['ranges'],generated=generated)
     raise ValueError('Invalid native spline trim or extension settings.')

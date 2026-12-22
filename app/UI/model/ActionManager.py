@@ -1841,8 +1841,10 @@ class ActionManager():
             support_id = None
             if self.sketch_plane_support:
                 support_id, plane_args['face'] = self.sketch_plane_support
-            plane = Feature.create('Sketch plane', 'datum_plane', plane_args, support_id)
             previous = self.parametric_graph
+            from UI.model.component_datum_scope import datum_scope_for
+            plane_args.update(datum_scope_for(previous,self.active_component_occurrence))
+            plane = Feature.create('Sketch plane', 'datum_plane', plane_args, support_id)
             from UI.model.component_sketch_scope import sketch_scope_for
 
             definition.update(sketch_scope_for(previous, self.active_component_occurrence))
@@ -2012,8 +2014,10 @@ class ActionManager():
         args = {'origin':self.active_center.tolist(), 'normal':self.active_normal.tolist(), 'x_dir':self.u_axis.tolist()}
         support = None
         if self.sketch_plane_support: support, args['face'] = self.sketch_plane_support
-        plane = Feature.create('Sketch plane','datum_plane',args,support)
         previous = self.parametric_graph
+        from UI.model.component_datum_scope import datum_scope_for
+        args.update(datum_scope_for(previous,self.active_component_occurrence))
+        plane = Feature.create('Sketch plane','datum_plane',args,support)
         from UI.model.component_sketch_scope import sketch_scope_for
 
         definition.update(sketch_scope_for(previous, self.active_component_occurrence))
@@ -3379,6 +3383,8 @@ class ActionManager():
                     snapped_names.add(constraint.entities[0])
                 elif constraint.kind in ('tangent_arc_arc', 'tangent_spline_arc'):
                     snapped_names.add(constraint.entities[1])
+            snapped_names.update(constraint['entities'][0] for constraint in new['constraints']
+                                 if constraint['kind']=='coincident_origin')
             snapped_names.update(aliases.get(name, name) for name in tuple(snapped_names))
             from UI.model.sketch_line_snap import line_point_name
             free_names = {line_point_name(index, point) for index, tool in enumerate(draft['sketch_func'])
@@ -4459,6 +4465,16 @@ class ActionManager():
             raise ValueError('Click a face of the target object.')
         return self.operation_geometry_selection(kind, index, anchor=self.cell_picker.GetPickPosition()), int(index)
 
+    def revolution_surfaces(self):
+        from UI.model.surface_body import SurfaceBody
+
+        graph=self.parametric_graph
+        if graph is None:
+            return []
+        return [(f'{index}. {step.name}',{'kind':'surface','feature_id':step.id})
+                for index,step in enumerate(graph.features,1)
+                if isinstance(graph.results.get(step.id),SurfaceBody) and not step.suppressed]
+
     def pick_revolution_vertex(self):
         face, _ = self._get_face_under_mouse()
         point = self._vertex_on_face(face) if face >= 0 else None
@@ -4570,8 +4586,11 @@ class ActionManager():
                         taper=0.0, symmetric=False, second_distance=None, extent="distance", target=None, reverse=False,
                         **options):
         from UI.model.operation_geometry import affected_bodies, thin_sketch_chains
-        if getattr(self, 'active_component_occurrence', None) is not None and operation != 'new_body':
-            raise ValueError('New Body is the only Extrude result available inside an active component.')
+        from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET,component_target_index,validate_component_extrude_options
+        scope=options.pop(COMPONENT_EXTRUDE_TARGET,None)
+        active=getattr(self,'active_component_occurrence',None)
+        if active is not None and operation!='new_body' and (not isinstance(scope,dict) or scope.get('occurrence')!=active):
+            raise ValueError('Choose one reviewed owned body for a component Extrude boolean.')
         if operation == 'new_component':
             if self.parametric_graph is None or self.active_component_occurrence is not None:
                 raise ValueError('Activate Root in a parametric design to create an extruded component.')
@@ -4594,6 +4613,11 @@ class ActionManager():
             profiles, normal = [record['face'] for record in records], self.extrusion_profile_normal(indices[0])
         base_id = self.profile_operation_base()
         names, results = (graph.body_names.get(base_id), graph.results) if graph else (None, None)
+        if scope is not None:
+            validate_component_extrude_options({'operation':operation,'extent':extent,**options,
+                                                 'curves':curves,'profile_faces':any(item.get('temporary') for item in records) if not curves else False})
+            options['component_scope_index']=component_target_index(graph,scope,names,self.current_part,
+                                                                   [item.get('sketch_id') for item in records])
         limit = (extrusion_target(target, self.current_part, base_id, names, results,
                                   extend=options.get('target_extend', 'to_target')) if extent == 'to_object' else None)
         if options.get('start'):
@@ -4630,7 +4654,10 @@ class ActionManager():
                     or graph.latest_solid is not self.current_part):
                 raise ValueError('The modeling context changed. Open Extrude again.')
             if operation != 'new_body':
-                raise ValueError('New Body is the only Extrude result available inside an active component.')
+                from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET
+                scope=options.get(COMPONENT_EXTRUDE_TARGET)
+                if not isinstance(scope,dict) or scope.get('occurrence')!=active:
+                    raise ValueError('Choose one reviewed owned body for a component Extrude boolean.')
         feature = self.extrusion_feature(index, distance, 'new_body' if create_component else operation, offset,
                                          taper, symmetric, second_distance, extent, target, reverse, **options)
         if component_context is not None:
@@ -4822,12 +4849,22 @@ class ActionManager():
 
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
                                  *, preserve_camera=False, component_new_body=False, component_sketch=None,
-                                 initial_undo=None):
+                                 initial_undo=None, modeling_mode_switch=False, component_datum=None):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
 
         active_graph = self.parametric_graph
         if not reset_history and active_graph is not None and active_graph.design_intent != graph.design_intent:
             raise ValueError('An operation cannot change the active design type.')
+        from UI.model.direct_document_mode import direct_document_root,finalize_direct_document_edit
+        if record and not reset_history and active_graph is not None:
+            old_mode,new_mode=direct_document_root(active_graph),direct_document_root(graph)
+            if modeling_mode_switch:
+                if (old_mode is None)==(new_mode is None):
+                    raise ValueError('Choose a different modeling mode first.')
+            elif old_mode is not None:
+                graph=finalize_direct_document_edit(active_graph,graph)
+            elif new_mode is not None:
+                raise ValueError('Change the document modeling mode explicitly.')
         if initial_undo is not None and (self.parametric_graph is not None or not record or reset_history):
             raise ValueError('An initial Undo baseline requires a new recorded parametric history.')
         baseline = initial_undo.to_data() if initial_undo is not None else None
@@ -4835,7 +4872,10 @@ class ActionManager():
         if active is not None and record and not reset_history and not component_new_body:
             from UI.model.component_sketch_scope import check_component_sketch_commit
 
-            if component_sketch is None or not check_component_sketch_commit(active_graph, graph, component_sketch, active):
+            from UI.model.component_datum_scope import check_component_datum_commit
+            allowed_sketch=component_sketch is not None and check_component_sketch_commit(active_graph,graph,component_sketch,active)
+            allowed_datum=component_datum is not None and check_component_datum_commit(active_graph,graph,component_datum,active)
+            if not (allowed_sketch or allowed_datum):
                 raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:

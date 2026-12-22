@@ -63,4 +63,7 @@ def check_component_sketch_commit(before, after, identity, occurrence):
         if (plane is None or plane.kind != 'datum_plane' or set(new) - set(old) != {identity, plane.id}
                 or plane.id not in after.results):
             return False
+        from UI.model.component_datum_scope import read_datum_scope
+        if (scope:=read_datum_scope(plane.parameters)) is not None and scope!=read_sketch_scope(feature.parameters):
+            return False
     return all(key == identity or step == new[key] for key, step in old.items())

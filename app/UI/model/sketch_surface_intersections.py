@@ -7,6 +7,7 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.Geom import Geom_Ellipse, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.GeomConvert import GeomConvert
@@ -19,8 +20,10 @@ PLANAR_CURVE_KINDS = (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE, cad.GeomType.BE
 SOURCE_KINDS = (cad.GeomType.LINE, *PLANAR_CURVE_KINDS)
 FREEFORM_SECTION_KINDS = (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
 FREEFORM_SECTION_ARCHIVE = 322
+GENERATED_SECTION_KINDS=(cad.GeomType.EXTRUSION,cad.GeomType.REVOLUTION)
+GENERATED_SECTION_ARCHIVE=379
 CURTAIN_KINDS = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE,
-                 cad.GeomType.TORUS, *FREEFORM_SECTION_KINDS)
+                 cad.GeomType.TORUS, *FREEFORM_SECTION_KINDS,*GENERATED_SECTION_KINDS)
 _MIN_LENGTH = 1.e-6
 _MAX_SPAN = 100_000.
 _MAX_TOLERANCE = 2.e-6
@@ -69,6 +72,14 @@ def _check_face(face):
         raise ValueError('Select a valid target face.')
     if len(face.edges()) > _MAX_BOUNDARIES:
         raise ValueError('Select a target face with no more than 96 boundary edges.')
+    if face.geom_type in GENERATED_SECTION_KINDS:
+        from UI.model.generated_isocurve_support import certify_generated_isocurve_support
+        adaptor=BRepAdaptor_Surface(face.wrapped,True)
+        bounds=((adaptor.FirstUParameter(),adaptor.LastUParameter()),
+                (adaptor.FirstVParameter(),adaptor.LastVParameter()))
+        if any(not all(map(math.isfinite,pair)) or pair[1]-pair[0]<=1.e-9 for pair in bounds):
+            raise ValueError('Choose a finite native extrusion or revolution face.')
+        certify_generated_isocurve_support(face,bounds)
     if face.geom_type in FREEFORM_SECTION_KINDS:
         adaptor = BRepAdaptor_Surface(face.wrapped, True)
         surface = adaptor.Bezier() if face.geom_type == cad.GeomType.BEZIER else adaptor.BSpline()
@@ -246,7 +257,7 @@ def intersect_sketch_curtain(edge, source_normal, target):
     _check_face(target)
     frame = _source_frame(edge, source_normal)
     curtain = _curtain(edge, frame, *_bounds_of_cut(target, frame))
-    return _orient_section(_section_edge(curtain, target), edge, frame)
+    return _orient_section(_section_edge(curtain,target,generated=target.geom_type in GENERATED_SECTION_KINDS),edge,frame)
 
 
 def _curtain(edge, frame, lo, hi):
@@ -259,11 +270,18 @@ def _curtain(edge, frame, lo, hi):
     return curtain
 
 
-def _section_edge(first, second, *, all_pieces=False):
+def _section_edge(first, second, *, all_pieces=False,generated=False):
     if (first.is_planar and second.is_planar
             and first.normal_at().cross(second.normal_at()).length <= 1.e-9):
         raise ValueError('Coincident or parallel curtain planes do not define a unique crossing curve.')
-    section = BRepAlgoAPI_Section(first.wrapped, second.wrapped, False)
+    # The section builder may enlarge trim-vertex tolerances even when
+    # a Boolean is nominally read-only. Work on detached native topology;
+    # all geometric witnesses below still use the original trimmed faces.
+    first_copy=BRepBuilderAPI_Copy(first.wrapped,True,False)
+    second_copy=BRepBuilderAPI_Copy(second.wrapped,True,False)
+    if not first_copy.IsDone() or not second_copy.IsDone():
+        raise ValueError('Could not isolate the two native section supports.')
+    section = BRepAlgoAPI_Section(first_copy.Shape(), second_copy.Shape(), False)
     section.Approximation(True)
     section.ComputePCurveOn1(True)
     section.ComputePCurveOn2(True)
@@ -276,7 +294,7 @@ def _section_edge(first, second, *, all_pieces=False):
         raise ValueError('Intersection Curve requires exactly one native edge; split branches and seams are not supported.')
     if not 1 <= len(pieces) <= 16:
         raise ValueError('The intersection needs between 1 and 16 native edges.')
-    freeform = any(face.geom_type in FREEFORM_SECTION_KINDS for face in (first, second))
+    freeform = generated or any(face.geom_type in FREEFORM_SECTION_KINDS for face in (first, second))
     for piece in pieces:
         # OCCT's native freeform section defaults to a 0.000005 mm edge
         # tolerance. Never edit that tolerance downward
@@ -348,7 +366,7 @@ def intersect_sketch_curtain_pieces(edge, source_normal, target):
         return project_curve_to_plane(edge, source_normal, target, source_normal, clip=True, all_pieces=True)
     curtain = _curtain(edge, frame, *_bounds_of_cut(target, frame))
     return tuple(_orient_section(piece, edge, frame)
-                 for piece in _section_edge(curtain, target, all_pieces=True))
+                 for piece in _section_edge(curtain,target,all_pieces=True,generated=target.geom_type in GENERATED_SECTION_KINDS))
 
 
 def intersect_trimmed_faces(first, second):
@@ -361,7 +379,8 @@ def intersect_trimmed_faces(first, second):
     if first.is_same(second):
         raise ValueError('Select two distinct support faces.')
     oriented = []
-    for edge in _section_edge(first, second, all_pieces=True):
+    for edge in _section_edge(first,second,all_pieces=True,
+                              generated=any(face.geom_type in GENERATED_SECTION_KINDS for face in (first,second))):
         signs = []
         for station in (.23, .47, .77):
             point = edge.position_at(station)

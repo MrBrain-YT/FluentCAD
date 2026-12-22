@@ -64,7 +64,7 @@ def sweep_chain(path, results):
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
                        support=None, operation='new_body', fraction=1., model_edge=None, model_path=None,
                        taper=0., scaling='none', scope_indices=None, rail_prefix=False,
-                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False):
+                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False, curved_rail_scale=False, interior_guide=False):
     if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
         raise ValueError('Sweep Distance must be greater than zero and at most one.')
     if model_edge is not None and path:
@@ -85,6 +85,9 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     has_guide = bool(guide) or native_guide
     if type(circular_rail) is not bool or circular_rail and not has_guide:
         raise ValueError('The circular guide mode needs one guide rail.')
+    if (type(curved_rail_scale) is not bool or curved_rail_scale and
+            (not has_guide or circular_rail or rail_prefix or scaling not in ('scale','stretch'))):
+        raise ValueError('Exact Curved Rail requires one guide, Scale or Stretch, without other synchronized modes.')
     if native_guide and (not isinstance(model_guide, (tuple, list)) or not model_guide
                          or any(not isinstance(edge, cad.Edge) or edge.is_closed for edge in model_guide)):
         raise ValueError('Choose an open native model guide.')
@@ -103,12 +106,19 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         raise ValueError('Synchronized Sweep trimming requires a guide rail.')
     if type(certified_surface) is not bool or certified_surface and support is None:
         raise ValueError('Exact guide trim requires a selected support face.')
+    if (type(interior_guide) is not bool or interior_guide and
+            (not certified_surface or support is None or support.geom_type==cad.GeomType.PLANE)):
+        raise ValueError('Exact Interior Guide requires a reviewed curved guide surface.')
     if certified_surface and support.geom_type != cad.GeomType.PLANE:
         from UI.model.sweep_guide_certificate import certify_native_curved_edges
 
         # Certify the original native incidences before shortening creates
         # new edges. Every prefix of a native face edge remains on the face.
-        certify_native_curved_edges(segments, support)
+        if interior_guide:
+            from UI.model.sweep_interior_guide import certify_interior_guide
+            certify_interior_guide(segments,support)
+        else:
+            certify_native_curved_edges(segments,support)
     if fraction < 1 and not has_guide:
         segments = finite_path_prefix(segments, fraction)
     if certified_surface and support.geom_type == cad.GeomType.PLANE:
@@ -143,11 +153,16 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         raise ValueError('Use Follow path and choose one of twist, guide rail or guide surface.')
     rail = None
     exact_round = None
+    exact_curved = None
     if has_guide:
         if guide and set(map(tuple, guide)) & set(map(tuple, path)):
             raise ValueError('Choose a guide rail distinct from the main path.')
         guide_edges = tuple(model_guide) if native_guide else tuple(sweep_chain(guide, results))
-        if circular_rail:
+        if curved_rail_scale:
+            from UI.model.sweep_curved_rail import exact_curved_rail_sweep
+
+            exact_curved = exact_curved_rail_sweep(profile,segments,guide_edges,scaling,fraction)
+        elif circular_rail:
             from UI.model.sweep_model_rail import matched_circular_transport
 
             exact_round = matched_circular_transport(profile, segments, guide_edges)
@@ -181,6 +196,8 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         solid = exact_parallel_sweep(profile, segments,
                                      taper=taper if exact_parallel_taper or polygon_parallel_taper else None,
                                      polygon_taper=polygon_parallel_taper)
+    elif exact_curved is not None:
+        solid = exact_curved
     elif exact_round is not None:
         # Constant spacing on matched concentric arcs makes both Scale and
         # Stretch identical to the unscaled analytic transport.

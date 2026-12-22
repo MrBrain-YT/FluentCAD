@@ -45,6 +45,85 @@ class ExtrudeDragPreviewTest(unittest.TestCase):
         self.assertIsNotNone(dialog.result_shape, dialog.message.text())
         return dialog, body
 
+    def test_preview_checkbox_hides_result_and_material_overlay_without_stale_commit(self):
+        dialog,body=self.dialog()
+        manager=dialog.manager
+        base=manager.current_part
+        dialog.show_changes.setChecked(True)
+        dialog.flush_preview()
+        self.assertIn('operation_removed',manager.plotter.actors)
+        dialog.show_result_preview.setChecked(False)
+        self.assertTrue(body.GetVisibility())
+        self.assertAlmostEqual(body.GetProperty().GetOpacity(),.84)
+        self.assertFalse(dialog.show_changes.isEnabled())
+        self.assertTrue(dialog.show_changes.isChecked())
+        self.assertNotIn('operation_removed',manager.plotter.actors)
+        self.assertNotIn('extrude_preview',manager.plotter.actors)
+        self.assertIsNotNone(dialog.result_shape)
+        dialog.distance.setValue(7.)
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume,base.volume-28.,places=5)
+        self.assertNotIn('extrude_preview',manager.plotter.actors)
+        self.assertTrue(body.GetVisibility())
+        dialog.show_result_preview.setChecked(True)
+        self.assertTrue(dialog.show_changes.isEnabled())
+        self.assertIn('operation_removed',manager.plotter.actors)
+        dialog.show_changes.setChecked(False)
+        dialog.flush_preview()
+        self.assertIn('extrude_preview',manager.plotter.actors)
+        dialog.show_result_preview.setChecked(False)
+        dialog.accept()
+        self.assertEqual(dialog.result(),QtWidgets.QDialog.Accepted)
+        self.assertIs(manager.current_part,base)
+        self.assertTrue(body.GetVisibility())
+
+    def test_primitive_hidden_preview_skips_tessellation_and_refuses_invalid_size(self):
+        from UI.main.extrude_dialog import PrimitiveDialog
+        plotter=self.viewport()
+        manager=ActionManager(plotter)
+        with patch('UI.main.extrude_dialog.create_operation_handles',return_value=None):
+            dialog=PrimitiveDialog(manager,'sphere')
+        self.addCleanup(dialog.reject)
+        self.assertIn('extrude_preview',plotter.actors)
+        self.assertIsNotNone(dialog.result_shape)
+        dialog.show_result_preview.setChecked(False)
+        with patch.object(dialog,'preview_mesh',wraps=dialog.preview_mesh) as mesh:
+            dialog.dimensions[0].setValue(4.)
+            dialog.flush_preview()
+            self.assertAlmostEqual(dialog.result_shape.volume,4./3.*np.pi*4.**3,places=5)
+            self.assertNotIn('extrude_preview',plotter.actors)
+            mesh.assert_not_called()
+            dialog.dimensions[0].setValue(0.)
+            dialog.flush_preview()
+            self.assertIsNone(dialog.result_shape)
+            self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+            dialog.dimensions[0].setValue(5.)
+            dialog.flush_preview()
+            self.assertIsNotNone(dialog.result_shape)
+            mesh.assert_not_called()
+            dialog.show_result_preview.setChecked(True)
+            mesh.assert_called_once()
+            self.assertIn('extrude_preview',plotter.actors)
+
+    def test_hidden_preview_keeps_distance_handle_but_no_transient_guide(self):
+        dialog,body=self.dialog()
+        plotter=dialog.manager.plotter
+        dialog.show_result_preview.setChecked(False)
+        handle=dialog.handle
+        base=dialog.manager.current_part
+        handle.start_drag()
+        apply_handle_drag(handle,dialog.distance,0.,4.)
+        handle.sync(render=False)
+        self.assertNotIn(ExtrudeDragPreview.name,plotter.actors)
+        self.assertNotIn('extrude_preview',plotter.actors)
+        self.assertTrue(body.GetVisibility())
+        self.assertIsNone(dialog.result_shape)
+        handle.end_drag()
+        self.assertAlmostEqual(dialog.result_shape.volume,base.volume-16.,places=5)
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        self.assertTrue(body.GetVisibility())
+
     def test_drag_timer_only_updates_the_guide_and_release_builds_final_cut(self):
         dialog, body = self.dialog()
         manager, handle = dialog.manager, dialog.handle

@@ -19,7 +19,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature
 from UI.model.feature_pattern import PATTERNABLE_FEATURES
 from UI.model.geometry_references import make_reference
-from UI.model.native_face_pattern import face_pattern_seed_indices, prepare_face_pattern
+from UI.model.native_face_pattern import FACE_MIXED_SEEDS,face_pattern_seed_indices,prepare_face_pattern,prepare_mixed_face_pattern
 from UI.model.ordered_feature_pattern import review_sequence, seed_base_id
 from UI.model.transforms import body_index_for_face
 
@@ -121,6 +121,11 @@ class EntityMirrorDialog(QtWidgets.QDialog):
         self.face_hint = QtWidgets.QLabel(tr('Select complete walls and the floor or top of a local recess or protrusion.'))
         self.face_hint.setWordWrap(True)
         form.addRow(self.face_hint)
+        self.mixed_regions=QtWidgets.QCheckBox(tr('Mixed recesses and protrusions'))
+        self.mixed_regions.setObjectName('mixedFaceMirror')
+        self.mixed_regions.setToolTip(tr('Review disconnected complete cuts and joins on the same body, then reflect them together.'))
+        self.mixed_regions.setChecked(FACE_MIXED_SEEDS in saved)
+        form.addRow(self.mixed_regions)
 
         self.support = QtWidgets.QComboBox()
         options = [(name, {'kind': 'world', 'plane': name}) for name in WORLD_PLANES]
@@ -171,6 +176,7 @@ class EntityMirrorDialog(QtWidgets.QDialog):
         self.offset.valueChanged.connect(self.queue)
         self.offset.editingFinished.connect(self.queue)
         self.preview.toggled.connect(self.queue)
+        self.mixed_regions.toggled.connect(self.queue)
         self.input_actor = manager.plotter.actors.get('main_part')
         self.finished.connect(self.cleanup)
         try:
@@ -302,13 +308,16 @@ class EntityMirrorDialog(QtWidgets.QDialog):
             target = self.review[0].solid_name
             args.update(steps=[item.record() for item in self.review])
         elif mode == 'faces':
-            key = ('faces', tuple(sorted(self.indices)))
-            if key != self.review_key:
-                self.review = prepare_face_pattern(self.source, key[1]), [self.ref(index) for index in key[1]]
-                self.review_key = key
+            key=('faces',tuple(sorted(self.indices)),self.mixed_regions.isChecked())
+            if key!=self.review_key:
+                seed=prepare_mixed_face_pattern(self.source,key[1]) if key[2] else prepare_face_pattern(self.source,key[1])
+                self.review=seed,[self.ref(index) for index in key[1]]
+                self.review_key=key
             reviewed, picked = self.review
             target = self.names[reviewed.owner]
             args.update(seed_faces=picked, seed_operation=reviewed.operation, seed_regions=len(reviewed.material))
+            if key[2]:
+                args[FACE_MIXED_SEEDS]=reviewed.record(key[1])
         else:
             raise ValueError('Choose objects to mirror.')
         if target is None or target in self.hidden:
@@ -319,7 +328,7 @@ class EntityMirrorDialog(QtWidgets.QDialog):
     def sync_fields(self):
         mode = self.object_type.currentData()
         face = self.support.currentData() == 'face'
-        for field in (self.face_input, self.face_hint):
+        for field in (self.face_input, self.face_hint, self.mixed_regions):
             self.form.setRowVisible(field, mode == 'faces')
         self.form.setRowVisible(self.datums, mode == 'construction')
         self.form.setRowVisible(self.bodies, mode == 'bodies')

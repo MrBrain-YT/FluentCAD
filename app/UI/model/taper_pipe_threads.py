@@ -69,6 +69,19 @@ def tapered_tap_lengths(thread, depth, length):
 
 
 
+def countersink_taper_depth(thread, length, head_diameter, head_angle):
+    radius = thread.minor_radius()
+    if not math.isfinite(head_angle) or not 0 < head_angle < 180:
+        raise ValueError('Countersink angle must be between 0 and 180 degrees.')
+    slope = math.tan(math.radians(head_angle / 2)) - _RADIUS_TAPER
+    if not math.isfinite(head_diameter) or head_diameter <= 2 * radius or slope <= 0.:
+        raise ValueError('Countersink must open wider and steeper than the NPT bore.')
+    height = (head_diameter / 2 - radius) / slope
+    if height >= length - thread.pitch:
+        raise ValueError('Countersink must leave at least one full turn below its head.')
+    return height
+
+
 def taper_thread_tool(thread, plane, depth, length=None, *, head_diameter=0., head_angle=None):
     """Revolve the exact basic minor envelope and coaxial pilot as one tool.
 
@@ -80,14 +93,7 @@ def taper_thread_tool(thread, plane, depth, length=None, *, head_diameter=0., he
     tail = thread.minor_radius(length)
     flank = [(radius, 0.)]
     if head_angle is not None:
-        if not math.isfinite(head_angle) or not 0 < head_angle < 180:
-            raise ValueError('Countersink angle must be between 0 and 180 degrees.')
-        slope = math.tan(math.radians(head_angle / 2)) - _RADIUS_TAPER
-        if not math.isfinite(head_diameter) or head_diameter <= 2 * radius or slope <= 0.:
-            raise ValueError('Countersink must open wider and steeper than the NPT bore.')
-        height = (head_diameter / 2 - radius) / slope
-        if height >= length - thread.pitch:
-            raise ValueError('Countersink must leave at least one full turn below its head.')
+        height = countersink_taper_depth(thread, length, head_diameter, head_angle)
         flank = [(head_diameter / 2, 0.), (thread.minor_radius(height), height)]
     flank.append((tail, length))
     if depth - length > 1e-8:

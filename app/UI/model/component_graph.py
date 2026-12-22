@@ -473,7 +473,7 @@ def same_model_after_component_edit(previous, data):
             and list(filter(geometry_entry, before)) == list(filter(geometry_entry, after)))
 
 
-COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Inside an active component, use primitives or Extrude New Body.'
+COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Inside an active component, use supported modeling tools and reviewed component Extrude.'
 
 
 def active_component_creation(graph, occurrence):

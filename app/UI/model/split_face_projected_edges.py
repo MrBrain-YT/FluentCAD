@@ -18,6 +18,7 @@ from UI.model.sketch_surface_intersections import project_curve_to_plane
 from UI.model.sketch_trimmed_round_closest import closest_on_torus, vector_on_sphere_patch
 from UI.model.split_face_analytic_rays import AXIAL_SPLIT_TARGETS, axial_split_circle, axial_split_circle_parts
 from UI.model.cone_line_projection import project_line_along_vector_to_cone
+from UI.model.split_face_round_curves import ROUND_CURVE_TARGETS,closest_round_split_curve
 
 
 EXACT_SPLIT_PROJECTION = 'split_projected_edges'
@@ -38,7 +39,7 @@ def uses_extended_round_projection(face, projection):
 
 
 def projected_split_cutters(face, geometry, projection, vector, *, extended=True, clip_planar=False, clip_axial=False,
-                            native_ellipse=False, cone_lines=False):
+                            native_ellipse=False, cone_lines=False, closest_round_curves=False):
     """Project the entire source, not a bidirectional curtain or a fitted mesh."""
     if projection not in ('closest', 'vector') or any(edges is None for _plane, edges in geometry):
         raise ValueError('Projected Edge Split Face needs only sketch tools in Closest Point or Along Vector mode.')
@@ -49,6 +50,8 @@ def projected_split_cutters(face, geometry, projection, vector, *, extended=True
         raise ValueError('Clipping projected edges to face boundaries requires planar target faces.')
     if clip_axial and (projection != 'vector' or face.geom_type not in AXIAL_SPLIT_TARGETS):
         raise ValueError('Axial clipping requires Along Vector on cones, spheres or ring tori.')
+    if closest_round_curves and (projection!='closest' or face.geom_type not in ROUND_CURVE_TARGETS):
+        raise ValueError('Extended closest curves require a supported round target face.')
     result = []
     for plane, edges in geometry:
         for edge in edges:
@@ -68,6 +71,8 @@ def projected_split_cutters(face, geometry, projection, vector, *, extended=True
                     continue
                 projected = project_curve_to_plane(edge, tuple(plane.z_dir), face, direction,
                                                    forward=projection == 'vector', preserve_ellipse=native_ellipse)
+            elif closest_round_curves:
+                projected=closest_round_split_curve(edge,face)
             elif projection == 'vector':
                 if extended and edge.geom_type == cad.GeomType.CIRCLE and face.geom_type in AXIAL_SPLIT_TARGETS:
                     projected = axial_split_circle(edge, face, vector)

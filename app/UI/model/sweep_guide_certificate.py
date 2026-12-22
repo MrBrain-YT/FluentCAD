@@ -24,6 +24,11 @@ _MAX_EVENTS = 768
 
 
 def exact_guide_ref(value):
+    from UI.model.sweep_surface_guide import is_independent_guide, independent_guide_reference
+
+    if is_independent_guide(value):
+        independent_guide_reference(value)
+        return value
     ref = value.get('reference') if isinstance(value, dict) and value.get('kind') == 'face' else None
     if (not isinstance(ref, dict) or ref.get('kind') != 'face' or ref.get('version') != 3
             or ref.get('body_frame') is not True or ref.get('track_survivors') is not False

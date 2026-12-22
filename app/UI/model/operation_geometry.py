@@ -47,6 +47,14 @@ def extrusion_target(selection, shape, feature_id=None, body_names=None, results
 
 
 def revolution_limit(selection, shape, feature_id=None, body_names=None, results=None):
+    if selection.get('kind')=='surface':
+        from UI.model.revolve_surface_limit import surface_limit_id
+        from UI.model.surface_body import SurfaceBody
+
+        surface=(results or {}).get(surface_limit_id(selection))
+        if not isinstance(surface,SurfaceBody):
+            raise ValueError('The selected stopping surface is unavailable.')
+        return surface
     if selection.get('kind') == 'vertex':
         return resolve_operation_geometry(selection, shape, feature_id, body_names)[1]
     return extrusion_target(selection, shape, feature_id, body_names, results)

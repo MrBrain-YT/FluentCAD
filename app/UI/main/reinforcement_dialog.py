@@ -7,13 +7,14 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
-from UI.main.operation_fields import compact_form
+from UI.main.operation_fields import compact_form, preview_checkbox
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.body_visibility import solid_body_reference
+from UI.model.body_visibility import solid_body_reference,resolve_solid_body_reference
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.reinforcement import REINFORCEMENT_OPTIONS
+from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP,CONVEX_RIB_WEB_STOP,certified_round_stock,certified_convex_stock)
 from UI.model.sketch_sweep import sweep_curves
 
 _CHECKED = QtCore.Qt.CheckState.Checked
@@ -47,6 +48,7 @@ class ReinforcementDialog(QtWidgets.QDialog):
 
         saved = self.feature.parameters
         opts = saved.get(REINFORCEMENT_OPTIONS, {})
+        self._prefer_convex=CONVEX_RIB_WEB_STOP in opts
         if editing:
             preselected = [tuple(ref) for ref in saved.get('curves', ())]
         else:
@@ -108,6 +110,16 @@ class ReinforcementDialog(QtWidgets.QDialog):
         self.extent.addItem(tr('To Next'), True)
         self.extent.setCurrentIndex(int(bool(saved.get('to_next', False))))
         form.addRow(tr('Extent'), self.extent)
+        self.round_stop = QtWidgets.QCheckBox(tr('Exact round target'))
+        self.round_stop.setObjectName('reinforcementRoundStop')
+        self.round_stop.setChecked(bool(opts.get(ROUND_RIB_STOP, not editing)))
+        self.round_stop.setToolTip(tr('Stop at the first contact with a complete solid cylinder, sphere or capped frustum.'))
+        form.addRow('', self.round_stop)
+        self.convex_stop=QtWidgets.QCheckBox(tr('Exact convex target'))
+        self.convex_stop.setObjectName('reinforcementConvexStop')
+        self.convex_stop.setChecked(bool(opts.get(CONVEX_RIB_WEB_STOP,not editing)))
+        self.convex_stop.setToolTip(tr('Stop at the first contact with a certified convex planar or round target.'))
+        form.addRow('',self.convex_stop)
         self.flip = QtWidgets.QCheckBox(tr('Flip Direction'))
         self.flip.setChecked(bool(saved.get('flip', False)))
         form.addRow('', self.flip)
@@ -130,6 +142,8 @@ class ReinforcementDialog(QtWidgets.QDialog):
                     and (selected_index == index or len(self.bodies) == 1)):
                 self.targets.setCurrentIndex(self.targets.count() - 1)
         form.addRow(tr('Target Body'), self.targets)
+        self.show_result_preview=preview_checkbox(self,tr,self._toggle_result_preview)
+        form.addRow(self.show_result_preview)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -151,6 +165,8 @@ class ReinforcementDialog(QtWidgets.QDialog):
         for choice in (self.thickness_location, self.extent, self.operation, self.targets):
             choice.currentIndexChanged.connect(self.schedule)
         self.flip.toggled.connect(self.schedule)
+        self.round_stop.toggled.connect(self.schedule)
+        self.convex_stop.toggled.connect(self.schedule)
         for field in self.fields.values():
             field.valueChanged.connect(self.schedule)
             field.editingFinished.connect(self.schedule)
@@ -180,12 +196,27 @@ class ReinforcementDialog(QtWidgets.QDialog):
         return [tuple(item.data(0, _ROLE)) for i in range(self.curve_list.topLevelItemCount())
                 if (item := self.curve_list.topLevelItem(i)).checkState(0) == _CHECKED]
 
+    def _stop_modes(self):
+        target=self.targets.currentData()
+        if target is None:
+            return False,False
+        try:
+            body=self.bodies[resolve_solid_body_reference(target,self.bodies,self.names)]
+        except (ValueError,IndexError):
+            return False,False
+        round_mode=self.kind=='rib' and not self._prefer_convex and certified_round_stock(body)
+        convex_mode=not round_mode and certified_convex_stock(body)
+        return round_mode,convex_mode
+
     def _sync_rows(self):
         join = self.operation.currentData() == 'join'
         next_face = self.extent.currentData()
         self.form.setRowVisible(self.targets, join or next_face)
         self.form.setRowVisible(self.fields['root_radius'], join)
         self.form.setRowVisible(self.fields['depth'], not next_face)
+        round_mode,convex_mode=self._stop_modes() if next_face else (False,False)
+        self.form.setRowVisible(self.round_stop,round_mode)
+        self.form.setRowVisible(self.convex_stop,convex_mode)
 
     def schedule(self, *_):
         self._sync_rows()
@@ -209,6 +240,12 @@ class ReinforcementDialog(QtWidgets.QDialog):
             if self.targets.currentData() is None:
                 raise ValueError('Choose one target body for Join or To Next.')
             options['target'] = self.targets.currentData()
+        if to_next:
+            round_mode,convex_mode=self._stop_modes()
+            if round_mode and self.round_stop.isChecked():
+                options[ROUND_RIB_STOP]=True
+            elif convex_mode and self.convex_stop.isChecked():
+                options[CONVEX_RIB_WEB_STOP]=True
         if operation == 'join':
             options['root_radius'] = value('root_radius')
         args = {'curves': [list(key) for key in keys], 'thickness': value('thickness'),
@@ -219,6 +256,10 @@ class ReinforcementDialog(QtWidgets.QDialog):
         if self.kind == 'rib':
             args['angle'] = value('angle')
         return args
+
+    def _toggle_result_preview(self):
+        self.timer.stop()
+        self.refresh()
 
     def _clear_previews(self):
         plotter = self.manager.plotter
@@ -255,13 +296,14 @@ class ReinforcementDialog(QtWidgets.QDialog):
                 names = candidate.body_names.get(feature.id, ())
                 visible = [piece for piece, identity in zip(result.solids(), names, strict=True)
                            if identity not in self.hidden]
-                if self.original_actor is not None:
+                if self.original_actor is not None and self.show_result_preview.isChecked():
                     self.original_actor.SetVisibility(False)
             if not visible:
                 raise ValueError('No visible reinforcement result.')
-            mesh = b123d_to_pro_mesh(cad.Part(visible), .02, .12)
-            self._result_actor = plotter.add_mesh(mesh, name='reinforcement_preview', color='#51b4de',
-                                                  opacity=.78, pickable=False, reset_camera=False, render=False)
+            if self.show_result_preview.isChecked():
+                mesh = b123d_to_pro_mesh(cad.Part(visible), .02, .12)
+                self._result_actor = plotter.add_mesh(mesh, name='reinforcement_preview', color='#51b4de',
+                                                      opacity=.78, pickable=False, reset_camera=False, render=False)
             self.candidate, self.result_shape = candidate, result
             self.message.clear()
         except (ValueError, RuntimeError) as exc:

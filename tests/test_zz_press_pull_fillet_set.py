@@ -9,14 +9,14 @@ from shiboken6 import isValid
 
 from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.fillet_face_edit import editable_fillet_face, grouped_fillet_face
+from UI.model.fillet_face_edit import editable_fillet_face, editable_group_law, grouped_fillet_face
 from UI.model.geometry_references import make_reference
 
 import test_fusion_fillet_flow as flow_fixture
 from test_sketch_scene_constraints import dispose_viewport_test_widget
 
 
-def group_model(*, second_chord=False, second_variable=False, with_sibling=False, separate_bodies=False):
+def group_model(*, second_chord=False, second_variable=False, radius_points=False, with_sibling=False, separate_bodies=False):
     first = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [12, 10, 8]})
     prefix = FeatureGraph([first], {'r': .7})
     source = first
@@ -40,6 +40,8 @@ def group_model(*, second_chord=False, second_variable=False, with_sibling=False
         groups[1]['chord_length'] = .7 * 2.**.5
     if second_variable:
         groups[1].update(radius=.5, end_radius=1.1)
+        if radius_points:
+            groups[1]['radius_points']=[{'position_percent':45.,'radius':.8}]
     round_feature = Feature.create('Grouped Fillets', 'fillet', {'edge_groups': groups}, source.id)
     graph = prefix.inserting(len(prefix.features), [round_feature])
     if with_sibling:
@@ -53,8 +55,6 @@ def indexed_rounds(graph, feature):
     shape = graph.latest_solid
     result = {}
     for i, face in enumerate(shape.faces()):
-        if face.geom_type != cad.GeomType.CYLINDER:
-            continue
         target = grouped_fillet_face(graph, shape, i)
         if target is not None and target[0].id == feature.id:
             result[i] = target[1]
@@ -221,3 +221,53 @@ class PressPullFilletSetViewportTest(unittest.TestCase):
             manager.section_obscures_pick = Mock(return_value=True)
             self.assertIsNone(manager.press_pull_target())
             manager.section_obscures_pick.assert_called_once()
+
+    def test_selected_variable_patch_edits_only_law_with_preview_off_and_single_undo(self):
+        graph,feature=group_model(second_variable=True,radius_points=True,with_sibling=True)
+        manager=self.owner.action_manager
+        panel=self._open(graph,feature,1)
+        self.assertTrue(panel.variable)
+        self.assertEqual(tuple(panel.radius_fields),editable_group_law(feature.parameters['edge_groups'][1]))
+        self.assertTrue(panel.radius_fields[('end_radius',)].apply_input('r + 0.6 mm'))
+        self.assertTrue(panel.radius_fields[('radius_points',0,'radius')].apply_input('r + 0.4 mm'))
+        panel.review()
+        self.assertTrue(panel.ok.isEnabled(),panel.message.text())
+        self.assertIsNotNone(panel.preview_actor)
+        candidate=panel.candidate
+        panel.preview.setChecked(False)
+        self.assertIsNone(panel.preview_actor)
+        self.assertIs(panel.candidate,candidate)
+        self.assertTrue(panel.ok.isEnabled())
+        panel.preview.setChecked(True)
+        self.assertIsNotNone(panel.preview_actor)
+        self.assertIs(panel.candidate,candidate)
+        self.assertIs(manager.parametric_graph,graph)
+        panel.preview.setChecked(False)
+        panel.ok.click()
+        self.assertIsNone(self.owner.active_operation_dialog)
+        updated=manager.parametric_graph
+        step=next(f for f in updated.features if f.id==feature.id)
+        first,second=step.parameters['edge_groups']
+        self.assertEqual(first,feature.parameters['edge_groups'][0])
+        self.assertEqual(second['end_radius'],'r + 0.6 mm')
+        self.assertEqual(second['radius_points'],[{'position_percent':45.,'radius':'r + 0.4 mm'}])
+        self.assertEqual(second['edges'],feature.parameters['edge_groups'][1]['edges'])
+        self.assertEqual(len(manager.graph_undo),1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(),graph.to_data())
+
+    def test_invalid_variable_field_clears_candidate_even_without_rendering_and_cancel_is_noop(self):
+        graph,feature=group_model(second_variable=True,radius_points=True)
+        panel=self._open(graph,feature,1)
+        manager=self.owner.action_manager
+        panel.preview.setChecked(False)
+        panel.radius_fields[('radius_points',0,'radius')].setValue(80.)
+        panel.review()
+        self.assertFalse(panel.ok.isEnabled())
+        self.assertIsNone(panel.candidate)
+        self.assertIsNone(panel.preview_actor)
+        panel.accept()
+        self.assertIs(manager.parametric_graph,graph)
+        self.assertFalse(manager.graph_undo)
+        panel.reject()
+        self.assertEqual(manager.parametric_graph.to_data(),graph.to_data())

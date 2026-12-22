@@ -11,12 +11,14 @@ from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.construction_pattern import DATUM_TYPES, child_id
 from UI.model.mirror_plane import mirror_plane
 from UI.model.native_face_pattern import (_FaceCoverage, _boolean, _near_box, _pieces, _touching, _volume,
-                                          apply_face_pattern, face_pattern_seed_indices, prepare_face_pattern)
+                                          apply_face_pattern, face_pattern_seed_indices, prepare_face_pattern,
+                                          FACE_MIXED_SEEDS,prepare_mixed_face_pattern,_validate_mixed_records)
 from UI.model.ordered_feature_pattern import apply_ordered_changes, review_sequence, validate_material_records
 
 CONSTRUCTION_MIRROR = 'construction_mirror'
 MIRROR_CHILD = 'construction_mirror_instance'
 MATERIAL_MIRROR = 'material_mirror'
+MIXED_FACE_MIRROR_ARCHIVE=367
 MAX_DATUM_SEEDS = 48
 MAX_BODY_MIRRORS = 24
 VOLUME_TOLERANCE = 1.e-8
@@ -176,9 +178,11 @@ def material_dependencies(args):
         items = validate_material_records(args['steps'])
         return support_dependencies(args['support']) | {entry[field] for entry in items
                                                         for field in ('step_id', 'before_id')}
-    if selection == 'faces' and set(args) == fields | {'seed_faces', 'seed_operation', 'seed_regions'}:
-        if (args['seed_operation'] not in ('join', 'cut') or type(args['seed_regions']) is not int
-                or not 1 <= args['seed_regions'] <= 8):
+    seed_fields=fields | {'seed_faces','seed_operation','seed_regions'}
+    if selection=='faces' and set(args) in (seed_fields,seed_fields | {FACE_MIXED_SEEDS}):
+        mixed=FACE_MIXED_SEEDS in args
+        if (args['seed_operation'] not in (('mixed',) if mixed else ('join','cut'))
+                or type(args['seed_regions']) is not int or not 1<=args['seed_regions']<=8):
             raise ValueError('Invalid reviewed local material selection.')
         return support_dependencies(args['support'])
     raise ValueError('Invalid material mirror settings.')
@@ -269,7 +273,8 @@ def apply_material_mirror(feature_id, shape, source_id, args, features, results,
                                        transform=reflect_region, support_check=validate_support)
     else:
         indices = face_pattern_seed_indices(shape, source_id, names, args['seed_faces'])
-        seed = prepare_face_pattern(shape, indices)
+        seed=(_validate_mixed_records(args[FACE_MIXED_SEEDS],indices,prepare_mixed_face_pattern(shape,indices))
+              if FACE_MIXED_SEEDS in args else prepare_face_pattern(shape,indices))
         if (seed.owner != owner or seed.operation != args['seed_operation']
                 or len(seed.material) != args['seed_regions']):
             raise ValueError('The reviewed faces changed material type, owner or region count.')

@@ -20,6 +20,8 @@ MAX_FACE_INSTANCES = 48
 MAX_SEED_REGIONS = 8
 FACE_PATH_START = 'face_path_start_percent'
 FACE_PATH_SYMMETRIC = 'face_path_symmetric'
+FACE_MIXED_SEEDS='mixed_face_seed_groups'
+FACE_MIXED_SEEDS_ARCHIVE=366
 _GAP = 1.e-7
 
 
@@ -141,6 +143,102 @@ def prepare_face_pattern(shape, indices):
     return FacePatternSeed(owner, operation, material, tuple(supports))
 
 
+
+@dataclass(frozen=True)
+class MixedFacePatternSeed:
+    owner: int
+    groups: tuple
+    members: tuple
+    operation: str='mixed'
+
+    @property
+    def material(self):
+        return tuple(region for group in self.groups for region in group.material)
+
+    @property
+    def supports(self):
+        return tuple(support for group in self.groups for support in group.supports)
+
+    def record(self,ordered_indices):
+        positions={index:i for i,index in enumerate(ordered_indices)}
+        return [{'members':[positions[index] for index in members],
+                 'operation':group.operation,'regions':len(group.material)}
+                for members,group in zip(self.members,self.groups,strict=True)]
+
+
+def _connected_face_groups(shape,indices):
+    faces=shape.faces()
+    indices=tuple(indices)
+    if (not 2<=len(indices)<=MAX_PATTERN_FACES
+            or any(type(i) is not int or not 0<=i<len(faces) for i in indices)
+            or len(set(indices))!=len(indices)):
+        raise ValueError('Select distinct complete local face groups for the mixed pattern.')
+    indices=tuple(sorted(indices))
+    owners={body_index_for_face(shape,index) for index in indices}
+    if len(owners)!=1 or None in owners:
+        raise ValueError('Mixed Face Pattern requires local face groups on one reviewed body.')
+    remaining=set(indices)
+    # Exact shared BREP edges, not centroid distances or viewport triangles.
+    # A cut and boss whose boundaries touch cannot be treated as independent.
+    edges={index:tuple(faces[index].edges()) for index in indices}
+    groups=[]
+    while remaining:
+        seed=min(remaining)
+        remaining.remove(seed)
+        connected=[seed]
+        while True:
+            neighbors=[index for index in sorted(remaining)
+                       if any(a.is_same(b) for member in connected
+                              for a in edges[member] for b in edges[index])]
+            if not neighbors:
+                break
+            connected.extend(neighbors)
+            remaining.difference_update(neighbors)
+        groups.append(tuple(sorted(connected)))
+    if not 2<=len(groups)<=MAX_SEED_REGIONS:
+        raise ValueError('Mixed Face Pattern needs two to eight disconnected complete local feature groups.')
+    return tuple(groups)
+
+
+def prepare_mixed_face_pattern(shape,indices):
+    """Review complete disconnected positive and negative material regions.
+
+    Recover each region from the unchanged source body independently.
+    Group membership, material polarity and recovered region counts are
+    persisted; rebuilding cannot silently reinterpret the selection.
+    """
+    members=_connected_face_groups(shape,indices)
+    groups=tuple(prepare_face_pattern(shape,indices) for indices in members)
+    if {group.operation for group in groups}!={'cut','join'}:
+        raise ValueError('Mixed Face Pattern requires at least one complete recess and one complete protrusion.')
+    owner=groups[0].owner
+    if any(group.owner!=owner for group in groups):
+        raise ValueError('Mixed Face Pattern requires local face groups on one reviewed body.')
+    result=MixedFacePatternSeed(owner,groups,members)
+    if len(result.material)>MAX_SEED_REGIONS:
+        raise ValueError(f'Use at most {MAX_SEED_REGIONS} independently recovered seed regions.')
+    for i,region in enumerate(result.material):
+        if any(_touching(region,other) for other in result.material[:i]):
+            raise ValueError('The mixed seed regions overlap or touch each other.')
+    return result
+
+
+def _validate_mixed_records(records,indices,seed):
+    if (not isinstance(records,list) or not 2<=len(records)<=MAX_SEED_REGIONS
+            or any(not isinstance(row,dict) or set(row)!={'members','operation','regions'}
+                   or not isinstance(row['members'],list) or not row['members']
+                   or any(type(i) is not int or not 0<=i<len(indices) for i in row['members'])
+                   or row['operation'] not in ('cut','join') or type(row['regions']) is not int
+                   or not 1<=row['regions']<=MAX_SEED_REGIONS for row in records)):
+        raise ValueError('Invalid reviewed mixed Face Pattern records.')
+    # The input face list has stable reference order. Compare group member
+    # sets instead of incidental native face-explorer order after a rebuild.
+    def key(row):
+        return (tuple(sorted(row['members'])),row['operation'],row['regions'])
+    if sorted(key(row) for row in records)!=sorted(key(row) for row in seed.record(indices)):
+        raise ValueError('The reviewed mixed Face Pattern groups changed membership or material type.')
+    return seed
+
 def _circular_locations(quantity, angle, axis, symmetric=False):
     if type(quantity) is not int or not 2 <= quantity <= MAX_FACE_INSTANCES:
         raise ValueError(f'Choose between 2 and {MAX_FACE_INSTANCES} total instances.')
@@ -246,6 +344,8 @@ def _touching(first, second):
 
 def apply_face_pattern(shape, seed, copies, *, transform=None):
     """Apply the same reviewed delta at every enabled slot, or apply none."""
+    if isinstance(seed,MixedFacePatternSeed):
+        return apply_mixed_face_pattern(shape,seed,copies,transform=transform)
     if not copies or len(copies) * len(seed.material) > MAX_FACE_INSTANCES:
         raise ValueError(f'Use at most {MAX_FACE_INSTANCES} copied local regions.')
     bodies = list(shape.solids())
@@ -291,6 +391,60 @@ def apply_face_pattern(shape, seed, copies, *, transform=None):
     return result
 
 
+
+def apply_mixed_face_pattern(shape,seed,copies,*,transform=None):
+    if not isinstance(seed,MixedFacePatternSeed) or not copies or len(copies)*len(seed.material)>MAX_FACE_INSTANCES:
+        raise ValueError(f'Use at most {MAX_FACE_INSTANCES} copied local regions.')
+    bodies=list(shape.solids())
+    stock=bodies[seed.owner]
+    neighbors=tuple(body for i,body in enumerate(bodies) if i!=seed.owner)
+    stock_faces=_FaceCoverage(stock.faces())
+    occupied=list(seed.material)
+    reviewed={'cut':[],'join':[]}
+    delta=0.
+    relocate=(lambda entity,placement:entity.moved(placement)) if transform is None else transform
+    for slot,placement in copies:
+        for group in seed.groups:
+            for region,supports in zip(group.material,group.supports,strict=True):
+                replica=relocate(region,placement)
+                if any(_touching(replica,prior) for prior in occupied):
+                    raise ValueError(f'Instance {slot} overlaps or touches another patterned region.')
+                if any(_touching(replica,body) for body in neighbors):
+                    raise ValueError(f'Instance {slot} would touch a different body.')
+                if not all(stock_faces.covers(relocate(face,placement)) for face in supports):
+                    raise ValueError(f'Instance {slot} does not have the same complete support on the body.')
+                overlap=_volume(_boolean(BRepAlgoAPI_Common,stock,replica))
+                if group.operation=='cut':
+                    if not isclose(overlap,region.volume,rel_tol=1.e-7,abs_tol=1.e-8):
+                        raise ValueError(f'Instance {slot} is only partly inside the selected stock.')
+                    delta-=region.volume
+                else:
+                    if overlap>1.e-8:
+                        raise ValueError(f'Instance {slot} intersects existing material.')
+                    delta+=region.volume
+                occupied.append(replica)
+                reviewed[group.operation].append(replica)
+    # Every copied region has independent support and nonoverlap proof on
+    # original stock. Only then carry out the two commuting native booleans.
+    edited=stock
+    expected=stock.volume
+    for operation,algorithm,sign in (('cut',BRepAlgoAPI_Cut,-1.),('join',BRepAlgoAPI_Fuse,1.)):
+        tools=reviewed[operation]
+        expected+=sign*sum(tool.volume for tool in tools)
+        tool=tools[0] if len(tools)==1 else cad.Part(tools)
+        solids=_pieces(_boolean(algorithm,edited,tool))
+        if (len(solids)!=1 or not solids[0].is_valid
+                or not isclose(solids[0].volume,expected,rel_tol=1.e-7,abs_tol=1.e-8)):
+            raise ValueError('Mixed Face Pattern did not preserve a valid body at the reviewed intermediate material state.')
+        edited=solids[0]
+    if not isclose(edited.volume,stock.volume+delta,rel_tol=1.e-7,abs_tol=1.e-8):
+        raise ValueError('Mixed Face Pattern did not preserve the reviewed net material change.')
+    bodies[seed.owner]=edited
+    result=cad.Part(bodies)
+    if not result.is_valid or len(result.solids())!=len(bodies):
+        raise ValueError('The mixed face pattern did not preserve the source solid count.')
+    return result
+
 def face_pattern_dependencies(args):
     from UI.model.body_pattern import MODEL_BODY_PATH, model_body_path_dependency
 
@@ -317,7 +471,11 @@ def face_pattern_seed_indices(shape, feature_id, names, refs):
 
 
 def rebuild_face_pattern(shape, feature_id, names, args, results, number, count):
-    seed = prepare_face_pattern(shape, face_pattern_seed_indices(shape, feature_id, names, args.get('seed_faces')))
+    indices=face_pattern_seed_indices(shape,feature_id,names,args.get('seed_faces'))
+    if FACE_MIXED_SEEDS in args:
+        seed=_validate_mixed_records(args[FACE_MIXED_SEEDS],indices,prepare_mixed_face_pattern(shape,indices))
+    else:
+        seed=prepare_face_pattern(shape,indices)
     if (args.get('seed_operation') != seed.operation or type(args.get('seed_regions')) is not int
             or args['seed_regions'] != len(seed.material)):
         raise ValueError('The reviewed faces changed material type or region count; select the seed again.')

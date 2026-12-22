@@ -1,4 +1,4 @@
-"""Find the exact editable constant-radius operation behind a round face."""
+"""Resolve an editable Fillet generator from exact native face ancestry."""
 from build123d import GeomType
 
 from UI.model.fillet_feature_selection import surviving_operation_faces
@@ -8,15 +8,25 @@ def editable_fillet_face(graph, shape, index):
     if graph is None or shape is None or type(index) is not int:
         return None
     faces = list(shape.faces())
-    if not 0 <= index < len(faces) or faces[index].geom_type != GeomType.CYLINDER:
+    if not 0 <= index < len(faces):
         return None
     target = faces[index]
+    measured = _constant_round_radius(target)
+    if measured is None:
+        return None
     owning = []
     for feature in reversed(graph.features):
         if feature.kind != 'fillet' or feature.suppressed:
             continue
         args = feature.parameters
         if 'edges' not in args or 'radius' not in args or args.get('end_radius') is not None:
+            continue
+        from UI.model.expressions import evaluate_expression
+        try:
+            radius=evaluate_expression(str(args['radius']),graph.values_for(feature.id),expected='length')
+        except ValueError:
+            continue
+        if abs(measured-radius)>max(1.e-7,1.e-8*radius):
             continue
         result = graph.results.get(feature.id)
         if result is None or not any(face.is_same(target) for face in result.faces()):
@@ -31,14 +41,48 @@ def editable_fillet_face(graph, shape, index):
     return owning[0] if owning else None
 
 
+def _constant_round_radius(face):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+
+    if face.geom_type == GeomType.CYLINDER:
+        return face.radius
+    if face.geom_type == GeomType.TORUS:
+        return BRepAdaptor_Surface(face.wrapped,True).Torus().MinorRadius()
+    if face.geom_type == GeomType.SPHERE:
+        return BRepAdaptor_Surface(face.wrapped,True).Sphere().Radius()
+    return None
+
+
+def editable_group_law(saved):
+    """Describe only directly editable radius fields, retaining station identity."""
+    if 'radius' not in saved or 'chord_length' in saved:
+        return ()
+    points = saved.get('radius_points') or []
+    if points and saved.get('end_radius') is None:
+        return ()
+    fields = [('radius',)]
+    if saved.get('end_radius') is not None:
+        fields.append(('end_radius',))
+        fields.extend(('radius_points',i,'radius') for i in range(len(points)))
+    return tuple(fields)
+
+
 def grouped_fillet_face(graph, shape, index):
-    """Return exact generated-set ownership, or a feature without a set if ambiguous."""
+    """Return exact generated-set ownership, or a feature without a set if ambiguous.
+
+    Variable patches require the kernel's generated-face witness; a numerical
+    radius or nearest-surface match cannot identify a spline blend's source law.
+    """
     if graph is None or shape is None or type(index) is not int:
         return None
     faces = list(shape.faces())
-    if not 0 <= index < len(faces) or faces[index].geom_type != GeomType.CYLINDER:
+    if not 0 <= index < len(faces):
         return None
     face = faces[index]
+    supported = (GeomType.CYLINDER,GeomType.TORUS,GeomType.SPHERE,GeomType.BSPLINE,GeomType.BEZIER)
+    if face.geom_type not in supported:
+        return None
+    found = []
     for feature in reversed(graph.features):
         if feature.kind != 'fillet' or feature.suppressed or 'edge_groups' not in feature.parameters:
             continue
@@ -53,21 +97,38 @@ def grouped_fillet_face(graph, shape, index):
         mapping = getattr(graph, 'fillet_patch_groups', {}).get(feature.id, ())
         owners = {i for i, patch in mapping if patch.is_same(face)}
         if len(owners) != 1:
-            return feature, None
+            found.append((feature,None))
+            continue
         group_index = owners.pop()
         groups = feature.parameters['edge_groups']
         if not 0 <= group_index < len(groups):
-            return feature, None
+            found.append((feature,None))
+            continue
         saved = groups[group_index]
-        if 'radius' not in saved or saved.get('end_radius') is not None or saved.get('radius_points'):
-            return feature, None
+        law = editable_group_law(saved)
+        if not law:
+            found.append((feature,None))
+            continue
         from UI.model.expressions import evaluate_expression
 
         try:
-            radius = evaluate_expression(str(saved['radius']), graph.values_for(feature.id), expected='length')
-        except ValueError:
-            return feature, None
-        if abs(face.radius - radius) > max(1.e-7, 1.e-8 * radius):
-            return feature, None
-        return feature, group_index
-    return None
+            values=graph.values_for(feature.id)
+            for path in law:
+                value=saved
+                for member in path:
+                    value=value[member]
+                radius=evaluate_expression(str(value),values,expected='length')
+                if radius<=0.:
+                    raise ValueError('Invalid radius.')
+        except (ValueError,TypeError,KeyError,IndexError):
+            found.append((feature,None))
+            continue
+        if len(law)==1:
+            measured=_constant_round_radius(face)
+            if measured is None or abs(measured-radius)>max(1.e-7,1.e-8*radius):
+                found.append((feature,None))
+                continue
+        found.append((feature,group_index))
+    if len(found)>1:
+        return found[0][0],None
+    return found[0] if found else None

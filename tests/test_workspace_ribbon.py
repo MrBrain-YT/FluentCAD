@@ -1463,6 +1463,37 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertFalse(group.menu._help.isVisible())
 
 
+    def test_expanded_geometry_help_attaches_to_actual_workspace_actions(self):
+        from UI.main.ribbon_help import ribbon_help_html
+        from UI.main.ribbon_help_geometry import DIAGRAMS, HELP
+        from UI.main.shell_language import ShellLanguage
+
+        owner=self.workspace(width=1400)
+        language=ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter,language)
+        for locale,i in (('Russian',1),('English',0)):
+            language.configure(locale,True)
+            self.settle_ribbon()
+            for key in DIAGRAMS:
+                with self.subTest(key=key,locale=locale):
+                    action=owner.command_actions[key]
+                    self.assertEqual(action.property('toolKey'),key)
+                    markup=ribbon_help_html(action,locale,1)
+                    document=QtGui.QTextDocument()
+                    document.setHtml(markup)
+                    self.assertIn(HELP[key][i],document.toPlainText())
+                    self.assertIn(action.text().replace('&',''),document.toPlainText())
+        # Solid, Sketch, Sheet and Surface share the same help mechanism.
+        # Confirm both visible pinned and overflow representations actually
+        # refer to the correct localized command, not a generic icon.
+        for workspace,key in (('solid','revolve'),('sketch','center_rectangle'),
+                              ('sheet_metal','sheet_hem'),('surface','surface_thicken')):
+            tab=owner.tool_tabs_widgets[workspace]
+            group=next(group for group in tab.findChildren(RibbonGroup) if key in group.commands)
+            self.assertIs(group.commands[key],owner.command_actions[key])
+            self.assertTrue(group.commands[key].property('toolKey'))
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--overflow-popup']:
         unittest.main(argv=[sys.argv[0], 'WorkspaceRibbonTest.check_more_popup'])

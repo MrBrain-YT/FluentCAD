@@ -3,6 +3,7 @@ from functools import lru_cache
 from html import escape
 
 from PySide6 import QtCore, QtGui, QtSvg, QtWidgets
+from UI.main.ribbon_help_geometry import DIAGRAMS as _NATIVE_DIAGRAMS, HELP as _NATIVE_HELP
 
 
 # Each diagram highlights the input in blue and the resulting geometry in grey.
@@ -111,7 +112,11 @@ _HELP = {
 }
 
 
-@lru_cache(maxsize=48)
+_DIAGRAMS.update(_NATIVE_DIAGRAMS)
+_HELP.update(_NATIVE_HELP)
+
+
+@lru_cache(maxsize=96)
 def _clip(key, scale):
     shape, accent = _DIAGRAMS[key]
     renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(f'''

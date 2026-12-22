@@ -8,13 +8,14 @@ from UI.model.document_units import LENGTH_UNITS
 
 
 class ParametricSurfaceDialog(QtWidgets.QDialog):
-    def __init__(self, parent, source_name, *, trim, state, choices, build, preview, current, units, variables, translate):
+    def __init__(self, parent, source_name, *, trim, state, choices, build, preview, current, units, variables, translate, generated=False):
         super().__init__(parent)
         self.t, self.current, self.build, self.preview = translate, current, build, preview
         self.trim = trim
         self.units, self.scale = units, LENGTH_UNITS[units]
         self.candidate = self.face = self.last = None
-        self.setWindowTitle(self.t('Trim Spline Range' if trim else 'Extend Spline Trim Edge'))
+        self.setWindowTitle(self.t(('Trim Native Surface Range' if trim else 'Extend Native Surface Trim Edge') if generated
+                                   else ('Trim Spline Range' if trim else 'Extend Spline Trim Edge')))
         self.setObjectName('parametricSurfaceRange')
         self.setProperty('anchorUnderCube', True)
         form = QtWidgets.QFormLayout(self)
@@ -35,8 +36,8 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
                 field.valueChanged.connect(lambda _: self.queue())
                 form.addRow(self.t(label), field)
                 self.ranges.append(field)
-            hint = self.t('Keep the specified portion of the current U and V ranges. '
-                          'The original spline and its control points are unchanged.')
+            hint = self.t('Keep the specified portion of the current U and V ranges. The native support is unchanged.' if generated else
+                          'Keep the specified portion of the current U and V ranges. The original spline and its control points are unchanged.')
         else:
             row = QtWidgets.QWidget(self)
             controls = QtWidgets.QHBoxLayout(row)
@@ -69,8 +70,8 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
             self.available.setWordWrap(True)
             form.addRow(self.available)
             self.side.currentIndexChanged.connect(lambda _: self.queue())
-            hint = self.t('Extend on the original spline support. Distance is measured on the native curve '
-                          'through the midpoint of the selected trim edge.')
+            hint = self.t('Extend on the original native surface support without refitting. Distance is measured through the midpoint of the selected trim edge.' if generated else
+                          'Extend on the original spline support. Distance is measured on the native curve through the midpoint of the selected trim edge.')
         description = QtWidgets.QLabel(hint, self)
         description.setWordWrap(True)
         form.addRow(description)

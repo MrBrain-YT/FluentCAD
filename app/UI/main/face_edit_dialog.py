@@ -25,6 +25,7 @@ from UI.model.move_face_groups import (
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT
 from UI.model.prismatic_side_walls import PRISMATIC_SIDE_WALLS
+from UI.model.stepped_round_offsets import STEPPED_ROUND_REPLACEMENT
 from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT
 from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ANALYTIC_SPLITTING_TYPES, ROUND_SUPPORT_TYPES
 from UI.model.surface_body import SurfaceBody
@@ -64,9 +65,9 @@ class FaceEditDialog(QtWidgets.QDialog):
         if editing and self.replacing:
             coordinated = saved.get(COORDINATED_REPLACEMENT, False) is True
             for row in replacement_sets(saved):
-                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated or DUAL_CAP_REPLACEMENT in saved or PRISMATIC_SIDE_WALLS in saved)
+                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated or DUAL_CAP_REPLACEMENT in saved or PRISMATIC_SIDE_WALLS in saved or STEPPED_ROUND_REPLACEMENT in saved)
                 replacement = row['replacement']
-                if coordinated and replacement is not None:
+                if (coordinated or STEPPED_ROUND_REPLACEMENT in saved) and replacement is not None:
                     try:
                         replacement_geometry(replacement, self.source, self.source_id, self.names,
                                              self.prefix.results, pinned=True)
@@ -128,6 +129,11 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.coordinated.setToolTip(tr('Rebuild round walls and parallel ends together, including cylindrical holes in a uniform extrusion.'))
         form.addRow('', self.coordinated)
         form.setRowVisible(self.coordinated, self.replacing)
+        self.stepped_round=QtWidgets.QCheckBox(tr('Replace turned walls and shoulders'))
+        self.stepped_round.setToolTip(tr('Keep the original coaxial stepped profile while replacing complete round walls or perpendicular shoulders.'))
+        self.stepped_round.setChecked(saved.get(STEPPED_ROUND_REPLACEMENT,False) is True)
+        form.addRow('',self.stepped_round)
+        form.setRowVisible(self.stepped_round,self.replacing)
         self.set_list = EdgeSetList(tr('Move Faces' if self.moving else 'Replace Face'),
                                     tr('Transform' if self.moving else 'Replacement'), self, entity='face',
                                     translate=tr, row_label=lambda i,n: tr('{index}: {count} faces').format(index=i,count=n))
@@ -262,6 +268,7 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.extend.toggled.connect(self.refresh)
         self.prismatic.toggled.connect(self.refresh)
         self.coordinated.toggled.connect(self.refresh)
+        self.stepped_round.toggled.connect(self.refresh)
         self.heal_partitions.toggled.connect(self.healing_mode_changed)
         self.heal_advanced_seams.toggled.connect(self.refresh)
         self.heal_openings.toggled.connect(self.healing_mode_changed)
@@ -440,8 +447,9 @@ class FaceEditDialog(QtWidgets.QDialog):
     def parameters(self):
         if self.replacing:
             self._save_active_set()
-            walls = self.prismatic_sides.isChecked()
-            coordinated = self.coordinated.isChecked() and not walls
+            turned=self.stepped_round.isChecked()
+            walls = self.prismatic_sides.isChecked() and not turned
+            coordinated = self.coordinated.isChecked() and not walls and not turned
             pairs = []
             prism_owners = {}
             for group in self.face_sets:
@@ -449,24 +457,24 @@ class FaceEditDialog(QtWidgets.QDialog):
                 if group['prismatic'] and len(indices) == 1:
                     owner = body_index_for_face(self.source, indices[0])
                     prism_owners[owner] = prism_owners.get(owner, 0) + 1
-            dual = not (coordinated or walls) and any(count == 2 for count in prism_owners.values())
+            dual = not (coordinated or walls or turned) and any(count == 2 for count in prism_owners.values())
             for group in self.face_sets:
                 indices = self._group_indices(group)
                 if group['replacement'] is None:
                     raise ValueError('Choose a supported replacement face, surface or plane for each set.')
-                selected = self._replacement_for_mode(group['replacement'], coordinated or walls)
+                selected = self._replacement_for_mode(group['replacement'], coordinated or walls or turned)
                 geometry, _owner = replacement_geometry(selected, self.source, self.source_id,
-                                                        self.names, self.prefix.results, pinned=coordinated or walls)
+                                                        self.names, self.prefix.results, pinned=coordinated or walls or turned)
                 replacement_normal = (geometry.z_dir if isinstance(geometry, cad.Plane) else geometry.normal_at()
                                       if isinstance(geometry, cad.Face) and geometry.geom_type == cad.GeomType.PLANE else None)
-                tilted = (not (coordinated or walls) and group['prismatic'] and len(indices) == 1 and replacement_normal is not None
+                tilted = (not (coordinated or walls or turned) and group['prismatic'] and len(indices) == 1 and replacement_normal is not None
                           and self.topology.faces[indices[0]].geom_type == cad.GeomType.PLANE
                           and replacement_normal.cross(self.topology.faces[indices[0]].normal_at()).length > 1.e-9)
                 if tilted or dual:
                     selected = self._replacement_for_mode(selected, True)
-                targets = self._target_references(indices, pinned=coordinated or tilted or dual or walls)
+                targets = self._target_references(indices, pinned=coordinated or tilted or dual or walls or turned)
                 record = {'target_faces': targets, 'replacement': selected, 'extend_replacement': group['extend']}
-                if not (coordinated or walls):
+                if not (coordinated or walls or turned):
                     if group['prismatic']:
                         record[TILTED_CAP_REPLACEMENT if tilted else PRISMATIC_REPLACEMENT] = True
                     elif isinstance(geometry, cad.Face) and geometry.geom_type in ROUND_SUPPORT_TYPES:
@@ -475,6 +483,8 @@ class FaceEditDialog(QtWidgets.QDialog):
                                     for i in indices)):
                             record[ANALYTIC_REPLACEMENT] = True
                 pairs.append(record)
+            if turned:
+                return {'replacement_sets':pairs,STEPPED_ROUND_REPLACEMENT:True}
             if walls:
                 return {'replacement_sets':pairs,PRISMATIC_SIDE_WALLS:True}
             if coordinated:
@@ -576,8 +586,9 @@ class FaceEditDialog(QtWidgets.QDialog):
         self._clear_preview()
         self.candidate = self.result_shape = None
         self.ok.setEnabled(False)
-        walls = not self.healing and self.prismatic_sides.isChecked()
-        coordinated = self.replacing and self.coordinated.isChecked() and not walls
+        turned=self.replacing and self.stepped_round.isChecked()
+        walls = not self.healing and self.prismatic_sides.isChecked() and not turned
+        coordinated = self.replacing and self.coordinated.isChecked() and not walls and not turned
         close_openings = self.healing and self.heal_openings.isChecked()
         close_blind = self.healing and self.heal_blind.isChecked()
         move_openings = self.moving and self.move_openings.isChecked()
@@ -585,14 +596,16 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.replacement, self.replacing)
         self.form.setRowVisible(self.heal_curved,close_blind)
         self.form.setRowVisible(self.heal_advanced_seams,self.healing and self.heal_partitions.isChecked())
-        self.form.setRowVisible(self.coordinated,self.replacing and not walls)
+        self.form.setRowVisible(self.stepped_round,self.replacing)
+        self.form.setRowVisible(self.coordinated,self.replacing and not walls and not self.stepped_round.isChecked())
         self.form.setRowVisible(self.move_openings,self.moving and not walls)
-        self.form.setRowVisible(self.prismatic, self.replacing and not (coordinated or walls))
+        self.form.setRowVisible(self.prismatic_sides,(self.replacing or self.moving) and not self.stepped_round.isChecked())
+        self.form.setRowVisible(self.prismatic, self.replacing and not (coordinated or walls or self.stepped_round.isChecked()))
         if self.review_required:
             self.hint.setText(tr('A saved face reference is missing. Reselect the empty sets before confirming.'))
         else:
             self.hint.setText(tr('Use one replacement set for each complete wall or entire cap.')
-                              if coordinated else tr('Select every side wall of each opening, without selecting its caps.')
+                              if coordinated or turned else tr('Select every side wall of each opening, without selecting its caps.')
                               if close_openings or move_openings else
                               tr('Select all walls and the floor of a blind pocket, not its mouth face.')
                               if close_blind else tr('Each move group acts on the original geometry. Review all groups before applying.')

@@ -16,8 +16,8 @@ from UI.model.component_spatial_pattern import native_pattern_wire, spatial_path
 from UI.model.plane_along_path import NATIVE_PATH_TYPES
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference, resolve_reference
-from UI.model.native_face_pattern import (FACE_PATTERN_KIND, FACE_PATH_START, FACE_PATH_SYMMETRIC, MAX_FACE_INSTANCES, apply_face_pattern,
-                                          face_pattern_seed_indices, face_pattern_slots, prepare_face_pattern)
+from UI.model.native_face_pattern import (FACE_PATTERN_KIND, FACE_PATH_START, FACE_PATH_SYMMETRIC, MAX_FACE_INSTANCES, FACE_MIXED_SEEDS, apply_face_pattern,
+                                          face_pattern_seed_indices, face_pattern_slots, prepare_face_pattern,prepare_mixed_face_pattern)
 from UI.model.path_pattern import eligible_sketch_paths, open_path
 from UI.model.transforms import body_index_for_face
 
@@ -74,6 +74,11 @@ class FacePatternDialog(QtWidgets.QDialog):
         form.addRow(hint)
         self.faces = SelectionInput(tr('pattern faces'), lambda: self.toggle_pick('faces'), self.clear_faces)
         form.addRow(tr('Faces to Pattern'), self.faces)
+        self.mixed_regions=QtWidgets.QCheckBox(tr('Mixed recesses and protrusions'))
+        self.mixed_regions.setObjectName('mixedFacePattern')
+        self.mixed_regions.setToolTip(tr('Review disconnected complete cuts and joins on the same body, then copy them together.'))
+        self.mixed_regions.setChecked(FACE_MIXED_SEEDS in saved)
+        form.addRow(self.mixed_regions)
         self.pattern = QtWidgets.QComboBox()
         self.pattern.addItem(tr('Rectangular'), 'rectangular')
         self.pattern.addItem(tr('Circular'), 'circular')
@@ -206,6 +211,7 @@ class FacePatternDialog(QtWidgets.QDialog):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
         self.pattern.currentIndexChanged.connect(self.change_pattern)
+        self.mixed_regions.toggled.connect(self.queue_refresh)
         self.result_preview.toggled.connect(self.queue_refresh)
         self.canvas_slots.toggled.connect(self.change_canvas_slots)
         for signal in (self.path_list.currentIndexChanged, self.path_distribution.currentIndexChanged,
@@ -575,9 +581,11 @@ class FacePatternDialog(QtWidgets.QDialog):
             if not self.indices:
                 raise ValueError('Select the faces to pattern in the scene.')
             key = tuple(sorted(self.indices))
-            if key != self.seed_key:
-                self.seed = prepare_face_pattern(self.source, key)
-                self.seed_key = key
+            seed_key=(key,self.mixed_regions.isChecked())
+            if seed_key != self.seed_key:
+                self.seed=(prepare_mixed_face_pattern(self.source,key) if self.mixed_regions.isChecked()
+                           else prepare_face_pattern(self.source,key))
+                self.seed_key=seed_key
             self._mark_instance_slots(slots, disabled)
             if not copies:
                 raise ValueError('Keep at least one pattern instance besides the original.')
@@ -587,6 +595,8 @@ class FacePatternDialog(QtWidgets.QDialog):
                 raise ValueError('Face pattern needs exact saved faces on a named body.')
             params.update(seed_faces=references, seed_operation=self.seed.operation, seed_regions=len(self.seed.material),
                           suppressed_slots=sorted(disabled))
+            if self.mixed_regions.isChecked():
+                params[FACE_MIXED_SEEDS]=self.seed.record(key)
             if params != self.preview_key:
                 self.preview_geometry = apply_face_pattern(self.source, self.seed, copies)
                 self.preview_key = params
@@ -599,7 +609,7 @@ class FacePatternDialog(QtWidgets.QDialog):
                     color='#54b6ca', opacity=.67, pickable=False, reset_camera=False, render=False)
             self.active_parameters, self.result_shape = params, result
             count = len(copies)
-            label = 'Cut' if self.seed.operation == 'cut' else 'Join'
+            label = 'Mixed Cut and Join' if self.seed.operation=='mixed' else 'Cut' if self.seed.operation=='cut' else 'Join'
             self.message.setText(self.translate('{operation}: {count} enabled instances').format(
                 operation=self.translate(label), count=count))
             self.ok.setEnabled(self.role not in ('x', 'y', 'c', 'model_path'))

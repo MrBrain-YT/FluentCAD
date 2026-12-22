@@ -34,6 +34,16 @@ def extrude_into_active_component(graph, extrusion, occurrence):
     destination = active_component_creation(graph, occurrence)
     if destination is None:
         raise ValueError('The active component is no longer available.')
+    from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET,validate_component_extrude_target
+    if extrusion.parameters.get('operation') in ('join','cut','intersect'):
+        record=validate_component_extrude_target(extrusion.parameters.get(COMPONENT_EXTRUDE_TARGET))
+        if (record['component']!=destination[0] or record['occurrence']!=occurrence
+                or extrusion.parameters.get('base_id')!=graph.latest_solid_id):
+            raise ValueError('The active component Extrude context changed.')
+        candidate=graph.inserting(len(graph.features),[extrusion])
+        if extrusion.id not in candidate.results:
+            raise ValueError('The component Extrude operation did not rebuild.')
+        return candidate
     candidate, new_bodies = _build_extrusion_and_bodies(graph, extrusion)
     ownership = _assignment(extrusion, new_bodies, destination[0])
     result = candidate.inserting(len(candidate.features), [ownership])

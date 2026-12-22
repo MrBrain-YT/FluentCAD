@@ -95,7 +95,7 @@ class FeatureEditor(QtWidgets.QDialog):
             if self.corner_transition is not None and key in ('corner_type', CORNER_SPAN):
                 continue
             if key in ('type', 'base_id', 'reviewed_edges', 'full_round_cap') or (
-                    feature.kind == 'hole' and key in ('circular_reference_branch', 'round_hole_limit', 'drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN)):
+                    feature.kind == 'hole' and key in ('circular_reference_branch', 'round_hole_limit', 'drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN, 'modeled_taper')):
                 continue
             if feature.kind == 'hole' and key == 'diameter' and (
                     feature.parameters.get('clearance') or feature.parameters.get('taper_tap') or feature.parameters.get('designation')):
@@ -115,11 +115,13 @@ class FeatureEditor(QtWidgets.QDialog):
                 self.clearance_value = QtWidgets.QLabel()
                 form.addRow('Diameter', self.clearance_value)
             elif feature.kind == 'hole' and key == 'taper_tap':
-                form.addRow('Standard', QtWidgets.QLabel('NPT · Cosmetic'))
+                self.taper_standard=QtWidgets.QLabel('NPT · Cosmetic')
+                form.addRow('Standard',self.taper_standard)
                 self.add_field(form, ('taper_tap', 'size'), 'NPT Size', value['size'],
                                choices=tuple(NPT_THREADS), literal=True)
                 self.taper_value = QtWidgets.QLabel()
                 form.addRow('Entry diameter / default length', self.taper_value)
+                self.add_field(form,('modeled_taper',),'Modeled taper thread',feature.parameters.get('modeled_taper',False))
                 if 'left' not in feature.parameters:
                     self.add_field(form, ('left',), 'Left hand thread', False)
             elif feature.kind == 'hole' and key == HOLE_BODY_SCOPE:
@@ -317,6 +319,7 @@ class FeatureEditor(QtWidgets.QDialog):
             unit = self.manager.document_units
             factor = LENGTH_UNITS[unit]
             self.taper_value.setText(f'{2 * tap.minor_radius() / factor:.5g} / {tap.default_length / factor:.5g} {unit}')
+            self.taper_standard.setText('NPT · Modeled nominal' if self.fields[('modeled_taper',)][0].isChecked() else 'NPT · Cosmetic')
 
     def parameters(self):
         variables = self.prefix.values_for()
@@ -370,7 +373,7 @@ class FeatureEditor(QtWidgets.QDialog):
                     target[key] = list(target[key])
                 target = target[key]
             if (path, value) in ((('rule_fillet', 'edge_type'), 'both'), (('corner_type',), 'default'),
-                                 (('finite_hole_end',), False)):
+                                 (('finite_hole_end',), False), (('modeled_taper',), False)):
                 target.pop(path[-1], None)
             else:
                 target[path[-1]] = value

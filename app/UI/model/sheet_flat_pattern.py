@@ -89,6 +89,8 @@ class FlatPatternInput:
         if not math.isfinite(k) or not 0 <= k <= 1:
             raise ValueError('K-factor must be between 0 and 1.')
         allowance = math.radians(self.angle) * (self.radius + k * self.thickness)
+        if self.radius==0. and allowance<=1.e-8:
+            raise ValueError('A closed hem needs a positive K-factor for its developed bend.')
         holes, rectangles, slots = list(self.base_holes), list(self.base_rectangles), []
         for side, offset, y, width, height, angle, rounded in self.punches:
             x = self.base_length + (allowance if side == 'flange' else 0.) + offset

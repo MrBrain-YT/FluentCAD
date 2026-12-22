@@ -61,10 +61,11 @@ class IsocurveDialog(QtWidgets.QDialog):
         self.face = surface
         self.rendered = None
         self._cache = None
+        self._comb_samples = None
         self.setWindowTitle(self.text('Isocurve Analysis'))
         self.setMinimumWidth(305)
         layout = QtWidgets.QVBoxLayout(self)
-        self.help = QtWidgets.QLabel(self.text('Temporary preview. Choose a planar or supported curved face, including bounded Bézier and B-spline patches.'))
+        self.help = QtWidgets.QLabel(self.text('Temporary preview. Choose a planar, analytic, spline, native extrusion or revolution face.'))
         self.help.setWordWrap(True)
         layout.addWidget(self.help)
         form = QtWidgets.QFormLayout()
@@ -82,6 +83,23 @@ class IsocurveDialog(QtWidgets.QDialog):
         self.comb = QtWidgets.QCheckBox(self.text('Show Isocurve Curvature Comb'))
         self.comb.setEnabled(False)
         form.addRow(self.comb)
+        self.comb_family=QtWidgets.QComboBox()
+        for label,key in (('Both families','both'),('Constant U','u'),('Constant V','v')):
+            self.comb_family.addItem(self.text(label),key)
+        self.comb_density=QtWidgets.QSpinBox()
+        self.comb_density.setRange(8,128)
+        self.comb_density.setValue(32)
+        self.comb_density.setKeyboardTracking(False)
+        self.comb_scale=QtWidgets.QSpinBox()
+        self.comb_scale.setRange(10,250)
+        self.comb_scale.setValue(100)
+        self.comb_scale.setSuffix('%')
+        self.comb_scale.setKeyboardTracking(False)
+        for label,field in (('Comb family',self.comb_family),('Comb samples per curve',self.comb_density),
+                            ('Comb display scale',self.comb_scale)):
+            form.addRow(self.text(label),field)
+            form.setRowVisible(field,False)
+        self.form=form
         layout.addLayout(form)
         self.message = QtWidgets.QLabel()
         self.message.setTextFormat(QtCore.Qt.PlainText)
@@ -93,6 +111,9 @@ class IsocurveDialog(QtWidgets.QDialog):
         self.u_count.valueChanged.connect(self.refresh_preview)
         self.v_count.valueChanged.connect(self.refresh_preview)
         self.comb.toggled.connect(self.refresh_preview)
+        self.comb_family.currentIndexChanged.connect(self.refresh_preview)
+        self.comb_density.valueChanged.connect(self.refresh_preview)
+        self.comb_scale.valueChanged.connect(self.refresh_preview)
         self.finished.connect(self.clear_preview)
 
     def activate(self):
@@ -143,57 +164,87 @@ class IsocurveDialog(QtWidgets.QDialog):
             if section is not None and section.visual.mappers and mapper.GetNumberOfClippingPlanes() == 0:
                 mapper.AddClippingPlane(section.visual.plane)
 
+    def _comb_controls(self,visible):
+        for field in (self.comb_family,self.comb_density,self.comb_scale):
+            self.form.setRowVisible(field,visible)
+
+    def _comb_result(self,native,face):
+        family=self.comb_family.currentData()
+        edges=(native.constant_u if family=='u' else native.constant_v if family=='v'
+               else (*native.constant_u,*native.constant_v))
+        curved=tuple(edge for edge in edges if edge.geom_type!=GeomType.LINE)
+        if not curved:
+            return None,()
+        count=self.comb_density.value()
+        cache=self._comb_samples
+        if cache is None or cache[0] is not native or cache[1:3]!=(family,count):
+            sampled=tuple(edge_comb(edge,count) for edge in curved)
+            values=tuple(value for teeth in sampled for tooth in teeth
+                         if (value:=tooth.magnitude_per_mm) is not None)
+            self._comb_samples=(native,family,count,sampled,values)
+        _,_,_,sampled,values=self._comb_samples
+        if not values:
+            return None,()
+        # A mixed circular/spline family uses measured local derivatives.
+        # The old circular-only display scale is retained for analytic arcs.
+        all_circular=all(edge.geom_type==GeomType.CIRCLE for edge in curved)
+        scale=(.18*min(edge.radius for edge in curved)**2 if all_circular else
+               .075*face.bounding_box().diagonal/max(max(values),1.e-9))
+        scale*=self.comb_scale.value()/100.
+        settings=CombSettings(count,min(1.e6,max(1.e-6,scale)))
+        return comb_geometry(sampled,settings,include_baseline=False),values
+
     def refresh_preview(self, *_):
         if (self.face is None or self.source_actor is None or not self.source_actor.GetVisibility()
                 or (self.surface is None and not self.selection.current)):
             self.clear_preview()
             self.comb.setEnabled(False)
+            self._comb_controls(False)
             return
         key = self.u_count.value(), self.v_count.value()
         try:
             if self._cache is None or self._cache[0] is not self.face or self._cache[1] != key:
                 native = face_isocurves(self.face, *key)
                 meshes = _curve_mesh(native.constant_u), _curve_mesh(native.constant_v)
-                self._cache = self.face, key, native, meshes, None
-            face, key, native, meshes, teeth = self._cache
-            self.rendered = native
-            radii = native.circular_radii_mm
-            curved = tuple(edge for edge in (*native.constant_u, *native.constant_v)
-                           if edge.geom_type != GeomType.LINE)
+                self._cache = self.face, key, native, meshes
+                self._comb_samples=None
+            face,key,native,meshes=self._cache
+            self.rendered=native
+            radii=native.circular_radii_mm
+            curved=tuple(edge for edge in (*native.constant_u,*native.constant_v)
+                         if edge.geom_type!=GeomType.LINE)
             self.comb.setEnabled(bool(curved))
-            if self.comb.isEnabled() and self.comb.isChecked() and teeth is None:
-                # All teeth on the face share a scale. For a spline use
-                # exact OCC derivatives, not curvature of display segments.
-                sampled = tuple(edge_comb(edge, 32) for edge in curved)
-                peak = max((value for family in sampled for tooth in family
-                            if (value := tooth.magnitude_per_mm) is not None), default=0.)
-                scale = .18 * min(radii) ** 2 if radii else (
-                    .075 * face.bounding_box().diagonal / max(peak, 1.e-9))
-                settings = CombSettings(32, min(1.e6, max(1.e-6, scale)))
-                teeth = comb_geometry(sampled, settings, include_baseline=False)
-                self._cache = face, key, native, meshes, teeth
-        except (ValueError, RuntimeError, Standard_Failure) as exc:
+            visible=self.comb.isEnabled() and self.comb.isChecked()
+            self._comb_controls(visible)
+            teeth,values=self._comb_result(native,face) if visible else (None,())
+        except (ValueError,RuntimeError,Standard_Failure) as exc:
             self.clear_preview()
             self.comb.setEnabled(False)
+            self._comb_controls(False)
             self.message.setText(self.text(str(exc)))
             return
-        self._set_actor(ISOCURVE_ACTORS[0], meshes[0], '#3fa9ff', 2.)
-        self._set_actor(ISOCURVE_ACTORS[1], meshes[1], '#ff9e42', 2.)
-        self._set_actor(ISOCURVE_ACTORS[2], teeth if self.comb.isEnabled() and self.comb.isChecked() else None,
-                        '#45e6ae', 1.5)
+        self._set_actor(ISOCURVE_ACTORS[0],meshes[0],'#3fa9ff',2.)
+        self._set_actor(ISOCURVE_ACTORS[1],meshes[1],'#ff9e42',2.)
+        self._set_actor(ISOCURVE_ACTORS[2],teeth,'#45e6ae',1.5)
         if not curved:
-            self.message.setText(self.text('Straight isocurves have zero curvature.'))
-        elif not radii:
-            self.message.setText(self.text('Spline isocurves follow the trimmed face. The comb shows local curvature.'))
+            message=self.text('Straight isocurves have zero curvature.')
+        elif visible and not values:
+            message=self.text('The selected isocurve family has no defined curved samples.')
+        elif len(radii)==len(curved):
+            unit=self.manager.document_units
+            curvatures=tuple(LENGTH_UNITS[unit]/radius for radius in radii)
+            value=(f'{min(curvatures):.6g}–{max(curvatures):.6g}' if max(curvatures)-min(curvatures)>1.e-12
+                   else f'{curvatures[0]:.6g}')
+            message=self.text('Circular isocurve curvature: {value} {unit}⁻¹. Comb length is scaled for display.').format(
+                value=value,unit=unit)
+        elif values:
+            unit=self.manager.document_units
+            factor=LENGTH_UNITS[unit]
+            message=self.text('Sampled local isocurve curvature: {low:.6g}–{high:.6g} {unit}⁻¹.').format(
+                low=min(values)*factor,high=max(values)*factor,unit=unit)
         else:
-            unit = self.manager.document_units
-            values = tuple(LENGTH_UNITS[unit] / radius for radius in radii)
-            if max(values) - min(values) > 1.e-12:
-                value = f'{min(values):.6g}–{max(values):.6g}'
-            else:
-                value = f'{values[0]:.6g}'
-            self.message.setText(self.text('Circular isocurve curvature: {value} {unit}⁻¹. Comb length is scaled for display.')
-                                 .format(value=value, unit=unit))
+            message=self.text('Native curved isocurves follow the trimmed face. The comb shows local curvature.')
+        self.message.setText(message)
         self.plotter.render()
 
     def clear_preview(self, *_):

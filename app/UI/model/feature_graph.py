@@ -195,12 +195,24 @@ def feature_dependencies(feature):
     dependencies = {feature.input_id} | dimension_dependency_ids(feature)
     if isinstance(base := args.get('base_id'), str):
         dependencies.add(base)
+    if feature.kind in ('datum_plane','datum_axis','datum_point'):
+        from UI.model.component_datum_scope import read_datum_scope,COMPONENT_LOCAL_DATUM
+        if (scope:=read_datum_scope(args)) is not None:
+            dependencies.add(scope[0])
+        if args.get('method')==COMPONENT_LOCAL_DATUM and isinstance(witness:=args.get('frame_witness'),str):
+            dependencies.add(witness)
+    if feature.kind=='extrude':
+        from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET
+        if isinstance(scope:=args.get(COMPONENT_EXTRUDE_TARGET),dict) and isinstance(scope.get('component'),str):
+            dependencies.add(scope['component'])
     for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
                           ('profiles', 'sketch_id'), ('tools', 'feature_id')):
         refs = args.get(field)
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
+    if feature.kind=='revolve' and isinstance(limit:=args.get('target'),dict) and limit.get('kind')=='surface':
+        if isinstance(identity:=limit.get('feature_id'),str):dependencies.add(identity)
     if feature.kind == 'thread':
         from UI.model.thread_stations import THREAD_STATION_KEYS
 
@@ -316,6 +328,9 @@ def feature_dependencies(feature):
         from UI.model.ruled_surface_loft import ruled_loft_dependencies
 
         dependencies.update(ruled_loft_dependencies(args))
+    if feature.kind == 'sweep':
+        from UI.model.sweep_surface_guide import independent_guide_dependencies
+        dependencies.update(independent_guide_dependencies(args))
     if feature.kind == 'linear_solid_sweep':
         from UI.model.solid_sweep_linear import linear_solid_sweep_source
 
@@ -450,7 +465,9 @@ class FeatureGraph:
 
     def _validate_design_features(self, features):
         from UI.model.design_intent import HYBRID_DESIGN, feature_design_notice
+        from UI.model.direct_document_mode import validate_direct_document_marker
 
+        validate_direct_document_marker(features)
         if self.design_intent == HYBRID_DESIGN:
             return
         for feature in features:
@@ -806,6 +823,20 @@ class FeatureGraph:
                         else feature.parameters)
                 if ALIASES in args or BINDINGS in args:
                     args = {key: value for key, value in args.items() if key not in (ALIASES, BINDINGS)}
+                if feature.kind in ('datum_plane','datum_axis','datum_point'):
+                    from UI.model.component_datum_scope import read_datum_scope,datum_scope_on_prefix,COMPONENT_LOCAL_DATUM
+                    if (scope:=read_datum_scope(args)) is not None:
+                        if scope[0] not in seen:
+                            raise ValueError('The component construction owner is missing or comes later in the timeline.')
+                        if scope[0] not in results:
+                            blocked[feature.id]='The component construction owner is suppressed or blocked.'
+                            continue
+                        datum_scope_on_prefix(args,features[:index],results)
+                        if args.get('method')==COMPONENT_LOCAL_DATUM and args.get('frame_witness') not in results:
+                            if args.get('frame_witness') not in seen:
+                                raise ValueError('The reviewed component construction frame is missing.')
+                            blocked[feature.id]='The component construction frame is suppressed or blocked.'
+                            continue
                 if link_issues:
                     from UI.model.sketch_intersection_groups import uses_unresolved_section
                     parents = feature_dependencies(feature) & link_issues.keys()
@@ -1711,6 +1742,9 @@ class FeatureGraph:
                 elif feature.kind == 'datum_point' and args.get('method') == 'assembly_context_point':
                     from UI.model.assembly_context import replay_context_point
                     result = replay_context_point(feature)
+                elif feature.kind in ('datum_plane','datum_axis','datum_point') and args.get('method')=='component_local_datum':
+                    from UI.model.component_datum_scope import rebuild_local_datum
+                    result=rebuild_local_datum(feature.kind,args,features[:index],results,body_names,number)
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point') and 'method' in args:
                     from UI.model.construction_geometry import build_construction
                     references = args.get('references', ())
@@ -2090,6 +2124,10 @@ class FeatureGraph:
                     from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, build_sketch_sweep, sweep_model_path
                     from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_RAIL, rebuild_model_guide, validate_model_guide
                     from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
+                    from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE
+                    from UI.model.sweep_interior_guide import INTERIOR_GUIDE
+                    from UI.model.sweep_surface_guide import validate_independent_guide, resolve_independent_guide
+                    from UI.model.sweep_surface_isopath import validate_iso_guide_path, guide_path_for_section
 
                     face_profile = args.get('face_profile')
                     if face_profile is not None:
@@ -2128,13 +2166,22 @@ class FeatureGraph:
                             raise ValueError('Choose one sketch guide or one native model guide.')
                     if CIRCULAR_RAIL in args and args[CIRCULAR_RAIL] is not True:
                         raise ValueError('Invalid synchronized circular guide mode.')
+                    if CURVED_RAIL_SCALE in args and args[CURVED_RAIL_SCALE] is not True:
+                        raise ValueError('Invalid exact curved rail mode.')
                     support_selection = args.get('guide_surface')
+                    if INTERIOR_GUIDE in args and (args[INTERIOR_GUIDE] is not True or args.get(CERTIFIED_GUIDE_SURFACE) is not True):
+                        raise ValueError('Invalid exact interior guide setting.')
                     if CERTIFIED_GUIDE_SURFACE in args:
                         if args[CERTIFIED_GUIDE_SURFACE] is not True:
                             raise ValueError('Invalid exact guide trim setting.')
                         exact_guide_ref(support_selection)
                     support_id = None
-                    if support_selection is not None:
+                    independent = validate_independent_guide(args)
+                    iso_guide_path = validate_iso_guide_path(args)
+                    if independent is not None:
+                        support_id = independent['feature_id']
+                        dependencies.add(support_id)
+                    elif support_selection is not None:
                         if not isinstance(support_selection, dict) or support_selection.get('kind') != 'face':
                             raise ValueError('Choose a face as the sweep guide surface.')
                         support_id = support_selection.get('reference', {}).get('feature_id')
@@ -2157,10 +2204,14 @@ class FeatureGraph:
                         profile = source.profiles[sketch_profile_index(source, args)]
                     model_path = (None if solid_path is None else sweep_model_path(solid_path, chain, results, body_names))
                     support = None
-                    if support_id is not None:
+                    if independent is not None:
+                        support = resolve_independent_guide(support_selection, results[support_id])
+                    elif support_id is not None:
                         from UI.model.operation_geometry import resolve_operation_geometry
                         _, support = resolve_operation_geometry(support_selection, results[support_id], support_id,
                                                                 body_names.get(support_id))
+                    if iso_guide_path is not None:
+                        model_path = guide_path_for_section(support,iso_guide_path,number,profile)
                     from UI.model.sweep_scope import SCOPE, sweep_scope_indices
 
                     base_id = args.get('base_id')
@@ -2180,7 +2231,9 @@ class FeatureGraph:
                                                certified_surface=args.get(CERTIFIED_GUIDE_SURFACE, False),
                                                exact_parallel=args.get(EXACT_PARALLEL_SWEEP, False),
                                                exact_parallel_taper=args.get(EXACT_PARALLEL_TAPER, False),
-                                               polygon_parallel_taper=args.get(POLYGON_PARALLEL_TAPER, False))
+                                               polygon_parallel_taper=args.get(POLYGON_PARALLEL_TAPER, False),
+                                               curved_rail_scale=args.get(CURVED_RAIL_SCALE, False),
+                                               interior_guide=args.get(INTERIOR_GUIDE,False))
                     if indices is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
@@ -2285,6 +2338,22 @@ class FeatureGraph:
                                     raise ValueError('The reviewed body scope does not match the Extrude operation.')
                                 scopes[f'{label}_scope'] = saved_cut_indices(
                                     args[field], body_names.get(base_id), base, operation=label)
+                        from UI.model.component_extrude_scope import (
+                            COMPONENT_EXTRUDE_TARGET,prefix_component_target,validate_component_extrude_options,
+                            validate_component_extrude_target,
+                        )
+                        if COMPONENT_EXTRUDE_TARGET in args:
+                            record=validate_component_extrude_target(args[COMPONENT_EXTRUDE_TARGET])
+                            validate_component_extrude_options(args)
+                            if record['component'] not in seen:
+                                raise ValueError('The reviewed Extrude component is missing or comes later in the timeline.')
+                            if record['component'] not in results:
+                                blocked[feature.id]='The reviewed Extrude component is suppressed or blocked.'
+                                continue
+                            profile_ids=[feature.input_id,*[item['sketch_id'] for item in args.get('profiles',[])
+                                                          if 'sketch_id' in item]]
+                            scopes['component_scope_index']=prefix_component_target(
+                                features[:index],results,record,body_names.get(base_id),base,profile_ids)
                         result = build_extrusion(profiles, normal, number(args.get('distance', 0), 'length'),
                             args.get('operation', 'new_body'), base, number(args.get('offset', 0), 'length'),
                             number(args.get('taper', 0), 'angle'), bool(args.get('symmetric', False)),
@@ -2303,6 +2372,8 @@ class FeatureGraph:
                             directional_all=args.get('directional_all', False),
                             capture_scope_provenance=bool(scopes), **scopes)
                         if scopes:
+                            if COMPONENT_EXTRUDE_TARGET in args:
+                                reviewed_touched[feature.id]=tuple(body_names[base_id][index] for index in result.touched)
                             extrusion_origins = result.source_indices
                             result = result.shape
                     else:
@@ -2807,6 +2878,8 @@ class FeatureGraph:
                             raise ValueError('Select a clearance standard, size and fit.')
                         if 'taper_tap' in args and taper_tap is None:
                             raise ValueError('Select an NPT taper tap size.')
+                        if 'modeled_taper' in args and args['modeled_taper'] is not True:
+                            raise ValueError('Invalid modeled NPT settings.')
                         diameter = 0. if clearance is not None or taper_tap is not None else number(args['diameter'])
                         taper_length = number(value) if (value := args.get('taper_length')) is not None else None
                         dimensions = (diameter, number(args['depth']), *offsets, bool(args.get('through_all', False)))
@@ -2821,6 +2894,7 @@ class FeatureGraph:
                                        modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
                                        drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
                                        taper_tap=taper_tap, taper_length=taper_length,
+                                       modeled_taper=args.get('modeled_taper',False),
                                        tap_standard=args.get('tap_standard', 'iso_metric'), thread_walls=thread_walls,
                                        tap_span=tap_span, rim_edges=rim_edges,
                                        finite_hole_end=args.get(FINITE_HOLE_END, False),
@@ -3006,10 +3080,11 @@ class FeatureGraph:
                             raise ValueError('Invalid stored analytic closest-point split mode.')
                         from UI.model.split_face_projected_edges import CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXTENDED_ROUND_SPLIT
                         from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+                        from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT
                         if (any(key in args and args[key] is not True
                                 for key in ('split_projected_edges', 'split_reverse_vector',
-                                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CONE_VECTOR_SPLIT))
-                                or any(key in args for key in (EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT))
+                                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT))
+                                or any(key in args for key in (EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CLOSEST_ROUND_CURVES_SPLIT))
                                 and not args.get('split_projected_edges')):
                             raise ValueError('Invalid stored projected-edge Split Face settings.')
                         result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
@@ -3022,7 +3097,8 @@ class FeatureGraph:
                                                extended_projected=args.get(EXTENDED_ROUND_SPLIT, False),
                                                clip_planar=args.get(CLIP_PLANAR_SPLIT, False),
                                                clip_axial=args.get(CLIP_AXIAL_SPLIT, False), number=number,
-                                               cone_lines=args.get(CONE_VECTOR_SPLIT,False))
+                                               cone_lines=args.get(CONE_VECTOR_SPLIT,False),
+                                               closest_round_curves=args.get(CLOSEST_ROUND_CURVES_SPLIT,False))
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))

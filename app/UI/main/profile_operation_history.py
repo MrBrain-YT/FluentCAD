@@ -132,6 +132,8 @@ class ProfileOperationHistory(ActionManager):
                 _choose(dialog.direction, 'to_' + target['kind'])
                 if target['kind'] == 'plane':
                     _choose(dialog.limit_plane, target)
+                elif target['kind']=='surface':
+                    _choose(dialog.limit_surface,target)
                 else:
                     dialog.limit_selection = target
                     dialog.pick_limit.setText('Saved limit · Change')
@@ -145,7 +147,8 @@ class ProfileOperationHistory(ActionManager):
                                    saved_cut_scope=args.get('extrude_cut_targets'),
                                    saved_intersect_scope=args.get('extrude_intersect_targets'), editing=True,
                                    directional_all=args.get('directional_all', False),
-                                   saved_wall=args.get('wall', 'symmetric') if 'thickness' in args else None)
+                                   saved_wall=args.get('wall', 'symmetric') if 'thickness' in args else None,
+                                   saved_component_target=args.get('component_extrude_target'))
             for name in dialog.parameter_fields:
                 if args.get(name) is not None:
                     getattr(dialog, name).load_parameter(args[name], variables)

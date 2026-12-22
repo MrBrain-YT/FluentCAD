@@ -1125,6 +1125,7 @@ class LayoutManager:
 
     def refresh_timeline(self):
         self.sync_design_intent_tabs()
+        self.sync_document_modeling_mode()
         if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             mesh_commands.refresh_availability()
         if getattr(self, 'timeline_preview', None) is not None:
@@ -1231,8 +1232,10 @@ class LayoutManager:
         self.refresh_timeline()
 
     def can_move_history_marker(self):
+        from UI.model.direct_document_mode import direct_document_root
         manager = self.action_manager
-        return (manager.parametric_graph is not None and not getattr(self, '_history_move_open', False)
+        return (manager.parametric_graph is not None and direct_document_root(manager.parametric_graph) is None
+                and not getattr(self, '_history_move_open', False)
                 and (self.timeline_preview is not None or not manager.interaction_locked)
                 and not (manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane
                          or manager.profile_selection_callback is not None))
@@ -1257,10 +1260,12 @@ class LayoutManager:
             self.timeline_widget.scrollToItem(item)
 
     def toggle_history_preview(self, checked):
+        from UI.model.direct_document_mode import direct_document_root
         manager = self.action_manager
         button = self.history_preview_action
         if checked:
-            if (manager.interaction_locked or manager.parametric_graph is None or manager.sketch_editing
+            if (manager.interaction_locked or manager.parametric_graph is None
+                    or direct_document_root(manager.parametric_graph) is not None or manager.sketch_editing
                     or manager.pending_sketch or manager.selecting_sketch_plane
                     or manager.profile_selection_callback is not None):
                 with QtCore.QSignalBlocker(button):
@@ -1887,7 +1892,7 @@ class LayoutManager:
         if record is None:
             self.report_status(translate('Root modeling context is active.'))
         else:
-            self.report_status(translate('Active component: {name}. New primitives and Extrude New Body belong here.').format(
+            self.report_status(translate('Active component: {name}. New bodies and reviewed Extrude edits belong here.').format(
                 name=record[1].definition.name))
         return True
 
@@ -1980,6 +1985,67 @@ class LayoutManager:
         return not (any(getattr(manager, state, None) for state in busy)
                     or getattr(self, 'timeline_preview', None) is not None
                     or getattr(panel, 'active_dialog', None) is not None)
+
+    def change_document_modeling_mode(self):
+        from UI.model.direct_document_mode import (
+            direct_document_root,enter_direct_document,leave_direct_document,plan_direct_document,
+        )
+        manager=self.action_manager
+        graph=manager.parametric_graph
+        translate=getattr(getattr(self,'shell_language',None),'text',str)
+        if graph is None or not self._direct_model_allowed() or manager.active_component_occurrence is not None:
+            return False
+        direct=direct_document_root(graph) is not None
+        try:
+            if direct:
+                candidate=leave_direct_document(graph)
+            else:
+                plan=plan_direct_document(graph)
+                candidate=enter_direct_document(graph)
+                if not self.confirm_document_direct_mode(plan):
+                    return False
+            if manager.parametric_graph is not graph or not self._direct_model_allowed():
+                return False
+            if (recovery:=getattr(self,'recovery',None)) is not None:
+                recovery.capture()
+            manager.install_parametric_graph(candidate,preserve_camera=True,modeling_mode_switch=True)
+            self.sync_document_modeling_mode()
+            self.report_status(translate('Parametric Modeling Mode: new operations are recorded in the Timeline.'
+                                         if direct else 'Direct Modeling Mode: solid edits no longer add Timeline steps.'))
+            return True
+        except (ValueError,RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+    def confirm_document_direct_mode(self,plan):
+        translate=getattr(getattr(self,'shell_language',None),'text',str)
+        dialog=QtWidgets.QMessageBox(self.window)
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setWindowTitle(translate('Change to Direct Modeling Mode'))
+        dialog.setText(translate('Replace the current solid history with a direct modeling base?'))
+        dialog.setInformativeText(translate(
+            'The native solids and {count} independent sketch/construction object(s) are retained. Earlier solid steps stop being editable; you can undo this change.'
+        ).format(count=len(plan.retained)))
+        if plan.removed:
+            dialog.setDetailedText('\n'.join(item.name for item in plan.removed))
+        apply=dialog.addButton(translate('Change Mode'),QtWidgets.QMessageBox.AcceptRole)
+        cancel=dialog.addButton(QtWidgets.QMessageBox.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is apply
+
+    def sync_document_modeling_mode(self):
+        from UI.model.direct_document_mode import direct_document_root
+
+        direct=direct_document_root(getattr(self.action_manager,'parametric_graph',None)) is not None
+        printing=getattr(self,'printing_workspace',None)
+        if (strip:=getattr(self,'timeline_strip',None)) is not None:
+            strip.setVisible(not direct and (printing is None or printing.isHidden()))
+        if (browser:=getattr(self,'model_browser',None)) is not None:
+            translate=getattr(getattr(self,'shell_language',None),'text',str)
+            # Status tip is separate from the filename/path tooltip.
+            browser.document.setStatusTip(0,translate('Direct Modeling Mode' if direct else 'Parametric Modeling Mode'))
 
     def convert_timeline_prefix(self, graph, boundary_id):
         from UI.model.component_graph import COMPONENT_KINDS
@@ -2442,7 +2508,8 @@ class LayoutManager:
         if feature.kind == 'sweep':
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
             dialog = SweepDialog(manager, self.window, feature=feature,
-                                 hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+                                 hidden_body_ids=self.hidden_extrude_body_ids() or (),
+                                 hidden_surface_ids=getattr(getattr(self,'surface_body_scene',None),'hidden',()), translate=translate)
         else:
             from UI.main.profile_operation_history import ProfileOperationHistory
             history = ProfileOperationHistory(manager, feature, hidden_body_ids=self.hidden_extrude_body_ids())
@@ -2468,6 +2535,8 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.parameters.get('method')=='component_local_datum':
+            return self.open_component_datum(editing=feature)
         if feature.kind == MESH_COMPONENT_POSE:
             from UI.main.mesh_component_motion_dialog import position_mesh_component
             return position_mesh_component(self, editing=feature)
@@ -3496,6 +3565,8 @@ class LayoutManager:
     def set_surface_body_visibility(self, identity, visible):
         if not self.surface_body_scene.set_visible(identity, visible):
             return False
+        if isinstance(dialog := getattr(self,'active_operation_dialog',None),SweepDialog):
+            dialog.update_surface_visibility(self.surface_body_scene.hidden)
         self.action_manager.project_selection.prune_surface_selection()
         self.action_manager.refresh_camera_clipping()
         if (documents := getattr(self, 'documents', None)) is not None:
@@ -4963,7 +5034,7 @@ class LayoutManager:
         from UI.main.parametric_surface_dialog import ParametricSurfaceDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.parametric_surface_extension import (
-            parametric_extension_edges, parametric_extension_strip, parametric_trim_edges,
+            GENERATED_SURFACE_RANGE,is_generated_surface,parametric_extension_edges,parametric_extension_strip,parametric_trim_edges,
         )
 
         if not self._direct_model_allowed():
@@ -4985,17 +5056,21 @@ class LayoutManager:
         if actor is None or not actor.GetVisibility():
             self.report_status(tr('Show the source surface in the Browser before selecting an edge.'))
             return False
+        generated=is_generated_surface(source)
         try:
+            if editing is not None and generated!=editing.parameters.get(GENERATED_SURFACE_RANGE,False):
+                raise ValueError('The reviewed native surface support type has changed.')
             if trim:
-                parametric_trim_edges(source)
+                parametric_trim_edges(source,generated=generated)
                 choices = ()
             else:
-                choices = parametric_extension_edges(source)
+                choices = parametric_extension_edges(source,generated=generated)
         except (ValueError, RuntimeError) as error:
             self.report_status(tr(str(error)))
             return False
         kind = TRIM_PARAMETRIC_SURFACE_KIND if trim else EXTEND_PARAMETRIC_SURFACE_KIND
-        name = tr('Trim Spline Range' if trim else 'Extend Spline Trim Edge')
+        name = tr(('Trim Native Surface Range' if trim else 'Extend Native Surface Trim Edge') if generated
+                  else ('Trim Spline Range' if trim else 'Extend Spline Trim Edge'))
 
         def still_visible():
             return (current() and manager.active_component_occurrence is None
@@ -5004,6 +5079,8 @@ class LayoutManager:
         def build(params):
             if not still_visible():
                 raise ValueError('The model changed while editing the surface.')
+            if generated:
+                params={**params,GENERATED_SURFACE_RANGE:True}
             if editing is None:
                 step = Feature.create(name, kind, params, surface_id)
                 draft = graph.inserting(len(graph.features), [step])
@@ -5013,7 +5090,7 @@ class LayoutManager:
             result = draft.results.get(step.id)
             if result is None or draft.blocked.keys() - graph.blocked.keys():
                 raise ValueError(draft.blocked.get(step.id, 'Could not rebuild the spline surface range.'))
-            face = result.face if trim else parametric_extension_strip(source, result, params['side'])
+            face = result.face if trim else parametric_extension_strip(source,result,params['side'],generated=generated)
             return draft, face
 
         plotter = manager.plotter
@@ -5056,7 +5133,7 @@ class LayoutManager:
             dialog = ParametricSurfaceDialog(self.window, graph.feature_name(surface_id), trim=trim,
                                              state=editing.parameters if editing else {}, choices=choices, build=build,
                                              preview=preview, current=still_visible, units=manager.document_units,
-                                             variables=graph.values_for(edit_id), translate=tr)
+                                             variables=graph.values_for(edit_id), translate=tr,generated=generated)
             accepted = self.exec_viewport_tool(dialog) == QtWidgets.QDialog.Accepted
             preview(None, None)
             if not accepted or dialog.candidate is None:
@@ -6625,6 +6702,28 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
+    def open_component_datum(self,occurrence=None,*,editing=None):
+        from UI.main.component_datum_dialog import ComponentDatumDialog
+        from UI.model.component_datum_scope import read_datum_scope
+
+        manager=self.action_manager
+        if not self._direct_model_allowed() or manager.parametric_graph is None:
+            return False
+        if editing is not None:
+            scope=read_datum_scope(editing.parameters)
+            if scope is None:
+                return False
+            occurrence=scope[1]
+        elif occurrence is None or occurrence!=manager.active_component_occurrence:
+            return False
+        try:
+            dialog=ComponentDatumDialog(self,occurrence,editing=editing)
+            self.show_scene_operation(dialog,dialog.windowTitle())
+            return True
+        except (ValueError,RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+
     def open_offset_plane(self, *, editing=None):
         from UI.main.offset_plane_dialog import OffsetPlaneDialog
 
@@ -7077,11 +7176,12 @@ class LayoutManager:
         from UI.main.mesh_group_inspection_dialog import MeshGroupInspectionDialog
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
         from UI.main.reinforcement_dialog import ReinforcementDialog
+        from UI.main.component_datum_dialog import ComponentDatumDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
                 and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog)) and dialog.component_occurrence is not None)
-                and not isinstance(dialog, (PrimitiveDialog, AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
+                and not isinstance(dialog, (ComponentDatumDialog, PrimitiveDialog, AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog, MeshGroupInspectionDialog))):
             dialog.reject()
             dialog.deleteLater()
@@ -7170,6 +7270,12 @@ class LayoutManager:
                         if manager.parametric_graph is not history.original_graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(history.rebuild_with(dialog))
+                    elif isinstance(dialog,ComponentDatumDialog):
+                        if manager.parametric_graph is not dialog.graph or dialog.candidate is None:
+                            raise ValueError('The modeling context changed. Reopen this construction.')
+                        manager.install_parametric_graph(dialog.candidate,preserve_camera=True,component_datum=dialog.feature.id)
+                        manager.set_datum_plane_visible(dialog.feature.id,True)
+                        manager.timeline_callback()
                     elif isinstance(dialog, PositionSetDialog):
                         if not dialog.preview.available():
                             raise ValueError('The model changed. Reopen the position set.')
@@ -7784,7 +7890,7 @@ class LayoutManager:
         self.workspace_switcher.setText('DESIGN')
         self.workspace_switcher.setAccessibleName('Design workspace')
         self.tool_tabs.show()
-        self.timeline_strip.show()
+        self.sync_document_modeling_mode()
         self.render_container.show()
 
     def send_project_to_printing_workspace(self, path):
@@ -8323,6 +8429,10 @@ class LayoutManager:
             if verb in ('ground_child', 'unground_child'):
                 return ground_child_command(self, identity, verb == 'ground_child')
             return pin_component_command(self, identity, verb == 'pin_component')
+        if verb=='new_component_datum' and separator:
+            return self.open_component_datum(identity)
+        if command == 'change_document_modeling_mode':
+            return self.change_document_modeling_mode()
         if command == 'activate_root':
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
@@ -8468,6 +8578,8 @@ class LayoutManager:
             return select_shell_region(self, command.removeprefix('surface_body_select_region:'))
         if command.startswith('surface_body_unstitch:'):
             return self.open_unstitch_surface(command.split(':', 1)[1])
+        if verb in ('surface_body_trim_parametric_range','surface_body_extend_parametric_range') and separator:
+            return self.open_parametric_surface_range(surface_id=identity,trim=verb=='surface_body_trim_parametric_range')
         if command.startswith('surface_body_isocurve:'):
             return self.open_isocurve_analysis(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_inspect_shell:'):
@@ -10583,7 +10695,7 @@ class LayoutManager:
             step, selection = group
             if selection is None:
                 tr = getattr(getattr(self, 'shell_language', None), 'text', str)
-                self.report_status(tr('Edit this fillet in the Timeline; its face does not identify one constant-radius set.'))
+                self.report_status(tr('Edit this fillet in the Timeline; its face does not identify one editable radius set.'))
                 return True
             from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
 
@@ -10746,6 +10858,7 @@ class LayoutManager:
                 translate = getattr(getattr(self, 'shell_language', None), 'text', None)
                 if dialog_type is SweepDialog:
                     dialog = SweepDialog(manager, self.window, hidden_body_ids=self.hidden_extrude_body_ids() or (),
+                                         hidden_surface_ids=getattr(getattr(self,'surface_body_scene',None),'hidden',()),
                                          translate=translate)
                 elif dialog_type is LoftDialog:
                     dialog = LoftDialog(manager, self.window, translate=translate,
@@ -11895,7 +12008,7 @@ class LayoutManager:
             ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
             ELLIPTICAL_CYLINDER_CLOSEST,
             FACE_PAIR_GROUP, INTERSECTION_MODES, SECTION_GROUP_MODES,
-            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
+            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, SPLINE_CYLINDER_CLOSEST, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
@@ -11945,9 +12058,12 @@ class LayoutManager:
                                      *VECTOR_ROUND_MODES):
                     return named_surface_projection_lines(sketch)
                 curves = named_surface_projection_curves(sketch)
+                if original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST,*PLANAR_SPLINE_ROUND_MODES,SPLINE_CYLINDER_CLOSEST):
+                    return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
-                    kind = 'ELLIPSE' if original_mode == ELLIPTICAL_CYLINDER_CLOSEST else 'CIRCLE'
-                    return [(key, edge) for key, edge in curves if edge.geom_type.name == kind]
+                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (PLANAR_CONIC_CONVEX_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
+                             else ('ELLIPSE',) if original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',))
+                    return [(key, edge) for key, edge in curves if edge.geom_type.name in kinds]
                 if original_mode is not None and original_mode not in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *SKETCH_PAIR_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name != 'LINE']
                 return curves

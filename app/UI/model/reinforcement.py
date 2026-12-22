@@ -7,9 +7,11 @@ import build123d as cad
 from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.operation_geometry import thin_sketch_chains
 from UI.model.reinforcement_root import reinforcement_join
+from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP,CONVEX_RIB_WEB_STOP,certified_round_stock,exact_round_rib_limit,round_rib_used,
+    exact_convex_rib_limit,exact_convex_web_limit,convex_reinforcement_used)
 from UI.model.solid_operations import _check_target_coverage, _extrude_to_object, _solid_result, build_extrusion
 from UI.model.surface_operations import _positive
-from UI.model.thin_wall import EXACT_WALL_LOCATIONS
+from UI.model.thin_wall import EXACT_WALL_LOCATIONS,wall_profiles
 
 REINFORCEMENT_OPTIONS = 'reinforcement'
 
@@ -78,7 +80,7 @@ def _curved_rib_limit(edge, normal, direction, thickness, start_offset, target):
     raise ValueError('Curved Rib To Next needs one planar target face across the full advancing profile.')
 
 
-def _rib_tools(paths, frame, thickness, depth, wall, angle, reverse, target):
+def _rib_tools(paths, frame, thickness, depth, wall, angle, reverse, target, exact_round=False, exact_convex=False):
     normal, u = frame.z_dir.normalized(), frame.x_dir.normalized()
     v = normal.cross(u).normalized()
     theta = radians(angle)
@@ -88,6 +90,12 @@ def _rib_tools(paths, frame, thickness, depth, wall, angle, reverse, target):
     for path in paths:
         for edge in path.edges():
             if target is not None:
+                if exact_convex:
+                    tools.append(exact_convex_rib_limit(edge,normal,direction,thickness,start_offset,target,_finite_rib_edge))
+                    continue
+                if exact_round and certified_round_stock(target):
+                    tools.append(exact_round_rib_limit(edge,normal,direction,thickness,start_offset,target,_finite_rib_edge))
+                    continue
                 if edge.geom_type != cad.GeomType.LINE:
                     tools.append(_curved_rib_limit(edge, normal, direction, thickness, start_offset, target))
                     continue
@@ -101,13 +109,17 @@ def _rib_tools(paths, frame, thickness, depth, wall, angle, reverse, target):
 
 
 def scoped_reinforcement(source, paths, frame, thickness, depth, *, method, wall='center', angle=0.,
-                         reverse=False, to_next=False, target_index=None, operation='join', root_radius=0.):
+                         reverse=False, to_next=False, target_index=None, operation='join', root_radius=0., exact_round=False, exact_convex=False):
     if method not in ('rib', 'web') or not isinstance(frame, cad.Plane):
         raise ValueError('Choose a supported Rib or Web in one sketch plane.')
     if wall not in EXACT_WALL_LOCATIONS:
         raise ValueError('Choose symmetric thickness or one of its two sides.')
     if operation not in ('new_body', 'join') or type(reverse) is not bool or type(to_next) is not bool:
         raise ValueError('Invalid Rib or Web settings.')
+    if type(exact_round) is not bool or exact_round and (method!='rib' or not to_next):
+        raise ValueError('Invalid exact round Rib To Next settings.')
+    if type(exact_convex) is not bool or exact_convex and (not to_next or exact_round):
+        raise ValueError('Invalid exact convex Rib or Web To Next settings.')
     if not isfinite(angle):
         raise ValueError('Enter a finite in-plane direction.')
     if not isfinite(root_radius) or root_radius < 0 or root_radius and operation != 'join':
@@ -125,11 +137,19 @@ def scoped_reinforcement(source, paths, frame, thickness, depth, *, method, wall
         raise ValueError('New Body at Distance does not use a target.')
     stock = solids[target_index] if needs_target else None
     limit = stock if to_next else None
-    if method == 'web':
+    if method=='web' and exact_convex:
+        direction=frame.z_dir*(-1 if reverse else 1)
+        bands=wall_profiles(paths,tuple(frame.z_dir),thickness,wall)
+        pieces=[exact_convex_web_limit(band,direction,limit) for band in bands]
+        for i,piece in enumerate(pieces):
+            if any(piece.distance_to(other)<=1.e-7 for other in pieces[:i]):
+                raise ValueError('Exact convex Web profiles must remain separate before joining the stock.')
+        tool=pieces[0] if len(pieces)==1 else cad.Part(pieces)
+    elif method == 'web':
         tool = build_extrusion(paths, tuple(frame.z_dir), -depth if reverse else depth, thickness=thickness,
                                wall=wall, extent='to_object' if to_next else 'distance', target=limit, reverse=reverse)
     else:
-        tool = _rib_tools(paths, frame, thickness, depth, wall, angle, reverse, limit)
+        tool = _rib_tools(paths, frame, thickness, depth, wall, angle, reverse, limit, exact_round, exact_convex)
     if tool is None or not tool.is_valid or not tool.solids() or tool.volume <= 1e-8:
         raise ValueError('The selected open profiles did not make valid solids.')
     if operation == 'new_body':
@@ -146,7 +166,7 @@ def scoped_reinforcement(source, paths, frame, thickness, depth, *, method, wall
 
 def rebuild_reinforcement(kind, args, source, results, names, number):
     options = args.get(REINFORCEMENT_OPTIONS)
-    if not isinstance(options, dict) or set(options) - {'wall', 'target', 'root_radius'} or 'wall' not in options:
+    if not isinstance(options, dict) or set(options) - {'wall', 'target', 'root_radius', ROUND_RIB_STOP, CONVEX_RIB_WEB_STOP} or 'wall' not in options:
         raise ValueError('Invalid reviewed Rib or Web settings.')
     curves = args.get('curves')
     if not isinstance(curves, list) or not curves or any(not isinstance(ref, list) or len(ref) != 2 for ref in curves):
@@ -163,4 +183,5 @@ def rebuild_reinforcement(kind, args, source, results, names, number):
                                 0. if to_next else number(args['depth']), method=kind, wall=options['wall'],
                                 angle=number(args.get('angle', 0)), reverse=args.get('flip', False), to_next=to_next,
                                 target_index=target, operation=args.get('operation','join'),
-                                root_radius=number(options.get('root_radius', 0)))
+                                root_radius=number(options.get('root_radius', 0)),exact_round=round_rib_used(args),
+                                exact_convex=convex_reinforcement_used(args))

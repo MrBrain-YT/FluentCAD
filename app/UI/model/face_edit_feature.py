@@ -26,6 +26,7 @@ from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ROUND_SUPPORT_T
 from UI.model.surface_body import SurfaceBody
 from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT, replace_tilted_prismatic_cap
 from UI.model.transforms import body_index_for_face
+from UI.model.stepped_round_offsets import STEPPED_ROUND_REPLACEMENT,replace_stepped_round_stock
 
 FACE_EDIT_KINDS = frozenset((DELETE_FACE_HEAL_KIND, REPLACE_FACE_KIND, MOVE_PLANAR_FACES_KIND))
 ORIGIN_REPLACEMENTS = {'XY': cad.Plane.XY, 'XZ': cad.Plane.XZ, 'YZ': cad.Plane.YZ}
@@ -83,15 +84,15 @@ def replacement_sets(parameters):
                     or not isinstance(records, list) or not 1 <= len(records) <= 16):
                 raise ValueError('Choose one to sixteen reviewed coordinated replacement sets.')
         elif (set(parameters) not in ({'replacement_sets'}, {'replacement_sets', DUAL_CAP_REPLACEMENT},
-                                       {'replacement_sets', PRISMATIC_SIDE_WALLS})
-              or any(parameters.get(flag,True) is not True for flag in (DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS))
-              or not isinstance(records,list) or not (1 if PRISMATIC_SIDE_WALLS in parameters else 2) <= len(records) <= 16):
+                                       {'replacement_sets', PRISMATIC_SIDE_WALLS}, {'replacement_sets',STEPPED_ROUND_REPLACEMENT})
+              or any(parameters.get(flag,True) is not True for flag in (DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT))
+              or not isinstance(records,list) or not (1 if PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters else 2) <= len(records) <= 16):
             raise ValueError('Choose between two and sixteen complete replacement sets.')
     else:
         records = [parameters]
     for record in records:
         required = {'target_faces', 'replacement', 'extend_replacement'}
-        modes = set() if coordinated or PRISMATIC_SIDE_WALLS in parameters else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT, TILTED_CAP_REPLACEMENT}
+        modes = set() if coordinated or PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT, TILTED_CAP_REPLACEMENT}
         if (not isinstance(record, dict) or set(record) - modes != required
                 or any(record.get(flag, True) is not True for flag in modes)
                 or len(modes.intersection(record)) > 1):
@@ -112,7 +113,7 @@ def all_face_targets(kind, parameters, source, source_id, names):
                                                  HEAL_BLIND_POCKETS, PRISMATIC_SIDE_WALLS, HEAL_ADVANCED_PARTITIONS}.intersection(parameters)))
     selected = [index for record in replacement_sets(parameters)
                 for index in resolve_face_targets(record['target_faces'], source, source_id, names,
-                                                  pinned=bool({COORDINATED_REPLACEMENT,DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS}.intersection(parameters))
+                                                  pinned=bool({COORDINATED_REPLACEMENT,DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT}.intersection(parameters))
                                                   or TILTED_CAP_REPLACEMENT in record)]
     if len(selected) > MAX_REPLACE_FACES:
         raise ValueError(f'Select at most {MAX_REPLACE_FACES} target faces.')
@@ -243,6 +244,23 @@ def _replace_wall_sets(source, parameters, source_id, names, results):
     return apply_prismatic_wall_targets(source,tasks)
 
 
+def _stepped_round_sets(source,parameters,source_id,names,results):
+    bodies,faces=tuple(source.solids()),tuple(source.faces())
+    jobs=[[] for _ in bodies]
+    for record in replacement_sets(parameters):
+        picks=resolve_face_targets(record['target_faces'],source,source_id,names,pinned=True)
+        if len(picks)!=1:
+            raise ValueError('Each turned replacement set must contain one complete wall or shoulder.')
+        tool,tool_owner=replacement_geometry(record['replacement'],source,source_id,names,results,pinned=True)
+        pick=picks[0]
+        owner=body_index_for_face(source,pick)
+        if owner is None or owner==tool_owner:
+            raise ValueError('Pick a replacement face on a different solid, or use a plane or surface.')
+        jobs[owner].append((faces[pick],tool,record['extend_replacement']))
+    pieces=[replace_stepped_round_stock(body,group) if group else body for body,group in zip(bodies,jobs,strict=True)]
+    return _preserved_body_list(bodies,pieces)
+
+
 def _coordinated_sets(source, parameters, source_id, names, results):
     bodies, faces = tuple(source.solids()), tuple(source.faces())
     jobs = [[] for _ in bodies]
@@ -352,6 +370,8 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
             return _edit_openings(source, indices, lambda body, faces: move_prismatic_openings(body, faces, *vectors)), owners
         return move_planar_faces(source, indices, *vectors), owners
     if kind == REPLACE_FACE_KIND:
+        if STEPPED_ROUND_REPLACEMENT in parameters:
+            return _stepped_round_sets(source,parameters,source_id,names,results),owners
         if PRISMATIC_SIDE_WALLS in parameters:
             return _replace_wall_sets(source,parameters,source_id,names,results), owners
         if COORDINATED_REPLACEMENT in parameters:

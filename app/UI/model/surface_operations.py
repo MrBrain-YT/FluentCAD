@@ -146,14 +146,14 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
         if len(result.solids()) != 1:
             raise ValueError('A fillet must preserve the original solid.')
         if generated_faces is not None:
-            # One legacy group on this body. Only candidate cylindrical
+            # One legacy group on this body. Candidate analytic round
             # patches not already shared with the stock are indexed; callers
             # also prove the patch did not already lie on a source support.
             prior = {}
             for face in body.faces():
                 prior.setdefault(hash(face.wrapped), []).append(face)
             generated_faces.extend((group_indices[0], face) for face in result.faces()
-                                   if face.geom_type == cad.GeomType.CYLINDER
+                                   if face.geom_type in (cad.GeomType.CYLINDER,cad.GeomType.TORUS,cad.GeomType.SPHERE)
                                    and not any(face.is_same(old) for old in prior.get(hash(face.wrapped), ())))
         return result
 
@@ -231,10 +231,14 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                     # distinguishes sets even when their numeric radii match.
                     from OCP.TopAbs import TopAbs_FACE
 
-                    cylindrical = {}
+                    output_faces = {}
                     for face in result.faces():
-                        if face.geom_type == cad.GeomType.CYLINDER:
-                            cylindrical.setdefault(hash(face.wrapped), []).append(face)
+                        # Only native curved support faces are direct-edit
+                        # candidates. Authored law/size and unique ancestry
+                        # are checked by the picker before presenting edits.
+                        if face.geom_type in (cad.GeomType.CYLINDER,cad.GeomType.TORUS,cad.GeomType.SPHERE,
+                                              cad.GeomType.BSPLINE,cad.GeomType.BEZIER):
+                            output_faces.setdefault(hash(face.wrapped), []).append(face)
                     for contour, group_index in contours.items():
                         original_index = group_indices[group_index]
                         for member in range(1, builder.NbEdges(contour) + 1):
@@ -248,7 +252,7 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                             for generated in created:
                                 if generated.ShapeType() == TopAbs_FACE:
                                     generated_faces.extend((original_index, face)
-                                        for face in cylindrical.get(hash(generated), ()) if face.wrapped.IsSame(generated))
+                                        for face in output_faces.get(hash(generated), ()) if face.wrapped.IsSame(generated))
                 return result
     except RuntimeError as exc:
         raise ValueError('The selected edges cannot be filleted with those radii.') from exc
@@ -340,7 +344,7 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
                         flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
                         drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, taper_tap=None,
                         taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None, rim_edges=None,
-                        finite_hole_end=False, hole_end_clearance=0.):
+                        finite_hole_end=False, hole_end_clearance=0., modeled_taper=False):
     if shape is None:
         raise ValueError('Create a valid solid first.')
     return _build_holes(shape, _face(shape, face_index), diameter, depth, offset_u, offset_v, through_all,
@@ -349,7 +353,7 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
                         modeled=modeled, left=left, drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
                         taper_tap=taper_tap, taper_length=taper_length, tap_standard=tap_standard,
                         thread_walls=thread_walls, tap_span=tap_span, rim_edges=rim_edges,
-                        finite_hole_end=finite_hole_end, hole_end_clearance=hole_end_clearance)
+                        finite_hole_end=finite_hole_end, hole_end_clearance=hole_end_clearance, modeled_taper=modeled_taper)
 
 
 def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, through_all=False,
@@ -357,7 +361,7 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
                  flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
                  drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, scoped_indices=None,
                  taper_tap=None, taper_length=None, tap_standard='iso_metric', thread_walls=None, tap_span=None, rim_edges=None,
-                 finite_hole_end=False, hole_end_clearance=0.):
+                 finite_hole_end=False, hole_end_clearance=0., modeled_taper=False):
     _body(shape)
     face = placement if isinstance(placement, cad.Face) else None
     if scoped_indices is None and face is None:
@@ -369,6 +373,8 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             raise ValueError('Choose a clearance hole or a tapped hole, not both.')
         diameter = clearance_diameter(clearance)
     taper_thread = None
+    if type(modeled_taper) is not bool or modeled_taper and (taper_tap is None or kind not in ('simple','countersink')):
+        raise ValueError('Modeled NPT requires a Simple or Countersink tapered tap.')
     if taper_tap is not None:
         from UI.model.taper_pipe_threads import taper_pipe_thread
 
@@ -492,13 +498,18 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
             raise ValueError('Every hole center must lie on the selected face.')
         plane = cad.Plane(origin=tuple(point), z_dir=tuple(inward))
         centers.append(plane.origin)
-        if window is not None or (thread_walls is not None and (taper_thread is not None or (preset is not None and not modeled))):
+        if window is not None or (thread_walls is not None and ((taper_thread is not None and not modeled_taper) or (preset is not None and not modeled))):
             thread_frames.append(plane)
         if taper_thread is not None:
             from UI.model.taper_pipe_threads import taper_thread_tool
 
-            tools.append(taper_thread_tool(taper_thread, plane, depth, taper_length,
-                                           head_diameter=head_diameter, head_angle=head_angle if kind == 'countersink' else None))
+            if modeled_taper:
+                from UI.model.modeled_taper_pipe_thread import modeled_taper_thread_tool
+                tools.append(modeled_taper_thread_tool(taper_thread,plane,depth,taper_length,left=left,
+                                                               head_diameter=head_diameter,head_angle=head_angle if kind=='countersink' else None))
+            else:
+                tools.append(taper_thread_tool(taper_thread, plane, depth, taper_length,
+                                               head_diameter=head_diameter, head_angle=head_angle if kind == 'countersink' else None))
             continue
         if round_end is not None:
             profile = cad.Face(cad.Wire(cad.Edge.make_circle(diameter / 2, plane)))
@@ -552,6 +563,10 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
                                                pitch=(taper_thread or preset).pitch, left=left,
                                                taper=taper_thread is not None, depth=limit))
         return result
+
+    if modeled_taper:
+        from UI.model.modeled_taper_pipe_thread import review_modeled_taper_tools
+        review_modeled_taper_tools(shape,tools,scoped_indices)
 
     if scoped_indices is not None:
         from UI.model.extrude_cut_scope import ScopedBoolean, scoped_boolean

@@ -1,4 +1,4 @@
-"""Edit exactly the Fillet set that generated the selected cylindrical patch."""
+"""Edit the native radius set or authored radius law behind a selected patch."""
 from copy import deepcopy
 from dataclasses import replace
 
@@ -9,7 +9,7 @@ from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.operation_fields import compact_form
 from UI.main.scene_value_editor import SceneValueEditor
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.fillet_face_edit import grouped_fillet_face
+from UI.model.fillet_face_edit import editable_group_law, grouped_fillet_face
 
 
 class PressPullRadiusDialog(QtWidgets.QDialog):
@@ -29,7 +29,10 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
             raise ValueError('The selected fillet set can no longer be identified.')
         tr = self.translate = getattr(getattr(owner, 'shell_language', None), 'text', str)
         self.setProperty('anchorUnderCube', True)
-        self.setWindowTitle(tr('Edit Fillet Set Radius'))
+        self.saved_group = feature.parameters['edge_groups'][group]
+        self.law = editable_group_law(self.saved_group)
+        self.variable = len(self.law) > 1
+        self.setWindowTitle(tr('Edit Fillet Radius Law' if self.variable else 'Edit Fillet Set Radius'))
         self.setMinimumWidth(300)
 
         self.preview_actor = self.candidate = self.result_shape = self.badge = None
@@ -50,14 +53,37 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         name.setWordWrap(True)
         form.addRow(tr('Timeline Operation'), name)
         form.addRow(tr('Selection Set'), QtWidgets.QLabel(str(group + 1)))
-        self.radius = ExpressionSpinBox()
-        self.radius.setAccessibleName(tr('Radius'))
-        self.radius.setDecimals(5)
-        self.radius.setRange(.001, 1.e6)
-        self.radius.setKeyboardTracking(False)
-        self.radius.set_length_unit(manager.document_units)
-        self.radius.load_parameter(feature.parameters['edge_groups'][group]['radius'], self.graph.values_for(feature.id))
-        form.addRow(tr('Radius'), self.radius)
+        self.radius_fields = {}
+        values = self.graph.values_for(feature.id)
+        for path in self.law:
+            source = self.saved_group
+            for key in path:
+                source = source[key]
+            if path == ('radius',):
+                label = tr('Start Radius' if self.variable else 'Radius')
+            elif path == ('end_radius',):
+                label = tr('End Radius')
+            else:
+                station = self.saved_group['radius_points'][path[1]]['position_percent']
+                label = tr('Radius at {station}%').format(station=station)
+            field = ExpressionSpinBox()
+            field.setAccessibleName(label)
+            field.setDecimals(5)
+            field.setRange(.001, 1.e6)
+            field.setKeyboardTracking(False)
+            field.set_length_unit(manager.document_units)
+            field.load_parameter(source, values)
+            self.radius_fields[path] = field
+            form.addRow(label, field)
+        self.radius = self.radius_fields[('radius',)]
+        self.initial_values = self._value()
+        self.preview = QtWidgets.QCheckBox(tr('Preview'))
+        self.preview.setChecked(True)
+        form.addRow(self.preview)
+        if self.variable:
+            note = QtWidgets.QLabel(tr('Only radii change; the original edge stations and contour stay linked.'))
+            note.setWordWrap(True)
+            form.addRow(note)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -75,11 +101,13 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         self.badge_timer = QtCore.QTimer(self)
         self.badge_timer.setSingleShot(True)
         self.badge_timer.timeout.connect(self.sync_badge)
-        self.radius.valueChanged.connect(self.changed)
-        self.radius.editingFinished.connect(self.changed)
+        for field in self.radius_fields.values():
+            field.valueChanged.connect(self.changed)
+            field.editingFinished.connect(self.changed)
+        self.preview.toggled.connect(self.update_preview)
         self.finished.connect(self.cleanup)
 
-        if isinstance(manager.plotter, QtWidgets.QWidget):
+        if not self.variable and isinstance(manager.plotter, QtWidgets.QWidget):
             self.badge = SceneValueEditor(manager.plotter, self.radius, name=tr('Fillet Set Radius'))
             self._camera = manager.plotter.renderer.GetActiveCamera()
             self._camera_observer = self._camera.AddObserver('ModifiedEvent', self.schedule_badge)
@@ -105,8 +133,19 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         return super().eventFilter(watched, event)
 
     def _value(self):
-        expression = self.radius.stored_expression()
-        return expression if expression is not None else self.radius.value()
+        return tuple(field.stored_expression() if field.stored_expression() is not None else field.value()
+                     for field in self.radius_fields.values())
+
+    def _edited_parameters(self, values):
+        params = deepcopy(self.feature.parameters)
+        for path, value, initial in zip(self.law, values, self.initial_values, strict=True):
+            if value == initial:
+                continue
+            target = params['edge_groups'][self.group]
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+        return params
 
     def _clear_preview(self):
         if self.preview_actor is not None:
@@ -115,10 +154,34 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         if self.source_actor is not None:
             self.source_actor.GetProperty().SetOpacity(self.original_opacity)
 
+    def update_preview(self, *_):
+        self._clear_preview()
+        try:
+            if (not self._closed and self.preview.isChecked() and self.candidate is not None
+                    and self.candidate is not self.graph and self.current()):
+                names = self.candidate.body_names[self.candidate.latest_solid_id]
+                shown = [body for body, name in zip(self.candidate.latest_solid.solids(), names, strict=True)
+                         if name not in self.hidden]
+                if not shown:
+                    raise ValueError('No edited body is visible.')
+                if self.source_actor is not None:
+                    self.source_actor.GetProperty().SetOpacity(min(.18, self.original_opacity))
+                self.preview_actor = self.manager.plotter.add_mesh(
+                    b123d_to_pro_mesh(cad.Part(shown), .025, .16), name=self._preview_key,
+                    pickable=False, color='#64bfd1', opacity=.78, render=False, reset_camera=False)
+        except (ValueError,RuntimeError) as exc:
+            self._clear_preview()
+            self.message.setText(self.translate(str(exc)))
+            self.candidate = self.result_shape = self._last_value = None
+            self.ok.setEnabled(False)
+        self.manager.refresh_camera_clipping()
+        self.manager.plotter.render()
+
     def changed(self, *_):
         if not self._closed:
             self._last_value = self.candidate = self.result_shape = None
             self.ok.setEnabled(False)
+            self.update_preview()
             self.timer.start()
 
     def review(self):
@@ -132,38 +195,23 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
             if not self.current():
                 raise ValueError('The model changed. Reopen this tool.')
             value = self._value()
-            params = deepcopy(self.feature.parameters)
-            old = params['edge_groups'][self.group]['radius']
-            if value == old:
-                candidate = self.graph
-            else:
-                params['edge_groups'][self.group]['radius'] = value
-                candidate = self.graph.replacing(replace(self.feature, parameters=params))
+            params = self._edited_parameters(value)
+            candidate = (self.graph if params == self.feature.parameters
+                         else self.graph.replacing(replace(self.feature, parameters=params)))
             if (candidate.latest_solid is None or candidate.blocked.keys() - self.graph.blocked.keys()
                     or any(issues.keys() - self.graph.link_issues.get(key, {}).keys()
                            for key, issues in candidate.link_issues.items())):
                 raise ValueError('This radius would leave a dependent operation unresolved.')
-            if candidate is not self.graph:
-                names = candidate.body_names[candidate.latest_solid_id]
-                shown = [body for body, name in zip(candidate.latest_solid.solids(), names, strict=True)
-                         if name not in self.hidden]
-                if not shown:
-                    raise ValueError('No edited body is visible.')
-                if self.source_actor is not None:
-                    self.source_actor.GetProperty().SetOpacity(min(.18, self.original_opacity))
-                self.preview_actor = self.manager.plotter.add_mesh(
-                    b123d_to_pro_mesh(cad.Part(shown), .025, .16), name=self._preview_key,
-                    pickable=False, color='#64bfd1', opacity=.78, render=False, reset_camera=False)
             self.candidate, self.result_shape, self._last_value = candidate, candidate.latest_solid, value
             self.ok.setEnabled(True)
             self.message.clear()
         except (ValueError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
-        self.manager.refresh_camera_clipping()
-        self.manager.plotter.render()
+        self.update_preview()
 
     def accept(self):
-        self.radius.interpretText()
+        for field in self.radius_fields.values():
+            field.interpretText()
         if self.badge is not None and not self.badge.finish_edit(commit=True, keep_invalid=True):
             return
         if self._value() != self._last_value or self.timer.isActive():

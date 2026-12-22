@@ -2,6 +2,7 @@
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.extrude_dialog import ExtrudeDialog
+from UI.main.operation_fields import SelectionInput,compact_form
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import resolve_solid_body_reference, solid_body_reference
 from UI.model.combine_bodies import combine_bodies
@@ -54,8 +55,8 @@ class CombineDialog(ExtrudeDialog):
 
         self.target_button = QtWidgets.QPushButton()
         self.tools_button = QtWidgets.QPushButton()
-        self.target_button.clicked.connect(lambda: self.pick('target'))
-        self.tools_button.clicked.connect(lambda: self.pick('tools'))
+        self.target_input=SelectionInput('Target body',lambda: self.pick('target'),self.clear_target,self.target_button)
+        self.tools_input=SelectionInput('Tool bodies',lambda: self.pick('tools'),self.clear_tools,self.tools_button)
         self.operation = QtWidgets.QComboBox()
         for label in ('Join', 'Cut', 'Intersect'):
             self.operation.addItem(label, label.lower())
@@ -82,14 +83,15 @@ class CombineDialog(ExtrudeDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
-        self.form = form = QtWidgets.QFormLayout()
-        form.addRow('Target body', self.target_button)
-        form.addRow('Tool bodies', self.tools_button)
+        self.form = form = compact_form()
+        form.addRow('Target body', self.target_input)
+        form.addRow('Tool bodies', self.tools_input)
         form.addRow(self.batch)
         form.addRow('Operation', self.operation)
         form.addRow(self.keep_tools)
         form.addRow(self.new_component)
         form.addRow('Name', self.component_name)
+        self.add_result_preview_control(form)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(self.review_rows)
@@ -248,6 +250,19 @@ class CombineDialog(ExtrudeDialog):
     def resolve_pick(self, reference):
         return resolve_solid_body_reference(reference, self.bodies, self.input_names)
 
+    def clear_target(self):
+        # A reviewed group is not removed or silently edited by clearing the
+        # active field; its replacement still needs explicit Add/Replace.
+        self.target=None
+        self.batch_targets.clear()
+        self.pick_mode='target'
+        self.update_preview()
+
+    def clear_tools(self):
+        self.tools.clear()
+        self.pick_mode='tools'
+        self.update_preview()
+
     def pick(self, mode):
         self.pick_mode = None if self.pick_mode == mode else mode
         self.update_preview()
@@ -354,9 +369,14 @@ class CombineDialog(ExtrudeDialog):
         self.form.setRowVisible(self.batch, self.graph is not None and len(self.bodies) >= 3 and not self.groups)
         self.form.setRowVisible(self.new_component, self.feature_id is None and self.graph is not None and not batch and not self.groups)
         self.form.setRowVisible(self.component_name, self.new_component.isChecked())
-        self.target_button.setText(self.translate('{count} target bodies').format(count=len(self.batch_targets))
-                                   if batch else 'Select in scene' if self.target is None else f'Body {self.target + 1}')
-        self.tools_button.setText(f'{len(self.tools)} selected' if self.tools else 'Select in scene')
+        target_chosen=bool(self.batch_targets) if batch else self.target is not None
+        self.target_input.set_selection(
+            self.translate('{count} target bodies').format(count=len(self.batch_targets)) if batch and target_chosen
+            else self.translate('Body {index}').format(index=self.target+1) if target_chosen
+            else self.translate('Select in scene'),target_chosen,picking=self.pick_mode=='target')
+        self.tools_input.set_selection(self.translate('{count} selected').format(count=len(self.tools))
+                                       if self.tools else self.translate('Select in scene'),
+                                       bool(self.tools),picking=self.pick_mode=='tools')
         self.picking_geometry = self.pick_mode is not None
         self._clear_highlights()
         self._update_common_preview(discard_stale=True)
@@ -373,7 +393,7 @@ class CombineDialog(ExtrudeDialog):
             self.review_rows.show()
         self._sync_group_controls()
         if self.feature_id is not None:
-            self._show_edit_input(self.result_shape is None)
+            self._show_edit_input(self.result_shape is None or not self._result_preview_enabled())
         if self.picking_geometry:
             selected = [(index, '#38b6ab') for index in sorted(self.tools)]
             if batch:

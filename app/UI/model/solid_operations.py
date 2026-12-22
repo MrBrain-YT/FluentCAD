@@ -20,7 +20,7 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
                     distance_measurement='half', target_offset=0., second_target_offset=0.,
                     target_extend='to_target', second_target_extend='to_target', cut_scope=None, capture_cut_scope=False,
                     directional_all=False, intersect_scope=None, capture_intersect_scope=False,
-                    capture_scope_provenance=False):
+                    capture_scope_provenance=False, component_scope_index=None):
     if distance_measurement not in ('half', 'whole'):
         raise ValueError('Unknown symmetric extrusion measurement.')
     if distance_measurement == 'whole':
@@ -119,6 +119,14 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     tool = tools[0]
     if len(tools) > 1:
         tool = _solid_result(tool.fuse(*tools[1:]))
+    if component_scope_index is not None:
+        from UI.model.component_extrude_scope import component_extrude_boolean
+
+        if (affected is not None or cut_scope is not None or capture_cut_scope
+                or intersect_scope is not None or capture_intersect_scope):
+            raise ValueError('Choose only one reviewed component Extrude body scope.')
+        reviewed=component_extrude_boolean(current_part,tool,component_scope_index,operation)
+        return reviewed if capture_scope_provenance else reviewed.shape
     if cut_scope is not None or capture_cut_scope or intersect_scope is not None or capture_intersect_scope:
         from UI.model.extrude_cut_scope import scoped_boolean
 
@@ -481,6 +489,10 @@ def _revolve_by_angle(face, axis, angle, second_angle):
 
 
 def _revolve_to_object(profile, axis, target, reverse):
+    from UI.model.surface_body import SurfaceBody
+    if isinstance(target, SurfaceBody):
+        from UI.model.revolve_surface_limit import revolve_to_finite_surface
+        return revolve_to_finite_surface(profile,axis,target,reverse)
     if isinstance(target, cad.Vertex):
         return _revolve_to_vertex(profile, axis, target, reverse)
     if isinstance(target, tuple):

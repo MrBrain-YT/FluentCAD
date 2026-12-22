@@ -13,6 +13,8 @@ from UI.model.transforms import apply_to_body
 EDGE_FLANGE_KIND = 'sheet_edge_flange'
 TEARDROP_HEM = 'teardrop_hem'
 TEARDROP_HEM_ARCHIVE = 333
+CLOSED_HEM='closed_hem'
+CLOSED_HEM_ARCHIVE=368
 EDGE_FLANGE_SIDES = ('x-min', 'x-max', 'y-min', 'y-max')
 EDGE_FLANGE_DIRECTIONS = ('positive', 'negative')
 FLANGE_TARGET_PLANE = 'target_plane_id'
@@ -75,6 +77,13 @@ def open_hem_parameters(side, direction, gap, length, *, base_cutouts=False):
             **({'base_cutouts': True} if base_cutouts else {})}
 
 
+def closed_hem_parameters(side,direction,length,*,base_cutouts=False):
+    """Zero-gap 180-degree return with a material-thickness outer curl."""
+    check=edge_flange_parameters(side,direction,0.,length,175.,base_cutouts=base_cutouts)
+    return {**{key:check[key] for key in ('side','direction','length')},'open_hem':True,CLOSED_HEM:True,
+            **({'base_cutouts':True} if base_cutouts else {})}
+
+
 def rolled_hem_parameters(side, direction, gap, *, base_cutouts=False):
     settings = open_hem_parameters(side, direction, gap, 1., base_cutouts=base_cutouts)
     del settings['length']
@@ -89,6 +98,16 @@ def teardrop_hem_parameters(side, direction, gap, length, angle, *, base_cutouts
 
 
 def open_hem_dimensions(args, number):
+    if CLOSED_HEM in args:
+        if (set(args)-{'base_cutouts'}!={'side','direction','length','open_hem',CLOSED_HEM}
+                or args[CLOSED_HEM] is not True or args.get('open_hem') is not True
+                or ('base_cutouts' in args and args['base_cutouts'] is not True)):
+            raise ValueError('Invalid closed hem settings.')
+        closed_hem_parameters(args['side'],args['direction'],args['length'],base_cutouts=args.get('base_cutouts',False))
+        length=number(args['length'])
+        if not math.isfinite(length) or not 1.e-5<=length<=1.e5:
+            raise ValueError('Use a positive return length for the closed hem.')
+        return 0.,length,180.
     rolled, teardrop = 'rolled_hem' in args, TEARDROP_HEM in args
     common = {'side', 'direction', 'open_hem', 'gap'}
     needed = {'rolled_hem'} if rolled else {TEARDROP_HEM, 'length', 'angle'} if teardrop else {'length'}
@@ -319,6 +338,35 @@ def bend_return_solid(point, span, start, width, radius, thickness, angle, lengt
     return cad.Solid.extrude(section, span * width)
 
 
+def closed_hem_return_solid(point,span,start,width,thickness,length):
+    """One exact half-disk curl plus a touching straight return.
+
+    The zero inner radius collapses to a point on the neutral-interface
+    end, not a degenerate circular edge. Fusing this region with the
+    flat base creates one valid solid with the exact sum of layer volumes.
+    Sheet history keeps the two authored layers distinct for development.
+    """
+    def place(across,rise):
+        return point(across,rise)+span*start
+    lower=place(0.,0.)
+    upper=place(0.,2.*thickness)
+    outer=place(thickness,thickness)
+    outer_tip=place(-length,2.*thickness)
+    inner_tip=place(-length,thickness)
+    hinge=place(0.,thickness)
+    wire=cad.Wire([cad.Edge.make_three_point_arc(lower,outer,upper),
+                   cad.Edge.make_line(upper,outer_tip),cad.Edge.make_line(outer_tip,inner_tip),
+                   cad.Edge.make_line(inner_tip,hinge),cad.Edge.make_line(hinge,lower)])
+    cross_section=cad.Face(wire)
+    expected=length*thickness+math.pi*thickness*thickness/2.
+    if not cross_section.is_valid or not math.isclose(cross_section.area,expected,rel_tol=1.e-8,abs_tol=1.e-9):
+        raise ValueError('Could not construct the exact closed hem cross section.')
+    result=cad.Solid.extrude(cross_section,span*width)
+    if not result.is_valid or not math.isclose(result.volume,expected*width,rel_tol=1.e-8,abs_tol=1.e-9):
+        raise ValueError('Could not construct the exact closed hem return.')
+    return result
+
+
 def build_edge_flange(sketch, base_args, base, args, number, *, target_plane=None, base_number=None):
     base_number = number if base_number is None else base_number
     args = resolve_flange_extent(sketch, base_args, args, base_number, number, target_plane)
@@ -371,7 +419,7 @@ def build_edge_flange(sketch, base_args, base, args, number, *, target_plane=Non
     if hem:
         if footprint >= depth_along_base - 1.e-6:
             raise ValueError('The hem must end before the opposite edge.')
-        if radius <= max(2.e-5, thickness * 2.e-5):
+        if CLOSED_HEM not in settings and radius <= max(2.e-5, thickness * 2.e-5):
             raise ValueError('The hem gap is too small to keep the sheet surfaces separate.')
     if profile.inner_wires():
         circles, _, rectangles = existing_base_cutouts(sketch, profile, bounds, side)
@@ -384,7 +432,8 @@ def build_edge_flange(sketch, base_args, base, args, number, *, target_plane=Non
     folded_span = width - 2. * setback
     normal = sketch.plane.z_dir * vertical
 
-    added = bend_return_solid(point, span, setback, folded_span, radius, thickness, angle, length)
+    added=(closed_hem_return_solid(point,span,setback,folded_span,thickness,length)
+           if CLOSED_HEM in settings else bend_return_solid(point,span,setback,folded_span,radius,thickness,angle,length))
     stock = target
     removed_area = 0.
     if relief is not None:

@@ -73,6 +73,10 @@ class PanelInputs:
                     widget.show()
                 if prior_buttons is not None:
                     panel.host_buttons(prior_buttons[0])
+                elif hasattr(panel,'host_buttons') and previous:
+                    # Restore navigation for a nested editor even if its
+                    # previous host did not have a detachable button box.
+                    panel.host_buttons(previous_dialog if previous_dialog in previous else previous[-1])
                 owner.operation_title.setChecked(old_expanded)
                 if hasattr(owner.operation_panel, 'queue_reposition'):
                     owner.operation_panel.queue_reposition()

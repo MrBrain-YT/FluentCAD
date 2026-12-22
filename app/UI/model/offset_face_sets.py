@@ -15,6 +15,8 @@ from UI.model.advanced_solid_offsets import (
 )
 
 
+from UI.model.stepped_round_offsets import STEPPED_ROUND_PROFILE,offset_stepped_round_stock
+
 OFFSET_FACE_SETS = 'offset_face_sets'
 MAX_OFFSET_SETS = 12
 _TOLERANCE = 1.e-7
@@ -61,10 +63,12 @@ def _planar_sets(body, moves):
     return replace_planar_support_sets(body, jobs).solids()[0]
 
 
-def offset_face_sets(shape, rows, *, advanced=False, prismatic=False):
+def offset_face_sets(shape, rows, *, advanced=False, prismatic=False, stepped_round=False):
     """Resolve all reviewed supports against the same original solid state."""
     if shape is None or not hasattr(shape, 'solids') or not shape.is_valid:
         raise ValueError('Offsets need valid solid bodies.')
+    if stepped_round and prismatic:
+        raise ValueError('Choose either pierced prismatic or stepped round profile preservation.')
     topology = TangentFaceGraph(shape)
     assignments = {}
     for indices, distance in _validate_distances(tuple(rows)):
@@ -89,7 +93,9 @@ def offset_face_sets(shape, rows, *, advanced=False, prismatic=False):
             output.append(body)
             continue
         face, value = moves[0]
-        if advanced and len(moves)==1 and face.geom_type==cad.GeomType.TORUS:
+        if stepped_round:
+            result=offset_stepped_round_stock(body,moves)
+        elif advanced and len(moves)==1 and face.geom_type==cad.GeomType.TORUS:
             result = offset_closed_torus(body,face,value)
         elif prismatic and all(selected.geom_type==cad.GeomType.PLANE for selected,_ in moves):
             try:
@@ -132,7 +138,7 @@ def offset_face_sets(shape, rows, *, advanced=False, prismatic=False):
     return result, tuple(touched)
 
 
-def pack_offset_sets(shape, source_id, names, rows, *, advanced=False, prismatic=False):
+def pack_offset_sets(shape, source_id, names, rows, *, advanced=False, prismatic=False, stepped_round=False):
     """Record both seeds and included faces: a later chain cannot alter ownership."""
     topology = TangentFaceGraph(shape)
     cache = {}
@@ -154,8 +160,9 @@ def pack_offset_sets(shape, source_id, names, rows, *, advanced=False, prismatic
             raise ValueError(f'Select at most {MAX_REPLACE_FACES} faces across all offset sets.')
         result.append({'seeds': [reference(i) for i in seeds], 'members': [reference(i) for i in members],
                        'distance': distance, 'chain': chain})
-    return {OFFSET_FACE_SETS:result,**({ADVANCED_SOLID_OFFSETS:True} if advanced or prismatic else {}),
-            **({PRISMATIC_OFFSET_PROFILE:True} if prismatic else {})}
+    return {OFFSET_FACE_SETS:result,**({ADVANCED_SOLID_OFFSETS:True} if advanced or prismatic or stepped_round else {}),
+            **({PRISMATIC_OFFSET_PROFILE:True} if prismatic else {}),
+            **({STEPPED_ROUND_PROFILE:True} if stepped_round else {})}
 
 
 def _resolve(reference, shape, source_id, names):
@@ -167,9 +174,10 @@ def _resolve(reference, shape, source_id, names):
 
 
 def load_offset_sets(args, shape, source_id, names):
-    if ({OFFSET_FACE_SETS} - args.keys() or args.keys()-{OFFSET_FACE_SETS,ADVANCED_SOLID_OFFSETS,PRISMATIC_OFFSET_PROFILE}
-            or any(args[flag] is not True for flag in (ADVANCED_SOLID_OFFSETS,PRISMATIC_OFFSET_PROFILE) if flag in args)
-            or PRISMATIC_OFFSET_PROFILE in args and ADVANCED_SOLID_OFFSETS not in args
+    if ({OFFSET_FACE_SETS} - args.keys() or args.keys()-{OFFSET_FACE_SETS,ADVANCED_SOLID_OFFSETS,PRISMATIC_OFFSET_PROFILE,STEPPED_ROUND_PROFILE}
+            or any(args[flag] is not True for flag in (ADVANCED_SOLID_OFFSETS,PRISMATIC_OFFSET_PROFILE,STEPPED_ROUND_PROFILE) if flag in args)
+            or (PRISMATIC_OFFSET_PROFILE in args or STEPPED_ROUND_PROFILE in args) and ADVANCED_SOLID_OFFSETS not in args
+            or PRISMATIC_OFFSET_PROFILE in args and STEPPED_ROUND_PROFILE in args
             or not isinstance(args[OFFSET_FACE_SETS],list)):
         raise ValueError('Invalid independent face offset settings.')
     topology = TangentFaceGraph(shape)
@@ -197,4 +205,4 @@ def load_offset_sets(args, shape, source_id, names):
 def rebuild_offset_sets(shape, args, source_id, names, number):
     rows = load_offset_sets(args, shape, source_id, names)
     return offset_face_sets(shape, [(members, number(distance, 'length')) for _, members, distance, _ in rows],
-                            advanced=ADVANCED_SOLID_OFFSETS in args, prismatic=PRISMATIC_OFFSET_PROFILE in args)
+                            advanced=ADVANCED_SOLID_OFFSETS in args, prismatic=PRISMATIC_OFFSET_PROFILE in args,stepped_round=STEPPED_ROUND_PROFILE in args)

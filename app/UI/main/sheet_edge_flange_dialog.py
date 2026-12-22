@@ -11,7 +11,8 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.sheet_edge_flange import (EDGE_FLANGE_KIND, FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT,
                                        FLANGE_TARGET_PLANE,
                                        edge_flange_parameters, flat_edge_side, has_base_cutouts,
-                                       open_hem_parameters, rolled_hem_parameters, teardrop_hem_parameters, TEARDROP_HEM)
+                                       open_hem_parameters, rolled_hem_parameters, teardrop_hem_parameters, TEARDROP_HEM,
+                                       closed_hem_parameters,CLOSED_HEM)
 
 
 _DEFAULTS = {'side': 'x-max', 'direction': 'positive', 'radius': 1., 'length': 10., 'angle': 90.}
@@ -30,9 +31,9 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
         source.setTextFormat(QtCore.Qt.PlainText)
         form.addRow(translate('Base Flange'), source)
         self.mode = QtWidgets.QComboBox()
-        for label, key in (('Edge Flange', 'bend'), ('Open Hem', 'open'), ('Teardrop Hem', 'teardrop'), ('Rolled Hem', 'rolled')):
+        for label, key in (('Edge Flange', 'bend'), ('Open Hem', 'open'), ('Closed Hem','closed'), ('Teardrop Hem', 'teardrop'), ('Rolled Hem', 'rolled')):
             self.mode.addItem(translate(label), key)
-        self.mode.setCurrentIndex(self.mode.findData('rolled' if self.original.get('rolled_hem') else
+        self.mode.setCurrentIndex(self.mode.findData('closed' if self.original.get(CLOSED_HEM) else 'rolled' if self.original.get('rolled_hem') else
                                                     'teardrop' if self.original.get(TEARDROP_HEM) else
                                                     'open' if self.original.get('open_hem') else 'bend'))
         form.addRow(translate('Type'), self.mode)
@@ -86,6 +87,7 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
         self._mode_fields = {
             'bend': {'angle': str(_DEFAULTS['angle']), 'length': f'{10. / LENGTH_UNITS[unit]:.12g}'},
             'open': {'length': f'{10. / LENGTH_UNITS[unit]:.12g}'},
+            'closed': {'length': f'{10. / LENGTH_UNITS[unit]:.12g}'},
             'teardrop': {'angle': '225', 'length': f'{2. / LENGTH_UNITS[unit]:.12g}'},
             'rolled': {},
         }
@@ -132,6 +134,8 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                 if to_plane else
                 'The teardrop curl uses a 185° to 265° bend and a straight tangent return that must clear the base sheet.'
                 if mode == 'teardrop' else
+                'The closed hem returns through 180° with exact zero gap; the flat pattern retains both sheet layers.'
+                if mode == 'closed' else
                 'One full straight edge of a rectangular flat sheet. Straight length starts at the end of the bend.'))
             form.setRowVisible(self.extent, mode == 'bend')
             form.setRowVisible(self.target, to_plane)
@@ -142,6 +146,7 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             for key, entry in self.fields.items():
                 keep = key in (('radius', 'length', 'angle') if mode == 'bend' else
                                ('gap', 'length') if mode == 'open' else
+                               ('length',) if mode=='closed' else
                                ('gap', 'length', 'angle') if mode == 'teardrop' else ('gap',))
                 form.setRowVisible(entry, keep and not (to_plane and key == 'length'))
             self.invalidate()
@@ -182,6 +187,7 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             shape = self.mode.currentData()
             keys = ('radius', 'length', 'angle') if shape == 'bend' else (
                 ('gap', 'length') if shape == 'open' else
+                ('length',) if shape=='closed' else
                 ('gap', 'length', 'angle') if shape == 'teardrop' else ('gap',))
             extent = self.extent.currentData()
             to_plane = shape == 'bend' and extent == 'plane'
@@ -221,7 +227,7 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                     values[RELIEF_MODE] = mode
             if self.original.get('base_cutouts', False):
                 values['base_cutouts'] = True
-            builder = {'bend': edge_flange_parameters, 'open': open_hem_parameters, 'teardrop': teardrop_hem_parameters, 'rolled': rolled_hem_parameters}[shape]
+            builder = {'bend': edge_flange_parameters, 'open': open_hem_parameters, 'closed':closed_hem_parameters, 'teardrop': teardrop_hem_parameters, 'rolled': rolled_hem_parameters}[shape]
             params = builder(self.side.currentData(), self.direction.currentData(), **values)
             if self.candidate is None or params != self.accepted_values:
                 self.candidate = self.rebuild(params)

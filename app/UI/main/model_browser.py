@@ -391,6 +391,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     DERIVE_SOURCE_ROLE = QtCore.Qt.UserRole + 33
     BODY_DROP_ROLE = QtCore.Qt.UserRole + 34
     COMPONENT_SKETCH_FOLDER = QtCore.Qt.UserRole + 35
+    COMPONENT_DATUM_FOLDER = QtCore.Qt.UserRole + 36
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -529,6 +530,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._translate_origin_folder(origin)
                 if (sketches := self._component_sketch_folder(row)) is not None:
                     sketches.setText(0, translate('Sketches'))
+                if (construction:=self._component_datum_folder(row)) is not None:
+                    construction.setText(0,translate('Construction planes'))
+                    construction.setToolTip(0,translate('Construction planes'))
             for (kind, index), row in self.object_rows.items():
                 if kind == 'body' and index in self._component_hidden_bodies:
                     self._sync_body_gate_hint(row, index)
@@ -666,6 +670,23 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         pass
                     else:
                         entries.insert(0, ('Restore Outer Trim as Copy…', 'restore_outer_trim'))
+            if face is not None and face.geom_type in (GeomType.BEZIER,GeomType.BSPLINE,GeomType.EXTRUSION,GeomType.REVOLUTION):
+                from UI.model.parametric_surface_extension import is_generated_surface,parametric_trim_edges,parametric_extension_edges
+                native=is_generated_surface(surface)
+                if not any(key=='isocurve' for _,key in entries):
+                    entries.append(('Isocurve Analysis…','isocurve'))
+                try:
+                    parametric_trim_edges(surface,generated=native)
+                except (ValueError,RuntimeError):
+                    pass
+                else:
+                    entries.append(('Trim Native Surface Range…' if native else 'Trim Spline Range…','trim_parametric_range'))
+                    try:
+                        parametric_extension_edges(surface,generated=native)
+                    except (ValueError,RuntimeError):
+                        pass
+                    else:
+                        entries.append(('Extend Native Surface Trim Edge…' if native else 'Extend Spline Trim Edge…','extend_parametric_range'))
             if face is not None and face.geom_type in (GeomType.PLANE, GeomType.CONE, GeomType.SPHERE, GeomType.TORUS):
                 if not any(key == 'isocurve' for _, key in entries):
                     entries.append(('Isocurve Analysis…', 'isocurve'))
@@ -904,13 +925,39 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _show_object_menu(self, position):
         item = self.itemAt(position)
-        menu = (self._component_placement_menu(item) or self._section_menu(item) or self._named_view_menu(item)
+        menu = (self._component_placement_menu(item) or self._modeling_mode_menu(item)
+                or self._section_menu(item) or self._named_view_menu(item)
                 or self._selection_set_menu(item) or self._object_menu(item))
         if menu is not None:
             try:
                 menu.exec(self.viewport().mapToGlobal(position))
             finally:
                 menu.deleteLater()
+
+    def _modeling_mode_menu(self,item):
+        if item is not self.document or self.manager is None:
+            return None
+        graph=self.manager.parametric_graph
+        if graph is None:
+            return None
+        from UI.model.direct_document_mode import direct_document_root,plan_direct_document
+
+        menu=QtWidgets.QMenu(self)
+        direct=direct_document_root(graph) is not None
+        label='Change to Parametric Modeling Mode' if direct else 'Change to Direct Modeling Mode'
+        action=menu.addAction(self._translate(label))
+        action.setObjectName('changeDocumentModelingMode')
+        action.triggered.connect(lambda _checked=False:self.command_requested.emit(
+            'change_document_modeling_mode'))
+        available=self.visibility_editable()
+        if not direct:
+            try:
+                plan_direct_document(graph)
+            except ValueError as exc:
+                available=False
+                action.setToolTip(self._translate(str(exc)))
+        action.setEnabled(available)
+        return menu
 
     def _add_position_set_action(self, menu, item, graph, editable):
         # Ctrl-select only occurrence rows. Mixing in a body or folder must
@@ -1008,6 +1055,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         activate.setEnabled(self.visibility_editable() and active != role[0] and not shared and not external)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
+        if active==role[0] and not shared and not external:
+            local=menu.addAction(self._translate('New Component Construction…'),
+                                 lambda:self.command_requested.emit('new_component_datum:'+role[0]))
+            from UI.model.component_datum_scope import frame_for
+            local.setEnabled(self.visibility_editable() and frame_for(graph,role[0]) is not None)
         self._add_opacity_menu(menu, ('component', role[0]), self.visibility_editable())
         menu.addSeparator()
         action = menu.addAction(self._translate('Translate Component…'),
@@ -2010,6 +2062,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return next((child for index in range(row.childCount())
                      if (child := row.child(index)).data(0, self.COMPONENT_SKETCH_FOLDER) is not None), None)
 
+    def _component_datum_folder(self,row):
+        return next((child for i in range(row.childCount())
+                     if (child:=row.child(i)).data(0,self.COMPONENT_DATUM_FOLDER) is not None),None)
+
     @staticmethod
     def _component_origin_folder(row):
         return next((child for index in range(row.childCount()) if
@@ -2143,6 +2199,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         sketch_expansion = {folder.data(0, self.COMPONENT_SKETCH_FOLDER): folder.isExpanded()
                             for row in self.component_rows()
                             if (folder := self._component_sketch_folder(row)) is not None}
+        datum_expansion={folder.data(0,self.COMPONENT_DATUM_FOLDER):folder.isExpanded()
+                         for row in self.component_rows()
+                         if (folder:=self._component_datum_folder(row)) is not None}
+        from UI.model.component_datum_scope import datum_occurrence_index
+        datum_owners=datum_occurrence_index(manager.parametric_graph)
+        datum_folders={}
         origin_frames = self.component_origin_scene.sync_index(manager)
         graph = manager.parametric_graph
         creations, _ = component_projection(graph)
@@ -2325,6 +2387,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
                     icon = {'datum_plane': 'plane', 'datum_axis': 'line', 'datum_point': 'point'}[feature.kind]
                     group = groups['Construction planes']
+                    if occurrence:=datum_owners.get(feature.id):
+                        component=self.object_rows.get(('component',occurrence))
+                        if component is None:
+                            continue
+                        if occurrence not in datum_folders:
+                            folder=self._add_item(component,self._translate('Construction planes'),'folder')
+                            folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
+                            folder.setData(0,self.COMPONENT_DATUM_FOLDER,occurrence)
+                            folder.setExpanded(datum_expansion.get(occurrence,True))
+                            datum_folders[occurrence]=folder
+                        group=datum_folders[occurrence]
                     is_pattern_child = feature.parameters.get('method') in (
                         'construction_pattern_instance', 'construction_mirror_instance')
                     if is_pattern_child:

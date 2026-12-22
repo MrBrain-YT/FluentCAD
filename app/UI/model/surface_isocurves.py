@@ -183,8 +183,9 @@ def face_isocurves(face, count_u, count_v):
         if type(count) is not int or not 0 <= count <= _MAX_CURVES:
             raise ValueError('Choose 0–16 isocurves in each parameter direction.')
     spline_kinds = (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+    generated_kinds = (cad.GeomType.EXTRUSION,cad.GeomType.REVOLUTION)
     kinds = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.TORUS, cad.GeomType.SPHERE,
-             *spline_kinds)
+             *spline_kinds,*generated_kinds)
     if not isinstance(face, cad.Face) or face.geom_type not in kinds:
         raise ValueError('Isocurve Analysis supports bounded analytic, Bézier and B-spline faces.')
     planar_edges, radius, full = None, None, False
@@ -214,6 +215,14 @@ def face_isocurves(face, count_u, count_v):
               (adaptor.FirstVParameter(), adaptor.LastVParameter()))
     if any(not math.isfinite(lo) or not math.isfinite(hi) or hi - lo <= _TOL for lo, hi in bounds):
         raise ValueError('The face does not have a finite nondegenerate parameter domain.')
+    if face.geom_type in generated_kinds:
+        from UI.model.generated_isocurve_support import certify_generated_isocurve_support
+
+        certify_generated_isocurve_support(face,bounds)
+        # Native extrusion/revolution U/V curves have exact kernel
+        # representations; the analytic pcurve trimming route handles
+        # holes and periodic meridians without changing their support.
+        return FaceIsocurves(*spline_isocurve_families(face,(count_u,count_v),bounds,analytic=True),None)
     if face.geom_type in spline_kinds:
         return FaceIsocurves(*spline_isocurve_families(face, (count_u, count_v), bounds), None)
     if face.geom_type == cad.GeomType.PLANE and planar_edges is None:

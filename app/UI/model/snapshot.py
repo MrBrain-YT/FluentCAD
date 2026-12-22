@@ -14,7 +14,7 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from UI.model.derive_solid import DERIVED_KINDS
-from UI.model.sheet_edge_flange import TEARDROP_HEM_ARCHIVE
+from UI.model.sheet_edge_flange import TEARDROP_HEM_ARCHIVE,CLOSED_HEM_ARCHIVE
 from UI.model.polygon_point_loft import POLYGON_POINT_ARCHIVE, POLYGON_POINT_TIPS
 from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION_ARCHIVE, ELLIPTICAL_DIRECTION
 from UI.model.elliptical_direction_bore import ELLIPTICAL_BORE_ARCHIVE, ELLIPTICAL_DIRECTION_BORE
@@ -50,6 +50,7 @@ from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
 from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_ARCHIVE_VERSION, MANIFOLD_STITCH_MODE
 from UI.model.parametric_surface_extension import (
     EXTEND_PARAMETRIC_SURFACE_KIND, PARAMETRIC_SURFACE_EXTEND_VERSION, TRIM_PARAMETRIC_SURFACE_KIND,
+    GENERATED_SURFACE_RANGE_ARCHIVE,generated_range_used,
 )
 from UI.model.cylindrical_surface_thicken import (
     CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
@@ -67,11 +68,16 @@ from UI.model.sketch_projection_support import SURFACE_SUPPORT_PROJECTION_ARCHIV
 from UI.model.sketch_rectangle_closest import PLANAR_RECTANGLE_CLOSEST, PLANAR_RECTANGLE_CLOSEST_ARCHIVE
 from UI.model.sketch_disk_closest import PLANAR_DISK_CLOSEST, PLANAR_DISK_CLOSEST_ARCHIVE
 from UI.model.sketch_convex_closest import PLANAR_CONVEX_CLOSEST, PLANAR_CONVEX_CLOSEST_ARCHIVE
+from UI.model.sketch_conic_polygon_closest import PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_ARCHIVE
+from UI.model.sketch_conic_round_closest import PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_ROUND_ARCHIVE
+from UI.model.sketch_spline_polygon_closest import PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_CONVEX_ARCHIVE
+from UI.model.sketch_spline_cylinder_closest import SPLINE_CYLINDER_CLOSEST,SPLINE_CYLINDER_ARCHIVE
+from UI.model.sketch_spline_round_closest import PLANAR_SPLINE_ROUND_MODES,PLANAR_SPLINE_ROUND_ARCHIVE
 from UI.model.sketch_polygon_closest import PLANAR_POLYGON_CLOSEST, PLANAR_POLYGON_CLOSEST_ARCHIVE
 from UI.model.solid_sweep_translation import TRANSLATION_ARCHIVE, TRANSLATION_MODE
 from UI.model.sketch_annulus_closest import PLANAR_ANNULUS_CLOSEST, PLANAR_ANNULUS_CLOSEST_ARCHIVE
-from UI.model.sketch_surface_intersections import FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_KINDS
-from UI.model.project_to_surface import FREEFORM_SECTION_MODES
+from UI.model.sketch_surface_intersections import FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_KINDS, GENERATED_SECTION_ARCHIVE, GENERATED_SECTION_KINDS
+from UI.model.project_to_surface import FREEFORM_SECTION_MODES, GENERATED_SECTION_MODES
 
 from UI.model.sketch_ellipse_cylinder_closest import (
     ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, ELLIPTICAL_CLOSEST_ARCHIVE, ELLIPTICAL_CYLINDER_CLOSEST,
@@ -152,7 +158,14 @@ from UI.model.hole_rims import HOLE_RIMS_ARCHIVE, hole_rim_record_present
 from UI.model.hole_round_limit import ROUND_HOLE_LIMIT_ARCHIVE, uses_round_hole_limit
 from UI.model.hole_position_refs import HOLE_REFERENCE_ARCHIVE, circular_hole_archive_used
 from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_GUIDE_RAIL, validate_model_guide
+from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE,CURVED_RAIL_SCALE_ARCHIVE
+from UI.model.direct_document_mode import DIRECT_DOCUMENT_ARCHIVE,validate_direct_document_archive
+from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_ARCHIVE,component_extrude_archive_used
+from UI.model.component_datum_scope import COMPONENT_DATUM_ARCHIVE,component_datum_archive_used
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
+from UI.model.sweep_interior_guide import INTERIOR_GUIDE_ARCHIVE,interior_guide_archive_used
+from UI.model.sweep_surface_guide import INDEPENDENT_GUIDE_ARCHIVE, independent_guide_archive_used
+from UI.model.sweep_surface_isopath import ISO_GUIDE_PATH_ARCHIVE, iso_guide_path_archive_used
 from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, has_v45_sweep_options
 from UI.model.surface_body import SURFACE_PATH_FRACTION
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
@@ -784,6 +797,18 @@ def _uses_circular_hole_reference(manifest):
     return used
 
 
+def _uses_curved_rail_scale(manifest):
+    used=False
+    for args in _feature_records(manifest,'sweep'):
+        if CURVED_RAIL_SCALE in args:
+            if (args[CURVED_RAIL_SCALE] is not True or CIRCULAR_RAIL in args or RAIL_PREFIX in args
+                    or args.get('rail_scaling') not in ('scale','stretch')
+                    or not (args.get('guide') or args.get(MODEL_GUIDE_RAIL))):
+                raise ValueError('Invalid exact curved rail mode.')
+            used=True
+    return used
+
+
 def _uses_native_sweep_guide(manifest):
     used = False
     for args in _feature_records(manifest, 'sweep'):
@@ -827,9 +852,15 @@ _PROJECTION_ARCHIVE_MODES = (
     (ROUND_PATCH_PROJECTION_VERSION, NEW_ROUND_PATCH_ARCHIVE_MODES),
     (ELLIPTICAL_CLOSEST_ARCHIVE, (ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)),
     (FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_MODES),
+    (GENERATED_SECTION_ARCHIVE, GENERATED_SECTION_MODES),
     (PLANAR_RECTANGLE_CLOSEST_ARCHIVE, (PLANAR_RECTANGLE_CLOSEST,)),
     (PLANAR_DISK_CLOSEST_ARCHIVE, (PLANAR_DISK_CLOSEST,)),
     (PLANAR_CONVEX_CLOSEST_ARCHIVE, (PLANAR_CONVEX_CLOSEST,)),
+    (PLANAR_CONIC_CONVEX_ARCHIVE,(PLANAR_CONIC_CONVEX_CLOSEST,)),
+    (PLANAR_SPLINE_CONVEX_ARCHIVE,(PLANAR_SPLINE_CONVEX_CLOSEST,)),
+    (PLANAR_CONIC_ROUND_ARCHIVE,PLANAR_CONIC_ROUND_MODES),
+    (PLANAR_SPLINE_ROUND_ARCHIVE,PLANAR_SPLINE_ROUND_MODES),
+    (SPLINE_CYLINDER_ARCHIVE,(SPLINE_CYLINDER_CLOSEST,)),
     (PLANAR_POLYGON_CLOSEST_ARCHIVE, (PLANAR_POLYGON_CLOSEST,)),
     (PLANAR_ANNULUS_CLOSEST_ARCHIVE, (PLANAR_ANNULUS_CLOSEST,)),
     (CONE_VECTOR_LINK_VERSION,VECTOR_CONE_MODES),
@@ -874,7 +905,7 @@ def _uses_independent_surface_projection(manifest):
     return False
 
 
-def _uses_freeform_face_pair(manifest):
+def _uses_face_pair_kinds(manifest,kinds):
     for args in _feature_records(manifest, 'planar_sketch'):
         links = args.get('links')
         if not isinstance(links, list):
@@ -887,7 +918,7 @@ def _uses_freeform_face_pair(manifest):
                 if not isinstance(ref, dict):
                     continue
                 descriptor = ref if ref.get('kind') == SURFACE_SUPPORT_REFERENCE else ref.get('local')
-                if isinstance(descriptor, dict) and descriptor.get('geometry') in tuple(kind.name for kind in FREEFORM_SECTION_KINDS):
+                if isinstance(descriptor, dict) and descriptor.get('geometry') in tuple(kind.name for kind in kinds):
                     return True
     return False
 
@@ -898,8 +929,9 @@ def _advanced_projection_archive_version(manifest):
     version = max((version for version, modes in _PROJECTION_ARCHIVE_MODES
                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), default=0)
     surface_support_version = SURFACE_SUPPORT_PROJECTION_ARCHIVE if _uses_independent_surface_projection(manifest) else 0
-    freeform_pair_version = FREEFORM_SECTION_ARCHIVE if _uses_freeform_face_pair(manifest) else 0
-    version = max(version, detached_group_version, occurrence_version, surface_support_version, freeform_pair_version)
+    freeform_pair_version = FREEFORM_SECTION_ARCHIVE if _uses_face_pair_kinds(manifest,FREEFORM_SECTION_KINDS) else 0
+    generated_pair_version=GENERATED_SECTION_ARCHIVE if _uses_face_pair_kinds(manifest,GENERATED_SECTION_KINDS) else 0
+    version = max(version, detached_group_version, occurrence_version, surface_support_version, freeform_pair_version, generated_pair_version)
     if version < 96 and any(isinstance(links := args.get('links'), list)
                              and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
                                      for link in links)
@@ -1245,6 +1277,48 @@ def _uses_advanced_seam_heal(manifest):
     return any(HEAL_ADVANCED_PARTITIONS in args for args in _feature_records(manifest, 'delete_face_heal'))
 
 
+from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT,CLOSEST_ROUND_CURVES_SPLIT_VERSION
+
+
+from UI.model.native_face_pattern import FACE_MIXED_SEEDS,FACE_MIXED_SEEDS_ARCHIVE
+from UI.model.entity_mirror import MIXED_FACE_MIRROR_ARCHIVE
+
+
+from UI.model.modeled_taper_pipe_thread import MODELED_TAPER_TAP,MODELED_TAPER_TAP_ARCHIVE,MODELED_TAPER_SINK_ARCHIVE
+
+from UI.model.stepped_round_offsets import (STEPPED_ROUND_PROFILE,STEPPED_ROUND_ARCHIVE,STEPPED_ROUND_REPLACEMENT,STEPPED_ROUND_REPLACEMENT_ARCHIVE)
+
+def _uses_stepped_round_replacement(manifest):
+    return any(STEPPED_ROUND_REPLACEMENT in args for args in _feature_records(manifest,'replace_face'))
+
+def _uses_stepped_round_offsets(manifest):
+    return any(STEPPED_ROUND_PROFILE in args for args in _feature_records(manifest,'press_pull'))
+
+def _uses_modeled_taper_sink(manifest):
+    return any(MODELED_TAPER_TAP in args and args.get('hole_kind')=='countersink'
+               for args in _feature_records(manifest,'hole'))
+
+
+def _uses_modeled_taper_tap(manifest):
+    return any(MODELED_TAPER_TAP in args for args in _feature_records(manifest,'hole'))
+
+
+def _uses_mixed_face_mirror(manifest):
+    return any(FACE_MIXED_SEEDS in args for args in _feature_records(manifest,'material_mirror'))
+
+
+def _uses_mixed_face_pattern(manifest):
+    return any(FACE_MIXED_SEEDS in args for args in _feature_records(manifest,'face_pattern'))
+
+
+def _uses_closest_round_curves_split(manifest):
+    for args in _feature_records(manifest,'split_face'):
+        groups=args.get('split_face_groups',[args])
+        if isinstance(groups,list) and any(isinstance(row,dict) and CLOSEST_ROUND_CURVES_SPLIT in row for row in groups):
+            return True
+    return False
+
+
 def _uses_cone_vector_split(manifest):
     for args in _feature_records(manifest, 'split_face'):
         groups = args.get('split_face_groups',[args])
@@ -1471,14 +1545,14 @@ from UI.model.sheet_corner_relief import ASYMMETRIC_RELIEF_ARCHIVE
 from UI.model.sheet_perimeter_relief import PERIMETER_RELIEF, PERIMETER_RELIEF_ARCHIVE
 
 _SHEET_ARCHIVE_VERSIONS = (145, 146, 147, 148, 152, 153, 158, 167, 168, 169, 180, 181, 182, 183, 214,
-                           TEARDROP_HEM_ARCHIVE, ASYMMETRIC_RELIEF_ARCHIVE, PERIMETER_RELIEF_ARCHIVE)
+                           TEARDROP_HEM_ARCHIVE, CLOSED_HEM_ARCHIVE, ASYMMETRIC_RELIEF_ARCHIVE, PERIMETER_RELIEF_ARCHIVE)
 
 
 def _sheet_archive_version(manifest):
     from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
     from UI.model.sheet_corner_relief import (CORNER_BASE_CUTOUTS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH,
                                               CORNER_Y_SETBACK)
-    from UI.model.sheet_edge_flange import FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT, FLANGE_TARGET_PLANE, TEARDROP_HEM
+    from UI.model.sheet_edge_flange import FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT, FLANGE_TARGET_PLANE, TEARDROP_HEM, CLOSED_HEM
     from UI.model.sheet_unfold import FOLD_HISTORY_KINDS, UNFOLD_HOLE_KIND
 
     required = 0
@@ -1488,7 +1562,8 @@ def _sheet_archive_version(manifest):
                            else 145)
     for args in _feature_records(manifest, 'sheet_edge_flange'):
         relieved = bool((RELIEF_KEYS | {RELIEF_MODE}) & args.keys())
-        required = max(required, TEARDROP_HEM_ARCHIVE if TEARDROP_HEM in args
+        required = max(required, CLOSED_HEM_ARCHIVE if CLOSED_HEM in args
+                       else TEARDROP_HEM_ARCHIVE if TEARDROP_HEM in args
                        else 181 if FLANGE_PROJECTED_HEIGHT in args and relieved
                        else 180 if FLANGE_PROJECTED_HEIGHT in args
                        else 153 if FLANGE_HEIGHT_DATUM in args
@@ -1511,9 +1586,12 @@ def _sheet_archive_version(manifest):
 
 from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY,COONS_PATCH_ARCHIVE
 
+from UI.model.revolve_surface_limit import REVOLVE_SURFACE_LIMIT_ARCHIVE,revolve_surface_limit_used
+from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP_ARCHIVE,round_rib_used,CONVEX_RIB_WEB_STOP_ARCHIVE,convex_reinforcement_used)
+
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
                              202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
-                             PARAMETRIC_SURFACE_EXTEND_VERSION, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE)
+                             PARAMETRIC_SURFACE_EXTEND_VERSION, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE)
 
 
 def _surface_archive_version(manifest):
@@ -1532,6 +1610,9 @@ def _surface_archive_version(manifest):
         (187, (BOUNDARY_PATCH_KIND,), lambda args: ANALYTIC_PATCH_BOUNDARY in args),
         (188, (BOUNDARY_PATCH_KIND,), lambda args: SPATIAL_PATCH_BOUNDARY in args),
         (COONS_PATCH_ARCHIVE,(BOUNDARY_PATCH_KIND,),lambda args: COONS_SPATIAL_BOUNDARY in args),
+        (REVOLVE_SURFACE_LIMIT_ARCHIVE,('revolve',),revolve_surface_limit_used),
+        (ROUND_RIB_STOP_ARCHIVE,('rib',),round_rib_used),
+        (CONVEX_RIB_WEB_STOP_ARCHIVE,('rib','web'),convex_reinforcement_used),
         (189, CYLINDRICAL_THICKEN_KINDS, lambda args: CYLINDRICAL_SECTOR_THICKEN in args),
         (190, (CYLINDER_EXTEND_KIND,), lambda args: CYLINDER_SECTOR_EXTEND in args),
         (191, (UNTRIM_KIND,), lambda args: args.get('remove') == SELECTIVE_UNTRIM),
@@ -1550,6 +1631,7 @@ def _surface_archive_version(manifest):
         (213, (UNTRIM_KIND,), lambda args: args.get('remove') == NATIVE_UNTRIM),
         (MANIFOLD_STITCH_ARCHIVE_VERSION, (CLOSED_STITCH_KIND,), lambda args: args.get('mode') == MANIFOLD_STITCH_MODE),
         (PARAMETRIC_SURFACE_EXTEND_VERSION, (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND), None),
+        (GENERATED_SURFACE_RANGE_ARCHIVE,(EXTEND_PARAMETRIC_SURFACE_KIND,TRIM_PARAMETRIC_SURFACE_KIND),generated_range_used),
         (FREEFORM_OFFSET_ARCHIVE, (FREEFORM_OFFSET_KIND,), None),
         (FREEFORM_THICKEN_ARCHIVE, (FREEFORM_THICKEN_KIND,), None),
     )
@@ -1803,6 +1885,20 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
                               HEAL_ADVANCED_PARTITIONS_VERSION if _uses_advanced_seam_heal(manifest) else 0,
                               CONE_VECTOR_SPLIT_VERSION if _uses_cone_vector_split(manifest) else 0,
+                              CLOSEST_ROUND_CURVES_SPLIT_VERSION if _uses_closest_round_curves_split(manifest) else 0,
+                              FACE_MIXED_SEEDS_ARCHIVE if _uses_mixed_face_pattern(manifest) else 0,
+                              MIXED_FACE_MIRROR_ARCHIVE if _uses_mixed_face_mirror(manifest) else 0,
+                              MODELED_TAPER_TAP_ARCHIVE if _uses_modeled_taper_tap(manifest) else 0,
+                              MODELED_TAPER_SINK_ARCHIVE if _uses_modeled_taper_sink(manifest) else 0,
+                              CURVED_RAIL_SCALE_ARCHIVE if _uses_curved_rail_scale(manifest) else 0,
+                              INTERIOR_GUIDE_ARCHIVE if interior_guide_archive_used(manifest) else 0,
+                              INDEPENDENT_GUIDE_ARCHIVE if independent_guide_archive_used(manifest) else 0,
+                              ISO_GUIDE_PATH_ARCHIVE if iso_guide_path_archive_used(manifest) else 0,
+                              DIRECT_DOCUMENT_ARCHIVE if validate_direct_document_archive(manifest) else 0,
+                              COMPONENT_EXTRUDE_ARCHIVE if component_extrude_archive_used(manifest) else 0,
+                              COMPONENT_DATUM_ARCHIVE if component_datum_archive_used(manifest) else 0,
+                              STEPPED_ROUND_ARCHIVE if _uses_stepped_round_offsets(manifest) else 0,
+                              STEPPED_ROUND_REPLACEMENT_ARCHIVE if _uses_stepped_round_replacement(manifest) else 0,
                               ADVANCED_SOLID_OFFSETS_VERSION if _uses_advanced_solid_offsets(manifest) else 0,
                               SPLIT_FACE_TOOL_OPTIONS_VERSION if _uses_split_face_tool_options(manifest) else 0,
                               HEAL_CURVED_MOUTHS_VERSION if _uses_curved_blind_mouths(manifest) else 0,
@@ -2264,7 +2360,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          DRAFT_FACE_ANGLES_VERSION, ROUND_SHELL_WALLS_VERSION,
                                                                          ROUND_PAIR_ANGLES_VERSION, BOUNDARY_FILL_GROUPS_VERSION,
                                                                          HEAL_CURVED_MOUTHS_VERSION, SPLIT_FACE_TOOL_OPTIONS_VERSION,
-                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION,
+                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE,
                                                                          CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
                                                                          DESIGN_INTENT_ARCHIVE_VERSION,
                                                                          COMPONENT_OPACITY_ARCHIVE_VERSION,
@@ -2381,6 +2477,48 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= HEAL_ADVANCED_PARTITIONS_VERSION
                     and _uses_advanced_seam_heal(manifest) != (version == HEAL_ADVANCED_PARTITIONS_VERSION)):
                 raise ValueError('Invalid advanced seam healing archive version.')
+            if (version <= COMPONENT_DATUM_ARCHIVE
+                    and component_datum_archive_used(manifest)!=(version==COMPONENT_DATUM_ARCHIVE)):
+                raise ValueError('Invalid component construction archive version.')
+            if (version <= COMPONENT_EXTRUDE_ARCHIVE
+                    and component_extrude_archive_used(manifest)!=(version==COMPONENT_EXTRUDE_ARCHIVE)):
+                raise ValueError('Invalid component Extrude archive version.')
+            if (version <= DIRECT_DOCUMENT_ARCHIVE
+                    and validate_direct_document_archive(manifest)!=(version==DIRECT_DOCUMENT_ARCHIVE)):
+                raise ValueError('Invalid direct modeling document archive version.')
+            if (version <= ISO_GUIDE_PATH_ARCHIVE
+                    and iso_guide_path_archive_used(manifest)!=(version==ISO_GUIDE_PATH_ARCHIVE)):
+                raise ValueError('Invalid native isocurve Sweep path archive version.')
+            if (version <= INDEPENDENT_GUIDE_ARCHIVE
+                    and independent_guide_archive_used(manifest)!=(version==INDEPENDENT_GUIDE_ARCHIVE)):
+                raise ValueError('Invalid independent Sweep guide archive version.')
+            if (version <= INTERIOR_GUIDE_ARCHIVE
+                    and interior_guide_archive_used(manifest)!=(version==INTERIOR_GUIDE_ARCHIVE)):
+                raise ValueError('Invalid exact interior guide archive version.')
+            if (version <= CURVED_RAIL_SCALE_ARCHIVE
+                    and _uses_curved_rail_scale(manifest)!=(version==CURVED_RAIL_SCALE_ARCHIVE)):
+                raise ValueError('Invalid exact curved rail archive version.')
+            if (version <= MODELED_TAPER_SINK_ARCHIVE
+                    and _uses_modeled_taper_sink(manifest)!=(version==MODELED_TAPER_SINK_ARCHIVE)):
+                raise ValueError('Invalid modeled NPT countersink archive version.')
+            if (version <= STEPPED_ROUND_REPLACEMENT_ARCHIVE
+                    and _uses_stepped_round_replacement(manifest)!=(version==STEPPED_ROUND_REPLACEMENT_ARCHIVE)):
+                raise ValueError('Invalid stepped round replacement archive version.')
+            if (version <= STEPPED_ROUND_ARCHIVE
+                    and _uses_stepped_round_offsets(manifest)!=(version==STEPPED_ROUND_ARCHIVE)):
+                raise ValueError('Invalid stepped round offset archive version.')
+            if (version <= MODELED_TAPER_TAP_ARCHIVE
+                    and _uses_modeled_taper_tap(manifest)!=(version==MODELED_TAPER_TAP_ARCHIVE)):
+                raise ValueError('Invalid modeled NPT archive version.')
+            if (version <= MIXED_FACE_MIRROR_ARCHIVE
+                    and _uses_mixed_face_mirror(manifest) != (version == MIXED_FACE_MIRROR_ARCHIVE)):
+                raise ValueError('Invalid mixed Face Mirror archive version.')
+            if (version <= FACE_MIXED_SEEDS_ARCHIVE
+                    and _uses_mixed_face_pattern(manifest) != (version == FACE_MIXED_SEEDS_ARCHIVE)):
+                raise ValueError('Invalid mixed Face Pattern archive version.')
+            if (version <= CLOSEST_ROUND_CURVES_SPLIT_VERSION
+                    and _uses_closest_round_curves_split(manifest) != (version == CLOSEST_ROUND_CURVES_SPLIT_VERSION)):
+                raise ValueError('Invalid extended closest round curve Split Face archive version.')
             if (version <= CONE_VECTOR_SPLIT_VERSION
                     and _uses_cone_vector_split(manifest) != (version == CONE_VECTOR_SPLIT_VERSION)):
                 raise ValueError('Invalid exact cone line Split Face archive version.')
