@@ -236,7 +236,15 @@ class LoftResultScopeTest(unittest.TestCase):
         with patch.object(manager, 'selected_sketch_operation_inputs', return_value=(selections, [])):
             active = LoftDialog(manager, host.window)
         host.show_scene_operation(active, active.windowTitle())
-        self.assertEqual(active.operation.count(), 1)
+        self.assertEqual([active.operation.itemData(i) for i in range(active.operation.count())],
+                         ['new_body', 'join', 'cut', 'intersect'])
+        self.assertEqual(active.component_target.currentData()['body'], f'body:{new.id}')
+        active.operation.setCurrentIndex(active.operation.findData('cut'))
+        self.assertFalse(active.ok.isEnabled())
+        self.assertIsNone(active.candidate)
+        self.assertIn('owned by the active component', active.message.text())
+        self.assertIs(manager.parametric_graph, result)
+        active.operation.setCurrentIndex(active.operation.findData('new_body'))
         self.assertTrue(active.ok.isEnabled(), active.message.text())
         active.accept()
         result = manager.parametric_graph
