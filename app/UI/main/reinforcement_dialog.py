@@ -14,6 +14,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.reinforcement import REINFORCEMENT_OPTIONS
+from UI.model.reinforcement_directional_limit import DIRECTIONAL_PRISM_STOP
 from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP,CONVEX_RIB_WEB_STOP,certified_round_stock,certified_convex_stock)
 from UI.model.sketch_sweep import sweep_curves
 
@@ -120,6 +121,11 @@ class ReinforcementDialog(QtWidgets.QDialog):
         self.convex_stop.setChecked(bool(opts.get(CONVEX_RIB_WEB_STOP,not editing)))
         self.convex_stop.setToolTip(tr('Stop at the first contact with a certified convex planar or round target.'))
         form.addRow('',self.convex_stop)
+        self.directional_stop=QtWidgets.QCheckBox(tr('Exact directional target'))
+        self.directional_stop.setObjectName('reinforcementDirectionalPrismStop')
+        self.directional_stop.setChecked(bool(opts.get(DIRECTIONAL_PRISM_STOP,False)))
+        self.directional_stop.setToolTip(tr('Support a uniform prism or turned stock only if each advancing ray meets one material interval.'))
+        form.addRow('',self.directional_stop)
         self.flip = QtWidgets.QCheckBox(tr('Flip Direction'))
         self.flip.setChecked(bool(saved.get('flip', False)))
         form.addRow('', self.flip)
@@ -167,6 +173,7 @@ class ReinforcementDialog(QtWidgets.QDialog):
         self.flip.toggled.connect(self.schedule)
         self.round_stop.toggled.connect(self.schedule)
         self.convex_stop.toggled.connect(self.schedule)
+        self.directional_stop.toggled.connect(self.schedule)
         for field in self.fields.values():
             field.valueChanged.connect(self.schedule)
             field.editingFinished.connect(self.schedule)
@@ -215,8 +222,9 @@ class ReinforcementDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.fields['root_radius'], join)
         self.form.setRowVisible(self.fields['depth'], not next_face)
         round_mode,convex_mode=self._stop_modes() if next_face else (False,False)
-        self.form.setRowVisible(self.round_stop,round_mode)
-        self.form.setRowVisible(self.convex_stop,convex_mode)
+        self.form.setRowVisible(self.round_stop,round_mode and not self.directional_stop.isChecked())
+        self.form.setRowVisible(self.convex_stop,convex_mode and not self.directional_stop.isChecked())
+        self.form.setRowVisible(self.directional_stop,bool(self.extent.currentData()))
 
     def schedule(self, *_):
         self._sync_rows()
@@ -242,7 +250,9 @@ class ReinforcementDialog(QtWidgets.QDialog):
             options['target'] = self.targets.currentData()
         if to_next:
             round_mode,convex_mode=self._stop_modes()
-            if round_mode and self.round_stop.isChecked():
+            if self.directional_stop.isChecked():
+                options[DIRECTIONAL_PRISM_STOP]=True
+            elif round_mode and self.round_stop.isChecked():
                 options[ROUND_RIB_STOP]=True
             elif convex_mode and self.convex_stop.isChecked():
                 options[CONVEX_RIB_WEB_STOP]=True

@@ -20,7 +20,7 @@ def tangent_endpoints(graph, sketch_id, point):
 
 def tangent_source(graph, sketch_id, index, end):
     # Fit point insertion already protects unstable span/profile identities.
-    params, entity, curve = insertion_source(graph, sketch_id, index, inserting=False, allow_interior=True)
+    params, entity, curve = insertion_source(graph, sketch_id, index, inserting=False, allow_interior=True, allow_profile_tangent=True)
     if type(end) is not int or end not in (0, 1):
         raise ValueError('Choose the first or last fit point.')
     return params, entity, curve
@@ -39,7 +39,7 @@ def tangent_graph(graph, sketch_id, index, end, derivative=None):
         return graph
     boundary[end] = candidate_derivative.tolist()
     entity[END_TANGENTS] = boundary
-    return _validate_tangent_edit(graph, sketch_id, params)
+    return _validate_tangent_edit(graph, sketch_id, params, endpoint_index=index)
 
 
 def remove_tangent_handle(graph, sketch_id, index, end):
@@ -50,10 +50,10 @@ def remove_tangent_handle(graph, sketch_id, index, end):
     boundary[end] = None
     if not any(value is not None for value in boundary):
         del entity[END_TANGENTS]
-    return _validate_tangent_edit(graph, sketch_id, params)
+    return _validate_tangent_edit(graph, sketch_id, params, endpoint_index=index)
 
 
-def _validate_tangent_edit(graph, sketch_id, params):
+def _validate_tangent_edit(graph, sketch_id, params, *, endpoint_index=None):
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
     before, after = (value.results[sketch_id].constraint_status.points for value in (graph, candidate))
@@ -61,7 +61,11 @@ def _validate_tangent_edit(graph, sketch_id, params):
         raise ValueError('Editing this tangent would move existing fit points.')
     if set(candidate.blocked) != set(graph.blocked) or set(candidate.link_issues) != set(graph.link_issues):
         raise ValueError('Editing this tangent would break a sketch dependency.')
-    if candidate.results[sketch_id].profiles:
+    if graph.results[sketch_id].profiles and endpoint_index is not None:
+        from UI.model.sketch_fit_profile_tangent import certify_profile_tangent
+        certify_profile_tangent(candidate.results[sketch_id],params['entities'],endpoint_index,
+                                graph.results[sketch_id].profile_keys[0])
+    elif candidate.results[sketch_id].profiles:
         raise ValueError('The edited spline would create a closed profile.')
     return candidate
 

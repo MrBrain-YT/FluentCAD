@@ -8,6 +8,7 @@ from UI.model.delete_face_heal import DELETE_FACE_HEAL_KIND, MAX_HEAL_FACES, del
 from UI.model.dual_prismatic_caps import DUAL_CAP_REPLACEMENT, replace_both_prismatic_caps
 from UI.model.geometry_references import resolve_reference
 from UI.model.heal_blind_pockets import HEAL_BLIND_POCKETS, HEAL_CURVED_MOUTHS, heal_blind_pockets
+from UI.model.heal_partitioned_mouth import HEAL_PARTITIONED_MOUTHS,heal_partitioned_blind_mouths
 from UI.model.heal_face_partitions import HEAL_PARTITIONS, heal_face_partitions
 from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS
 from UI.model.heal_prismatic_openings import heal_prismatic_openings
@@ -16,12 +17,17 @@ from UI.model.move_face_groups import (
     FaceMotion, MOTION_VECTORS, MOVE_FACE_GROUPS, MOVE_OPENING_GROUPS, move_group_records,
     review_move_face_groups, review_move_opening_groups,
 )
+from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_POCKETS,MOVE_CURVED_BLIND_GROUPS,move_curved_blind_pockets
+from UI.model.move_blind_pockets import MOVE_BLIND_POCKETS,MOVE_BLIND_POCKET_GROUPS,move_complete_blind_pockets
 from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS, move_prismatic_openings
 from UI.model.replace_face import MAX_REPLACE_FACES, REPLACE_FACE_KIND, replace_planar_support_sets
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT, replace_prismatic_cap
 from UI.model.prismatic_side_walls import (
     PRISMATIC_SIDE_WALLS, WallTarget, apply_prismatic_wall_targets, moved_wall_target,
 )
+from UI.model.replace_round_prism_cap import ROUND_PRISMATIC_CAP,replace_prismatic_cap_with_round,replace_mixed_prismatic_caps,round_prism_cap_pair
+from UI.model.replace_spline_cap import SPLINE_CAP_REPLACEMENT,replace_prismatic_cap_with_spline,replace_both_prismatic_caps_with_splines,spline_iso_target
+from UI.model.replace_round_support import SPHERICAL_BAND_TRANSITION,spherical_band_transition
 from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ROUND_SUPPORT_TYPES
 from UI.model.surface_body import SurfaceBody
 from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT, replace_tilted_prismatic_cap
@@ -92,7 +98,7 @@ def replacement_sets(parameters):
         records = [parameters]
     for record in records:
         required = {'target_faces', 'replacement', 'extend_replacement'}
-        modes = set() if coordinated or PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT, TILTED_CAP_REPLACEMENT}
+        modes = set() if coordinated or PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT, TILTED_CAP_REPLACEMENT,SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}
         if (not isinstance(record, dict) or set(record) - modes != required
                 or any(record.get(flag, True) is not True for flag in modes)
                 or len(modes.intersection(record)) > 1):
@@ -109,12 +115,12 @@ def all_face_targets(kind, parameters, source, source_id, names):
         return indices
     if kind != REPLACE_FACE_KIND:
         return resolve_face_targets(parameters.get('target_faces'), source, source_id, names,
-                                    pinned=bool({HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,
+                                    pinned=bool({HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,
                                                  HEAL_BLIND_POCKETS, PRISMATIC_SIDE_WALLS, HEAL_ADVANCED_PARTITIONS}.intersection(parameters)))
     selected = [index for record in replacement_sets(parameters)
                 for index in resolve_face_targets(record['target_faces'], source, source_id, names,
                                                   pinned=bool({COORDINATED_REPLACEMENT,DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT}.intersection(parameters))
-                                                  or TILTED_CAP_REPLACEMENT in record)]
+                                                  or {TILTED_CAP_REPLACEMENT,SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}.intersection(record))]
     if len(selected) > MAX_REPLACE_FACES:
         raise ValueError(f'Select at most {MAX_REPLACE_FACES} target faces.')
     if len(set(selected)) != len(selected):
@@ -148,22 +154,31 @@ def _replace_sets(source, parameters, source_id, names, results):
     dual = DUAL_CAP_REPLACEMENT in parameters
     for record in replacement_sets(parameters):
         tilted = record.get(TILTED_CAP_REPLACEMENT, False)
-        picks = resolve_face_targets(record['target_faces'], source, source_id, names, pinned=tilted or dual)
+        transition=record.get(SPHERICAL_BAND_TRANSITION,False)
+        spline=record.get(SPLINE_CAP_REPLACEMENT,False)
+        round_cap=record.get(ROUND_PRISMATIC_CAP,False)
+        picks = resolve_face_targets(record['target_faces'], source, source_id, names, pinned=tilted or dual or transition or spline or round_cap)
         replacement, replacement_owner = replacement_geometry(record['replacement'], source, source_id, names, results,
-                                                               pinned=tilted or dual)
+                                                               pinned=tilted or dual or transition or spline or round_cap)
         owners = {body_index_for_face(source, index) for index in picks}
         if replacement_owner in owners:
             raise ValueError('Pick a replacement face on a different solid, or use a plane or surface.')
         analytic = record.get(ANALYTIC_REPLACEMENT, False)
         review_curved = isinstance(replacement, cad.Face) and replacement.geom_type in ROUND_SUPPORT_TYPES
         curved_source = any(source.faces()[pick].geom_type in (cad.GeomType.CONE, cad.GeomType.SPHERE) for pick in picks)
-        if analytic != (review_curved and (replacement.geom_type != cad.GeomType.CYLINDER or curved_source)):
+        if spline and (not spline_iso_target(replacement) or len(picks)!=1 or source.faces()[picks[0]].geom_type!=cad.GeomType.PLANE):
+            raise ValueError('Select one planar source cap and one finite native spline replacement.')
+        if transition and (not picks or not all(spherical_band_transition(source.faces()[pick],replacement) for pick in picks)):
+            raise ValueError('The reviewed spherical band and replacement types changed.')
+        if round_cap and (len(picks)!=1 or not round_prism_cap_pair(source.faces()[picks[0]],replacement)):
+            raise ValueError('Select one planar source cap and one native round replacement.')
+        if not round_cap and bool(analytic or transition) != (review_curved and (replacement.geom_type != cad.GeomType.CYLINDER or curved_source)):
             raise ValueError('The analytic replacement no longer matches the reviewed round wall and tool.')
         prism = 'tilted' if tilted else record.get(PRISMATIC_REPLACEMENT, False)
         if prism and not (isinstance(replacement, cad.Plane)
                           or isinstance(replacement, cad.Face) and replacement.geom_type == cad.GeomType.PLANE):
             raise ValueError('Preserving prismatic walls requires a parallel planar replacement.')
-        paired.append((picks, replacement, record['extend_replacement'], analytic, prism))
+        paired.append((picks,replacement,record['extend_replacement'],ROUND_PRISMATIC_CAP if round_cap else SPLINE_CAP_REPLACEMENT if spline else SPHERICAL_BAND_TRANSITION if transition else analytic,prism))
     if not dual and all(not analytic and not prism and
            (not isinstance(replacement, cad.Face) or replacement.geom_type not in ROUND_SUPPORT_TYPES)
            for _, replacement, _, analytic, prism in paired):
@@ -199,6 +214,27 @@ def _replace_sets(source, parameters, source_id, names, results):
                 raise ValueError('Select a planar cap to preserve prismatic walls.')
             operation = replace_tilted_prismatic_cap if prism == 'tilted' else replace_prismatic_cap
             output.append(operation(original, local[selected[0]], replacement, extend=extend))
+        elif any(mode==ROUND_PRISMATIC_CAP for _,_,_,mode,_ in jobs):
+            if len(jobs)==2 and all(len(indices)==1 and mode in (ROUND_PRISMATIC_CAP,SPLINE_CAP_REPLACEMENT)
+                                    for indices,_,_,mode,_ in jobs):
+                output.append(replace_mixed_prismatic_caps(original,[
+                    (local[indices[0]],replacement,extend,'round' if mode==ROUND_PRISMATIC_CAP else 'spline')
+                    for indices,replacement,extend,mode,_ in jobs]))
+            else:
+                if len(jobs)!=1 or len(jobs[0][0])!=1:
+                    raise ValueError('Use one reviewed cap or two opposite compatible caps on the solid.')
+                selected,replacement,extend,_,_=jobs[0]
+                output.append(replace_prismatic_cap_with_round(original,local[selected[0]],replacement,extend=extend))
+        elif any(mode==SPLINE_CAP_REPLACEMENT for _,_,_,mode,_ in jobs):
+            if len(jobs)==2 and all(len(indices)==1 and mode==SPLINE_CAP_REPLACEMENT
+                                    for indices,_,_,mode,_ in jobs):
+                output.append(replace_both_prismatic_caps_with_splines(original,[
+                    (local[indices[0]],replacement,extend) for indices,replacement,extend,_,_ in jobs]))
+            else:
+                if len(jobs)!=1 or len(jobs[0][0])!=1:
+                    raise ValueError('Replace one spline cap or both opposite spline caps on the reviewed solid.')
+                selected,replacement,extend,_,_=jobs[0]
+                output.append(replace_prismatic_cap_with_spline(original,local[selected[0]],replacement,extend=extend))
         elif any(isinstance(replacement, cad.Face) and replacement.geom_type in ROUND_SUPPORT_TYPES
                  for _, replacement, _, _, _ in jobs):
             if len(jobs) != 1:
@@ -207,7 +243,7 @@ def _replace_sets(source, parameters, source_id, names, results):
             if analytic:
                 if len(selected) != 1:
                     raise ValueError('Select one complete round wall on each reviewed body.')
-                output.append(replace_round_band(original, local[selected[0]], replacement, extend=extend))
+                output.append(replace_round_band(original,local[selected[0]],replacement,extend=extend,transition=analytic==SPHERICAL_BAND_TRANSITION))
             else:
                 replacement_body = replace_cylindrical_faces(original, selected, replacement, extend=extend)
                 output.extend(replacement_body.solids())
@@ -317,6 +353,14 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
         raise ValueError('Each selected face must belong to one unambiguous solid.')
     owners = tuple(sorted(owners))
     if kind == DELETE_FACE_HEAL_KIND:
+        if HEAL_PARTITIONED_MOUTHS in parameters:
+            allowed={'target_faces',HEAL_BLIND_POCKETS,HEAL_PARTITIONED_MOUTHS}
+            curved=HEAL_CURVED_MOUTHS in parameters
+            if curved:
+                allowed.add(HEAL_CURVED_MOUTHS)
+            if set(parameters)!=allowed or any(parameters[mode] is not True for mode in allowed-{'target_faces'}):
+                raise ValueError('Invalid partitioned blind pocket healing settings.')
+            return _edit_openings(source,indices,lambda b,f:heal_partitioned_blind_mouths(b,f,curved=curved)),owners
         if HEAL_CURVED_MOUTHS in parameters:
             if (set(parameters)!={'target_faces',HEAL_BLIND_POCKETS,HEAL_CURVED_MOUTHS}
                     or any(parameters[mode] is not True for mode in (HEAL_BLIND_POCKETS,HEAL_CURVED_MOUTHS))):
@@ -349,14 +393,19 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
                 tasks = [moved_wall_target(faces[i],group.translation,group.rotation,group.pivot)
                          for group in groups for i in group.indices]
                 return apply_prismatic_wall_targets(source,tasks), owners
-            review = review_move_opening_groups if MOVE_OPENING_GROUPS in parameters else review_move_face_groups
-            result, touched = review(source, groups)
+            if MOVE_CURVED_BLIND_GROUPS in parameters:
+                result,touched=review_move_opening_groups(source,groups,curved=True)
+            elif MOVE_BLIND_POCKET_GROUPS in parameters:
+                result,touched=review_move_opening_groups(source,groups,blind=True)
+            else:
+                review=review_move_opening_groups if MOVE_OPENING_GROUPS in parameters else review_move_face_groups
+                result,touched=review(source,groups)
             if touched != owners:
                 raise ValueError('Grouped Move Faces did not preserve the reviewed owner set.')
             return result, owners
         keys = ('translation', 'rotation', 'pivot')
         opening_mode = MOVE_THROUGH_OPENINGS in parameters
-        allowed = {MOVE_THROUGH_OPENINGS,PRISMATIC_SIDE_WALLS}.intersection(parameters)
+        allowed = {MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,PRISMATIC_SIDE_WALLS}.intersection(parameters)
         if (set(parameters) != {'target_faces', *keys, *allowed} or len(allowed) > 1
                 or any(parameters[mode] is not True for mode in allowed)
                 or any(not isinstance(parameters[key], list) or len(parameters[key]) != 3 for key in keys)):
@@ -365,6 +414,10 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
             faces = source.faces()
             vectors = [tuple(number(value,'angle' if key == 'rotation' else 'length') for value in parameters[key]) for key in keys]
             return apply_prismatic_wall_targets(source,[moved_wall_target(faces[i],*vectors) for i in indices]), owners
+        if {MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS}&allowed:
+            perform=move_curved_blind_pockets if MOVE_CURVED_BLIND_POCKETS in allowed else move_complete_blind_pockets
+            vectors=[tuple(number(value,'angle' if key=='rotation' else 'length') for value in parameters[key]) for key in keys]
+            return _edit_openings(source,indices,lambda b,f:perform(b,f,*vectors)),owners
         vectors = [tuple(number(value) for value in parameters[key]) for key in keys]
         if opening_mode:
             return _edit_openings(source, indices, lambda body, faces: move_prismatic_openings(body, faces, *vectors)), owners

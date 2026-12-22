@@ -439,7 +439,7 @@ def combine_solid(tool, operation, current_part, affected=None):
 
 def build_revolution(face, origin, direction, angle, operation='new_body', current_part=None, *,
                      second_angle=None, target=None, reverse=False, affected=None, project_axis=False,
-                     full_revolution=False):
+                     full_revolution=False,component_scope_index=None,capture_scope_provenance=False):
     if (type(full_revolution) is not bool
             or full_revolution and (angle != 360. or second_angle is not None or target is not None or reverse)):
         raise ValueError('Full Revolve requires exactly 360° and cannot use a second angle or target.')
@@ -474,6 +474,12 @@ def build_revolution(face, origin, direction, angle, operation='new_body', curre
             raise ValueError('The selected profile and axis do not produce a valid solid.')
         tools.append(tool)
     tool = tools[0] if len(tools) == 1 else _solid_result(tools[0].fuse(*tools[1:]))
+    if component_scope_index is not None:
+        from UI.model.component_extrude_scope import component_extrude_boolean
+        if affected is not None:
+            raise ValueError('Choose only one reviewed component Revolve target.')
+        reviewed=component_extrude_boolean(current_part,tool,component_scope_index,operation)
+        return reviewed if capture_scope_provenance else reviewed.shape
     return combine_solid(tool, operation, current_part, affected)
 
 
@@ -489,8 +495,8 @@ def _revolve_by_angle(face, axis, angle, second_angle):
 
 
 def _revolve_to_object(profile, axis, target, reverse):
-    from UI.model.surface_body import SurfaceBody
-    if isinstance(target, SurfaceBody):
+    from UI.model.surface_body import SurfaceBody,SewnSurfaceBody
+    if isinstance(target,(SurfaceBody,SewnSurfaceBody)):
         from UI.model.revolve_surface_limit import revolve_to_finite_surface
         return revolve_to_finite_surface(profile,axis,target,reverse)
     if isinstance(target, cad.Vertex):

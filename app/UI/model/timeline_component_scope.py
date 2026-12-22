@@ -230,6 +230,11 @@ def timeline_components(graph, features=None):
             name for name in prior_bodies.keys() & next_bodies.keys()
             if not prior_bodies[name].is_same(next_bodies[name])}
         tracked = {owners.get(identity) for identity in changed}
+        if feature.kind == 'combine':
+            from UI.model.component_combine_scope import consumed_component_combine_tools
+
+            for identity in consumed_component_combine_tools(feature):
+                owners.pop(identity, None)
         participants, unknown = _joint_participants(feature, results, names, creation_ids)
         tracked.update(participants)
         if removal is not None:

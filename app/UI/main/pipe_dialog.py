@@ -11,6 +11,8 @@ from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.expressions import model_expression
 from UI.model.feature_graph import Feature
+from UI.model.component_extrude_scope import active_extrude_targets
+from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
     PIPE_CURVE_TYPES, PIPE_KIND, pipe_input_edges, pipe_input_id, pipe_tangent_expansion, section_pipe_paths,
@@ -46,11 +48,16 @@ class PipeDialog(QtWidgets.QDialog):
         self.revision = self.graph.to_data()
         self.editing = editing
         self.component_occurrence = manager.active_component_occurrence
-        if editing and self.component_occurrence is not None:
-            raise ValueError('Activate Root before editing a saved Pipe.')
         self.source = self.graph.before(editing.id) if editing else self.graph
         settings = editing.parameters if editing else {}
         self.base_id = settings.get('base_id') if editing else self.source.latest_solid_id
+        self.saved_component_target=settings.get(COMPONENT_PIPE_TARGET)
+        if editing and self.component_occurrence is not None and (
+                self.saved_component_target is None or self.saved_component_target['occurrence']!=self.component_occurrence):
+            raise ValueError('Activate Root or the original owner before editing this Pipe.')
+        occurrence=self.saved_component_target['occurrence'] if self.saved_component_target else self.component_occurrence
+        self.component_targets=active_extrude_targets(self.source,occurrence) if self.base_id and occurrence is not None else ()
+        self.component_boolean=bool(self.saved_component_target or (editing is None and self.component_targets))
         self.curves = {}
         self.section_paths = {}
         for sketch_id, result in self.source.results.items():
@@ -143,14 +150,25 @@ class PipeDialog(QtWidgets.QDialog):
         form.addRow(tr('Section thickness'), self.thickness)
         self.operation = QtWidgets.QComboBox(self)
         self.operation.setObjectName('pipe-operation')
-        self.operation.addItem(tr('New Body'), 'new_body')
-        if self.base_id and self.component_occurrence is None:
+        if self.saved_component_target is None:
+            self.operation.addItem(tr('New Body'), 'new_body')
+        if self.base_id and (self.component_occurrence is None or self.component_boolean):
             for label, key in [('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
                 self.operation.addItem(tr(label), key)
         if editing is None and self.component_occurrence is None:
             self.operation.addItem(tr('New Component'), 'new_component')
         self.operation.setCurrentIndex(max(0, self.operation.findData(settings.get('operation', 'new_body'))))
         form.addRow(tr('Operation'), self.operation)
+        self.component_target=QtWidgets.QComboBox(self)
+        self.component_target.setObjectName('pipe-component-target')
+        self.component_target.addItem(tr('Select a reviewed component body'),None)
+        for index,record in self.component_targets:
+            self.component_target.addItem(tr('Body {number}').format(number=index+1),record)
+        if self.saved_component_target:
+            self.component_target.setCurrentIndex(max(0,self.component_target.findData(self.saved_component_target)))
+        elif len(self.component_targets)==1:
+            self.component_target.setCurrentIndex(1)
+        form.addRow(tr('Owned body'),self.component_target)
         self.component_name = QtWidgets.QLineEdit(self)
         self.component_name.setMaxLength(80)
         self.component_name.setPlaceholderText(tr('Pipe Component'))
@@ -207,6 +225,7 @@ class PipeDialog(QtWidgets.QDialog):
             control.toggled.connect(self._schedule)
         self.section.currentIndexChanged.connect(self._schedule)
         self.operation.currentIndexChanged.connect(self._schedule)
+        self.component_target.currentIndexChanged.connect(self._schedule)
         self.component_name.textEdited.connect(self._schedule)
         self.bodies.itemChanged.connect(self._schedule)
         self._update_section_paths()
@@ -393,9 +412,15 @@ class PipeDialog(QtWidgets.QDialog):
         if self.hollow.isChecked():
             params['thickness'] = self._value(self.thickness)
         if params['operation'] != 'new_body':
-            params['body_ids'] = [
-                self.bodies.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(self.bodies.count())
-                if self.bodies.item(i).checkState() == QtCore.Qt.CheckState.Checked]
+            if self.component_boolean:
+                record=self.component_target.currentData()
+                if not record:
+                    raise ValueError('Select a reviewed component body')
+                params[COMPONENT_PIPE_TARGET]=record
+            else:
+                params['body_ids'] = [
+                    self.bodies.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(self.bodies.count())
+                    if self.bodies.item(i).checkState() == QtCore.Qt.CheckState.Checked]
         return params
 
     def _station_plane(self, params, edges, source_id):
@@ -433,7 +458,8 @@ class PipeDialog(QtWidgets.QDialog):
         self._clear_preview()
         self.distance_handle.hide()
         self.form.setRowVisible(self.thickness, self.hollow.isChecked())
-        self.form.setRowVisible(self.bodies, self._model_operation() != 'new_body')
+        self.form.setRowVisible(self.bodies,self._model_operation()!='new_body' and not self.component_boolean)
+        self.form.setRowVisible(self.component_target,self._model_operation()!='new_body' and self.component_boolean)
         creating_component = self.operation.currentData() == 'new_component'
         self.form.setRowVisible(self.component_name, creating_component)
         if self._using_solid_edge() and not self.solid_path:

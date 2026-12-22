@@ -304,12 +304,16 @@ def pipe_section_axis(args, edges, results, all_body_names):
     return min((local.z_dir, local.y_dir, local.x_dir), key=lambda v: round(abs(v.dot(tangent)), 10))
 
 
-def rebuild_pipe(args, results, base, names, number, all_body_names):
+def pipe_tool(args,results,number,all_body_names):
     edges = pipe_input_edges(args, results, all_body_names)
-    tool = build_pipe_on_edges(
+    return build_pipe_on_edges(
         edges, section_axis=pipe_section_axis(args, edges, results, all_body_names),
         section=args.get('section', 'circular'),
         size=number(args.get('size', 10.)),
         thickness=number(args['thickness']) if 'thickness' in args else None,
         percent=number(args.get('percent', 100.)))
+
+
+def rebuild_pipe(args, results, base, names, number, all_body_names):
+    tool=pipe_tool(args,results,number,all_body_names)
     return apply_pipe(tool, args.get('operation', 'new_body'), base, names, args.get('body_ids'))

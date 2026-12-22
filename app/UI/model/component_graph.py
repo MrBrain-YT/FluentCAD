@@ -323,6 +323,12 @@ def component_occurrence_projection(graph, end=None):
                 name = member_name(feature.id, identity)
                 owner_by_body[name] = definition.identity
                 occurrence_by_body[name] = occurrence.identity
+        elif feature.kind == 'combine' and feature.id in graph.results:
+            from UI.model.component_combine_scope import consumed_component_combine_tools
+
+            for identity in consumed_component_combine_tools(feature):
+                owner_by_body.pop(identity, None)
+                occurrence_by_body.pop(identity, None)
         elif feature.kind in REMOVE_KINDS and feature.id in graph.results:
             creations.pop(feature.parameters['component'], None)
             for identity in feature.parameters['body_ids']:
@@ -473,7 +479,8 @@ def same_model_after_component_edit(previous, data):
             and list(filter(geometry_entry, before)) == list(filter(geometry_entry, after)))
 
 
-COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Inside an active component, use supported modeling tools and reviewed component Extrude.'
+COMPONENT_SCOPED_SOLID_TOOLS=frozenset(('extrude','revolve','sweep','loft','pipe','coil','combine','split_body','split_body_planes','split_face'))
+COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. In an active component, use an operation with a reviewed component target.'
 
 
 def active_component_creation(graph, occurrence):

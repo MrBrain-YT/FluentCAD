@@ -1,4 +1,6 @@
 """Body picking and reversible preview for the Combine command."""
+from dataclasses import replace
+
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.extrude_dialog import ExtrudeDialog
@@ -8,7 +10,13 @@ from UI.model.body_visibility import resolve_solid_body_reference, solid_body_re
 from UI.model.combine_bodies import combine_bodies
 from UI.model.combine_body_batch import COMBINE_BODY_BATCH, pack_combine_batch, prepare_combine_batch
 from UI.model.combine_body_groups import COMBINE_BODY_GROUPS, MAX_GROUPS, review_combine_groups
-from UI.model.feature_graph import FeatureGraph
+from UI.model.component_combine_multi import (
+    COMPONENT_COMBINE_MULTI, pack_component_combine_multi, review_component_combine_multi,
+)
+from UI.model.component_combine_scope import (
+    COMPONENT_COMBINE_SCOPE, combine_owner_members, combine_prefix, pack_component_combine,
+)
+from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.transforms import body_index_for_face
 
 
@@ -29,6 +37,22 @@ class CombineDialog(ExtrudeDialog):
         params = self._read_feature() if feature_id is not None else None
         self.source = self.graph.results[self.input_id] if params is not None else manager.current_part
         self.bodies = list(self.source.solids())
+        self.opening_occurrence = getattr(manager, 'active_component_occurrence', None)
+        saved_scope = (params.get(COMPONENT_COMBINE_SCOPE) or params.get(COMPONENT_COMBINE_MULTI)) if params else None
+        self.component_occurrence = self.opening_occurrence if params is None else (
+            saved_scope['occurrence'] if saved_scope is not None else None)
+        self.owned_indices = None
+        self.component_owner = None
+        if self.opening_occurrence is not None and self.opening_occurrence != self.component_occurrence:
+            raise ValueError('Activate the original component or Root to edit this Combine.')
+        self.component_prefix = None
+        if self.component_occurrence is not None:
+            self.component_prefix = self.graph if params is None else combine_prefix(self.graph, feature_id)
+            self.component_owner, members = combine_owner_members(
+                self.component_prefix, self.component_occurrence, self._active_names(), self.source)
+            if len(members) < 2:
+                raise ValueError('Component Combine requires two or more bodies owned by this occurrence.')
+            self.owned_indices = frozenset(index for index, _ in members)
         self.groups = list(params.get(COMBINE_BODY_GROUPS, ())) if params else []
         self.editing_group = None
         self.group_candidate_ok = False
@@ -38,6 +62,9 @@ class CombineDialog(ExtrudeDialog):
             self.target = manager.selected_body_index()
             self.tools = {body_index_for_face(self.source, face) for face in manager.selected_face_ids}
             self.tools.difference_update((None, self.target))
+            if self.owned_indices is not None:
+                self.target = self.target if self.target in self.owned_indices else None
+                self.tools.intersection_update(self.owned_indices)
         elif self.groups:
             self.target, self.tools = None, set()
         else:
@@ -155,7 +182,9 @@ class CombineDialog(ExtrudeDialog):
     def _sync_group_controls(self, *_):
         group_mode = bool(self.groups)
         selected = self.group_list.currentRow() >= 0
-        self.group_box.setVisible(self.graph is not None and not self.batch.isChecked() and (group_mode or len(self.bodies) >= 3))
+        available = len(self.bodies) if self.owned_indices is None else len(self.owned_indices)
+        self.group_box.setVisible(self.graph is not None and not self.batch.isChecked()
+                                  and (group_mode or available >= 3))
         for widget in (self.group_list, self.edit_group, self.remove_group):
             widget.setVisible(group_mode)
         self.discard_group.setVisible(group_mode and self._group_pending())
@@ -170,8 +199,8 @@ class CombineDialog(ExtrudeDialog):
             return
         names = self._active_names()
         try:
-            rows = self._group_rows(self._working_parameters(names))
-            review_combine_groups(self.source, names, rows, draft=True)
+            rows = self._group_rows(self._unscoped_working_parameters(names))
+            self._review_groups(names, rows)
         except (ValueError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
             return
@@ -281,6 +310,9 @@ class CombineDialog(ExtrudeDialog):
         index = body_index_for_face(self.source, face)
         if index is None:
             return
+        if self.owned_indices is not None and index not in self.owned_indices:
+            self.message.setText(self.translate('Choose a body owned by the active component.'))
+            return
         if self.pick_mode == 'target':
             if self.batch.isChecked():
                 self.batch_targets.symmetric_difference_update((index,))
@@ -295,15 +327,40 @@ class CombineDialog(ExtrudeDialog):
                 self.pick_mode = None
         self.update_preview()
 
+    def _pack_component_multi(self, recipe, *, draft=False):
+        return pack_component_combine_multi(self.component_owner, self.component_occurrence, recipe, draft=draft)
+
+    def _review_groups(self, names, rows):
+        if self.component_occurrence is None:
+            return review_combine_groups(self.source, names, rows, draft=True)
+        args = self._pack_component_multi({COMBINE_BODY_GROUPS: rows}, draft=True)
+        return review_component_combine_multi(self.component_prefix, self.source, names, args, draft=True)
+
+    def _scoped_shape(self, params):
+        if self.feature_id is not None:
+            candidate = self.graph.replacing(replace(self.graph.feature_step(self.feature_id), parameters=params))
+            identity = self.feature_id
+        else:
+            feature = Feature.create('Combine', 'combine', params, self.graph.latest_solid_id)
+            candidate = self.graph.inserting(len(self.features), [feature])
+            identity = feature.id
+        if identity not in candidate.results:
+            raise ValueError('The reviewed component Combine is blocked.')
+        self.candidate = candidate
+        return candidate.results[identity]
+
     def build_shape(self):
         if self.groups:
             self._require_current_graph()
             ready = self.target is not None and bool(self.tools)
             names = self._active_names()
-            work = self._working_parameters(names) if ready else None
-            self.reviewed_batch = review_combine_groups(self.source, names, self._group_rows(work), draft=True)
+            work = self._unscoped_working_parameters(names) if ready else None
+            self.reviewed_batch = self._review_groups(names, self._group_rows(work))
             self.group_candidate_ok = ready
-            if self.feature_id is not None and not self._group_pending() and len(self.groups) >= 2:
+            settled = not self._group_pending() and len(self.groups) >= 2
+            if settled and self.component_occurrence is not None:
+                return self._scoped_shape(self.feature_parameters(names))
+            if settled and self.feature_id is not None:
                 candidate = FeatureGraph.from_data(self.graph.to_data())
                 candidate.edit(self.feature_id, parameters=self.feature_parameters(names))
                 self.candidate = candidate
@@ -314,6 +371,13 @@ class CombineDialog(ExtrudeDialog):
             raise ValueError('Select a target body.')
         if not self.tools:
             raise ValueError('Select one or more tool bodies.')
+        if self.component_occurrence is not None:
+            self._require_current_graph()
+            names = self._active_names()
+            params = self.feature_parameters(names)
+            if batch:
+                self.reviewed_batch = review_component_combine_multi(self.component_prefix, self.source, names, params)
+            return self._scoped_shape(params)
         if batch:
             self._require_current_graph()
             names = (self.input_names if self.feature_id is not None else
@@ -339,7 +403,8 @@ class CombineDialog(ExtrudeDialog):
 
     def _require_current_graph(self):
         if (self.graph is None or self.graph is not self.manager.parametric_graph
-                or self.manager.current_part is not self.current_part or self.graph.features != self.features):
+                or self.manager.current_part is not self.current_part or self.graph.features != self.features
+                or getattr(self.manager, 'active_component_occurrence', None) != self.opening_occurrence):
             raise ValueError('The source model changed. Reopen reviewed Combine.')
 
     def feature_parameters(self, names):
@@ -347,10 +412,19 @@ class CombineDialog(ExtrudeDialog):
             self._require_current_graph()
             if len(self.groups) < 2 or self._group_pending():
                 raise ValueError('Add at least two groups and finish the current group before applying.')
-            return {COMBINE_BODY_GROUPS: list(self.groups)}
-        return self._working_parameters(names)
+            recipe = {COMBINE_BODY_GROUPS: list(self.groups)}
+            return recipe if self.component_occurrence is None else self._pack_component_multi(recipe)
+        recipe = self._unscoped_working_parameters(names)
+        if self.component_occurrence is None:
+            return recipe
+        if self.new_component.isChecked():
+            raise ValueError('Choose a target and tool bodies owned by the active component.')
+        if self.batch.isChecked():
+            return self._pack_component_multi(recipe)
+        return pack_component_combine(self.component_owner, self.component_occurrence, recipe['target'],
+                                      recipe['tools'], recipe['operation'], recipe['keep_tools'])
 
-    def _working_parameters(self, names):
+    def _unscoped_working_parameters(self, names):
         if self.batch.isChecked():
             return pack_combine_batch(self.source, names, self.batch_targets, self.tools,
                                       self.operation.currentData(), self.keep_tools.isChecked())
@@ -366,8 +440,11 @@ class CombineDialog(ExtrudeDialog):
         self.review_rows.clear()
         self.review_rows.hide()
         batch = self.batch.isChecked()
-        self.form.setRowVisible(self.batch, self.graph is not None and len(self.bodies) >= 3 and not self.groups)
-        self.form.setRowVisible(self.new_component, self.feature_id is None and self.graph is not None and not batch and not self.groups)
+        root = self.component_occurrence is None
+        available = len(self.bodies) if self.owned_indices is None else len(self.owned_indices)
+        self.form.setRowVisible(self.batch, self.graph is not None and available >= 3 and not self.groups)
+        self.form.setRowVisible(self.new_component, root and self.feature_id is None and self.graph is not None
+                                and not batch and not self.groups)
         self.form.setRowVisible(self.component_name, self.new_component.isChecked())
         target_chosen=bool(self.batch_targets) if batch else self.target is not None
         self.target_input.set_selection(

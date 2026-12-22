@@ -72,8 +72,14 @@ INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GRO
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
 PLANAR_CLOSEST = 'closest_planar'
 VECTOR_SPHERE_MODES = (*FULL_VECTOR_SPHERE_MODES, *VECTOR_PATCH_SPHERE_MODES)
-VECTOR_ROUND_MODES = (*VECTOR_CYLINDER_MODES, *VECTOR_SPHERE_MODES, *VECTOR_CONE_MODES)
-VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES)
+GENERATED_AXIAL_VECTOR='vector_axial_extrusion'
+GENERATED_AXIAL_CLOSEST='closest_axial_extrusion'
+GENERATED_AXIAL_SKETCH_ARCHIVE=386
+GENERATED_AXIAL_SKETCH_MODES=(GENERATED_AXIAL_VECTOR,GENERATED_AXIAL_CLOSEST)
+SPLINE_ISO_VECTOR_MODE='vector_iso_spline'
+SPLINE_ISO_VECTOR_ARCHIVE=387
+VECTOR_ROUND_MODES = (*VECTOR_CYLINDER_MODES, *VECTOR_SPHERE_MODES, *VECTOR_CONE_MODES,GENERATED_AXIAL_VECTOR)
+VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES,SPLINE_ISO_VECTOR_MODE)
 ADVANCED_SURFACE_SKETCH_MODES = (SPLINE_CYLINDER_CLOSEST,*PLANAR_SPLINE_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,*CURTAIN_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST, SKETCH_PAIR,
                                  *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
 _INTERSECTION_TARGET_MODES = {cad.GeomType.PLANE: 'intersection', cad.GeomType.CYLINDER: 'intersection_cylinder',
@@ -92,6 +98,7 @@ _LINEAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.SPHERE: 'closest_sphere',
     cad.GeomType.CONE: 'closest_cone',
     cad.GeomType.TORUS: TORUS_LINE_CLOSEST,
+    cad.GeomType.EXTRUSION: GENERATED_AXIAL_CLOSEST,
 }
 CLOSEST_CYLINDER_TRIM = 'closest_trim_cylinder'
 CLOSEST_CYLINDER_SECTOR_ARC = 'closest_sector_arc_cylinder'
@@ -941,7 +948,7 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
     if mode == FACE_PAIR_GROUP:
         return _two_face_group(link, sketch, source_names, target_shape, target_names)
     named = (named_surface_projection_curves
-             if mode in (*PARALLEL_CURVE_MODES, *CIRCULAR_CLOSEST_MODES, *SKEW_CURVE_MODES, *CURTAIN_MODES,
+             if mode in (SPLINE_ISO_VECTOR_MODE,*PARALLEL_CURVE_MODES, *CIRCULAR_CLOSEST_MODES, *SKEW_CURVE_MODES, *CURTAIN_MODES,
                          *SKETCH_PAIR_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST)
              else named_surface_projection_lines)
     source = dict(named(sketch)).get(link['curve'])
@@ -984,6 +991,15 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
             raise ValueError('Cylindrical Along Vector requires a cylindrical face.')
         result, _ = project_line_along_vector_to_cylinder(
             source, face, _direction(link['vector']), expected_mode=mode)
+    elif mode==SPLINE_ISO_VECTOR_MODE:
+        from UI.model.spline_iso_vector import project_line_to_spline_iso
+        result=project_line_to_spline_iso(source,face,_direction(link['vector']))
+    elif mode==GENERATED_AXIAL_VECTOR:
+        from UI.model.generated_split_projection import project_axial_line_to_extrusion
+        result=project_axial_line_to_extrusion(source,face,_direction(link['vector']))
+    elif mode==GENERATED_AXIAL_CLOSEST:
+        from UI.model.generated_split_projection import closest_axial_line_on_extrusion
+        result=closest_axial_line_on_extrusion(source,face)
     elif mode in VECTOR_CONE_MODES:
         result = project_line_along_vector_to_cone(source,face,_direction(link['vector']),expected_mode=mode)
     elif mode in VECTOR_PATCH_SPHERE_MODES:
@@ -1039,7 +1055,7 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
     else:
         result = exact_projection_on_planar_face(source, face, link.get('vector'))
     suffix = ('curve' if mode in (*PARALLEL_CURVE_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST)
-              else 'section' if mode in (*INTERSECTION_MODES[1:], *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
+              else 'section' if mode in (*INTERSECTION_MODES[1:], *VECTOR_ROUND_MODES, SPLINE_ISO_VECTOR_MODE,CLOSEST_SPATIAL_CYLINDER)
               else 'arc' if result.geom_type == cad.GeomType.CIRCLE else 'line')
     return LinkedSketchGeometry(((f"{link['id']}:{suffix}", result),), (), spatial=True)
 
@@ -1055,8 +1071,9 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     accepted = {cad.GeomType.PLANE}
     if closest:
         accepted.update(_CIRCULAR_CLOSEST_TARGET_MODES)
+        accepted.add(cad.GeomType.EXTRUSION)
     if vector is not None:
-        accepted.update((cad.GeomType.CYLINDER,cad.GeomType.SPHERE,cad.GeomType.CONE))
+        accepted.update((cad.GeomType.CYLINDER,cad.GeomType.SPHERE,cad.GeomType.CONE,cad.GeomType.EXTRUSION,cad.GeomType.BEZIER,cad.GeomType.BSPLINE))
     if intersection:
         accepted.update(_CURTAIN_TARGET_MODES)
     faces = projection_support_faces(target_shape)
@@ -1076,6 +1093,8 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     if (closest and curved and target_kind != cad.GeomType.PLANE
             and source.geom_type != cad.GeomType.CIRCLE and not ellipse_cylinder and not spline_cylinder):
         raise ValueError('On this curved face, Closest Point requires a line, coaxial circle or circular arc.')
+    if target_kind==cad.GeomType.EXTRUSION and not intersection and curved:
+        raise ValueError('Choose a straight source parallel to the native extrusion axis.')
     if ((preserve_trim or preserve_sector_arc or preserve_spatial)
             and (not closest or curved or target_kind != cad.GeomType.CYLINDER)):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
@@ -1131,6 +1150,10 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             mode = CYLINDER_PATCH_CIRCLE_CLOSEST
         elif curved and target_kind == cad.GeomType.CONE and not conical_sector(face)[4]:
             mode = CONE_PATCH_CIRCLE_CLOSEST
+    elif target_kind in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE):
+        mode=SPLINE_ISO_VECTOR_MODE
+    elif target_kind==cad.GeomType.EXTRUSION:
+        mode=GENERATED_AXIAL_VECTOR
     elif target_kind==cad.GeomType.CONE:
         _,mode = project_line_along_vector_to_cone(source,face,_direction(vector),with_mode=True)
     elif target_kind in (cad.GeomType.CYLINDER, cad.GeomType.SPHERE):

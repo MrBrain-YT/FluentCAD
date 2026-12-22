@@ -197,8 +197,17 @@ def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
                     {'kind':'coincident_origin','entities':[center_name]},
                     {'kind':'midpoint','entities':[center_name,[corners[0],corners[2]]]},
                 ))
+        if kind=='slot':
+            # The width handle is a real perpendicular station on the
+            # authored centerline, rather than a drifting projected point.
+            a,b,w=entity['points']
+            entered.append({'kind':'perpendicular','entities':[[a,b],[a,w]]})
         dimensions.extend(entered)
         entities.append(entity)
+    from UI.model.sketch_slot_centerline import centerline_entities
+    for index in range(len(entities)):
+        if entities[index]['type']=='slot':
+            centerline_entities(entities,index)
     constraints = []
     def serializable(value):
         if isinstance(value, (list, tuple, np.ndarray)):

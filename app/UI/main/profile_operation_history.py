@@ -121,7 +121,8 @@ class ProfileOperationHistory(ActionManager):
                     'direction': [evaluate_expression(str(x), variables) for x in args.get('axis_direction', (0, 1, 0))],
                 }
                 axis = self.coordinate_axis
-            dialog = RevolveDialog(self, self.indices, parent, axis=(axis, 'Saved axis') if axis else None)
+            dialog = RevolveDialog(self, self.indices, parent, axis=(axis, 'Saved axis') if axis else None,
+                                   saved_component_scope=args.get('component_revolve_scope'),hidden_body_ids=self.hidden_body_ids)
             if not axis:
                 _choose(dialog.axis, args.get('sketch_axis', 'horizontal'))
             dialog.project_axis.setChecked(args.get('project_axis', False))
@@ -129,10 +130,10 @@ class ProfileOperationHistory(ActionManager):
             if args.get('full_revolution') is True:
                 _choose(dialog.direction, 'full')
             elif target := args.get('target'):
-                _choose(dialog.direction, 'to_' + target['kind'])
+                _choose(dialog.direction, 'to_surface' if target['kind']=='surface_shell' else 'to_' + target['kind'])
                 if target['kind'] == 'plane':
                     _choose(dialog.limit_plane, target)
-                elif target['kind']=='surface':
+                elif target['kind'] in ('surface','surface_shell'):
                     _choose(dialog.limit_surface,target)
                 else:
                     dialog.limit_selection = target

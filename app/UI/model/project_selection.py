@@ -19,6 +19,7 @@ class ProjectSelection:
         self.changed = lambda: None
         self.outlines = {}
         self.components = set()
+        self._body_intent = None
         self.component_actors = {}
         self._component_cache = None
         self.surface_scene = None
@@ -35,6 +36,7 @@ class ProjectSelection:
         self._mesh_witnesses.clear()
         self._shell_region = None
         self.components.clear()
+        self.clear_body_intent()
         self.refresh_component_highlights()
 
     def _component_records(self):
@@ -222,6 +224,21 @@ class ProjectSelection:
                 if actor is not None:
                     self.manager.highlight_renderer.RemoveActor(actor)
 
+    def clear_body_intent(self):
+        self._body_intent = None
+
+    def _explicit_body_keys(self):
+        manager=self.manager
+        if self._body_intent is None:
+            return None
+        graph,part,faces,indices=self._body_intent
+        if (manager.parametric_graph is not graph or manager.current_part is not part
+                or frozenset(manager.selected_face_ids)!=faces or manager.selected_edge_indices
+                or manager.selected_vertices):
+            self.clear_body_intent()
+            return None
+        return {('body',index) for index in indices}
+
     def keys(self):
         manager = self.manager
         self.prune_surface_selection()
@@ -247,7 +264,10 @@ class ProjectSelection:
                         if not picked.isdisjoint(geometry))
             keys.update(key for key, name in manager.project_plane_names().items() if actors.get(name) in picked)
         part = manager.current_part
-        if part is not None and (manager.selected_face_ids or manager.selected_edge_indices or manager.selected_vertices):
+        explicit=self._explicit_body_keys()
+        if explicit is not None:
+            keys.update(explicit)
+        elif part is not None and (manager.selected_face_ids or manager.selected_edge_indices or manager.selected_vertices):
             manager._cache_body_topology()
             faces = {manager._body_faces[index] for index in manager.selected_face_ids}
             edges = {manager._body_edges[index] for index in manager.selected_edge_indices}
@@ -263,12 +283,14 @@ class ProjectSelection:
         if manager.sketch_editing or not manager.scene_selection_enabled():
             return False
         manager.clear_scene_selection(render=False)
+        intended_bodies=set()
         for key in keys:
             kind, identity = key
             if not manager.object_visibility.visible(project_object_category(manager, key)):
                 continue
             if kind == 'body':
-                self._select_body(identity)
+                if self._select_body(identity):
+                    intended_bodies.add(identity)
             elif kind == 'component':
                 if identity in self.component_index()[2]:
                     self.components.add(identity)
@@ -286,6 +308,9 @@ class ProjectSelection:
                     mesh = manager.project_plane_mesh(key)
                     if mesh is not None:
                         self._outline(key, mesh.extract_feature_edges())
+        if intended_bodies:
+            self._body_intent=(manager.parametric_graph,manager.current_part,
+                               frozenset(manager.selected_face_ids),frozenset(intended_bodies))
         self.refresh_component_highlights()
         manager._highlight_selected_faces(render=False)
         if self.outlines:
@@ -295,18 +320,19 @@ class ProjectSelection:
 
     def _select_body(self, index):
         manager = self.manager
-        if manager.current_part is None:
-            return
+        if (manager.current_part is None or type(index) is not int
+                or not 0<=index<len(manager.current_part.solids())):
+            return False
         face_indices = manager.solid_body_face_ids(index)
         if not face_indices:
-            return
+            return False
         actor = manager.plotter.actors.get('main_part')
         if actor is not None and actor.GetVisibility():
             visible_faces = manager._face_cache.present_faces(actor.mapper.dataset)
             shown = face_indices & visible_faces
             if shown:
                 manager.selected_face_ids.update(shown)
-                return
+                return True
         mesh = manager.canonical_body_subset(face_indices)
         if mesh is None or not mesh.n_points:
             mesh = b123d_to_pro_mesh(manager.current_part.solids()[index])
@@ -315,6 +341,7 @@ class ProjectSelection:
             self._outline(('body', index), edges)
         else:
             self._outline(('body', index), mesh, opacity=.25)
+        return ('body',index) in self.outlines
 
     def _select_sketch(self, key):
         manager = self.manager

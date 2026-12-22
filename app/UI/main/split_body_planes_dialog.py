@@ -12,6 +12,13 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import resolve_solid_body_reference, solid_body_reference
 from UI.model.expressions import evaluate_expression
+from UI.model.component_extrude_scope import _members
+from UI.model.component_split_planes import (
+    COMPONENT_SPLIT_PLANES, component_split_planes_args, install_component_split_planes,
+    stable_component_split_planes_edit,
+)
+from UI.model.component_split_scope import owned_component_split_plane
+
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import resolve_operation_geometry
@@ -37,6 +44,18 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             raise ValueError('Create a parametric solid before splitting it.')
         self.names=self.prefix.body_names[self.source_id]
         self.bodies=tuple(self.source.solids())
+        self.opening_occurrence = getattr(self.manager, 'active_component_occurrence', None)
+        saved = editing.parameters.get(COMPONENT_SPLIT_PLANES) if editing else None
+        self.occurrence = (self.opening_occurrence if editing is None else saved['occurrence'] if saved else None)
+        if self.opening_occurrence is not None and self.opening_occurrence != self.occurrence:
+            raise ValueError('Activate the original component or Root to edit this Split Body.')
+        self.component = None
+        self.owned_indices = None
+        if self.occurrence is not None:
+            self.component, members = _members(self.prefix, self.occurrence, self.names, self.source)
+            self.owned_indices = frozenset(i for i, _ in members)
+            if not self.owned_indices:
+                raise ValueError('Component Split Body requires a body owned by this occurrence.')
         self.start=editing or Feature.create(translate('Split Body by Planes'),'split_body',{},self.source_id)
         self.setWindowTitle(translate('Edit Split Body by Planes' if editing else 'Split Body by Planes'))
         self.value=None
@@ -55,7 +74,7 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
         browser=getattr(owner,'model_browser',None)
         visible=[]
         for i,name in enumerate(self.names):
-            if name in hidden:
+            if name in hidden or self.owned_indices is not None and i not in self.owned_indices:
                 continue
             row=getattr(browser,'object_rows',{}).get(name)
             label=row.text(0) if row is not None else f'{translate("Body")} {i+1}'
@@ -68,6 +87,7 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             if authored not in visible:
                 authored=visible[0] if len(visible)==1 else None
         self.target.setCurrentIndex(max(0,self.target.findData(authored)))
+        self.target.setEnabled(saved is None)
         form.addRow(translate('Body to split'),self.target)
 
         self.catalog=QtWidgets.QComboBox()
@@ -76,9 +96,11 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
         for label,normal in (('XY',[0,0,1]),('XZ',[0,1,0]),('YZ',[1,0,0])):
             self.catalog.addItem(label,{'kind':'plane','origin':[0,0,0],'normal':normal})
         for step in self.prefix.features:
-            if isinstance(self.prefix.results.get(step.id),cad.Plane):
+            scope = {'component': self.component, 'occurrence': self.occurrence}
+            if (isinstance(self.prefix.results.get(step.id),cad.Plane)
+                    and (self.occurrence is None or owned_component_split_plane(step, scope))):
                 self.catalog.addItem(step.name,{'kind':'plane','feature_id':step.id})
-        for i,face in enumerate(self.source.faces()):
+        for i,face in enumerate(self.source.faces() if self.occurrence is None else ()):
             if face.geom_type!=cad.GeomType.PLANE:
                 continue
             local=body_index_for_face(self.source,i)
@@ -135,6 +157,7 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
 
     def _active(self):
         return (self.manager.parametric_graph is self.graph and self.graph.to_data()==self.revision
+                and getattr(self.manager, 'active_component_occurrence', None) == self.opening_occurrence
                 and getattr(getattr(self.owner,'documents',None),'current',None) is self.document)
 
     def _label(self, record):
@@ -161,9 +184,12 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
     def _sync_controls(self):
         choice=self.catalog.currentIndex()>0
         row=0<=self.rows.currentRow()<len(self.tools)
-        self.add.setEnabled(choice and len(self.tools)<MAX_SPLIT_PLANES)
-        self.replace.setEnabled(choice and row)
-        self.remove.setEnabled(row)
+        editing_owned = self.occurrence is not None and self.editing is not None
+        self.add.setEnabled(choice and len(self.tools)<MAX_SPLIT_PLANES and not editing_owned)
+        current = self.catalog.currentData()
+        same_reference = row and current == self.tools[self.rows.currentRow()]['plane']
+        self.replace.setEnabled(choice and row and (not editing_owned or same_reference))
+        self.remove.setEnabled(row and not editing_owned)
 
     def _save_plane(self, replacing, _checked=False):
         selection=self.catalog.currentData()
@@ -253,9 +279,21 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
                 number=lambda expr: evaluate_expression(expr,self.variables) if isinstance(expr,str) else float(expr)
                 partition=prepare_plane_partition(self.source,self.source_id,self.names,base,list(self.tools),
                                                    self.prefix.results,number)
-                args={'target':solid_body_reference(self.bodies,self.names,base),
-                      MULTI_PLANE_SPLIT:{'tools':list(self.tools), 'cells':list(partition.signatures),
-                                         'normals':[list(plane.z_dir) for plane in partition.planes]}}
+                target = solid_body_reference(self.bodies, self.names, base)
+                recipe = {'tools': list(self.tools), 'cells': list(partition.signatures),
+                          'normals': [list(plane.z_dir) for plane in partition.planes]}
+                args = {'target': target, MULTI_PLANE_SPLIT: recipe}
+                if self.occurrence is not None:
+                    if base not in self.owned_indices:
+                        raise ValueError('Choose a body owned by the active component.')
+                    record = {'component': self.component, 'occurrence': self.occurrence, 'body': self.names[base]}
+                    args = component_split_planes_args(record, target, recipe)
+                    if self.editing is not None:
+                        args = stable_component_split_planes_edit(self.editing.parameters, args)
+                        normals = args[MULTI_PLANE_SPLIT]['normals']
+                        if any(plane.z_dir.dot(cad.Vector(normal)) <= 1.e-7
+                               for plane, normal in zip(partition.planes, normals, strict=True)):
+                            raise ValueError('The splitting plane reversed its reviewed side. Review the split again.')
                 self.value=replace(self.start,parameters=args)
                 self._show(partition)
                 self.error.setText(self.text('{count} closed solids in this split.').format(count=len(partition.signatures)))
@@ -281,9 +319,8 @@ def open_multi_plane_split(owner, *, editing=None):
     manager=owner.action_manager
     graph=manager.parametric_graph
     tr=getattr(getattr(owner,'shell_language',None),'text',str)
-    if (graph is None or not owner._direct_model_allowed() or
-            getattr(manager,'active_component_occurrence',None) is not None):
-        owner.report_status(tr('Activate Root and open a parametric solid for Split Body by Planes.'))
+    if graph is None or not owner._direct_model_allowed():
+        owner.report_status(tr('Open a parametric solid for Split Body by Planes.'))
         return False
     if editing is not None and (editing.kind!='split_body' or MULTI_PLANE_SPLIT not in editing.parameters
                                 or editing.suppressed or graph.feature_step(editing.id)!=editing):
@@ -298,12 +335,18 @@ def open_multi_plane_split(owner, *, editing=None):
                 or not owner._direct_model_allowed() or dialog.value==editing):
             return False
         try:
-            candidate=graph.replacing(dialog.value) if editing else graph.inserting(len(graph.features),[dialog.value])
+            if editing:
+                candidate = graph.replacing(dialog.value)
+            elif dialog.occurrence is not None:
+                candidate = install_component_split_planes(graph, dialog.value, dialog.value.parameters[COMPONENT_SPLIT_PLANES])
+            else:
+                candidate = graph.inserting(len(graph.features), [dialog.value])
         except (ValueError,RuntimeError) as error:
             owner.report_status(tr(str(error)))
             return False
         dialog.close_preview()
-        return manager.install_parametric_graph(candidate,preserve_camera=True) is not False
+        return manager.install_parametric_graph(candidate, preserve_camera=True,
+            component_new_body=dialog.opening_occurrence is not None and dialog.occurrence is not None) is not False
     finally:
         dialog.close_preview()
         dialog.deleteLater()

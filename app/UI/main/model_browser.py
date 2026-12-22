@@ -673,16 +673,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if face is not None and face.geom_type in (GeomType.BEZIER,GeomType.BSPLINE,GeomType.EXTRUSION,GeomType.REVOLUTION):
                 from UI.model.parametric_surface_extension import is_generated_surface,parametric_trim_edges,parametric_extension_edges
                 native=is_generated_surface(surface)
+                preserve=not native and bool(face.inner_wires())
+                from UI.model.restore_spline_domain import can_restore_spline_domain
+                if can_restore_spline_domain(surface):
+                    entries.insert(0,('Restore Outer Trim as Copy…','restore_outer_trim'))
                 if not any(key=='isocurve' for _,key in entries):
                     entries.append(('Isocurve Analysis…','isocurve'))
                 try:
-                    parametric_trim_edges(surface,generated=native)
+                    parametric_trim_edges(surface,generated=native,preserve_holes=preserve)
                 except (ValueError,RuntimeError):
                     pass
                 else:
                     entries.append(('Trim Native Surface Range…' if native else 'Trim Spline Range…','trim_parametric_range'))
                     try:
-                        parametric_extension_edges(surface,generated=native)
+                        parametric_extension_edges(surface,generated=native,preserve_holes=preserve)
                     except (ValueError,RuntimeError):
                         pass
                     else:
@@ -695,6 +699,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     entries.append(('Trim Surface with Solid…', 'trim_by_solid'))
                 if face.inner_wires():
                     entries.append(('Untrim Selected Inner Boundary…', 'untrim_internal_loop'))
+                    if len(face.inner_wires())>=2:
+                        entries.append(('Untrim Selected Inner Boundaries…','untrim_internal_loops'))
             if face is not None or isinstance(surface, SewnSurfaceBody):
                 entries.append(('Surface Body Pattern…', 'rect_pattern'))
             if face is not None:
@@ -854,6 +860,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             command(self._translate('Create Components from Bodies'), 'create_components_from_bodies',
                     'new_component', can_create_components(self.manager, self, key))
             command('Appearance…', 'appearance', 'appearance')
+            direct_owner=self.manager.project_selection.component_index()[0].get(key[1])
+            if direct_owner is not None:
+                self._add_reviewed_selection_action(menu,'Select Owning Component',
+                                                    [('component',direct_owner)])
             if component_projection(graph)[0]:
                 command('Move to Component…', 'move_to_component', 'folder')
             command('Physical Material…', 'physical_material', 'physical_material',
@@ -1035,6 +1045,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return None
         child = records[key].occurrence.owner_definition_id is not None
         has_children = bool(descendant_components(records, role[1]))
+        direct=self.manager.project_selection.component_index()[1].get(role[0],())
+        if direct:
+            self._add_reviewed_selection_action(menu,'Select Direct Component Bodies',
+                                                [('body',index) for index in sorted(direct)])
+        if child:
+            parent_id=records[key].occurrence.owner_definition_id
+            parents=[record.occurrence.identity for record in records.values()
+                     if record.definition.identity==parent_id]
+            if len(parents)==1:
+                self._add_reviewed_selection_action(menu,'Select Parent Component',
+                                                    [('component',parents[0])])
         if step is not None and step.kind == 'component_create':
             new_child = menu.addAction(self._translate('New Child Component…'),
                                        lambda: self.command_requested.emit('new_child_component:' + role[0]))
@@ -1116,7 +1137,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             ):
                 action = menu.addAction(self._translate(caption))
                 action.setEnabled(self.visibility_editable() and active is None and
-                                  (action_id not in ('replace', 'edit_in_place', 'create_context', 'refresh_context') or terminal))
+                                  (action_id not in ('edit_in_place', 'create_context', 'refresh_context') or terminal))
+                if action_id=='replace' and not terminal:
+                    action.setToolTip(self._translate('The new source must have identical native solid members to preserve later steps.'))
                 action.triggered.connect(lambda _checked=False, cmd=action_id: self.command_requested.emit(
                     f'external_component:{cmd}:{role[0]}'))
 
@@ -1842,6 +1865,39 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.restore_expansion(expansion)
         else:
             self.tree_changed.emit()
+
+    def _add_reviewed_selection_action(self,menu,label,keys):
+        manager=self.manager
+        graph,part=manager.parametric_graph,manager.current_part
+        keys=tuple(keys)
+        action=menu.addAction(self._translate(label))
+        action.setEnabled(bool(keys) and self.visibility_editable()
+                          and all(key in self.object_rows for key in keys))
+        action.triggered.connect(lambda:self._select_reviewed_objects(manager,graph,part,keys))
+        return action
+
+    def _select_reviewed_objects(self,manager,graph,part,keys):
+        # A context menu can remain open during a document or Timeline change.
+        # Neither an occurrence ID nor a body ordinal is reassigned implicitly.
+        if (manager is not self.manager or manager.parametric_graph is not graph
+                or manager.current_part is not part or not self.visibility_editable()
+                or not manager.scene_selection_enabled()
+                or any(key not in self.object_rows for key in keys)):
+            return False
+        with QtCore.QSignalBlocker(self):
+            self.clearSelection()
+            for key in keys:
+                row=self.object_rows[key]
+                parent=row.parent()
+                while parent is not None:
+                    parent.setExpanded(True)
+                    parent=parent.parent()
+                row.setSelected(True)
+            self.setCurrentItem(self.object_rows[keys[0]],0,QtCore.QItemSelectionModel.NoUpdate)
+        self._select_in_scene()
+        self.scrollToItem(self.object_rows[keys[0]])
+        self.tree_changed.emit()
+        return True
 
     def selected_move_occurrences(self):
         """None means body mode; an empty tuple signals a mixed selection."""

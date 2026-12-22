@@ -102,19 +102,73 @@ def _mapped_replacement(old, new, low, high, replacement, extend):
     return mapped
 
 
-def replace_round_band(body, source_face, replacement, *, extend=False):
+SPHERICAL_BAND_TRANSITION='spherical_band_transition'
+SPHERICAL_BAND_TRANSITION_ARCHIVE=400
+
+
+def spherical_band_transition(source,replacement):
+    return (isinstance(source,cad.Face) and isinstance(replacement,cad.Face)
+            and source.geom_type in ROUND_SUPPORT_TYPES and replacement.geom_type in ROUND_SUPPORT_TYPES
+            and (source.geom_type==cad.GeomType.SPHERE)!=(replacement.geom_type==cad.GeomType.SPHERE))
+
+
+def _transition_support(old,new,replacement,extend):
+    """Match two fixed end planes to another full coaxial analytic wall."""
+    tolerance=max(old.tolerance,new.tolerance)
+    low,high=old.start,old.end
+    if min(old.radius(low),old.radius(high))<=tolerance:
+        raise ValueError('A mixed spherical transition requires two unchanged planar circular ends.')
+    if (new.center-old.center).cross(old.axis).length>tolerance:
+        raise ValueError('The replacement center must lie on the reviewed round band axis.')
+    if new.kind==cad.GeomType.SPHERE:
+        if not extend:
+            whole=(new.full_wrap(replacement) and abs(new.start+new.base_radius)<=tolerance
+                   and abs(new.end-new.base_radius)<=tolerance)
+            if not whole:
+                if new.axis.cross(old.axis).length>1.e-9 or not new.full_wrap(replacement):
+                    raise ValueError('The finite spherical replacement does not cover the complete fixed band.')
+                bounds=sorted(old.station(new.point(z)) for z in (new.start,new.end))
+                if bounds[0]>low+tolerance or bounds[1]<high-tolerance:
+                    raise ValueError('The finite spherical replacement does not cover the complete fixed band.')
+        shift=old.station(new.center)
+        low,high=low-shift,high-shift
+        if low<=-new.base_radius+tolerance or high>=new.base_radius-tolerance:
+            raise ValueError('A fixed end plane lies at or beyond the replacement sphere pole.')
+        mapped=replace(old,kind=new.kind,center=new.center,base_radius=new.base_radius,slope=0.,start=low,end=high)
+    else:
+        if new.axis.cross(old.axis).length>1.e-9:
+            raise ValueError('The cylindrical or conical replacement must use the reviewed band axis.')
+        if not extend:
+            bounds=sorted(old.station(new.point(z)) for z in (new.start,new.end))
+            if not new.full_wrap(replacement) or bounds[0]>low+tolerance or bounds[1]<high-tolerance:
+                raise ValueError('The finite replacement does not cover the complete fixed band.')
+        base=new.radius(new.station(old.center))
+        mapped=replace(old,kind=new.kind,base_radius=base,slope=new.slope*new.axis.dot(old.axis),start=low,end=high)
+    if min(mapped.radius(low),mapped.radius(high))<=tolerance:
+        raise ValueError('The replacement would collapse an original circular end.')
+    return mapped,low,high
+
+
+def replace_round_band(body, source_face, replacement, *, extend=False,transition=False):
     """Replace a cylinder/cone/frustum or a sphere/one spherical band.
 
     Cylinders and cones may replace each other. Only one reviewed wall per
     body is accepted; no internal bores or incidental neighbors are removed.
     """
-    if (type(extend) is not bool or not body.is_valid or source_face.geom_type not in ROUND_SUPPORT_TYPES
+    if (type(extend) is not bool or type(transition) is not bool or not body.is_valid or source_face.geom_type not in ROUND_SUPPORT_TYPES
             or not isinstance(replacement, cad.Face) or replacement.geom_type not in ROUND_SUPPORT_TYPES):
         raise ValueError('Choose two supported solid or native analytic round faces.')
     try:
         old, new = support_of(source_face), support_of(replacement)
         low, high = old.start, old.end
         _prove_band(body, source_face, old, low, high)
+        if transition:
+            if not spherical_band_transition(source_face,replacement):
+                raise ValueError('The reviewed spherical band and replacement types changed.')
+            mapped,a,b=_transition_support(old,new,replacement,extend)
+            result=round_band(mapped,a,b)
+            _prove_band(result,band_face(result,mapped.kind),replace(mapped,restored_sweep=math.tau),a,b)
+            return result
         whole_sphere = (old.kind == cad.GeomType.SPHERE and len(body.faces()) == 1
                         and abs(low+old.base_radius) <= old.tolerance and abs(high-old.base_radius) <= old.tolerance)
         if whole_sphere:

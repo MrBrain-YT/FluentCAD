@@ -17,6 +17,9 @@ from UI.model.linked_occurrence import member_name
 from UI.model.body_material import validate_body_material
 
 
+PRESERVED_EXTERNAL_MEMBERS='preserved_external_members'
+PRESERVED_EXTERNAL_ARCHIVE=406
+
 _MAX_SOURCE_BYTES = 16 * 1024 * 1024
 _MAX_CACHE_CHARS = 4 * 1024 * 1024
 _MAX_BODIES = 32
@@ -143,7 +146,7 @@ def _finite_vector(values, limit):
 def external_arguments(feature):
     args = feature.parameters
     keys = {'basename', 'source', 'revision', 'members', 'definition', 'occurrence', 'offset', 'angles'}
-    if set(args) != keys:
+    if set(args)-{PRESERVED_EXTERNAL_MEMBERS} != keys:
         raise ValueError('Invalid external component data.')
     definition, occurrence = args['definition'], args['occurrence']
     if (not _is_name(args['basename']) or
@@ -169,6 +172,15 @@ def external_arguments(feature):
             validate_body_material(member['material'])
     if ids != sorted(set(ids)) or chars > _MAX_CACHE_CHARS or _digest_member_ids(ids) != args['source']:
         raise ValueError('External component membership does not match its saved source.')
+    if PRESERVED_EXTERNAL_MEMBERS in args:
+        aliases=args[PRESERVED_EXTERNAL_MEMBERS]
+        if (not isinstance(aliases,list) or len(aliases)!=len(ids)
+                or any(not isinstance(row,dict) or set(row)!={'source','placement'}
+                       or any(not isinstance(row[key],str) or not 1<=len(row[key])<=4096 or not row[key].isprintable()
+                              for key in ('source','placement')) for row in aliases)
+                or {row['source'] for row in aliases}!=set(ids)
+                or len({row['placement'] for row in aliases})!=len(ids)):
+            raise ValueError('Invalid preserved external member correspondence.')
     return args
 
 
@@ -209,10 +221,23 @@ def external_pose(args):
     return tuple(matrix.Value(row, column) for row in range(1, 4) for column in range(1, 5))
 
 
+def _placement_members(feature):
+    args=feature.parameters
+    if feature.kind==DETACHED_KIND or PRESERVED_EXTERNAL_MEMBERS not in args:
+        return tuple((member['id'],member) for member in args['members'])
+    lookup={member['id']:member for member in args['members']}
+    return tuple((entry['placement'],lookup[entry['source']]) for entry in args[PRESERVED_EXTERNAL_MEMBERS])
+
+
 def external_member_ids(feature):
     if feature.kind == DETACHED_KIND:
         return tuple(member['id'] for member in feature.parameters['members'])
-    return tuple(member_name(feature.id, member['id']) for member in feature.parameters['members'])
+    return tuple(member_name(feature.id,identity) for identity,_ in _placement_members(feature))
+
+
+def preserved_external_archive_used(manifest):
+    from UI.model.snapshot import _feature_records
+    return any(PRESERVED_EXTERNAL_MEMBERS in args for args in _feature_records(manifest,EXTERNAL_KIND))
 
 
 def same_component_placement_geometry(new, old):
@@ -225,7 +250,7 @@ def same_component_placement_geometry(new, old):
     if any(new.parameters[key] != old.parameters[key] for key in ('offset', 'angles')):
         return False
     return (external_member_ids(new) == external_member_ids(old) and
-            [m['brep'] for m in new.parameters['members']] == [m['brep'] for m in old.parameters['members']])
+            [member['brep'] for _,member in _placement_members(new)] == [member['brep'] for _,member in _placement_members(old)])
 
 
 def build_external_component(feature, prefix, results, body_names):
@@ -243,7 +268,7 @@ def build_external_component(feature, prefix, results, body_names):
         raise ValueError('Could not identify the existing solid result.')
     pose = cad.Pos(*args['offset']) * cad.Rotation(*args['angles'])
     placed = []
-    for member in args['members']:
+    for _,member in _placement_members(feature):
         solids = tuple(decode_body(member['brep']).solids())
         if len(solids) != 1 or not solids[0].is_valid or solids[0].volume <= 0:
             raise ValueError('An external member must be one valid exact solid.')
@@ -309,8 +334,8 @@ def edit_external_position(graph, key, offsets, angles):
 def external_material(features, results, body_id):
     for step in features:
         if step.kind == EXTERNAL_KIND and step.id in results:
-            for member in step.parameters['members']:
-                if member_name(step.id, member['id']) == body_id:
+            for identity,member in _placement_members(step):
+                if member_name(step.id,identity) == body_id:
                     return True, member['material']
     return False, None
 
@@ -325,14 +350,14 @@ def prepare_external_break_link(graph, key):
         'definition': args['definition'], 'occurrence': args['occurrence'],
         'offset': list(args['offset']), 'angles': list(args['angles']),
         'members': [{'id': identity, 'brep': member['brep']}
-                    for identity, member in zip(ids, args['members'], strict=True)],
+                    for identity, member in zip(ids,(member for _,member in _placement_members(saved)),strict=True)],
     })
     candidate = graph.replacing(detached)
     if (candidate.latest_solid is not graph.latest_solid or candidate.results.get(key) is not graph.results.get(key)
             or set(candidate.blocked) != set(graph.blocked)):
         raise ValueError('Break Link could not preserve the exact current geometry and history.')
     names = candidate.body_names.get(candidate.latest_solid_id, ())
-    for identity, member in zip(ids, args['members'], strict=True):
+    for identity, member in zip(ids,(member for _,member in _placement_members(saved)),strict=True):
         if names.count(identity) != 1:
             raise ValueError('Break Link could not preserve a uniquely identified local body.')
         candidate = candidate.edit_body_material([names.index(identity)], member['material'])
@@ -347,15 +372,50 @@ def prepare_chosen_external_revision(graph, key, revision):
     return prepare_external_update(graph, key, replace(revision, basename=saved.parameters['basename']))
 
 
-def prepare_external_replacement(graph, key, revision):
-    """Only an isolated terminal reference can be replaced with a different source."""
-    saved = _active_external(graph, key)
-    if graph.features[-1].id != key or graph.latest_solid_id != key:
-        raise ValueError('Replace is only available for a terminal external component with no dependents.')
-    if saved.parameters['source'] == revision.source:
+def _compatible_placement(saved,revision):
+    """Match exact native solids bijectively and retain assembly body names."""
+    old=_placement_members(saved)
+    members=tuple(revision.members)
+    if len(old)!=len(members):
+        return None
+    correspondence=[]
+    used=set()
+    for placement,previous in old:
+        matches=[new for new in members if new['brep']==previous['brep']]
+        if len(matches)!=1 or matches[0]['id'] in used:
+            return None
+        source=matches[0]['id']
+        used.add(source)
+        correspondence.append({'source':source,'placement':placement})
+    return correspondence
+
+
+def prepare_external_replacement(graph,key,revision):
+    """Replace a pinned file, preserving exact assembly slots if needed."""
+    saved=_active_external(graph,key)
+    if saved.parameters['source']==revision.source:
         raise ValueError('This is another revision of the same source. Choose a saved revision instead.')
-    candidate = _replace_active(graph, saved, {**saved.parameters, **revision.parameters()})
-    if (candidate.latest_solid_id != key or saved.input_id is not None and
-            candidate.results.get(saved.input_id) is not graph.results.get(saved.input_id)):
+    terminal=graph.features[-1].id==key and graph.latest_solid_id==key
+    args={**saved.parameters,**revision.parameters()}
+    args.pop(PRESERVED_EXTERNAL_MEMBERS,None)
+    if not terminal:
+        aliases=_compatible_placement(saved,revision)
+        if aliases is None:
+            raise ValueError('A changed replacement requires a terminal external component with no dependents; '
+                             'keep the exact native solid members to preserve later steps.')
+        args[PRESERVED_EXTERNAL_MEMBERS]=aliases
+    candidate=_replace_active(graph,saved,args)
+    if saved.input_id is not None and candidate.results.get(saved.input_id) is not graph.results.get(saved.input_id):
         raise ValueError('Replace could not preserve the unrelated solid result.')
+    if terminal:
+        if candidate.latest_solid_id!=key:
+            raise ValueError('Replace could not preserve the unrelated solid result.')
+    else:
+        suffix=[step.id for step in graph.features[next(i for i,s in enumerate(graph.features) if s.id==key):]]
+        if (candidate.latest_solid_id!=graph.latest_solid_id or candidate.blocked!=graph.blocked
+                or any(candidate.body_names.get(identity)!=graph.body_names.get(identity)
+                       or candidate.link_issues.get(identity)!=graph.link_issues.get(identity)
+                       or candidate.reviewed_touched.get(identity)!=graph.reviewed_touched.get(identity)
+                       for identity in suffix)):
+            raise ValueError('The replacement changed a reviewed body identity or dependent link.')
     return candidate

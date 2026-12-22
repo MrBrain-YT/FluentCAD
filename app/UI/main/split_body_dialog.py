@@ -11,11 +11,19 @@ from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import resolve_solid_body_reference, solid_body_reference
 from UI.model.geometry_references import make_reference
+from UI.model.component_extrude_scope import _members
+from UI.model.component_split_scope import (
+    COMPONENT_SPLIT_SCOPE, component_split_arguments, install_component_split, owned_component_split_plane,
+)
+from UI.model.feature_graph import Feature
+
 from UI.model.round_surface_support import ANALYTIC_SPLITTING_TYPES, ANALYTIC_SPLIT_TOOL, extend_round_split_tool
 from UI.model.split_body import split_body, splitting_plane
 from UI.model.split_body_surface import extended_cylinder_tool, split_body_with_surface, split_tool_geometry
 from UI.model.toroidal_surface_tools import TOROIDAL_SPLIT_TOOL, extend_toroidal_split_tool
 from UI.model.transforms import body_index_for_face
+from UI.model.generated_split_tool import (GENERATED_SPLIT_TOOL,generated_split_supported,extend_generated_split_tool,
+    SPLINE_RANGE_SPLIT_TOOL,spline_range_split_supported,extend_spline_range_split_tool)
 
 
 class SplitBodyDialog(ExtrudeDialog):
@@ -31,6 +39,12 @@ class SplitBodyDialog(ExtrudeDialog):
         self.current_part = manager.current_part
         self.candidate = None
         self.history_preview = None
+        self.opening_occurrence = getattr(manager, 'active_component_occurrence', None)
+        stored_scope = editing.parameters.get(COMPONENT_SPLIT_SCOPE) if editing is not None else None
+        self.component_occurrence = (self.opening_occurrence if editing is None else
+                                     stored_scope['occurrence'] if stored_scope is not None else None)
+        if self.opening_occurrence is not None and self.opening_occurrence != self.component_occurrence:
+            raise ValueError('Activate the original component or Root to edit this Split Body.')
         if editing is not None:
             if not self.can_edit(self.graph, editing):
                 raise ValueError('Choose an active single-tool Split Body operation.')
@@ -45,6 +59,18 @@ class SplitBodyDialog(ExtrudeDialog):
         self.body_names = self.prefix.body_names.get(self.source_id, ()) if self.prefix is not None else ()
         self.target = (resolve_solid_body_reference(editing.parameters['target'], self.bodies, self.body_names)
                        if editing is not None else 0 if len(self.bodies) == 1 else manager.selected_body_index())
+        self.split_owner = None
+        self.owned_indices = None
+        if self.component_occurrence is not None:
+            try:
+                self.split_owner, members = _members(self.prefix, self.component_occurrence, self.body_names, self.source)
+            except ValueError as exc:
+                raise ValueError('Component Split Body requires unique bodies of an editable occurrence.') from exc
+            self.owned_indices = frozenset(i for i, _ in members)
+            if not self.owned_indices:
+                raise ValueError('Component Split Body requires a body owned by this occurrence.')
+            if self.target not in self.owned_indices:
+                self.target = next(iter(self.owned_indices)) if len(self.owned_indices) == 1 and editing is None else None
         self.pick_mode = 'body' if self.target is None else None
         self.face_selection = self.preview_plane = self.preview_surface = None
         self.result_shape = self.handle = None
@@ -52,18 +78,25 @@ class SplitBodyDialog(ExtrudeDialog):
 
         self.body_button = QtWidgets.QPushButton()
         self.body_button.clicked.connect(lambda: self.pick('body'))
+        self.body_button.setEnabled(stored_scope is None)
         self.plane = QtWidgets.QComboBox()
         for label, normal in (('XY', (0, 0, 1)), ('XZ', (0, 1, 0)), ('YZ', (1, 0, 0))):
             self.plane.addItem(label, {'kind': 'plane', 'origin': [0, 0, 0], 'normal': list(normal)})
-        for label, selection in manager.extrusion_planes():
-            if self.prefix is None or 'feature_id' not in selection or selection['feature_id'] in self.prefix.results:
-                self.plane.addItem(label, selection)
-        if self.prefix is not None:
-            for _, identity, name, _ in self.prefix.surface_body_steps():
-                self.plane.addItem(name, {'kind': 'surface', 'feature_id': identity})
-        self.plane.addItem(self.text('Solid face'), 'face')
+        if self.component_occurrence is not None:
+            for step in self.prefix.features:
+                scope = {'component': self.split_owner, 'occurrence': self.component_occurrence}
+                if step.id in self.prefix.results and owned_component_split_plane(step, scope):
+                    self.plane.addItem(step.name, {'kind': 'plane', 'feature_id': step.id})
+        else:
+            for label, selection in manager.extrusion_planes():
+                if self.prefix is None or 'feature_id' not in selection or selection['feature_id'] in self.prefix.results:
+                    self.plane.addItem(label, selection)
+            if self.prefix is not None:
+                for _, identity, name, _ in self.prefix.surface_body_steps():
+                    self.plane.addItem(name, {'kind': 'surface', 'feature_id': identity})
+            self.plane.addItem(self.text('Solid face'), 'face')
         self.extend = QtWidgets.QCheckBox(self.text('Extend Splitting Tool'))
-        self.extend.setToolTip(self.text('Extend a planar, cylindrical, conical, spherical or toroidal face beyond its trimmed edges.'))
+        self.extend.setToolTip(self.text('Extend a planar, round or certified generated surface beyond its trimmed edges.'))
         self.face_button = QtWidgets.QPushButton()
         self.face_button.clicked.connect(lambda: self.pick('face'))
         self.offset = ExpressionSpinBox()
@@ -124,6 +157,7 @@ class SplitBodyDialog(ExtrudeDialog):
 
     def is_current(self):
         return (self.manager.current_part is self.current_part and self.manager.parametric_graph is self.graph
+                and getattr(self.manager, 'active_component_occurrence', None) == self.opening_occurrence
                 and (self.graph is None or self.graph.to_data() == self.revision))
 
     def preview_body(self):
@@ -156,6 +190,9 @@ class SplitBodyDialog(ExtrudeDialog):
             target = body_index_for_face(self.source, face)
             if target is None:
                 return
+            if self.owned_indices is not None and target not in self.owned_indices:
+                self.message.setText(self.text('Choose a body owned by the active component.'))
+                return
             self.target = target
         else:
             try:
@@ -166,7 +203,7 @@ class SplitBodyDialog(ExtrudeDialog):
                                                self.body_names, body_frame=True)
                     self.face_selection = {'kind': 'face', 'reference': reference}
             except ValueError as exc:
-                self.message.setText(str(exc))
+                self.message.setText(self.text(str(exc)))
                 return
         self.pick_mode = None
         self.update_preview()
@@ -194,11 +231,19 @@ class SplitBodyDialog(ExtrudeDialog):
         selection = self.plane_selection()
         if selection is None:
             raise ValueError('Select a plane or surface.')
+        if self.component_occurrence is not None:
+            return self._build_component_split(selection)
         if self.use_surface_tool(selection):
             tool = self._surface(selection)
             analytic = self._analytic_tool(tool)
             toroidal = self._toroidal_tool(tool)
-            if toroidal and self.extend.isChecked():
+            generated=self.extend.isChecked() and generated_split_supported(tool)
+            spline_range=self.extend.isChecked() and spline_range_split_supported(tool)
+            if spline_range:
+                self.preview_surface=extend_spline_range_split_tool(tool)
+            elif generated:
+                self.preview_surface=extend_generated_split_tool(tool,self.bodies[self.target])
+            elif toroidal and self.extend.isChecked():
                 self.preview_surface = extend_toroidal_split_tool(tool)
             elif analytic:
                 self.preview_surface = extend_round_split_tool(tool, self.bodies[self.target])
@@ -209,7 +254,7 @@ class SplitBodyDialog(ExtrudeDialog):
             else:
                 self.preview_surface = tool
             result = split_body_with_surface(self.source, self.target, tool, extend=self.extend.isChecked(),
-                                             analytic_tool=analytic, toroidal_tool=toroidal)
+                                             analytic_tool=analytic, toroidal_tool=toroidal,generated_tool=generated,spline_range_tool=spline_range)
         else:
             self.preview_plane = splitting_plane(selection, self.offset.value(), self.source, self.source_id,
                                                  self.body_names, self.prefix.results if self.prefix is not None else None)
@@ -218,6 +263,30 @@ class SplitBodyDialog(ExtrudeDialog):
             step = replace(self.editing, parameters=self.feature_parameters(self.body_names))
             self.candidate = self.graph if step == self.editing else self.graph.replacing(step)
         return result
+
+    def _build_component_split(self, selection):
+        if self.target not in self.owned_indices:
+            raise ValueError('Choose a body owned by the active component.')
+        if self.editing is not None and self.body_names[self.target] != self.editing.parameters['target']:
+            raise ValueError('The reviewed Split Body target cannot be changed in place.')
+        plane = splitting_plane(selection, self.offset.value(), self.source, self.source_id,
+                                self.body_names, self.prefix.results)
+        record = {'component': self.split_owner, 'occurrence': self.component_occurrence,
+                  'body': self.body_names[self.target]}
+        value = self.offset.stored_expression()
+        normal = plane.z_dir if self.editing is None else self.editing.parameters['reviewed_normal']
+        params = component_split_arguments(record, selection, self.offset.value() if value is None else value, normal)
+        if self.editing is None:
+            feature = Feature.create('Split Body', 'split_body', params, self.source_id)
+            candidate = install_component_split(self.graph, feature, record)
+        else:
+            feature = replace(self.editing, parameters=params)
+            candidate = self.graph if feature == self.editing else self.graph.replacing(feature)
+        if feature.id not in candidate.results:
+            raise ValueError('The reviewed component Split Body is blocked.')
+        self.preview_plane = plane
+        self.candidate = candidate
+        return candidate.results[feature.id]
 
     def _analytic_tool(self, tool):
         return (self.extend.isChecked() and isinstance(tool, cad.Face)
@@ -237,6 +306,10 @@ class SplitBodyDialog(ExtrudeDialog):
                 args[ANALYTIC_SPLIT_TOOL] = True
             elif self._toroidal_tool(tool):
                 args[TOROIDAL_SPLIT_TOOL] = True
+            elif self.extend.isChecked() and generated_split_supported(tool):
+                args[GENERATED_SPLIT_TOOL]=True
+            elif self.extend.isChecked() and spline_range_split_supported(tool):
+                args[SPLINE_RANGE_SPLIT_TOOL]=True
             return args
         value = self.offset.stored_expression()
         return {'target': target, 'plane': selection, 'offset': self.offset.value() if value is None else value}
@@ -255,7 +328,7 @@ class SplitBodyDialog(ExtrudeDialog):
                 face = self._surface(selection)
             except ValueError:
                 pass
-        extendable = isinstance(face, cad.Face) and face.geom_type in (ANALYTIC_SPLITTING_TYPES | {cad.GeomType.TORUS})
+        extendable = isinstance(face, cad.Face) and (face.geom_type in (ANALYTIC_SPLITTING_TYPES | {cad.GeomType.TORUS}) or generated_split_supported(face) or spline_range_split_supported(face))
         self.extend.setEnabled(extendable)
         if face is not None and not extendable:
             with QtCore.QSignalBlocker(self.extend):

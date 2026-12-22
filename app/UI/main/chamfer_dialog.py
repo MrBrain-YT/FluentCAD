@@ -93,6 +93,7 @@ class ChamferDialog(ExtrudeDialog):
         self.flip = QtWidgets.QCheckBox('Flip')
         self.flip.toggled.connect(self.request_preview)
         self.form.addRow('', self.flip)
+        self.add_result_preview_control(self.form)
         self.hint = QtWidgets.QLabel('Distance 1 uses the face on the side where you picked the edge.')
         self.hint.setWordWrap(True)
         self.hint.setProperty('role', 'muted')

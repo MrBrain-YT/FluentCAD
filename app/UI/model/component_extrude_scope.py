@@ -81,16 +81,21 @@ def verify_owned_profiles(graph,profile_ids,scope):
             raise ValueError('Choose a closed sketch profile owned by the active component.')
 
 
-def component_target_index(graph,record,names,base,profile_ids):
+def reviewed_owned_body_index(graph,record,names,base,*,label='Extrude'):
     validate_component_extrude_target(record)
     component,members=_members(graph,record['occurrence'],names,base)
     if component!=record['component']:
-        raise ValueError('The reviewed component Extrude owner changed.')
+        raise ValueError(f'The reviewed component {label} owner changed.')
     indices=[i for i,name in members if name==record['body']]
     if len(indices)!=1:
-        raise ValueError('The reviewed Extrude body no longer belongs to the original component.')
-    verify_owned_profiles(graph,profile_ids,record)
+        raise ValueError(f'The reviewed {label} body no longer belongs to the original component.')
     return indices[0]
+
+
+def component_target_index(graph,record,names,base,profile_ids):
+    index=reviewed_owned_body_index(graph,record,names,base)
+    verify_owned_profiles(graph,profile_ids,record)
+    return index
 
 
 def prefix_component_target(features,results,record,names,base,profile_ids):
@@ -99,18 +104,19 @@ def prefix_component_target(features,results,record,names,base,profile_ids):
     return component_target_index(prefix,record,names,base,profile_ids)
 
 
-def component_extrude_boolean(base,tool,index,operation):
+def component_extrude_boolean(base,tool,index,operation,*,label='Extrude'):
+    noun='extrusion' if label=='Extrude' else label
     solids=tuple(base.solids()) if base is not None else ()
     if (type(index) is not int or not 0<=index<len(solids) or operation not in ('cut','join','intersect')
             or tool is None or not tool.is_valid or not tool.solids()):
-        raise ValueError('Choose a valid reviewed component body and extrusion tool.')
+        raise ValueError(f'Choose a valid reviewed component body and {noun} tool.')
     original=solids[index]
     before=original.volume
     overlap=_solid_result(original.intersect(tool))
     shared=0. if overlap is None else sum(body.volume for body in overlap.solids())
     tolerance=max(1.e-7,before*1.e-9,tool.volume*1.e-9)
     if not math.isfinite(shared) or shared<0. or shared>min(before,tool.volume)+tolerance:
-        raise ValueError('Could not verify the component Extrude tool intersection.')
+        raise ValueError(f'Could not verify the component {label} tool intersection.')
     if operation=='join':
         # No unowned body is fused. Also refuse creating a joined extension
         # that overlaps another occurrence's material, even if it is hidden.
@@ -119,28 +125,28 @@ def component_extrude_boolean(base,tool,index,operation):
                 continue
             common=_solid_result(other.intersect(tool))
             if common is not None and sum(body.volume for body in common.solids())>tolerance:
-                raise ValueError('The joined extrusion would overlap another unreviewed body.')
+                raise ValueError(f'The joined {noun} would overlap another unreviewed body.')
         result=_solid_result(original.fuse(tool))
         expected=before+tool.volume-shared
         if expected<=before+tolerance:
-            raise ValueError('The extrusion would not add material to the reviewed body.')
+            raise ValueError(f'The {noun} would not add material to the reviewed body.')
     elif operation=='cut':
         result=_solid_result(original.cut(tool))
         expected=before-shared
         if shared<=tolerance:
-            raise ValueError('The extrusion does not remove material from the reviewed component body.')
+            raise ValueError(f'The {noun} does not remove material from the reviewed component body.')
     else:
         result=overlap
         expected=shared
         if shared<=tolerance or before-shared<=tolerance:
-            raise ValueError('The extrusion must partially intersect the reviewed component body.')
+            raise ValueError(f'The {noun} must partially intersect the reviewed component body.')
     if (result is None or len(result.solids())!=1 or not result.is_valid or expected<=tolerance
             or not math.isclose(result.volume,expected,rel_tol=2.e-6,abs_tol=1.e-6)):
-        raise ValueError('The component Extrude must retain one valid solid with the same body identity.')
+        raise ValueError(f'The component {label} must retain one valid solid with the same body identity.')
     output=list(solids)
     output[index]=result.solids()[0]
     part=cad.Part(output)
     if (not part.is_valid or len(part.solids())!=len(solids)
             or any(not old.is_same(new) for i,(old,new) in enumerate(zip(solids,part.solids(),strict=True)) if i!=index)):
-        raise ValueError('The component Extrude did not preserve all unrelated bodies.')
+        raise ValueError(f'The component {label} did not preserve all unrelated bodies.')
     return ScopedBoolean(part,(index,),tuple(range(len(solids))))

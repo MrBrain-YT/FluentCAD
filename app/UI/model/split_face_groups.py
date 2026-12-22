@@ -3,6 +3,8 @@
 from collections import defaultdict
 
 from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
+from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT
 from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT
 
 from UI.model.round_surface_support import ANALYTIC_CLOSEST
@@ -16,7 +18,7 @@ MAX_GROUPS = 12
 MAX_GROUP_FACES = 32
 MAX_GROUP_TOOLS = 64
 _FLAGS = (ANALYTIC_CLOSEST, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,
-          'split_reverse_vector', CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT)
+          'split_reverse_vector', CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT)
 _FIELDS = frozenset(('faces', 'tools', 'split_projection', 'split_axis', *_FLAGS))
 
 
@@ -62,7 +64,10 @@ def group_options(row):
             'extended_projected': row.get(EXTENDED_ROUND_SPLIT, False),
             'reverse_vector': row.get('split_reverse_vector', False), 'clip_planar': row.get(CLIP_PLANAR_SPLIT, False),
             'clip_axial': row.get(CLIP_AXIAL_SPLIT, False), 'cone_lines':row.get(CONE_VECTOR_SPLIT,False),
-            'closest_round_curves':row.get(CLOSEST_ROUND_CURVES_SPLIT,False)}
+            'closest_round_curves':row.get(CLOSEST_ROUND_CURVES_SPLIT,False),
+            'generated_vector':row.get(GENERATED_VECTOR_SPLIT,False),
+            'generated_closest':row.get(GENERATED_CLOSEST_SPLIT,False),
+            'spline_iso_vector':row.get(SPLINE_ISO_SPLIT,False)}
 
 
 def review_split_face_groups(source, source_id, names, rows, results, *, draft=False, number=None, include_patches=False):

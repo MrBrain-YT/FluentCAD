@@ -58,6 +58,8 @@ class SketchSurfaceProjectionSession:
                             else 'Select a named curve from the source sketch.')
         self.source_mesh = self.source_actor = None
         self.lines = {} if face_pair else dict(named(graph.results[source_id]))
+        if self.original_mode=='vector_iso_spline':
+            self.lines={name:edge for name,edge in self.lines.items() if edge.geom_type.name in ('LINE','BEZIER','BSPLINE')}
         if self.original_mode in CIRCULAR_CLOSEST_MODES:
             curve_types = ('CIRCLE','ELLIPSE') if self.original_mode in (PLANAR_CONIC_CONVEX_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
                 'ELLIPSE',) if self.original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)

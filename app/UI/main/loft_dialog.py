@@ -34,6 +34,8 @@ from UI.model.loft_section_sources import loft_face_selection, loft_native_rims,
 from UI.model.loft_rims import hole_keys_for_curve, section_rims
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.sketch_sweep import sweep_curves
+from UI.model.component_extrude_scope import active_extrude_targets
+from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET
 from UI.model.pipe_component import install_component_result
 from UI.model.sweep_scope import BOOL_OPERATIONS, available_sweep_targets
 
@@ -50,8 +52,6 @@ class LoftDialog(QtWidgets.QDialog):
         self.graph = manager.parametric_graph
         self.revision = self.graph.to_data()
         self.component_occurrence = getattr(manager, 'active_component_occurrence', None)
-        if feature_id and self.component_occurrence is not None:
-            raise ValueError('Activate Root before editing a saved Loft.')
         self.hidden_body_ids = frozenset(hidden_body_ids or ())
         self.preview_base_visibility = None
         features = self.graph.features
@@ -72,6 +72,19 @@ class LoftDialog(QtWidgets.QDialog):
         saved = self.edited_feature.parameters if self.edited_feature is not None else {}
         self.base_id = saved.get('base_id') if self.edited_feature is not None else self.graph.latest_solid_id
         self.saved_scope = saved.get('loft_body_scope')
+        self.saved_component_target=saved.get(COMPONENT_LOFT_TARGET)
+        if feature_id and self.component_occurrence is not None and (
+                self.saved_component_target is None or self.saved_component_target['occurrence']!=self.component_occurrence):
+            raise ValueError('Activate Root or the original owner before editing this Loft.')
+        occurrence=self.saved_component_target['occurrence'] if self.saved_component_target else self.component_occurrence
+        self.component_targets=()
+        if occurrence is not None and self.base_id:
+            try:
+                self.component_targets=active_extrude_targets(self.source_graph,occurrence)
+            except ValueError:
+                if self.saved_component_target is not None:
+                    raise
+        self.component_boolean=bool(self.saved_component_target or (self.edited_feature is None and self.component_targets))
 
         self.native_selections = {}
         self.hidden_native_faces = {}
@@ -203,8 +216,9 @@ class LoftDialog(QtWidgets.QDialog):
         self.guide_mode.addItem(self.translate('Rails'), 'rails')
         self.guide_mode.addItem(self.translate('Centerline'), 'centerline')
         self.operation = QtWidgets.QComboBox()
-        self.operation.addItem('New body', 'new_body')
-        if self.base_id and self.component_occurrence is None:
+        if self.saved_component_target is None:
+            self.operation.addItem('New body', 'new_body')
+        if self.base_id and (self.component_occurrence is None or self.component_boolean):
             for label, key in [('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
                 self.operation.addItem(self.translate(label), key)
         if self.edited_feature is None and self.component_occurrence is None:
@@ -249,12 +263,23 @@ class LoftDialog(QtWidgets.QDialog):
             self.scope_mode.addItem(self.translate('Keep previously selected bodies'), 'keep')
             self.scope_mode.setCurrentIndex(self.scope_mode.findData('keep'))
         settings.addRow(self.translate('Objects To Cut'), self.scope_mode)
+        self.component_target=QtWidgets.QComboBox(self)
+        self.component_target.setObjectName('loft-component-target')
+        self.component_target.addItem(self.translate('Select a reviewed component body'),None)
+        for index,record in self.component_targets:
+            self.component_target.addItem(self.translate('Body {number}').format(number=index+1),record)
+        if self.saved_component_target is not None:
+            self.component_target.setCurrentIndex(max(0,self.component_target.findData(self.saved_component_target)))
+        elif len(self.component_targets)==1:
+            self.component_target.setCurrentIndex(1)
+        settings.addRow(self.translate('Owned body'),self.component_target)
         self.component_name = QtWidgets.QLineEdit(self)
         self.component_name.setMaxLength(80)
         self.component_name.setPlaceholderText(self.translate('Loft Component'))
         settings.addRow(self.translate('Component name'), self.component_name)
         self.settings_form = settings
         self.scope_mode.currentIndexChanged.connect(self._refresh_preview)
+        self.component_target.currentIndexChanged.connect(self._refresh_preview)
         self.component_name.textChanged.connect(self._refresh_preview)
         layout.addLayout(settings)
         self.guide_mode.currentIndexChanged.connect(self._refresh_preview)
@@ -1654,7 +1679,7 @@ class LoftDialog(QtWidgets.QDialog):
                      if key not in ('sections', 'guides', 'guide_mode', 'operation', 'hole_matches', 'ends',
                                     'rim_ends', 'closed', 'loft_tangent_edges', 'loft_point_tips',
                                     'loft_takeoff', 'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains',
-                                    'loft_corner_refs', MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING,
+                                    'loft_corner_refs', COMPONENT_LOFT_TARGET, MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING,
                                     AXIAL_POINT_TIPS, VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS, POLYGON_POINT_TIPS, ELLIPTICAL_DIRECTION, ELLIPTICAL_DIRECTION_BORE, RECTANGLE_DIRECTION)}
             feature = replace(self.edited_feature, parameters={**saved, **params})
         prefix = [*self.source_features, feature]
@@ -1670,7 +1695,7 @@ class LoftDialog(QtWidgets.QDialog):
             raise ValueError(preview.blocked[feature.id])
         shape = preview.results[feature.id]
         creates = self.operation.currentData() == 'new_component'
-        if self.edited_feature is None and (creates or self.component_occurrence is not None):
+        if self.edited_feature is None and (creates or self.component_occurrence is not None and COMPONENT_LOFT_TARGET not in params):
             candidate = install_component_result(self.graph, feature, occurrence=self.component_occurrence,
                                                  create_name=self.component_name.text() if creates else None)
         elif not self.following_features:
@@ -1699,7 +1724,8 @@ class LoftDialog(QtWidgets.QDialog):
         self.guide_source.setVisible(picking)
         self._update_guide_buttons()
         self.settings_form.setRowVisible(self.ring_sections, self.closed.isChecked())
-        self.settings_form.setRowVisible(self.scope_mode, selected_operation in BOOL_OPERATIONS)
+        self.settings_form.setRowVisible(self.scope_mode, selected_operation in BOOL_OPERATIONS and not self.component_boolean)
+        self.settings_form.setRowVisible(self.component_target,selected_operation in BOOL_OPERATIONS and self.component_boolean)
         self.settings_form.setRowVisible(self.component_name, selected_operation == 'new_component')
         pick_hint = ('Click a connected centerline chain.' if self.guide_mode.currentData() == 'centerline'
                      else 'Click open curves that meet each section boundary.')
@@ -1718,7 +1744,14 @@ class LoftDialog(QtWidgets.QDialog):
                 sections = [self._section_parameters(section) for section in self.sections]
                 params = {'sections': sections, 'operation': 'new_body' if selected_operation == 'new_component'
                           else selected_operation, 'guide_mode': self.guide_mode.currentData()}
-                if (scope := self._scope_selection(params['operation'])) is not None:
+                scope=None
+                owned=self.component_boolean and params['operation'] in BOOL_OPERATIONS
+                if owned:
+                    record=self.component_target.currentData()
+                    if not record:
+                        raise ValueError('Select a reviewed component body')
+                    params[COMPONENT_LOFT_TARGET]=record
+                elif (scope := self._scope_selection(params['operation'])) is not None:
                     params['loft_body_scope'] = scope
                 if self.closed.isChecked():
                     params['closed'] = True
@@ -1787,7 +1820,7 @@ class LoftDialog(QtWidgets.QDialog):
                 shape, prefix, feature_id, candidate, rebuild_error = self._rebuild_preview(params)
                 if self.show_preview.isChecked():
                     preview = shape.solids()[-1] if params['operation'] == 'new_body' else shape
-                    if scope is not None:
+                    if scope is not None or owned:
                         preview = self._scope_preview(prefix, shape, feature_id)
                     if preview is not None:
                         mesh = b123d_to_pro_mesh(preview)
@@ -1810,7 +1843,7 @@ class LoftDialog(QtWidgets.QDialog):
                                          .format(count=len(params['loft_body_scope']['bodies'])))
             except (ValueError, RuntimeError) as exc:
                 self._restore_base_visibility()
-                self.message.setText(str(exc))
+                self.message.setText(self.translate(str(exc)))
         if self.match_holes.isChecked() and (pair := self._active_pair()) is not None:
             side = 0 if self.pending_hole is None else 1 - self.pending_hole[0]
             section = self.match_interval.currentIndex() + side + 1

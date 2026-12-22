@@ -152,18 +152,18 @@ def _replace_faces(body, replacements):
 def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None,
                projection='sketch_normal', axis_selection=None, analytic_closest=False,
                exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
-               clip_axial=False, number=None, cone_lines=False, closest_round_curves=False):
+               clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False):
     replacements, seams = prepare_face_patches(source, face_selections, tools, source_id=source_id,
         names=names, results=results, projection=projection, axis_selection=axis_selection,
         analytic_closest=analytic_closest, exact_projected=exact_projected, reverse_vector=reverse_vector,
-        extended_projected=extended_projected, clip_planar=clip_planar, clip_axial=clip_axial, number=number, cone_lines=cone_lines, closest_round_curves=closest_round_curves)
+        extended_projected=extended_projected, clip_planar=clip_planar, clip_axial=clip_axial, number=number, cone_lines=cone_lines, closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector)
     return apply_face_patches(source, replacements), seams
 
 
 def prepare_face_patches(source, face_selections, tools, *, source_id=None, names=None, results=None,
                          projection='sketch_normal', axis_selection=None, analytic_closest=False,
                          exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
-                         clip_axial=False, number=None, cone_lines=False, closest_round_curves=False):
+                         clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False):
     if source is None or not hasattr(source, 'solids') or not source.solids():
         raise ValueError('Split Face requires a solid.')
     if isinstance(face_selections, dict):
@@ -189,6 +189,12 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
         raise ValueError('Axial clipping requires exact round projection without planar clipping.')
     if type(cone_lines) is not bool or cone_lines and (projection!='vector' or not exact_projected or clip_axial or clip_planar):
         raise ValueError('Exact cone line projection needs Along Vector without axial-circle or planar clipping.')
+    if type(spline_iso_vector) is not bool or spline_iso_vector and (projection!='vector' or not exact_projected or clip_axial or clip_planar or cone_lines or closest_round_curves or generated_vector or generated_closest):
+        raise ValueError('Spline iso projection needs Along Vector without incompatible split modes.')
+    if type(generated_closest) is not bool or generated_closest and (projection!='closest' or not exact_projected or clip_axial or clip_planar or cone_lines or closest_round_curves or generated_vector):
+        raise ValueError('Generated axial closest projection needs Closest Point without incompatible split modes.')
+    if type(generated_vector) is not bool or generated_vector and (projection!='vector' or not exact_projected or clip_axial or clip_planar or cone_lines or closest_round_curves):
+        raise ValueError('Generated axial projection needs Along Vector without incompatible split modes.')
     if type(closest_round_curves) is not bool or closest_round_curves and (projection!='closest' or not exact_projected or clip_planar or clip_axial):
         raise ValueError('Extended closest curves need exact Closest Point on round target faces.')
     if any(tool.get('kind') == NATIVE_SPLIT_EDGE for tool in tools) and not exact_projected:
@@ -238,7 +244,7 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
                 projected = projected_split_cutters(face, geometry, projection, vector, extended=extended_projected,
                     clip_planar=clip_planar, clip_axial=clip_axial,
                     native_ellipse=any(tool['kind'] == NATIVE_SPLIT_EDGE for tool in tools), cone_lines=cone_lines,
-                    closest_round_curves=closest_round_curves)
+                    closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector)
                 for edge in projected:
                     splitter.AddTool(edge.wrapped)
             elif analytic_closest and face.geom_type in ROUND_SUPPORT_TYPES:

@@ -1,18 +1,22 @@
 """Finite associative surface stop for a revolution; native solid partition."""
+from collections import defaultdict
 import math
 
 import build123d as cad
+from OCP.BRep import BRep_Tool
 from OCP.BOPAlgo import BOPAlgo_Splitter
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.Standard import Standard_Failure
 from OCP.TopoDS import TopoDS
 
 REVOLVE_SURFACE_LIMIT_ARCHIVE=358
+REVOLVE_SHELL_LIMIT_ARCHIVE=392
+REVOLVE_SHELL_LIMIT='surface_shell'
 
 
 def surface_limit_id(selection):
     if (not isinstance(selection,dict) or set(selection)!={'kind','feature_id'}
-            or selection['kind']!='surface' or not isinstance(selection['feature_id'],str)
+            or selection['kind'] not in ('surface',REVOLVE_SHELL_LIMIT) or not isinstance(selection['feature_id'],str)
             or not 1<=len(selection['feature_id'])<=128):
         raise ValueError('Choose a single earlier named stopping surface.')
     return selection['feature_id']
@@ -26,6 +30,54 @@ def revolve_surface_limit_used(args):
     return False
 
 
+def revolve_shell_limit_used(args):
+    selection=args.get('target')
+    if isinstance(selection,dict) and selection.get('kind')==REVOLVE_SHELL_LIMIT:
+        surface_limit_id(selection)
+        return True
+    return False
+
+
+def exact_revolve_shell(surface):
+    """Certify one connected finite, exact manifold open shell."""
+    from UI.model.surface_body import SewnSurfaceBody
+    if not isinstance(surface,SewnSurfaceBody):
+        raise ValueError('Choose an exact named stitched stopping shell.')
+    shell=surface.shell
+    if (not isinstance(shell,cad.Shell) or not shell.is_valid or shell.wrapped.Closed()
+            or surface.seam_gap_mm not in (0.,None) or surface.geometric_bound_mm not in (0.,None)
+            or surface.kernel_tolerance_mm not in (None,0.,1.e-7)):
+        raise ValueError('The stopping shell must be exact and open, without tolerant gaps.')
+    faces=tuple(shell.faces())
+    if not 2<=len(faces)<=16:
+        raise ValueError('Use one connected stopping shell with two to sixteen finite faces.')
+    owners=defaultdict(list)
+    for i,face in enumerate(faces):
+        if not face.is_valid or not math.isfinite(face.area) or face.area<=1.e-7:
+            raise ValueError('The stopping shell has a degenerate member face.')
+        for edge in face.edges():
+            owners[edge].append(i)
+            if BRep_Tool.IsClosed_s(edge.wrapped,face.wrapped):
+                owners[edge].append(i)
+    free={edge for edge,visits in owners.items() if len(visits)==1}
+    if not free or free!=set(surface.free_edges) or any(len(visits)>2 for visits in owners.values()):
+        raise ValueError('The stopping shell has an unreviewed free edge or nonmanifold seam.')
+    neighbors=[set() for _ in faces]
+    for visits in owners.values():
+        if len(visits)==2:
+            a,b=visits
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+    reached,queue={0},[0]
+    while queue:
+        for i in neighbors[queue.pop()]-reached:
+            reached.add(i)
+            queue.append(i)
+    if len(reached)!=len(faces):
+        raise ValueError('The stopping faces are not one connected native shell.')
+    return shell
+
+
 def revolve_to_finite_surface(profile,axis,surface,reverse):
     """Keep the uniquely connected first sector of a finite split revolution.
 
@@ -36,14 +88,14 @@ def revolve_to_finite_surface(profile,axis,surface,reverse):
     from UI.model.solid_operations import _intersection_area,_revolution_profile_radial
     from UI.model.surface_body import SurfaceBody
 
-    if not isinstance(surface,SurfaceBody):
-        raise ValueError('Choose a single earlier named stopping surface.')
+    is_shell=not isinstance(surface,SurfaceBody)
+    target=exact_revolve_shell(surface) if is_shell else surface.face
     profile_copy=BRepBuilderAPI_Copy(profile.wrapped,True,False)
-    target_copy=BRepBuilderAPI_Copy(surface.face.wrapped,True,False)
+    target_copy=BRepBuilderAPI_Copy(target.wrapped,True,False)
     if not profile_copy.IsDone() or not target_copy.IsDone():
         raise ValueError('Could not copy the finite stopping surface or starting profile.')
     profile=cad.Face(TopoDS.Face_s(profile_copy.Shape()))
-    face=cad.Face(TopoDS.Face_s(target_copy.Shape()))
+    face=cad.Shell(TopoDS.Shell_s(target_copy.Shape())) if is_shell else cad.Face(TopoDS.Face_s(target_copy.Shape()))
     if not face.is_valid or not math.isfinite(face.area) or face.area<=1.e-7:
         raise ValueError('The selected stopping surface is unavailable or invalid.')
     normal=profile.normal_at()

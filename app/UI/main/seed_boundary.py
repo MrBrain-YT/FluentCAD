@@ -2,13 +2,14 @@
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.operation_fields import SelectionInput, clear_selection_button, preview_checkbox
-from UI.model.seed_boundary import native_boundary_wire, solid_region
+from UI.model.seed_boundary import native_boundary_wire, solid_region, solid_region_to_faces
 
 
 _CHANGED = 'The visible solid changed before applying the selection.'
 _PICK_SEED = 'Pick a visible face of the solid to seed the region.'
 _PICK_EDGES = 'Pick boundary edges on the seed solid. Click a selected edge to remove it.'
 _PICK_LOOP = 'Pick an edge of a closed face contour. Click the contour again to remove it.'
+_PICK_FACES = 'Pick boundary faces on the seed solid. These faces stop the region and are excluded.'
 
 
 class SeedBoundaryDialog(QtWidgets.QDialog):
@@ -25,6 +26,8 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
         self.native_edges = self.manager._body_edges
         self.t = translate
         self.seed, self.edges = seed, set(edges)
+        self.barriers=set()
+        self.derived_edges=frozenset()
         self.saved_seed = seed
         self.saved_edges = frozenset(edges)
         self.pick = 'seed' if seed is None else 'edges' if not edges else None
@@ -46,7 +49,13 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
         self.seed_input = self._field('Seed face', 'seed', self.clear_seed)
         self.boundary_input = self._field('Boundary edges', 'edges', self.clear_edges)
         form.addRow(self.t('Seed face'), self.seed_input)
-        form.addRow(self.t('Boundary edges'), self.boundary_input)
+        self.boundary_kind=QtWidgets.QComboBox(self)
+        self.boundary_kind.setObjectName('seed-boundary-kind')
+        self.boundary_kind.addItem(self.t('Boundary edges'),'edges')
+        self.boundary_kind.addItem(self.t('Boundary faces'),'faces')
+        self.boundary_kind.currentIndexChanged.connect(self._switch_kind)
+        form.addRow(self.t('Boundary type'),self.boundary_kind)
+        form.addRow(self.t('Boundary'), self.boundary_input)
         layout.addLayout(form)
 
         self.loop = QtWidgets.QCheckBox(self.t('Pick entire face contour'), self)
@@ -95,6 +104,14 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
                 and manager._cached_solid_topology() is self.topology
                 and manager._body_edges is self.native_edges)
 
+    def _boundary_selection(self):
+        return self.barriers if self.boundary_kind.currentData()=='faces' else self.edges
+
+    def _switch_kind(self):
+        if self.pick!='seed':
+            self.pick='edges' if not self._boundary_selection() else None
+        self.refresh()
+
     def toggle_pick(self, role):
         self.pick = None if self.pick == role else role
         self.refresh()
@@ -113,7 +130,7 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
         self.refresh()
 
     def clear_edges(self):
-        self.edges.clear()
+        self._boundary_selection().clear()
         if self.pick == 'edges':
             self.pick = None
         self.refresh()
@@ -122,33 +139,49 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
         self.remove_rows.setEnabled(bool(self.edge_list.selectedItems()))
 
     def _remove_edges(self):
-        self.edges.difference_update(item.data(QtCore.Qt.UserRole) for item in self.edge_list.selectedItems())
+        self._boundary_selection().difference_update(item.data(QtCore.Qt.UserRole) for item in self.edge_list.selectedItems())
         self.refresh()
 
     def _sync_fields(self):
         selected = {row.data(QtCore.Qt.UserRole) for row in self.edge_list.selectedItems()}
+        faces=self.boundary_kind.currentData()=='faces'
+        boundary=self._boundary_selection()
+        label='Boundary face {number}' if faces else 'Boundary edge {number}'
+        field=self.t('Boundary faces' if faces else 'Boundary edges')
+        self.edge_list.setAccessibleName(field)
+        self.boundary_input.clear_button.setAccessibleName(self.t('Clear {field}').format(field=field))
+        self.boundary_input.clear_button.setToolTip(self.t('Clear {field}').format(field=field))
         with QtCore.QSignalBlocker(self.edge_list):
             self.edge_list.clear()
-            for index in sorted(self.edges):
-                row = QtWidgets.QListWidgetItem(self.t('Boundary edge {number}').format(number=index + 1), self.edge_list)
+            for index in sorted(boundary):
+                row = QtWidgets.QListWidgetItem(self.t(label).format(number=index + 1), self.edge_list)
                 row.setData(QtCore.Qt.UserRole, index)
                 row.setSelected(index in selected)
         self._update_remove()
         seed = (self.t('Face {number} selected').format(number=self.seed + 1) if self.seed is not None
                 else self.t('Select Seed Face'))
-        edges = (self.t('{count} boundary edge(s) selected').format(count=len(self.edges)) if self.edges
-                 else self.t('Select Boundary Edges'))
+        count_label='{count} boundary face(s) selected' if faces else '{count} boundary edge(s) selected'
+        select_label='Select Boundary Faces' if faces else 'Select Boundary Edges'
+        edges=self.t(count_label).format(count=len(boundary)) if boundary else self.t(select_label)
         self.seed_input.set_selection(seed, self.seed is not None, picking=self.pick == 'seed')
-        self.boundary_input.set_selection(edges, bool(self.edges), picking=self.pick == 'edges')
-        self.loop.setEnabled(self.seed is not None)
+        self.boundary_input.set_selection(edges,bool(boundary),picking=self.pick=='edges')
+        self.loop.setVisible(not faces)
+        self.loop.setEnabled(self.seed is not None and not faces)
 
     def _draw(self, visible):
         manager = self.manager
         if self.seed in visible and self.seed != self.saved_seed:
             mesh = manager._face_mesh({self.seed}, self.actor)
             self.input_actors.append(manager._highlight_geometry(mesh, '#ffc24c', opacity=.52))
-        for index in self.edges - self.saved_edges:
-            self.input_actors.append(manager._highlight_geometry(manager._edge_mesh(index), '#f2b638', width=4.))
+        if self.boundary_kind.currentData()=='faces':
+            if shown:=self.barriers & visible:
+                mesh=manager._face_mesh(shown,self.actor)
+                self.input_actors.append(manager._highlight_geometry(mesh,'#f2b638',opacity=.5))
+            for index in self.derived_edges:
+                self.input_actors.append(manager._highlight_geometry(manager._edge_mesh(index),'#f2b638',width=3.))
+        else:
+            for index in self.edges - self.saved_edges:
+                self.input_actors.append(manager._highlight_geometry(manager._edge_mesh(index), '#f2b638', width=4.))
         if self.show_preview.isChecked() and self.matches:
             mesh = manager._face_mesh(self.matches, self.actor)
             self.result_preview = manager._highlight_geometry(mesh, '#21b38e', opacity=.48)
@@ -157,6 +190,7 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
         self.clear_preview(render=False)
         self._sync_fields()
         self.matches = frozenset()
+        self.derived_edges=frozenset()
         self.ok.setEnabled(False)
         manager = self.manager
         if not self.current():
@@ -166,11 +200,16 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
         visible = manager._face_cache.present_faces(self.actor.mapper.dataset)
         if self.seed is None:
             self.message.setText(self.t(_PICK_SEED))
-        elif not self.edges:
-            self.message.setText(self.t(_PICK_LOOP if self.loop.isChecked() else _PICK_EDGES))
+        elif not self._boundary_selection():
+            prompt=_PICK_FACES if self.boundary_kind.currentData()=='faces' else _PICK_LOOP if self.loop.isChecked() else _PICK_EDGES
+            self.message.setText(self.t(prompt))
         else:
             try:
-                self.matches = frozenset(solid_region(manager, self.seed, self.edges, visible))
+                if self.boundary_kind.currentData()=='faces':
+                    reached,self.derived_edges=solid_region_to_faces(manager,self.seed,self.barriers,visible)
+                    self.matches=frozenset(reached)
+                else:
+                    self.matches = frozenset(solid_region(manager, self.seed, self.edges, visible))
                 self.message.setText(self.summary())
                 self.ok.setEnabled(True)
             except ValueError as exc:
@@ -209,7 +248,7 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
             return
         if self.pick == 'seed':
             self.seed = face
-            self.pick = 'edges' if not self.edges else None
+            self.pick = 'edges' if not self._boundary_selection() else None
             self.refresh()
             return
         if self.seed is None:
@@ -217,7 +256,17 @@ class SeedBoundaryDialog(QtWidgets.QDialog):
             self.refresh()
             return
         if index != int(self.topology[1][self.seed]):
-            self.message.setText(self.t('Pick a boundary edge on the seed solid.'))
+            self.message.setText(self.t('Pick a boundary face on the seed solid.' if self.boundary_kind.currentData()=='faces' else 'Pick a boundary edge on the seed solid.'))
+            return
+        if self.boundary_kind.currentData()=='faces':
+            if face==self.seed:
+                self.message.setText(self.t('The seed cannot also be a boundary face.'))
+                return
+            if face in self.barriers:
+                self.barriers.remove(face)
+            else:
+                self.barriers.add(face)
+            self.refresh()
             return
         edge_id = manager._edge_on_face(face)
         if edge_id is None:

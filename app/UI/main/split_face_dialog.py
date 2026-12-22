@@ -14,7 +14,12 @@ from UI.model.boundary_fill_tool_options import BOUNDARY_TOOL_OPTIONS, MAX_OFFSE
 from UI.model.expressions import evaluate_expression
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.edge_selection import face_edge_indices, nearest_screen_edge
-from UI.model.feature_graph import RebuildError
+from UI.model.component_extrude_scope import _members
+from UI.model.component_split_face_scope import (
+    COMPONENT_SPLIT_FACE, certify_component_split_face, component_face_owner,
+    pack_component_split_face, review_component_split_face,
+)
+from UI.model.feature_graph import Feature, RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
 from UI.model.round_surface_support import ANALYTIC_CLOSEST, ROUND_SUPPORT_TYPES
@@ -28,6 +33,8 @@ from UI.model.split_face_native_edge import NATIVE_EDGE_KINDS
 from UI.model.split_body_surface import split_tool_geometry
 from UI.model.split_face_analytic_rays import AXIAL_SPLIT_TARGETS
 from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
+from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT,spline_iso_target
 from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT,ROUND_CURVE_TARGETS
 from UI.model.split_face_projected_edges import (
     CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, NATIVE_SPLIT_EDGE,
@@ -74,9 +81,29 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.names = self.graph.body_names.get(self.source_id, ()) if self.graph is not None else ()
         self.results = {feature.id: self.graph.results[feature.id] for feature in self.source_features
                         if feature.id in self.graph.results}
+        self.opening_occurrence = getattr(manager, 'active_component_occurrence', None)
+        scope = saved.get(COMPONENT_SPLIT_FACE) if saved is not None else None
+        self.component_occurrence = (self.opening_occurrence if saved is None else scope['occurrence'] if scope else None)
+        if self.opening_occurrence is not None and self.opening_occurrence != self.component_occurrence:
+            raise ValueError('Activate the original component or Root to edit this Split Face.')
+        self.component_prefix = None
+        self.component_owner = None
+        self.owned_indices = None
+        if self.component_occurrence is not None:
+            from types import SimpleNamespace
+            self.component_prefix = SimpleNamespace(
+                features=self.source_features, results=self.results,
+                feature_step={step.id: step for step in self.source_features}.get)
+            self.component_owner, members = _members(
+                self.component_prefix, self.component_occurrence, self.names, self.source)
+            self.owned_indices = frozenset(i for i, _ in members)
+            if not self.owned_indices:
+                raise ValueError('Component Split Face requires a body owned by this occurrence.')
         self.face_indices = (set() if self.groups else set(manager.selected_face_ids) if saved is None else {
             resolve_operation_geometry(selection, self.source, self.source_id, self.names)[0]
             for selection in split_face_selections(saved)})
+        if saved is None and self.owned_indices is not None:
+            self.face_indices = {index for index in self.face_indices if self._owned_scene_face(index)}
         self.selected_tools = list(split_face_tools(saved)) if saved is not None and not self.groups else []
         self.pick_mode = None
         self.variables = self.graph.values_for(feature_id) if self.graph else {}
@@ -91,7 +118,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
             'plane': self._available_planes(),
             'surface': [(feature.name, {'kind': 'surface', 'feature_id': feature.id})
                         for feature in self.source_features
-                        if isinstance(self.results.get(feature.id), (SurfaceBody, SewnSurfaceBody))],
+                        if self.component_occurrence is None
+                        and isinstance(self.results.get(feature.id), (SurfaceBody, SewnSurfaceBody))],
         }
 
         self.face_button = QtWidgets.QPushButton()
@@ -100,7 +128,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         if self.sketches:
             self.tool_kind.addItem(self.text('Sketch'),'sketch')
         self.tool_kind.addItem(self.text('Plane'),'plane')
-        if len(self.source.solids()) > 1:
+        if (len(self.source.solids()) if self.owned_indices is None else len(self.owned_indices)) > 1:
             self.tool_kind.addItem(self.text('Face'),'face')
             self.tool_kind.addItem(self.text('Solid edge'),NATIVE_SPLIT_EDGE)
         if self.tool_options['surface']:
@@ -127,10 +155,10 @@ class SplitFaceDialog(QtWidgets.QDialog):
         for axis in 'XYZ':
             self.vector.addItem(axis, {'kind': 'world', 'axis': axis})
         for feature in self.source_features:
-            if isinstance(self.results.get(feature.id), cad.Axis):
+            if isinstance(self.results.get(feature.id), cad.Axis) and self._allows_feature(feature, 'datum'):
                 self.vector.addItem(feature.name, {'kind': 'datum', 'feature_id': feature.id})
         selected_axis = (saved or {}).get('split_axis')
-        if self.feature_id is None and len(manager.selected_edge_indices) == 1:
+        if self.component_occurrence is None and self.feature_id is None and len(manager.selected_edge_indices) == 1:
             index, = manager.selected_edge_indices
             if (0 <= index < len(self.source.edges()) and self.source.edges()[index].geom_type == cad.GeomType.LINE):
                 try:
@@ -285,10 +313,20 @@ class SplitFaceDialog(QtWidgets.QDialog):
         return (feature.kind == 'split_face' and not feature.suppressed
                 and feature.input_id in graph.body_names and bool(graph.body_names[feature.input_id]))
 
+    def _allows_feature(self, step, kind):
+        if self.owned_indices is None:
+            return True
+        scope = {'component': self.component_owner, 'occurrence': self.component_occurrence}
+        return component_face_owner(scope, step, kind)
+
+    def _owned_scene_face(self, face):
+        return self.owned_indices is None or body_index_for_face(self.source, face) in self.owned_indices
+
     def _find_sketches(self):
         sketches = {}
         for feature in self.source_features:
-            if feature.kind not in ('planar_sketch', 'rectangle_sketch') or feature.id not in self.results:
+            if (feature.kind not in ('planar_sketch', 'rectangle_sketch') or feature.id not in self.results
+                    or not self._allows_feature(feature, 'sketch')):
                 continue
             _, edges = splitting_sketch(self.results[feature.id])
             if edges:
@@ -299,8 +337,12 @@ class SplitFaceDialog(QtWidgets.QDialog):
         axes = (('XY', (0, 0, 1)), ('XZ', (0, 1, 0)), ('YZ', (1, 0, 0)))
         planes = [(label, {'kind': 'plane', 'origin': [0, 0, 0], 'normal': list(normal)})
                   for label, normal in axes]
-        planes.extend((label, selection) for label, selection in self.manager.extrusion_planes()
-                      if 'feature_id' not in selection or selection['feature_id'] in self.results)
+        if self.component_occurrence is None:
+            planes.extend((label, selection) for label, selection in self.manager.extrusion_planes()
+                          if 'feature_id' not in selection or selection['feature_id'] in self.results)
+        else:
+            planes.extend((step.name, {'kind': 'plane', 'feature_id': step.id}) for step in self.source_features
+                          if isinstance(self.results.get(step.id), cad.Plane) and self._allows_feature(step, 'plane'))
         return planes
 
     def _change_tool_kind(self):
@@ -468,6 +510,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         if self.pick_mode == 'face':
             face, _ = self.manager._get_face_under_mouse(self.main_actor)
             if face >= 0:
+                if not self._owned_scene_face(face):
+                    self.message.setText(self.text('Choose a face on a body owned by the active component.'))
+                    return
                 cutter_bodies = {body_index_for_face(self.source, index) for index in self._tool_faces()}
                 if face not in self.face_indices and body_index_for_face(self.source, face) in cutter_bodies:
                     self.message.setText('Choose a target face from a body that is not used as a splitting tool.')
@@ -486,6 +531,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
 
     def _pick_native_edge(self):
         face, _ = self.manager._get_face_under_mouse(self.main_actor)
+        if face >= 0 and not self._owned_scene_face(face):
+            self.message.setText(self.text('Choose a face on a body owned by the active component.'))
+            return
         edges, candidates = face_edge_indices(self.source, face)
         if not candidates:
             return
@@ -506,11 +554,14 @@ class SplitFaceDialog(QtWidgets.QDialog):
                              self.source_id, self.source, 'edge', index, self.names, body_frame=True)})
             self._toggle_tool(selection)
         except ValueError as exc:
-            self.message.setText(str(exc))
+            self.message.setText(self.text(str(exc)))
 
     def _pick_tool_face(self):
         face, _ = self.manager._get_face_under_mouse(self.main_actor)
         if face < 0:
+            return
+        if not self._owned_scene_face(face):
+            self.message.setText(self.text('Choose a face on a body owned by the active component.'))
             return
         tool = self._tool_faces().get(face)
         if tool is not None:
@@ -524,7 +575,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         try:
             self._toggle_tool(self._face_selection(face, self.names))
         except ValueError as exc:
-            self.message.setText(str(exc))
+            self.message.setText(self.text(str(exc)))
 
     def _toggle_tool(self, tool):
         identity = tool_identity(tool)
@@ -609,7 +660,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             rows = self._staged_rows(self._working_parameters(self.names))
             review_split_face_groups(self.source, self.source_id, self.names, rows, self.results, draft=True, number=self._number)
         except (ValueError, RuntimeError) as exc:
-            self.message.setText(str(exc))
+            self.message.setText(self.text(str(exc)))
             return
         row = self.editing_group if self.editing_group is not None else len(rows)-1
         self.groups = rows
@@ -625,7 +676,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         try:
             self._load_work(self.groups[row])
         except ValueError as exc:
-            self.message.setText(str(exc))
+            self.message.setText(self.text(str(exc)))
             return
         self.editing_group = row
         self.update_preview()
@@ -642,18 +693,28 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self._load_work()
         self.update_preview()
 
+    def _require_current(self):
+        if (self.manager.current_part is not self.current_part or self.manager.parametric_graph is not self.graph
+                or self.graph is not None and self.features != self.graph.features
+                or getattr(self.manager, 'active_component_occurrence', None) != self.opening_occurrence):
+            raise ValueError('The model changed. Reopen Split Face to refresh the selection.')
+
+    def _scope_recipe(self, recipe):
+        return pack_component_split_face(self.component_prefix, self.component_owner, self.component_occurrence,
+                                         self.source, self.source_id, self.names, recipe)
+
     def feature_parameters(self, names):
+        self._require_current()
         if self.groups:
             if self.face_indices or self.selected_tools or self.editing_group is not None:
                 raise ValueError('Add the current split group or discard its edits before applying.')
-            if self.manager.parametric_graph is not self.graph or self.manager.current_part is not self.current_part:
-                raise ValueError('The model changed. Reopen Split Face to refresh the selection.')
-            return self.groups[0] if len(self.groups) == 1 else {SPLIT_FACE_GROUPS: list(self.groups)}
-        return self._working_parameters(names)
+            recipe = self.groups[0] if len(self.groups) == 1 else {SPLIT_FACE_GROUPS: list(self.groups)}
+        else:
+            recipe = self._working_parameters(names)
+        return recipe if self.component_occurrence is None else self._scope_recipe(recipe)
 
     def _working_parameters(self, names):
-        if self.manager.current_part is not self.current_part or self.manager.parametric_graph is not self.graph:
-            raise ValueError('The model changed. Reopen Split Face to refresh the selection.')
+        self._require_current()
         faces = [self._face_selection(index, names) for index in sorted(self.face_indices)]
         result = {'faces': faces, 'tools': list(self.selected_tools)}
         if any(tool['kind'] in ('sketch', NATIVE_SPLIT_EDGE) for tool in self.selected_tools):
@@ -664,7 +725,11 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 result[EXACT_SPLIT_PROJECTION] = True
                 if any(uses_extended_round_projection(self.source.faces()[i], mode) for i in self.face_indices):
                     result[EXTENDED_ROUND_SPLIT] = True
-                if self.closest_round_curves.isChecked() and self._closest_round_targets():
+                if mode=='vector' and self.face_indices and all(spline_iso_target(self.source.faces()[i]) for i in self.face_indices):
+                    result[SPLINE_ISO_SPLIT]=True
+                elif self.face_indices and all(self.source.faces()[i].geom_type==cad.GeomType.EXTRUSION for i in self.face_indices):
+                    result[GENERATED_VECTOR_SPLIT if mode=='vector' else GENERATED_CLOSEST_SPLIT]=True
+                elif self.closest_round_curves.isChecked() and self._closest_round_targets():
                     result[CLOSEST_ROUND_CURVES_SPLIT]=True
                 elif self.cone_lines.isChecked() and self._cone_targets():
                     result[CONE_VECTOR_SPLIT] = True
@@ -847,13 +912,21 @@ class SplitFaceDialog(QtWidgets.QDialog):
         if working or self.groups:
             try:
                 params = self._working_parameters(self.names) if working else None
+                recipes = self._staged_rows(params) if self.groups else None
+                if self.component_occurrence is not None:
+                    recipe = {SPLIT_FACE_GROUPS: recipes} if recipes is not None else params
+                    checked = self._scope_recipe(recipe)
+                    indices, _ = review_component_split_face(
+                        self.component_prefix, self.source, self.source_id, self.names, checked)
                 if self.groups:
                     self.result_shape,seams,patches = review_split_face_groups(self.source,self.source_id,self.names,
-                        self._staged_rows(params),self.results,draft=True,number=self._number,include_patches=True)
+                        recipes,self.results,draft=True,number=self._number,include_patches=True)
                 else:
                     patches,seams = prepare_face_patches(self.source,params['faces'],params['tools'],
                         source_id=self.source_id,names=self.names,results=self.results,number=self._number,**group_options(params))
                     self.result_shape = apply_face_patches(self.source,patches)
+                if self.component_occurrence is not None:
+                    certify_component_split_face(self.source, self.result_shape, self.names, indices)
                 try:
                     self._present_patch_review(patches)
                 except ValueError:
@@ -867,7 +940,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 if self.groups and working:
                     self.message.setText(self.text('Add the current split group or discard its edits before applying.'))
             except (ValueError, RuntimeError) as exc:
-                self.message.setText(f'{exc}\n{hint}' if selecting or picking else str(exc))
+                self.message.setText(f'{self.text(str(exc))}\n{self.text(hint)}' if selecting or picking else self.text(str(exc)))
         self._sync_group_controls()
         manager.refresh_camera_clipping()
         manager.plotter.render()
@@ -875,18 +948,22 @@ class SplitFaceDialog(QtWidgets.QDialog):
     def accept(self):
         if self.result_shape is None or not self.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled():
             return
-        if self.feature_id is not None:
+        if self.feature_id is not None or self.component_occurrence is not None:
             try:
                 params = self.feature_parameters(self.names)
-                existing = next(feature for feature in self.features if feature.id == self.feature_id)
-                self.candidate = (self.graph if params == existing.parameters
-                                  else self.graph.replacing(replace(existing, parameters=params)))
+                if self.feature_id is None:
+                    step = Feature.create('Split Face', 'split_face', params, self.source_id)
+                    self.candidate = self.graph.inserting(len(self.features), [step])
+                else:
+                    existing = next(feature for feature in self.features if feature.id == self.feature_id)
+                    self.candidate = (self.graph if params == existing.parameters
+                                      else self.graph.replacing(replace(existing, parameters=params)))
             except RebuildError as exc:
                 prefix = 'A later feature could not rebuild. ' if exc.feature_id != self.feature_id else ''
-                self.message.setText(prefix + str(exc))
+                self.message.setText(self.text(prefix) + self.text(str(exc)))
                 return
             except (ValueError, RuntimeError) as exc:
-                self.message.setText(str(exc))
+                self.message.setText(self.text(str(exc)))
                 return
         super().accept()
 

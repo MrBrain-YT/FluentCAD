@@ -834,6 +834,9 @@ class LayoutManager:
                 and action.property('requiresRootContext')):
             self.report_status(self._component_context_notice())
             return
+        from UI.main.sketch_to_model import finish_for_model_command
+        if not sketch and not finish_for_model_command(self,action):
+            return
         self.last_ribbon_action = action
         self.last_ribbon_sketch = sketch
         previous = self.ribbon_session()
@@ -1892,7 +1895,7 @@ class LayoutManager:
         if record is None:
             self.report_status(translate('Root modeling context is active.'))
         else:
-            self.report_status(translate('Active component: {name}. New bodies and reviewed Extrude edits belong here.').format(
+            self.report_status(translate('Active component: {name}. New bodies and reviewed component edits belong here.').format(
                 name=record[1].definition.name))
         return True
 
@@ -5034,7 +5037,7 @@ class LayoutManager:
         from UI.main.parametric_surface_dialog import ParametricSurfaceDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.parametric_surface_extension import (
-            GENERATED_SURFACE_RANGE,is_generated_surface,parametric_extension_edges,parametric_extension_strip,parametric_trim_edges,
+            GENERATED_SURFACE_RANGE,PRESERVE_SPLINE_RANGE_HOLES,is_generated_surface,parametric_extension_edges,parametric_extension_strip,parametric_trim_edges,
         )
 
         if not self._direct_model_allowed():
@@ -5057,14 +5060,17 @@ class LayoutManager:
             self.report_status(tr('Show the source surface in the Browser before selecting an edge.'))
             return False
         generated=is_generated_surface(source)
+        preserve=not generated and bool(getattr(getattr(source,'face',None),'inner_wires',lambda:())())
         try:
             if editing is not None and generated!=editing.parameters.get(GENERATED_SURFACE_RANGE,False):
                 raise ValueError('The reviewed native surface support type has changed.')
+            if editing is not None and preserve!=editing.parameters.get(PRESERVE_SPLINE_RANGE_HOLES,False):
+                raise ValueError('The reviewed native spline hole mode has changed.')
             if trim:
-                parametric_trim_edges(source,generated=generated)
+                parametric_trim_edges(source,generated=generated,preserve_holes=preserve)
                 choices = ()
             else:
-                choices = parametric_extension_edges(source,generated=generated)
+                choices = parametric_extension_edges(source,generated=generated,preserve_holes=preserve)
         except (ValueError, RuntimeError) as error:
             self.report_status(tr(str(error)))
             return False
@@ -5081,6 +5087,8 @@ class LayoutManager:
                 raise ValueError('The model changed while editing the surface.')
             if generated:
                 params={**params,GENERATED_SURFACE_RANGE:True}
+            if preserve:
+                params={**params,PRESERVE_SPLINE_RANGE_HOLES:True}
             if editing is None:
                 step = Feature.create(name, kind, params, surface_id)
                 draft = graph.inserting(len(graph.features), [step])
@@ -5090,7 +5098,7 @@ class LayoutManager:
             result = draft.results.get(step.id)
             if result is None or draft.blocked.keys() - graph.blocked.keys():
                 raise ValueError(draft.blocked.get(step.id, 'Could not rebuild the spline surface range.'))
-            face = result.face if trim else parametric_extension_strip(source,result,params['side'],generated=generated)
+            face = result.face if trim else parametric_extension_strip(source,result,params['side'],generated=generated,preserve_holes=preserve)
             return draft, face
 
         plotter = manager.plotter
@@ -5516,6 +5524,7 @@ class LayoutManager:
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.restore_outer_trim import restorable_outer_trim_parent
+        from UI.model.restore_spline_domain import RESTORE_NATIVE_SPLINE_DOMAIN,can_restore_spline_domain
 
         manager = self.action_manager
         graph = manager.parametric_graph
@@ -5528,9 +5537,14 @@ class LayoutManager:
         if trimmed is None:
             return False
         try:
-            ancestor_id = restorable_outer_trim_parent(trimmed)
-            step = Feature.create(translate('Restore Outer Trim as Copy'), RESTORE_OUTER_TRIM_KIND,
-                                  {'ancestor_surface_id': ancestor_id}, surface_id)
+            if can_restore_spline_domain(graph.results[surface_id]):
+                parameters={RESTORE_NATIVE_SPLINE_DOMAIN:True}
+                origin=translate('Original finite native spline domain')
+            else:
+                ancestor=restorable_outer_trim_parent(trimmed)
+                parameters={'ancestor_surface_id':ancestor}
+                origin=graph.feature_name(ancestor)
+            step = Feature.create(translate('Restore Outer Trim as Copy'),RESTORE_OUTER_TRIM_KIND,parameters,surface_id)
             candidate = graph.inserting(len(graph.features), [step])
         except (ValueError, RuntimeError) as exc:
             message = str(exc)
@@ -5539,7 +5553,7 @@ class LayoutManager:
             self.report_status(localized if separator and localized != reason else translate(message))
             return False
         preview = 'restore-outer-trim-preview'
-        dialog = RestoreOuterTrimDialog(trimmed.name, graph.feature_name(ancestor_id),
+        dialog = RestoreOuterTrimDialog(trimmed.name, origin,
                                         self.window, translate=translate)
         try:
             actor = plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face), name=preview,
@@ -5561,12 +5575,12 @@ class LayoutManager:
         self.report_status(translate('Original finite outer boundary restored as a separate surface.'))
         return True
 
-    def open_selective_untrim(self, surface_id, *, native=False):
+    def open_selective_untrim(self, surface_id, *, native=False,multi=False):
         if not self._direct_model_allowed():
             return False
-        from UI.main.point_patch_dialog import UntrimCircularHoleDialog, UntrimInternalLoopDialog
+        from UI.main.point_patch_dialog import UntrimCircularHoleDialog, UntrimInternalLoopDialog,UntrimInnerLoopsDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
-        from UI.model.native_untrim import NATIVE_UNTRIM, native_untrim_choices, untrim_native_loop
+        from UI.model.native_untrim import NATIVE_UNTRIM,NATIVE_MULTI_UNTRIM,native_untrim_choices,untrim_native_loop,untrim_native_loops
         from UI.model.selective_untrim import SELECTIVE_UNTRIM, circular_untrim_choices, untrim_one_circular_hole
 
         manager = self.action_manager
@@ -5576,11 +5590,14 @@ class LayoutManager:
             return False
         current = self._model_edit_baseline(manager, graph)
         source = graph.results.get(surface_id)
-        dialog_type = UntrimInternalLoopDialog if native else UntrimCircularHoleDialog
+        native=native or multi
+        dialog_type = UntrimInnerLoopsDialog if multi else UntrimInternalLoopDialog if native else UntrimCircularHoleDialog
         operation = NATIVE_UNTRIM if native else SELECTIVE_UNTRIM
         restore = untrim_native_loop if native else untrim_one_circular_hole
         try:
             choices = native_untrim_choices(source) if native else circular_untrim_choices(source)
+            if multi and len(choices)<2:
+                raise ValueError('Select two to sixteen inner trim loops.')
             if not choices:
                 raise ValueError('Select one identifiable internal trim loop.' if native else
                                  'The selected surface has no complete circular internal holes.')
@@ -5603,11 +5620,18 @@ class LayoutManager:
         def candidate(index):
             if not current():
                 raise ValueError('The model changed while editing the surface.')
-            key = choices[index][0]
-            step = Feature.create(tr(dialog_type.title), UNTRIM_KIND,
-                                  {'remove': operation, 'hole': key}, surface_id)
-            draft = graph.inserting(len(graph.features), [step])
-            _, region = restore(source, key)
+            if multi:
+                keys=[choices[i][0] for i in index]
+                parameters={'remove':NATIVE_MULTI_UNTRIM,'holes':keys}
+                _,regions=untrim_native_loops(source,keys)
+                from build123d import Compound
+                region=Compound(regions)
+            else:
+                key=choices[index][0]
+                parameters={'remove':operation,'hole':key}
+                _,region=restore(source,key)
+            step=Feature.create(tr(dialog_type.title),UNTRIM_KIND,parameters,surface_id)
+            draft=graph.inserting(len(graph.features),[step])
             return draft, region
 
         name = 'selective-untrim-filled-region'
@@ -5635,7 +5659,8 @@ class LayoutManager:
         finally:
             dialog.deleteLater()
             preview(None, None)
-        self.report_status(tr('Restored one internal trim loop; the original was kept.' if native else
+        self.report_status(tr('Restored the selected internal trim loops; the original was kept.' if multi else
+                              'Restored one internal trim loop; the original was kept.' if native else
                               'Restored one circular hole as a separate surface; the original was kept.'))
         return True
 
@@ -7084,7 +7109,11 @@ class LayoutManager:
             return None
         if dialog_class in (SplitBodyDialog, SplitFaceDialog):
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
-            dialog = dialog_class(manager, self.window, translate=translate)
+            try:
+                dialog = dialog_class(manager, self.window, translate=translate)
+            except ValueError as exc:
+                self.report_status((translate or str)(str(exc)))
+                return None
         else:
             dialog = dialog_class(manager, self.window)
         self.show_scene_operation(dialog, title)
@@ -7179,8 +7208,8 @@ class LayoutManager:
         from UI.main.component_datum_dialog import ComponentDatumDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
-                and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
-                and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog)) and dialog.component_occurrence is not None)
+                and not (type(dialog) in (ExtrudeDialog,RevolveDialog) and getattr(dialog,'component_context',None) is not None)
+                and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog, SweepDialog)) and dialog.component_occurrence is not None)
                 and not isinstance(dialog, (ComponentDatumDialog, PrimitiveDialog, AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog, MeshGroupInspectionDialog))):
             dialog.reject()
@@ -7244,7 +7273,7 @@ class LayoutManager:
             else:
                 dialog.update_cut_visibility(ids)
 
-        if hole_scope or isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog, BoundaryFillDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
+        if hole_scope or isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog, BoundaryFillDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None or isinstance(dialog,RevolveDialog) and dialog.component_review is not None:
             browser = getattr(self, 'model_browser', None)
             cut_visibility_signal = getattr(browser, 'body_visibility_changed', None)
             if cut_visibility_signal is not None:
@@ -7387,6 +7416,19 @@ class LayoutManager:
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True,
                                                              component_new_body=dialog.component_occurrence is not None)
+                    elif isinstance(dialog, CombineDialog) and dialog.component_occurrence is not None:
+                        dialog._require_current_graph()
+                        if dialog.candidate is None:
+                            raise ValueError('Reopen the reviewed component Combine.')
+                        manager.install_parametric_graph(dialog.candidate, preserve_camera=True,
+                                                         component_new_body=dialog.opening_occurrence is not None)
+                    elif isinstance(dialog, SplitFaceDialog) and dialog.component_occurrence is not None:
+                        dialog._require_current()
+                        if dialog.candidate is None:
+                            raise ValueError('Reopen the reviewed component Split Face.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True,
+                                                             component_new_body=dialog.opening_occurrence is not None)
                     elif (isinstance(dialog, SweepDialog)
                             or isinstance(dialog, (CombineDialog, SplitFaceDialog)) and dialog.feature_id is not None
                             or isinstance(dialog, CombineDialog) and dialog.new_component.isChecked()):
@@ -7394,8 +7436,11 @@ class LayoutManager:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         candidate = (dialog.graph.replacing(dialog.edited_feature)
                                      if isinstance(dialog, SweepDialog) and dialog.feature is not None else dialog.candidate)
+                        if isinstance(dialog,SweepDialog) and manager.active_component_occurrence!=dialog.component_occurrence:
+                            raise ValueError('The modeling context changed while editing the Sweep.')
                         if candidate is not dialog.graph:
-                            manager.install_parametric_graph(candidate)
+                            manager.install_parametric_graph(candidate,
+                                component_new_body=isinstance(dialog,SweepDialog) and dialog.component_occurrence is not None)
                     elif isinstance(dialog, PrimitiveDialog) and dialog.graph is not None:
                         if dialog.primitive_candidate is None:
                             manager.commit_component_primitive(dialog.graph, dialog.component_occurrence,
@@ -7414,11 +7459,15 @@ class LayoutManager:
                         manager.commit_parametric_revolution(dialog.profile_selection(), dialog.current_axis(),
                                                              dialog.effective_angle(), dialog.operation.currentData(),
                                                              **dialog.feature_options())
-                    elif isinstance(dialog, SplitBodyDialog) and dialog.editing is not None:
+                    elif isinstance(dialog, SplitBodyDialog) and (
+                            dialog.editing is not None or dialog.component_occurrence is not None):
                         if not dialog.is_current() or dialog.candidate is None:
                             raise ValueError('The source model changed. Reopen Split Body.')
                         if dialog.candidate is not dialog.graph:
-                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
+                            manager.install_parametric_graph(
+                                dialog.candidate, preserve_camera=True,
+                                component_new_body=dialog.component_occurrence is not None
+                                and dialog.opening_occurrence is not None)
                     elif manager.parametric_graph is not None and isinstance(
                             dialog, (TransformDialog, SolidFeatureDialog, ChamferDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
                         from UI.main.parametric_operations import commit_parametric_operation
@@ -8019,6 +8068,8 @@ class LayoutManager:
         for group in tab.findChildren(RibbonGroup) if tab is not None else ():
             for key, action in group.commands.items():
                 entries.setdefault(key, action)
+        from UI.main.sketch_to_model import include_model_catalog
+        include_model_catalog(self,entries)
         for action in self.global_actions:
             if not action.isSeparator() and action.text() and action.menu() is None:
                 entries.setdefault(action.property('commandId') or action.text(), action)
@@ -8067,6 +8118,10 @@ class LayoutManager:
         if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             if reason := mesh_commands.reason(key):
                 return reason
+        if manager.sketch_editing:
+            from UI.main.sketch_to_model import can_finish_sketch_for,unfinished_sketch_reason
+            if can_finish_sketch_for(action) and (reason:=unfinished_sketch_reason(manager)):
+                return translate(reason)
         if not action.isEnabled():
             return translate('Finish the active command first.')
         needs_body = {'appearance', 'physical_material', 'inspect_model', 'inspect_body', 'inspect_edges',
@@ -8519,6 +8574,8 @@ class LayoutManager:
             return self.open_thicken_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_untrim_circular:'):
             return self.open_selective_untrim(command.split(':', 1)[1])
+        if command.startswith('surface_body_untrim_internal_loops:'):
+            return self.open_selective_untrim(command.split(':',1)[1],multi=True)
         if command.startswith('surface_body_untrim_internal_loop:'):
             return self.open_selective_untrim(command.split(':', 1)[1], native=True)
         if command.startswith('surface_body_untrim:'):
@@ -10130,6 +10187,16 @@ class LayoutManager:
             if entity.get('type') in ('spline', 'fit_spline', 'nurbs') and not has_edited_fit_geometry(entity):
                 menu.addAction('Tangent to curve', lambda: self.edit_sketch_selection('spline_tangent'))
                 menu.addAction('Curvature to curve', lambda: self.edit_sketch_selection('spline_curvature'))
+            from UI.model.sketch_slot_centerline import SLOT_KINDS
+            if entity.get('type') in SLOT_KINDS:
+                graph,sketch_id,index=manager.history_edit_graph,manager.history_edit_id,selection[1]
+                def select_centerline():
+                    try:
+                        manager.select_slot_centerline(index,expected_graph=graph,expected_sketch=sketch_id)
+                    except (ValueError,RuntimeError) as exc:
+                        self.report_status(str(exc))
+                tr=getattr(getattr(self,'shell_language',None),'text',lambda value:value)
+                menu.addAction(tr('Select Slot Centerline'),select_centerline)
             if entity.get('type') in ('ellipse', 'slot', 'polyline_slot', 'arc_slot', 'spline_slot', 'composite_path_slot'):
                 menu.addAction('Edit geometry parameters', lambda: self.edit_sketch_selection('geometry'))
             if entity.get('type') == 'text':
@@ -10300,9 +10367,13 @@ class LayoutManager:
             action.setProperty('designWorkspace', workspace)
             action.setProperty('designRibbonGroup', key)
         if not sketch and key in ('create', 'modify', 'construct', 'assemble'):
+            from UI.model.component_graph import COMPONENT_SCOPED_SOLID_TOOLS
+            local={'sketch','box','cylinder','sphere','cone','torus','extrude','revolve'}
+            if workspace=='solid':
+                local.update(COMPONENT_SCOPED_SOLID_TOOLS)
             for action in group.menu.actions():
-                if action.property('toolKey') not in ('sketch', 'box', 'cylinder', 'sphere', 'cone', 'torus', 'extrude'):
-                    action.setProperty('requiresRootContext', True)
+                if action.property('toolKey') not in local:
+                    action.setProperty('requiresRootContext',True)
         family_by_key = {tool: family for family, tools in families for tool in tools}
         for action in group.menu.actions():
             if family := family_by_key.get(action.property('toolKey')):
@@ -10839,7 +10910,8 @@ class LayoutManager:
                     return
             def revolve_selected(index):
                 axis = manager.selected_revolution_axis(index)
-                dialog = RevolveDialog(manager, manager.extrusion_profile_indices() or (index,), self.window, axis=axis)
+                dialog = RevolveDialog(manager, manager.extrusion_profile_indices() or (index,), self.window, axis=axis,
+                                       allow_active_component=True,hidden_body_ids=self.hidden_extrude_body_ids())
                 self.show_scene_operation(dialog, "Revolve")
             if manager.selected_profile_index is not None:
                 revolve_selected(manager.selected_profile_index)
@@ -10983,7 +11055,12 @@ class LayoutManager:
                 self.report_status('Combine requires at least two solid bodies.')
                 return
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
-            self.show_scene_operation(CombineDialog(manager, self.window, translate=translate), 'Combine')
+            try:
+                dialog = CombineDialog(manager, self.window, translate=translate)
+            except ValueError as exc:
+                self.report_status((translate or str)(str(exc)))
+                return
+            self.show_scene_operation(dialog, 'Combine')
 
         def modify_face_edges(kind):
             manager = self.action_manager
@@ -12028,8 +12105,8 @@ class LayoutManager:
             graph = manager.history_edit_graph if edit_id is not None else manager.parametric_graph
             original = None
             original_mode = None
-            projection_types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS')
-            section_types = (*projection_types, 'BEZIER', 'BSPLINE')
+            projection_types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS', 'EXTRUSION', 'BEZIER', 'BSPLINE')
+            section_types = (*projection_types, 'REVOLUTION')
             types = section_types if intersection or face_pair else projection_types
             if repair_id is not None:
                 from UI.model.sketch_lost_projections import lost_projections
@@ -12046,18 +12123,21 @@ class LayoutManager:
                 title = tr('Relink Surface Projection')
                 kind = (original_mode.removeprefix('curtain_').removesuffix('_group').upper()
                         if original_mode in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES)
+                        else 'EXTRUSION' if original_mode.endswith('_extrusion')
                         else 'CYLINDER' if original_mode == 'closest' or original_mode.endswith('cylinder')
                         or original_mode in VECTOR_CYLINDER_MODES
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = section_types if face_pair else (kind,)
+                types = section_types if face_pair else ('BEZIER','BSPLINE') if original_mode=='vector_iso_spline' else (kind,)
 
             def usable_sources(sketch):
                 if original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
                                      *VECTOR_ROUND_MODES):
                     return named_surface_projection_lines(sketch)
                 curves = named_surface_projection_curves(sketch)
+                if original_mode=='vector_iso_spline':
+                    return [(key,edge) for key,edge in curves if edge.geom_type.name in ('LINE','BEZIER','BSPLINE')]
                 if original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST,*PLANAR_SPLINE_ROUND_MODES,SPLINE_CYLINDER_CLOSEST):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:

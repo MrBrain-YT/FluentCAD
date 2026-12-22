@@ -187,9 +187,22 @@ def _destination(path, distance):
     return index, target
 
 
-def parametric_extension_edges(body,*,generated=False):
+PRESERVE_SPLINE_RANGE_HOLES='preserve_spline_range_holes'
+PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE=396
+
+
+def _range_outline(body,generated,preserve_holes):
+    if preserve_holes:
+        if generated:
+            raise ValueError('Preserving trim holes here requires a native Bézier or B-spline face.')
+        from UI.model.restore_spline_domain import native_spline_outer
+        return native_spline_outer(body)
+    return body
+
+
+def parametric_extension_edges(body,*,generated=False,preserve_holes=False):
     try:
-        support = _support(body,generated=generated)
+        support = _support(_range_outline(body,generated,preserve_holes),generated=generated)
         choices = tuple(SurfaceExtent(side, support.edges[side], path[-1])
                         for side in _SIDES if (path := _distance_path(support, side)) is not None)
     except Standard_Failure as error:
@@ -241,8 +254,14 @@ def _build_face(support, bounds, *, growing):
     return result
 
 
-def extend_parametric_surface(body, side, distance,*,generated=False):
+def extend_parametric_surface(body, side, distance,*,generated=False,preserve_holes=False):
     from UI.model.surface_body import SurfaceBody
+
+    if preserve_holes:
+        _range_outline(body,generated,True)
+        from UI.model.restore_spline_domain import edit_native_spline_outer
+        return edit_native_spline_outer(body,lambda outer:extend_parametric_surface(outer,side,distance).face,
+                                        EXTEND_PARAMETRIC_SURFACE_KIND)
 
     if type(distance) not in (int, float) or not isfinite(distance) or not 1.e-6 <= distance <= 1.e6:
         raise ValueError('Enter an extension distance between 0.000001 and 1000000 mm.')
@@ -260,9 +279,15 @@ def extend_parametric_surface(body, side, distance,*,generated=False):
 
 
 
-def trim_parametric_surface(body, limits,*,generated=False):
+def trim_parametric_surface(body, limits,*,generated=False,preserve_holes=False):
     """Keep a strict rectangle given by fractions of the current trim range."""
     from UI.model.surface_body import SurfaceBody
+
+    if preserve_holes:
+        _range_outline(body,generated,True)
+        from UI.model.restore_spline_domain import edit_native_spline_outer
+        return edit_native_spline_outer(body,lambda outer:trim_parametric_surface(outer,limits).face,
+                                        TRIM_PARAMETRIC_SURFACE_KIND)
 
     valid = (isinstance(limits, (tuple, list)) and len(limits) == 4
              and all(type(value) in (int, float) and isfinite(value) for value in limits))
@@ -281,11 +306,12 @@ def trim_parametric_surface(body, limits,*,generated=False):
         raise ValueError('Could not build the smaller trim on the original spline support.') from error
 
 
-def parametric_extension_strip(original, extended, side,*,generated=False):
+def parametric_extension_strip(original, extended, side,*,generated=False,preserve_holes=False):
     """Return just the newly added part on the same support for preview."""
     if side not in _SIDES:
         raise ValueError('Choose a native spline extension edge.')
-    old, new = _support(original,generated=generated), _support(extended,generated=generated)
+    old=_support(_range_outline(original,generated,preserve_holes),generated=generated)
+    new=_support(_range_outline(extended,generated,preserve_holes),generated=generated)
     index = _SIDES.index(side)
     aligned=list(new.trim)
     if generated and isinstance(old.geometry,Geom_SurfaceOfRevolution):
@@ -307,8 +333,8 @@ def parametric_extension_strip(original, extended, side,*,generated=False):
     return cad.Face(native)
 
 
-def parametric_trim_edges(body,*,generated=False):
-    return _support(body,generated=generated).edges
+def parametric_trim_edges(body,*,generated=False,preserve_holes=False):
+    return _support(_range_outline(body,generated,preserve_holes),generated=generated).edges
 
 
 def generated_range_used(args):
@@ -322,8 +348,13 @@ def generated_range_used(args):
 def rebuild_parametric_surface(source, kind, args, number):
     generated=generated_range_used(args)
     marker={GENERATED_SURFACE_RANGE} if generated else set()
+    preserve=PRESERVE_SPLINE_RANGE_HOLES in args
+    if preserve:
+        if generated or args[PRESERVE_SPLINE_RANGE_HOLES] is not True:
+            raise ValueError('Invalid native spline trim hole preservation settings.')
+        marker.add(PRESERVE_SPLINE_RANGE_HOLES)
     if kind == EXTEND_PARAMETRIC_SURFACE_KIND and set(args) == {'side', 'distance'}|marker:
-        return extend_parametric_surface(source, args['side'], number(args['distance']),generated=generated)
+        return extend_parametric_surface(source, args['side'], number(args['distance']),generated=generated,preserve_holes=preserve)
     if kind == TRIM_PARAMETRIC_SURFACE_KIND and set(args) == {'ranges'}|marker:
-        return trim_parametric_surface(source, args['ranges'],generated=generated)
+        return trim_parametric_surface(source, args['ranges'],generated=generated,preserve_holes=preserve)
     raise ValueError('Invalid native spline trim or extension settings.')

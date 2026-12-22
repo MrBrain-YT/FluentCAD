@@ -12,7 +12,7 @@ def install_new_pipe(graph, feature, *, occurrence=None, create_name=None):
 
 def install_component_result(graph, feature, *, occurrence=None, create_name=None):
     label = feature.kind.replace('_', ' ').title()
-    if (feature.kind not in (PIPE_KIND, 'loft', 'coil', 'boundary_fill') or feature.parameters.get('operation') != 'new_body'
+    if (feature.kind not in (PIPE_KIND, 'loft', 'sweep', 'coil', 'boundary_fill') or feature.parameters.get('operation') != 'new_body'
             or feature.parameters.get('base_id') != graph.latest_solid_id):
         raise ValueError(f'The {label} component operation must create a new body from the current model.')
     if occurrence is not None and create_name is not None:

@@ -80,11 +80,11 @@ def _has_interface(cell, plane, tol):
     return False
 
 
-def partition_by_planes(stock, target, planes):
+def partition_by_planes(stock, target, planes, *, minimum=2):
     """Split only the nominated solid; certify coverage and distinct sign keys."""
     bodies = tuple(stock.solids())
     planes = tuple(planes)
-    if (type(target) is not int or not 0 <= target < len(bodies) or not 2 <= len(planes) <= MAX_SPLIT_PLANES
+    if (type(target) is not int or not 0 <= target < len(bodies) or minimum not in (1, 2) or not minimum <= len(planes) <= MAX_SPLIT_PLANES
             or any(not isinstance(plane, cad.Plane) for plane in planes)):
         raise ValueError('Select one target solid and several valid splitting planes.')
     original = bodies[target]

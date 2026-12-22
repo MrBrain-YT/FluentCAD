@@ -1560,6 +1560,7 @@ class ActionManager():
             self.project_selection.changed()
 
     def clear_body_selection(self, render=True):
+        self.project_selection.clear_body_intent()
         self.clear_scene_hover(render=False)
         self.selected_face_id = -1
         self.selected_face_ids.clear()
@@ -2100,6 +2101,23 @@ class ActionManager():
         else:
             self.flush_history_tools()
 
+    def select_slot_centerline(self,index,*,expected_graph=None,expected_sketch=None):
+        from UI.model.sketch_slot_centerline import ensure_slot_centerline
+        if not self.sketch_editing or self.sketch_modifier is not None or self.active_tool is not None:
+            raise ValueError('Finish the active sketch tool before selecting a slot centerline.')
+        if expected_graph is not None and (self.history_edit_graph is not expected_graph or
+                                           self.history_edit_id!=expected_sketch):
+            raise ValueError('The selected sketch has changed. Select the slot again.')
+        self._prepare_named_sketch()
+        candidate,indices=ensure_slot_centerline(self.history_edit_graph,self.history_edit_id,index)
+        self.history_edit_graph=candidate
+        self.sketch_display['construction']=True
+        self.history_selection_items=[('entity',i) for i in indices]
+        self.history_selected_segments=[]
+        self.render_history_sketch()
+        self.status_callback('Slot centerline selected. Constrain its direction or edit the shared path points.')
+        return indices
+
     def start_sketch_constraint(self, mode):
         from UI.model.sketch_constraint_session import SketchConstraintSession
         self._prepare_named_sketch()
@@ -2590,7 +2608,8 @@ class ActionManager():
 
     def publish_sketch_constraints(self, tool):
         from UI.model.sketch_capture import BUILTIN_LOOPS
-        has_constraints = (getattr(tool, 'kind', None) in BUILTIN_LOOPS or getattr(tool, 'placed_precision', None)
+        has_constraints = (getattr(tool, 'type', None)=='slot' or getattr(tool, 'kind', None) in BUILTIN_LOOPS
+                           or getattr(tool, 'placed_precision', None)
                            or getattr(tool, 'point_snaps', None) or getattr(tool, 'arc_start_support', None)
                            or getattr(tool, 'tangent_lines', None) or getattr(tool, 'placed_tangent_supports', None))
         if not has_constraints or (self.parametric_graph is None and self.current_part is not None):
@@ -4466,14 +4485,29 @@ class ActionManager():
         return self.operation_geometry_selection(kind, index, anchor=self.cell_picker.GetPickPosition()), int(index)
 
     def revolution_surfaces(self):
-        from UI.model.surface_body import SurfaceBody
+        from UI.model.revolve_surface_limit import REVOLVE_SHELL_LIMIT,exact_revolve_shell
+        from UI.model.surface_body import SurfaceBody,SewnSurfaceBody
 
         graph=self.parametric_graph
         if graph is None:
             return []
-        return [(f'{index}. {step.name}',{'kind':'surface','feature_id':step.id})
-                for index,step in enumerate(graph.features,1)
-                if isinstance(graph.results.get(step.id),SurfaceBody) and not step.suppressed]
+        rows=[]
+        for index,step in enumerate(graph.features,1):
+            value=graph.results.get(step.id)
+            if step.suppressed:
+                continue
+            if isinstance(value,SurfaceBody):
+                kind='surface'
+            elif isinstance(value,SewnSurfaceBody):
+                try:
+                    exact_revolve_shell(value)
+                except ValueError:
+                    continue
+                kind=REVOLVE_SHELL_LIMIT
+            else:
+                continue
+            rows.append((f'{index}. {step.name}',{'kind':kind,'feature_id':step.id}))
+        return rows
 
     def pick_revolution_vertex(self):
         face, _ = self._get_face_under_mouse()
@@ -4725,6 +4759,19 @@ class ActionManager():
         return selections
 
     def commit_parametric_revolution(self, index, axis, angle, operation='new_body', **options):
+        context=options.pop('component_context',None)
+        active=self.active_component_occurrence
+        if active is not None or context is not None:
+            graph,occurrence=context if context is not None else (None,None)
+            if (graph is None or graph is not self.parametric_graph or occurrence!=active
+                    or not occurrence or self.current_part is not graph.latest_solid):
+                raise ValueError('The modeling context changed. Open Revolve again.')
+            from UI.model.component_revolve_scope import revolve_into_active_component
+            feature=self.revolution_feature(index,axis,angle,operation,**options)
+            candidate=revolve_into_active_component(graph,feature,occurrence)
+            self.install_parametric_graph(candidate,preserve_camera=True,component_new_body=True)
+            self.parametric_sketch_id=None
+            return feature.id
         return self._install_profile_feature(self.revolution_feature(index, axis, angle, operation, **options))
 
     def revolution_feature(self, index, axis, angle, operation='new_body', *, expressions=None, **options):
@@ -4802,6 +4849,13 @@ class ActionManager():
         graph = self.parametric_graph
         source_id = self.profile_operation_base()
         names, results = (graph.body_names.get(source_id), graph.results) if graph else (None, None)
+        from UI.model.component_revolve_scope import COMPONENT_REVOLVE_SCOPE,reviewed_revolve_index
+        scope=options.pop(COMPONENT_REVOLVE_SCOPE,None)
+        if scope is not None:
+            args={'operation':operation,**options,COMPONENT_REVOLVE_SCOPE:scope}
+            args['sketch_axis' if isinstance(axis,str) else 'axis_selection']=axis
+            profile_ids=[self.profiles[i].get('sketch_id') for i in indices]
+            options['component_scope_index']=reviewed_revolve_index(graph,args,self.current_part,names,profile_ids)
         if options.get('target'):
             options['target'] = revolution_limit(options['target'], self.current_part, source_id, names, results)
         if options.get('affected'):

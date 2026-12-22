@@ -29,7 +29,10 @@ class FaceMotion:
 def move_group_records(parameters):
     from UI.model.prismatic_side_walls import PRISMATIC_SIDE_WALLS
 
-    modifiers = {MOVE_OPENING_GROUPS,PRISMATIC_SIDE_WALLS}.intersection(parameters)
+    from UI.model.move_blind_pockets import MOVE_BLIND_POCKET_GROUPS
+    from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_GROUPS
+
+    modifiers = {MOVE_OPENING_GROUPS,MOVE_BLIND_POCKET_GROUPS,MOVE_CURVED_BLIND_GROUPS,PRISMATIC_SIDE_WALLS}.intersection(parameters)
     rows = parameters.get(MOVE_FACE_GROUPS)
     if (set(parameters) != {MOVE_FACE_GROUPS,*modifiers} or len(modifiers) > 1
             or any(parameters[mode] is not True for mode in modifiers) or not isinstance(rows, list) or not 2 <= len(rows) <= MAX_MOVE_GROUPS
@@ -133,8 +136,10 @@ def review_move_face_groups(source, groups):
         raise ValueError('Move Faces groups did not preserve the resulting bodies.')
     return result, tuple(touched)
 
-def review_move_opening_groups(source, groups):
+def review_move_opening_groups(source,groups,*,blind=False,curved=False):
     from UI.model.move_prismatic_openings import move_prismatic_opening_groups
+    from UI.model.move_blind_pockets import move_blind_pocket_groups
+    from UI.model.move_curved_blind_pockets import move_curved_blind_pocket_groups
 
     if source is None or not hasattr(source, 'solids') or not source.is_valid:
         raise ValueError('Grouped Move Openings needs valid source solids.')
@@ -144,7 +149,7 @@ def review_move_opening_groups(source, groups):
     seen, jobs = set(), [[] for _ in bodies]
     for group in groups:
         if not group.indices:
-            raise ValueError('Choose at least one complete through opening in every group.')
+            raise ValueError('Choose at least one complete opening in every group.')
         remaining = set(group.indices)
         if (len(remaining) != len(group.indices) or remaining.intersection(seen)
                 or any(type(i) is not int or not 0 <= i < len(faces) for i in remaining)):
@@ -165,7 +170,8 @@ def review_move_opening_groups(source, groups):
     output, touched = [], []
     for i, (body, tasks) in enumerate(zip(bodies, jobs, strict=True)):
         if tasks:
-            output.append(move_prismatic_opening_groups(body, tasks))
+            perform=move_curved_blind_pocket_groups if curved else move_blind_pocket_groups if blind else move_prismatic_opening_groups
+            output.append(perform(body,tasks))
             touched.append(i)
         else:
             output.append(body)

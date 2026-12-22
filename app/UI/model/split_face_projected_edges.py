@@ -39,7 +39,7 @@ def uses_extended_round_projection(face, projection):
 
 
 def projected_split_cutters(face, geometry, projection, vector, *, extended=True, clip_planar=False, clip_axial=False,
-                            native_ellipse=False, cone_lines=False, closest_round_curves=False):
+                            native_ellipse=False, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False):
     """Project the entire source, not a bidirectional curtain or a fitted mesh."""
     if projection not in ('closest', 'vector') or any(edges is None for _plane, edges in geometry):
         raise ValueError('Projected Edge Split Face needs only sketch tools in Closest Point or Along Vector mode.')
@@ -52,6 +52,12 @@ def projected_split_cutters(face, geometry, projection, vector, *, extended=True
         raise ValueError('Axial clipping requires Along Vector on cones, spheres or ring tori.')
     if closest_round_curves and (projection!='closest' or face.geom_type not in ROUND_CURVE_TARGETS):
         raise ValueError('Extended closest curves require a supported round target face.')
+    if generated_vector and (projection!='vector' or face.geom_type!=cad.GeomType.EXTRUSION):
+        raise ValueError('Generated axial line projection requires Along Vector on a spline extrusion.')
+    if generated_closest and (projection!='closest' or face.geom_type!=cad.GeomType.EXTRUSION):
+        raise ValueError('Generated axial closest projection requires Closest Point on a spline extrusion.')
+    if spline_iso_vector and (projection!='vector' or face.geom_type not in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE)):
+        raise ValueError('Spline iso projection requires Along Vector on a native spline face.')
     result = []
     for plane, edges in geometry:
         for edge in edges:
@@ -71,10 +77,19 @@ def projected_split_cutters(face, geometry, projection, vector, *, extended=True
                     continue
                 projected = project_curve_to_plane(edge, tuple(plane.z_dir), face, direction,
                                                    forward=projection == 'vector', preserve_ellipse=native_ellipse)
+            elif generated_closest:
+                from UI.model.generated_split_projection import closest_axial_line_on_extrusion
+                projected=closest_axial_line_on_extrusion(edge,face)
             elif closest_round_curves:
                 projected=closest_round_split_curve(edge,face)
             elif projection == 'vector':
-                if extended and edge.geom_type == cad.GeomType.CIRCLE and face.geom_type in AXIAL_SPLIT_TARGETS:
+                if spline_iso_vector:
+                    from UI.model.spline_iso_vector import project_line_to_spline_iso
+                    projected=project_line_to_spline_iso(edge,face,vector)
+                elif generated_vector:
+                    from UI.model.generated_split_projection import project_axial_line_to_extrusion
+                    projected=project_axial_line_to_extrusion(edge,face,vector)
+                elif extended and edge.geom_type == cad.GeomType.CIRCLE and face.geom_type in AXIAL_SPLIT_TARGETS:
                     projected = axial_split_circle(edge, face, vector)
                 elif cone_lines and edge.geom_type==cad.GeomType.LINE and face.geom_type==cad.GeomType.CONE:
                     projected = project_line_along_vector_to_cone(edge,face,vector)

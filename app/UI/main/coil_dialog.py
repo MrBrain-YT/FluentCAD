@@ -16,6 +16,8 @@ from UI.model.coil_reference import (COIL_PHASE, COIL_REFERENCE_DIAMETER, MODEL_
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.flat_spiral import SPIRAL_MODE, SpiralDimensions
+from UI.model.component_coil_scope import COMPONENT_COIL_TARGET
+from UI.model.component_extrude_scope import active_extrude_targets
 from UI.model.pipe_component import install_component_result
 
 
@@ -36,8 +38,8 @@ class CoilDialog(QtWidgets.QDialog):
         self.graph = manager.parametric_graph
         self.editing = editing
         self.component_occurrence = manager.active_component_occurrence
-        if editing is not None and (self.graph is None or self.component_occurrence is not None):
-            raise ValueError('Activate Root before editing a saved Coil.')
+        if editing is not None and self.graph is None:
+            raise ValueError('Open the original model before editing a saved Coil.')
         if self.graph is None and manager.current_part is not None:
             raise ValueError('Open a parametric document before adding a Coil to existing stock.')
         self.original = self.graph if self.graph is not None else FeatureGraph([])
@@ -52,6 +54,13 @@ class CoilDialog(QtWidgets.QDialog):
         self.setWindowTitle(tr('Edit Coil' if editing else 'Coil'))
         self.setMinimumWidth(300)
         saved = self.feature.parameters
+        self.saved_component_target=saved.get(COMPONENT_COIL_TARGET)
+        if editing and self.component_occurrence is not None and (
+                self.saved_component_target is None or self.saved_component_target['occurrence']!=self.component_occurrence):
+            raise ValueError('Activate Root or the original owner before editing this Coil.')
+        occurrence=self.saved_component_target['occurrence'] if self.saved_component_target else self.component_occurrence
+        self.component_targets=active_extrude_targets(self.source,occurrence) if self.base_id and occurrence is not None else ()
+        self.component_boolean=bool(self.saved_component_target or (editing is None and self.component_targets))
         axis = saved.get('coil_axis', {'kind': 'world', 'plane': 'XY'})
         values = self.source.values_for()
         self.stock = self.source.results.get(self.base_id)
@@ -144,13 +153,22 @@ class CoilDialog(QtWidgets.QDialog):
         self.dimensions = QtWidgets.QLabel()
         self.dimensions.setProperty('role', 'muted')
         form.addRow(self.dimensions)
-        choices = [(tr('New Body'), 'new_body')]
-        if self.component_occurrence is None:
-            if not editing:
-                choices.append((tr('New Component'), 'new_component'))
-            if self.base_id is not None:
-                choices.extend((tr(label), key) for label, key in (('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')))
-        self.operation = choice('operation', 'Operation', choices, saved.get('operation', 'new_body'))
+        choices = [] if self.saved_component_target else [(tr('New Body'), 'new_body')]
+        if self.component_occurrence is None and not editing:
+            choices.append((tr('New Component'), 'new_component'))
+        if self.base_id is not None and (self.component_occurrence is None or self.component_boolean):
+            choices.extend((tr(label), key) for label,key in (('Join','join'),('Cut','cut'),('Intersect','intersect')))
+        self.operation=choice('operation','Operation',choices,saved.get('operation','new_body'))
+        self.component_target=QtWidgets.QComboBox(self)
+        self.component_target.setObjectName('coil-component-target')
+        self.component_target.addItem(tr('Select a reviewed component body'),None)
+        for index,record in self.component_targets:
+            self.component_target.addItem(tr('Body {number}').format(number=index+1),record)
+        if self.saved_component_target:
+            self.component_target.setCurrentIndex(max(0,self.component_target.findData(self.saved_component_target)))
+        elif len(self.component_targets)==1:
+            self.component_target.setCurrentIndex(1)
+        form.addRow(tr('Owned body'),self.component_target)
         self.component_name = QtWidgets.QLineEdit(self)
         self.component_name.setMaxLength(80)
         self.component_name.setPlaceholderText(tr('Coil Component'))
@@ -200,6 +218,7 @@ class CoilDialog(QtWidgets.QDialog):
             signal.connect(self.schedule)
         self.component_name.textChanged.connect(self.schedule)
         self.bodies.itemChanged.connect(self.schedule)
+        self.component_target.currentIndexChanged.connect(self.schedule)
         self.history = TimelinePreview(manager, graph=self.source) if editing else None
         if self.history is not None:
             self.history.show_solid(self.base_id)
@@ -293,7 +312,8 @@ class CoilDialog(QtWidgets.QDialog):
 
     def sync_rows(self):
         operation = self.operation.currentData()
-        self.form.setRowVisible(self.bodies, operation in ('join', 'cut', 'intersect'))
+        self.form.setRowVisible(self.bodies,operation in ('join','cut','intersect') and not self.component_boolean)
+        self.form.setRowVisible(self.component_target,operation in ('join','cut','intersect') and self.component_boolean)
         self.form.setRowVisible(self.component_name, operation == 'new_component')
         on_model = self.model_axis_selected()
         picked = self.model_axis is not None
@@ -353,7 +373,12 @@ class CoilDialog(QtWidgets.QDialog):
             parameters[COIL_PHASE] = angle
         parameters.update(reverse_axis=self.controls['reverse_axis'].isChecked(), base_id=self.base_id,
                           operation='new_body' if operation == 'new_component' else operation)
-        if operation in ('join', 'cut', 'intersect'):
+        if operation in ('join','cut','intersect') and self.component_boolean:
+            record=self.component_target.currentData()
+            if not record:
+                raise ValueError('Select a reviewed component body')
+            parameters[COMPONENT_COIL_TARGET]=record
+        elif operation in ('join', 'cut', 'intersect'):
             parameters['coil_targets'] = [row.data(QtCore.Qt.ItemDataRole.UserRole) for row in
                                           (self.bodies.item(i) for i in range(self.bodies.count()))
                                           if not row.isHidden() and row.checkState() == QtCore.Qt.CheckState.Checked]

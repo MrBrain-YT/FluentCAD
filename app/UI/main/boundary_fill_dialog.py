@@ -5,7 +5,7 @@ from PySide6 import QtCore, QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from UI.main.expression_spinbox import ExpressionSpinBox
-from UI.main.operation_fields import compact_form
+from UI.main.operation_fields import compact_form,clear_selection_button
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import solid_body_reference
 from UI.model.boundary_fill import BOUNDARY_FILL_KIND, boundary_cells, cell_records, resolve_cells
@@ -89,7 +89,8 @@ class BoundaryFillDialog(QtWidgets.QDialog):
 
         self.tools = self._tree(tr('Boundary tools'), (tr('Tool'), tr('Type')), 132)
         self._add_tools()
-        form.addRow(tr('Tools'), self.tools)
+        self.tool_row,self.clear_tools=self._wrapped_selection(self.tools,'Boundary tools',self.clear_tool_selection)
+        form.addRow(tr('Tools'), self.tool_row)
         self.face_button = QtWidgets.QPushButton(tr('Pick a Solid Face'))
         self.face_button.setEnabled(bool(self.bodies) and not editing)
         self.face_button.clicked.connect(self.toggle_face_pick)
@@ -124,7 +125,8 @@ class BoundaryFillDialog(QtWidgets.QDialog):
         form.addRow('', self.find_button)
 
         self.cell_list = self._tree(tr('Boundary cells'), (tr('Cell'), tr('Volume')), 112)
-        form.addRow(tr('Cells'), self.cell_list)
+        self.cell_row,self.clear_cells=self._wrapped_selection(self.cell_list,'Boundary cells',self.clear_cell_selection)
+        form.addRow(tr('Cells'), self.cell_row)
         self.side_controls = QtWidgets.QWidget()
         side_layout = QtWidgets.QGridLayout(self.side_controls)
         side_layout.setContentsMargins(0, 0, 0, 0)
@@ -163,7 +165,8 @@ class BoundaryFillDialog(QtWidgets.QDialog):
             row = _check_row(self.targets, [self._body_label(index)], reference, reference in chosen)
             row.setData(0, _INDEX_ROLE, index)
             row.setHidden(isinstance(reference, str) and reference in self.hidden and reference not in chosen)
-        form.addRow(tr('Target Bodies'), self.targets)
+        self.target_row,self.clear_targets=self._wrapped_selection(self.targets,'Target Bodies',self.clear_target_selection)
+        form.addRow(tr('Target Bodies'), self.target_row)
         self.keep = QtWidgets.QCheckBox(tr('Keep Solid Tools'))
         self.keep.setToolTip(tr('Preserve selected solid tools that are not being modified as targets.'))
         self.keep.setChecked(self.saved.get('keep_tools', True))
@@ -214,6 +217,48 @@ class BoundaryFillDialog(QtWidgets.QDialog):
             self.find_cells(restore=self.saved.get('boundary_cells'))
         else:
             self.message.setText(tr('Choose solid bodies, surfaces or work planes, then find enclosed cells.'))
+
+    def _wrapped_selection(self,tree,label,callback):
+        row=QtWidgets.QWidget(self)
+        layout=QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(3)
+        layout.addWidget(tree,1)
+        button=clear_selection_button(row,self.tray_translate,label,callback)
+        layout.addWidget(button,0,QtCore.Qt.AlignTop)
+        return row,button
+
+    @staticmethod
+    def _uncheck(tree):
+        with QtCore.QSignalBlocker(tree):
+            for i in range(tree.topLevelItemCount()):
+                tree.topLevelItem(i).setCheckState(0,_UNCHECKED)
+
+    def _sync_clear_controls(self):
+        self.clear_tools.setEnabled(not self.action_rows and bool(_checked_rows(self.tools)))
+        self.clear_cells.setEnabled(bool(_checked_rows(self.cell_list)))
+        self.clear_targets.setEnabled(self.operation.currentData() in ('join','cut','intersect')
+                                      and (bool(_checked_rows(self.targets)) or self._auto_cut()))
+
+    def clear_tool_selection(self):
+        if self.action_rows:
+            return
+        self._uncheck(self.tools)
+        self._picking_face=False
+        self.invalidate_partition()
+        self._sync_fields()
+
+    def clear_cell_selection(self):
+        self._uncheck(self.cell_list)
+        self.review_cells()
+
+    def clear_target_selection(self):
+        # Clearing an auto-cut must not silently repopulate from visibility.
+        if self._auto_cut():
+            with QtCore.QSignalBlocker(self.target_scope):
+                self.target_scope.setCurrentIndex(self.target_scope.findData('reviewed'))
+        self._uncheck(self.targets)
+        self.review_cells()
 
     @staticmethod
     def _tree(name, headings, height):
@@ -346,6 +391,7 @@ class BoundaryFillDialog(QtWidgets.QDialog):
         self.ok.setEnabled(False)
         self.pin_action.setEnabled(False)
         self.message.setText(self.tray_translate('Tools changed. Find cells again to review the partition.'))
+        self._sync_clear_controls()
         self.manager.plotter.render()
 
     def toggle_face_pick(self):
@@ -357,7 +403,7 @@ class BoundaryFillDialog(QtWidgets.QDialog):
 
     def _sync_fields(self):
         operation = self.operation.currentData()
-        self.form.setRowVisible(self.targets, operation in ('join', 'cut', 'intersect'))
+        self.form.setRowVisible(self.target_row, operation in ('join', 'cut', 'intersect'))
         self.form.setRowVisible(self.target_scope, operation == 'cut')
         self.targets.setEnabled(not self._auto_cut())
         self.form.setRowVisible(self.component_name, operation == 'new_component')
@@ -365,6 +411,7 @@ class BoundaryFillDialog(QtWidgets.QDialog):
         if i >= 0:
             self.operation.model().item(i).setEnabled(not self.action_rows)
         self.face_button.setText(self.tray_translate('Cancel Face Pick' if self._picking_face else 'Pick a Solid Face'))
+        self._sync_clear_controls()
 
     def _auto_cut(self):
         return self.operation.currentData() == 'cut' and self.target_scope.currentData() == 'visible'
@@ -642,6 +689,7 @@ class BoundaryFillDialog(QtWidgets.QDialog):
                                                                  opacity=.8, pickable=False, reset_camera=False, render=False)
         approved = not self.action_rows or len(self.action_rows)>=2 and not checked and self.edit_row is None
         self.ok.setEnabled(self.result_shape is not None and approved)
+        self._sync_clear_controls()
         self.manager.plotter.render()
 
     def _target_records(self):

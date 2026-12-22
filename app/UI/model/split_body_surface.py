@@ -41,7 +41,13 @@ def extended_cylinder_tool(face, original):
     return face
 
 
-def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False, toroidal_tool=False):
+def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False, toroidal_tool=False, generated_tool=False, spline_range_tool=False):
+    from UI.model.generated_split_tool import (generated_split_supported,extend_generated_split_tool,
+        spline_range_split_supported,extend_spline_range_split_tool)
+    if type(spline_range_tool) is not bool or spline_range_tool and (not extend or analytic_tool or toroidal_tool or generated_tool or not spline_range_split_supported(tool)):
+        raise ValueError('Spline Range Split Body needs one bounded native Bézier or B-spline face.')
+    if type(generated_tool) is not bool or generated_tool and (not extend or analytic_tool or toroidal_tool or not generated_split_supported(tool)):
+        raise ValueError('Generated Split Body needs an extended native spline extrusion or revolution.')
     if (type(toroidal_tool) is not bool or toroidal_tool and (
             analytic_tool or not isinstance(tool, cad.Face) or tool.geom_type != cad.GeomType.TORUS)):
         raise ValueError('Toroidal Split Body needs one exact ring torus face.')
@@ -54,7 +60,11 @@ def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=F
     if type(index) is not int or not 0 <= index < len(bodies):
         raise ValueError('Select the body to split.')
     original = bodies[index]
-    if toroidal_tool:
+    if generated_tool:
+        tool=extend_generated_split_tool(tool,original)
+    elif spline_range_tool:
+        tool=extend_spline_range_split_tool(tool)
+    elif toroidal_tool:
         from UI.model.toroidal_surface_tools import extend_toroidal_split_tool, toroidal_trim
 
         if extend:
@@ -72,6 +82,14 @@ def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=F
             raise ValueError('Extend Splitting Tool needs a supported planar, cylindrical, conical or spherical face.')
     if not isinstance(tool, (cad.Face, cad.Shell)) or not tool.is_valid:
         raise ValueError('Select a valid native splitting face or surface.')
+    if generated_split_supported(tool) or spline_range_split_supported(tool):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+        a=BRepBuilderAPI_Copy(original.wrapped,True,False)
+        b=BRepBuilderAPI_Copy(tool.wrapped,True,False)
+        if not a.IsDone() or not b.IsDone():
+            raise ValueError('Could not isolate the exact spline split stock and tool.')
+        original=cad.Solid(a.Shape())
+        tool=cad.Face(b.Shape())
     cells = boundary_cells([original], sheets=[tool])
     pieces = [cell.solid for cell in cells if cell.members == (0,)]
     if len(pieces) < 2:

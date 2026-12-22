@@ -38,7 +38,7 @@ from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
 from UI.model.placed_primitive import PLACED_PRIMITIVE_ARCHIVE, PLACED_PRIMITIVE_KIND, validate_primitive_options
-from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, PARALLEL_CURVE_MODES
+from UI.model.project_to_surface import ADVANCED_SURFACE_SKETCH_MODES, PARALLEL_CURVE_MODES,GENERATED_AXIAL_SKETCH_ARCHIVE,GENERATED_AXIAL_SKETCH_MODES,SPLINE_ISO_VECTOR_MODE,SPLINE_ISO_VECTOR_ARCHIVE
 from UI.model.project_to_surface import SECTION_GROUP_MODES, has_sketch_surface_projection_manifest
 from UI.model.sketch_trimmed_round_closest import NEW_ROUND_PATCH_ARCHIVE_MODES, ROUND_PATCH_PROJECTION_VERSION
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
@@ -116,6 +116,9 @@ from UI.model.hole_planar_limit import PLANAR_HOLE_LIMIT_ARCHIVE, uses_planar_ho
 from UI.model.rule_fillet import MIXED_RULE_ARCHIVE, mixed_rule_used
 from UI.model.split_body_mixed_batch import MIXED_BATCH_VERSION, mixed_batch_used
 from UI.model.split_face_groups import SPLIT_FACE_GROUPS, SPLIT_FACE_GROUPS_VERSION
+from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_POCKETS,MOVE_CURVED_BLIND_ARCHIVE,MOVE_CURVED_BLIND_GROUPS,MOVE_CURVED_BLIND_GROUPS_ARCHIVE
+from UI.model.move_blind_pockets import MOVE_BLIND_POCKETS,MOVE_BLIND_POCKETS_ARCHIVE,MOVE_BLIND_POCKET_GROUPS,MOVE_BLIND_POCKET_GROUPS_ARCHIVE
+from UI.model.heal_partitioned_mouth import HEAL_PARTITIONED_MOUTHS,HEAL_PARTITIONED_MOUTHS_ARCHIVE
 from UI.model.heal_blind_pockets import (
     HEAL_BLIND_POCKETS, HEAL_BLIND_POCKETS_VERSION, HEAL_CURVED_MOUTHS, HEAL_CURVED_MOUTHS_VERSION,
 )
@@ -161,6 +164,19 @@ from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_
 from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE,CURVED_RAIL_SCALE_ARCHIVE
 from UI.model.direct_document_mode import DIRECT_DOCUMENT_ARCHIVE,validate_direct_document_archive
 from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_ARCHIVE,component_extrude_archive_used
+from UI.model.component_coil_scope import COMPONENT_COIL_ARCHIVE,component_coil_archive_used
+from UI.model.component_split_face_scope import COMPONENT_SPLIT_FACE_ARCHIVE, component_split_face_archive_used
+from UI.model.component_split_planes import COMPONENT_SPLIT_PLANES_ARCHIVE, component_split_planes_archive_used
+from UI.model.component_split_scope import COMPONENT_SPLIT_ARCHIVE, component_split_archive_used
+from UI.model.component_combine_multi import COMPONENT_COMBINE_MULTI_ARCHIVE, component_combine_multi_archive_used
+from UI.model.component_combine_scope import COMPONENT_COMBINE_ARCHIVE, component_combine_archive_used
+from UI.model.component_pipe_scope import COMPONENT_PIPE_ARCHIVE,component_pipe_archive_used
+from UI.model.component_sweep_scope import COMPONENT_SWEEP_ARCHIVE,component_sweep_archive_used
+from UI.model.component_loft_scope import COMPONENT_LOFT_ARCHIVE,component_loft_archive_used
+from UI.model.component_revolve_scope import COMPONENT_REVOLVE_ARCHIVE,component_revolve_archive_used
+from UI.model.generated_split_tool import GENERATED_SPLIT_ARCHIVE,generated_split_archive_used
+from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_VECTOR_SPLIT_ARCHIVE,GENERATED_CLOSEST_SPLIT
+from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT,SPLINE_ISO_SPLIT_ARCHIVE
 from UI.model.component_datum_scope import COMPONENT_DATUM_ARCHIVE,component_datum_archive_used
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sweep_interior_guide import INTERIOR_GUIDE_ARCHIVE,interior_guide_archive_used
@@ -864,6 +880,8 @@ _PROJECTION_ARCHIVE_MODES = (
     (PLANAR_POLYGON_CLOSEST_ARCHIVE, (PLANAR_POLYGON_CLOSEST,)),
     (PLANAR_ANNULUS_CLOSEST_ARCHIVE, (PLANAR_ANNULUS_CLOSEST,)),
     (CONE_VECTOR_LINK_VERSION,VECTOR_CONE_MODES),
+    (GENERATED_AXIAL_SKETCH_ARCHIVE,GENERATED_AXIAL_SKETCH_MODES),
+    (SPLINE_ISO_VECTOR_ARCHIVE,(SPLINE_ISO_VECTOR_MODE,)),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, SURFACE_SUPPORT_PROJECTION_ARCHIVE, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
@@ -1286,7 +1304,35 @@ from UI.model.entity_mirror import MIXED_FACE_MIRROR_ARCHIVE
 
 from UI.model.modeled_taper_pipe_thread import MODELED_TAPER_TAP,MODELED_TAPER_TAP_ARCHIVE,MODELED_TAPER_SINK_ARCHIVE
 
+from UI.model.external_component import PRESERVED_EXTERNAL_ARCHIVE,preserved_external_archive_used
+from UI.model.replace_round_prism_cap import ROUND_PRISMATIC_CAP,ROUND_PRISMATIC_CAP_ARCHIVE
+from UI.model.replace_spline_cap import SPLINE_CAP_REPLACEMENT,SPLINE_CAP_REPLACEMENT_ARCHIVE
+from UI.model.replace_round_support import SPHERICAL_BAND_TRANSITION,SPHERICAL_BAND_TRANSITION_ARCHIVE
 from UI.model.stepped_round_offsets import (STEPPED_ROUND_PROFILE,STEPPED_ROUND_ARCHIVE,STEPPED_ROUND_REPLACEMENT,STEPPED_ROUND_REPLACEMENT_ARCHIVE)
+
+def _uses_round_prism_cap(manifest):
+    for args in _feature_records(manifest,'replace_face'):
+        records=args.get('replacement_sets',[args])
+        if isinstance(records,list) and any(isinstance(record,dict) and ROUND_PRISMATIC_CAP in record for record in records):
+            return True
+    return False
+
+
+def _uses_spline_cap_replacement(manifest):
+    for args in _feature_records(manifest,'replace_face'):
+        records=args.get('replacement_sets',[args])
+        if isinstance(records,list) and any(isinstance(record,dict) and SPLINE_CAP_REPLACEMENT in record for record in records):
+            return True
+    return False
+
+
+def _uses_spherical_band_transition(manifest):
+    for args in _feature_records(manifest,'replace_face'):
+        records=args.get('replacement_sets',[args])
+        if isinstance(records,list) and any(isinstance(record,dict) and SPHERICAL_BAND_TRANSITION in record for record in records):
+            return True
+    return False
+
 
 def _uses_stepped_round_replacement(manifest):
     return any(STEPPED_ROUND_REPLACEMENT in args for args in _feature_records(manifest,'replace_face'))
@@ -1309,6 +1355,22 @@ def _uses_mixed_face_mirror(manifest):
 
 def _uses_mixed_face_pattern(manifest):
     return any(FACE_MIXED_SEEDS in args for args in _feature_records(manifest,'face_pattern'))
+
+
+def _uses_spline_iso_split(manifest):
+    for args in _feature_records(manifest,'split_face'):
+        groups=args.get('split_face_groups',[args])
+        if isinstance(groups,list) and any(isinstance(row,dict) and SPLINE_ISO_SPLIT in row for row in groups):
+            return True
+    return False
+
+
+def _uses_generated_vector_split(manifest):
+    for args in _feature_records(manifest,'split_face'):
+        groups=args.get('split_face_groups',[args])
+        if isinstance(groups,list) and any(isinstance(row,dict) and (GENERATED_VECTOR_SPLIT in row or GENERATED_CLOSEST_SPLIT in row) for row in groups):
+            return True
+    return False
 
 
 def _uses_closest_round_curves_split(manifest):
@@ -1343,6 +1405,10 @@ def _uses_split_face_tool_options(manifest):
     return False
 
 
+def _uses_partitioned_blind_mouths(manifest):
+    return any(HEAL_PARTITIONED_MOUTHS in args for args in _feature_records(manifest,'delete_face_heal'))
+
+
 def _uses_curved_blind_mouths(manifest):
     return any(HEAL_CURVED_MOUTHS in args for args in _feature_records(manifest, 'delete_face_heal'))
 
@@ -1374,6 +1440,22 @@ def _uses_prismatic_side_wall_mode(manifest):
 
 def _uses_native_split_review(manifest):
     return any(native_review_used(args) for args in _feature_records(manifest, 'split_body'))
+
+
+def _uses_move_curved_blind_groups(manifest):
+    return any(MOVE_CURVED_BLIND_GROUPS in args for args in _feature_records(manifest,'move_planar_faces'))
+
+
+def _uses_move_curved_blind_pockets(manifest):
+    return any(MOVE_CURVED_BLIND_POCKETS in args for args in _feature_records(manifest,'move_planar_faces'))
+
+
+def _uses_move_blind_pocket_groups(manifest):
+    return any(MOVE_BLIND_POCKET_GROUPS in args for args in _feature_records(manifest,'move_planar_faces'))
+
+
+def _uses_move_blind_pockets(manifest):
+    return any(MOVE_BLIND_POCKETS in args for args in _feature_records(manifest,'move_planar_faces'))
 
 
 def _uses_move_opening_groups(manifest):
@@ -1586,12 +1668,16 @@ def _sheet_archive_version(manifest):
 
 from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY,COONS_PATCH_ARCHIVE
 
-from UI.model.revolve_surface_limit import REVOLVE_SURFACE_LIMIT_ARCHIVE,revolve_surface_limit_used
+from UI.model.parametric_surface_extension import PRESERVE_SPLINE_RANGE_HOLES,PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE
+from UI.model.native_untrim import NATIVE_MULTI_UNTRIM,NATIVE_MULTI_UNTRIM_ARCHIVE
+from UI.model.restore_spline_domain import RESTORE_NATIVE_SPLINE_DOMAIN,RESTORE_NATIVE_SPLINE_ARCHIVE
+from UI.model.revolve_surface_limit import REVOLVE_SURFACE_LIMIT_ARCHIVE,revolve_surface_limit_used,REVOLVE_SHELL_LIMIT_ARCHIVE,revolve_shell_limit_used
+from UI.model.reinforcement_directional_limit import DIRECTIONAL_PRISM_STOP_ARCHIVE,directional_prism_used
 from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP_ARCHIVE,round_rib_used,CONVEX_RIB_WEB_STOP_ARCHIVE,convex_reinforcement_used)
 
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
                              202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
-                             PARAMETRIC_SURFACE_EXTEND_VERSION, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE)
+                             PARAMETRIC_SURFACE_EXTEND_VERSION, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, REVOLVE_SHELL_LIMIT_ARCHIVE, RESTORE_NATIVE_SPLINE_ARCHIVE, PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE, NATIVE_MULTI_UNTRIM_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE,DIRECTIONAL_PRISM_STOP_ARCHIVE)
 
 
 def _surface_archive_version(manifest):
@@ -1611,8 +1697,11 @@ def _surface_archive_version(manifest):
         (188, (BOUNDARY_PATCH_KIND,), lambda args: SPATIAL_PATCH_BOUNDARY in args),
         (COONS_PATCH_ARCHIVE,(BOUNDARY_PATCH_KIND,),lambda args: COONS_SPATIAL_BOUNDARY in args),
         (REVOLVE_SURFACE_LIMIT_ARCHIVE,('revolve',),revolve_surface_limit_used),
+        (REVOLVE_SHELL_LIMIT_ARCHIVE,('revolve',),revolve_shell_limit_used),
+        (RESTORE_NATIVE_SPLINE_ARCHIVE,(RESTORE_OUTER_TRIM_KIND,),lambda args: RESTORE_NATIVE_SPLINE_DOMAIN in args),
         (ROUND_RIB_STOP_ARCHIVE,('rib',),round_rib_used),
         (CONVEX_RIB_WEB_STOP_ARCHIVE,('rib','web'),convex_reinforcement_used),
+        (DIRECTIONAL_PRISM_STOP_ARCHIVE,('rib','web'),directional_prism_used),
         (189, CYLINDRICAL_THICKEN_KINDS, lambda args: CYLINDRICAL_SECTOR_THICKEN in args),
         (190, (CYLINDER_EXTEND_KIND,), lambda args: CYLINDER_SECTOR_EXTEND in args),
         (191, (UNTRIM_KIND,), lambda args: args.get('remove') == SELECTIVE_UNTRIM),
@@ -1629,9 +1718,12 @@ def _surface_archive_version(manifest):
         (210, (SPHERE_EXTEND_KIND,), None),
         (212, (SOLID_TRIM_SURFACE_KIND,), None),
         (213, (UNTRIM_KIND,), lambda args: args.get('remove') == NATIVE_UNTRIM),
+        (NATIVE_MULTI_UNTRIM_ARCHIVE,(UNTRIM_KIND,),lambda args: args.get('remove')==NATIVE_MULTI_UNTRIM),
         (MANIFOLD_STITCH_ARCHIVE_VERSION, (CLOSED_STITCH_KIND,), lambda args: args.get('mode') == MANIFOLD_STITCH_MODE),
         (PARAMETRIC_SURFACE_EXTEND_VERSION, (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND), None),
         (GENERATED_SURFACE_RANGE_ARCHIVE,(EXTEND_PARAMETRIC_SURFACE_KIND,TRIM_PARAMETRIC_SURFACE_KIND),generated_range_used),
+        (PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE,(TRIM_PARAMETRIC_SURFACE_KIND,EXTEND_PARAMETRIC_SURFACE_KIND),
+         lambda args: PRESERVE_SPLINE_RANGE_HOLES in args),
         (FREEFORM_OFFSET_ARCHIVE, (FREEFORM_OFFSET_KIND,), None),
         (FREEFORM_THICKEN_ARCHIVE, (FREEFORM_THICKEN_KIND,), None),
     )
@@ -1896,12 +1988,30 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               ISO_GUIDE_PATH_ARCHIVE if iso_guide_path_archive_used(manifest) else 0,
                               DIRECT_DOCUMENT_ARCHIVE if validate_direct_document_archive(manifest) else 0,
                               COMPONENT_EXTRUDE_ARCHIVE if component_extrude_archive_used(manifest) else 0,
+                              COMPONENT_REVOLVE_ARCHIVE if component_revolve_archive_used(manifest) else 0,
+                              COMPONENT_LOFT_ARCHIVE if component_loft_archive_used(manifest) else 0,
+                              COMPONENT_SWEEP_ARCHIVE if component_sweep_archive_used(manifest) else 0,
+                              COMPONENT_PIPE_ARCHIVE if component_pipe_archive_used(manifest) else 0,
+                              COMPONENT_COMBINE_ARCHIVE if component_combine_archive_used(manifest) else 0,
+                              COMPONENT_SPLIT_ARCHIVE if component_split_archive_used(manifest) else 0,
+                              COMPONENT_SPLIT_PLANES_ARCHIVE if component_split_planes_archive_used(manifest) else 0,
+                              COMPONENT_SPLIT_FACE_ARCHIVE if component_split_face_archive_used(manifest) else 0,
+                              COMPONENT_COMBINE_MULTI_ARCHIVE if component_combine_multi_archive_used(manifest) else 0,
+                              COMPONENT_COIL_ARCHIVE if component_coil_archive_used(manifest) else 0,
+                              GENERATED_SPLIT_ARCHIVE if generated_split_archive_used(manifest) else 0,
+                              GENERATED_VECTOR_SPLIT_ARCHIVE if _uses_generated_vector_split(manifest) else 0,
+                              SPLINE_ISO_SPLIT_ARCHIVE if _uses_spline_iso_split(manifest) else 0,
                               COMPONENT_DATUM_ARCHIVE if component_datum_archive_used(manifest) else 0,
                               STEPPED_ROUND_ARCHIVE if _uses_stepped_round_offsets(manifest) else 0,
                               STEPPED_ROUND_REPLACEMENT_ARCHIVE if _uses_stepped_round_replacement(manifest) else 0,
+                              SPHERICAL_BAND_TRANSITION_ARCHIVE if _uses_spherical_band_transition(manifest) else 0,
+                              SPLINE_CAP_REPLACEMENT_ARCHIVE if _uses_spline_cap_replacement(manifest) else 0,
+                              ROUND_PRISMATIC_CAP_ARCHIVE if _uses_round_prism_cap(manifest) else 0,
+                              PRESERVED_EXTERNAL_ARCHIVE if preserved_external_archive_used(manifest) else 0,
                               ADVANCED_SOLID_OFFSETS_VERSION if _uses_advanced_solid_offsets(manifest) else 0,
                               SPLIT_FACE_TOOL_OPTIONS_VERSION if _uses_split_face_tool_options(manifest) else 0,
                               HEAL_CURVED_MOUTHS_VERSION if _uses_curved_blind_mouths(manifest) else 0,
+                              HEAL_PARTITIONED_MOUTHS_ARCHIVE if _uses_partitioned_blind_mouths(manifest) else 0,
                               BOUNDARY_FILL_GROUPS_VERSION if _uses_boundary_action_groups(manifest) else 0,
                               ROUND_PAIR_ANGLES_VERSION if _uses_round_draft_pair(manifest) else 0,
                               ROUND_SHELL_WALLS_VERSION if _uses_independent_round_shell(manifest) else 0,
@@ -1910,6 +2020,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               PRISMATIC_SIDE_WALLS_VERSION if _uses_prismatic_side_wall_mode(manifest) else 0,
                               NATIVE_SPLIT_REVIEW_VERSION if _uses_native_split_review(manifest) else 0,
                               MOVE_OPENING_GROUPS_VERSION if _uses_move_opening_groups(manifest) else 0,
+                              MOVE_BLIND_POCKETS_ARCHIVE if _uses_move_blind_pockets(manifest) else 0,
+                              MOVE_BLIND_POCKET_GROUPS_ARCHIVE if _uses_move_blind_pocket_groups(manifest) else 0,
+                              MOVE_CURVED_BLIND_ARCHIVE if _uses_move_curved_blind_pockets(manifest) else 0,
+                              MOVE_CURVED_BLIND_GROUPS_ARCHIVE if _uses_move_curved_blind_groups(manifest) else 0,
                               DUAL_CAP_REPLACEMENT_VERSION if _uses_dual_prismatic_caps(manifest) else 0,
                               MOVE_FACE_GROUPS_VERSION if _uses_move_face_groups(manifest) else 0,
                               SHELL_FACE_WALLS_VERSION if _uses_shell_face_walls(manifest) else 0,
@@ -2355,12 +2469,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          BOUNDARY_ANALYTIC_VERSION, COMBINE_BODY_GROUPS_VERSION,
                                                                          BOUNDARY_TOOL_OPTIONS_VERSION, SHELL_FACE_WALLS_VERSION,
                                                                          MOVE_FACE_GROUPS_VERSION, DUAL_CAP_REPLACEMENT_VERSION,
-                                                                         MOVE_OPENING_GROUPS_VERSION, NATIVE_SPLIT_REVIEW_VERSION,
+                                                                         MOVE_OPENING_GROUPS_VERSION, MOVE_BLIND_POCKETS_ARCHIVE, MOVE_BLIND_POCKET_GROUPS_ARCHIVE, MOVE_CURVED_BLIND_ARCHIVE, MOVE_CURVED_BLIND_GROUPS_ARCHIVE, NATIVE_SPLIT_REVIEW_VERSION,
                                                                          PRISMATIC_SIDE_WALLS_VERSION, TAPERED_FULL_ROUND_VERSION,
                                                                          DRAFT_FACE_ANGLES_VERSION, ROUND_SHELL_WALLS_VERSION,
                                                                          ROUND_PAIR_ANGLES_VERSION, BOUNDARY_FILL_GROUPS_VERSION,
-                                                                         HEAL_CURVED_MOUTHS_VERSION, SPLIT_FACE_TOOL_OPTIONS_VERSION,
-                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE,
+                                                                         HEAL_CURVED_MOUTHS_VERSION, HEAL_PARTITIONED_MOUTHS_ARCHIVE, SPLIT_FACE_TOOL_OPTIONS_VERSION,
+                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
                                                                          CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
                                                                          DESIGN_INTENT_ARCHIVE_VERSION,
                                                                          COMPONENT_OPACITY_ARCHIVE_VERSION,
@@ -2480,6 +2594,48 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= COMPONENT_DATUM_ARCHIVE
                     and component_datum_archive_used(manifest)!=(version==COMPONENT_DATUM_ARCHIVE)):
                 raise ValueError('Invalid component construction archive version.')
+            if (version <= COMPONENT_COIL_ARCHIVE
+                    and component_coil_archive_used(manifest)!=(version==COMPONENT_COIL_ARCHIVE)):
+                raise ValueError('Invalid component Coil archive version.')
+            if (version <= COMPONENT_COMBINE_MULTI_ARCHIVE
+                    and component_combine_multi_archive_used(manifest) != (version == COMPONENT_COMBINE_MULTI_ARCHIVE)):
+                raise ValueError('Invalid component Combine batch archive version.')
+            if (version <= COMPONENT_SPLIT_FACE_ARCHIVE
+                    and component_split_face_archive_used(manifest) != (version == COMPONENT_SPLIT_FACE_ARCHIVE)):
+                raise ValueError('Invalid component Split Face archive version.')
+            if (version <= COMPONENT_SPLIT_PLANES_ARCHIVE
+                    and component_split_planes_archive_used(manifest) != (version == COMPONENT_SPLIT_PLANES_ARCHIVE)):
+                raise ValueError('Invalid component multi-plane Split Body archive version.')
+            if (version <= COMPONENT_SPLIT_ARCHIVE
+                    and component_split_archive_used(manifest) != (version == COMPONENT_SPLIT_ARCHIVE)):
+                raise ValueError('Invalid component Split Body archive version.')
+            if (version <= COMPONENT_COMBINE_ARCHIVE
+                    and component_combine_archive_used(manifest) != (version == COMPONENT_COMBINE_ARCHIVE)):
+                raise ValueError('Invalid component Combine archive version.')
+            if (version <= COMPONENT_PIPE_ARCHIVE
+                    and component_pipe_archive_used(manifest)!=(version==COMPONENT_PIPE_ARCHIVE)):
+                raise ValueError('Invalid component Pipe archive version.')
+            if (version <= COMPONENT_SWEEP_ARCHIVE
+                    and component_sweep_archive_used(manifest)!=(version==COMPONENT_SWEEP_ARCHIVE)):
+                raise ValueError('Invalid component Sweep archive version.')
+            if (version <= COMPONENT_LOFT_ARCHIVE
+                    and component_loft_archive_used(manifest)!=(version==COMPONENT_LOFT_ARCHIVE)):
+                raise ValueError('Invalid component Loft archive version.')
+            if (version <= HEAL_PARTITIONED_MOUTHS_ARCHIVE
+                    and _uses_partitioned_blind_mouths(manifest)!=(version==HEAL_PARTITIONED_MOUTHS_ARCHIVE)):
+                raise ValueError('Invalid partitioned blind pocket healing archive version.')
+            if (version <= SPLINE_ISO_SPLIT_ARCHIVE
+                    and _uses_spline_iso_split(manifest)!=(version==SPLINE_ISO_SPLIT_ARCHIVE)):
+                raise ValueError('Invalid spline iso Split Face archive version.')
+            if (version <= GENERATED_VECTOR_SPLIT_ARCHIVE
+                    and _uses_generated_vector_split(manifest)!=(version==GENERATED_VECTOR_SPLIT_ARCHIVE)):
+                raise ValueError('Invalid generated vector Split Face archive version.')
+            if (version <= GENERATED_SPLIT_ARCHIVE
+                    and generated_split_archive_used(manifest)!=(version==GENERATED_SPLIT_ARCHIVE)):
+                raise ValueError('Invalid generated Split Body archive version.')
+            if (version <= COMPONENT_REVOLVE_ARCHIVE
+                    and component_revolve_archive_used(manifest)!=(version==COMPONENT_REVOLVE_ARCHIVE)):
+                raise ValueError('Invalid component Revolve archive version.')
             if (version <= COMPONENT_EXTRUDE_ARCHIVE
                     and component_extrude_archive_used(manifest)!=(version==COMPONENT_EXTRUDE_ARCHIVE)):
                 raise ValueError('Invalid component Extrude archive version.')
@@ -2501,6 +2657,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= MODELED_TAPER_SINK_ARCHIVE
                     and _uses_modeled_taper_sink(manifest)!=(version==MODELED_TAPER_SINK_ARCHIVE)):
                 raise ValueError('Invalid modeled NPT countersink archive version.')
+            if (version <= PRESERVED_EXTERNAL_ARCHIVE
+                    and preserved_external_archive_used(manifest)!=(version==PRESERVED_EXTERNAL_ARCHIVE)):
+                raise ValueError('Invalid preserved external member archive version.')
+            if (version <= ROUND_PRISMATIC_CAP_ARCHIVE
+                    and _uses_round_prism_cap(manifest)!=(version==ROUND_PRISMATIC_CAP_ARCHIVE)):
+                raise ValueError('Invalid round prismatic cap archive version.')
+            if (version <= SPLINE_CAP_REPLACEMENT_ARCHIVE
+                    and _uses_spline_cap_replacement(manifest)!=(version==SPLINE_CAP_REPLACEMENT_ARCHIVE)):
+                raise ValueError('Invalid spline cap replacement archive version.')
+            if (version <= SPHERICAL_BAND_TRANSITION_ARCHIVE
+                    and _uses_spherical_band_transition(manifest)!=(version==SPHERICAL_BAND_TRANSITION_ARCHIVE)):
+                raise ValueError('Invalid spherical band transition archive version.')
             if (version <= STEPPED_ROUND_REPLACEMENT_ARCHIVE
                     and _uses_stepped_round_replacement(manifest)!=(version==STEPPED_ROUND_REPLACEMENT_ARCHIVE)):
                 raise ValueError('Invalid stepped round replacement archive version.')
@@ -2552,6 +2720,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= NATIVE_SPLIT_REVIEW_VERSION
                     and _uses_native_split_review(manifest) != (version == NATIVE_SPLIT_REVIEW_VERSION)):
                 raise ValueError('Invalid finite native Split Body archive version.')
+            if (version <= MOVE_CURVED_BLIND_GROUPS_ARCHIVE
+                    and _uses_move_curved_blind_groups(manifest)!=(version==MOVE_CURVED_BLIND_GROUPS_ARCHIVE)):
+                raise ValueError('Invalid grouped curved blind cavity move archive version.')
+            if (version <= MOVE_CURVED_BLIND_ARCHIVE
+                    and _uses_move_curved_blind_pockets(manifest)!=(version==MOVE_CURVED_BLIND_ARCHIVE)):
+                raise ValueError('Invalid curved blind cavity move archive version.')
+            if (version <= MOVE_BLIND_POCKET_GROUPS_ARCHIVE
+                    and _uses_move_blind_pocket_groups(manifest)!=(version==MOVE_BLIND_POCKET_GROUPS_ARCHIVE)):
+                raise ValueError('Invalid grouped move blind pockets archive version.')
+            if (version <= MOVE_BLIND_POCKETS_ARCHIVE
+                    and _uses_move_blind_pockets(manifest)!=(version==MOVE_BLIND_POCKETS_ARCHIVE)):
+                raise ValueError('Invalid move blind pockets archive version.')
             if (version <= MOVE_OPENING_GROUPS_VERSION
                     and _uses_move_opening_groups(manifest) != (version == MOVE_OPENING_GROUPS_VERSION)):
                 raise ValueError('Invalid grouped Move Openings archive version.')

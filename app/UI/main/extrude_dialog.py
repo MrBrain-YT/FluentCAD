@@ -1161,7 +1161,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             if hasattr(self.manager, 'refresh_camera_clipping'): self.manager.refresh_camera_clipping()
             self.message.clear()
         except Exception as exc:
-            self.message.setText(str(exc))
+            self.message.setText(getattr(self,'text',str)(str(exc)))
             if discard_stale:
                 self._clear_material_preview()
                 self.manager.plotter.remove_actor('extrude_preview', render=False)
@@ -1375,9 +1375,32 @@ class RevolveDialog(ExtrudeDialog):
     SCENE_LIMITS = {'to_face': 'face', 'to_body': 'body', 'to_vertex': 'vertex'}
     parameter_fields = ('angle', 'second_angle')
 
-    def __init__(self, manager, index, parent=None, *, axis=None):
+    def __init__(self, manager, index, parent=None, *, axis=None, allow_active_component=False,
+                 saved_component_scope=None, hidden_body_ids=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager = manager
+        self.component_context=self.component_review=None
+        self.component_owner=None
+        self._hidden_revolve_ids=frozenset(hidden_body_ids or ())
+        self.saved_component_scope=saved_component_scope
+        targets=()
+        active=getattr(manager,'active_component_occurrence',None)
+        if (allow_active_component and active is not None) or saved_component_scope is not None:
+            from UI.model.component_graph import active_component_creation
+            from UI.model.component_extrude_scope import active_extrude_targets
+            graph=manager.parametric_graph
+            occurrence=active if saved_component_scope is None else saved_component_scope['occurrence']
+            record=active_component_creation(graph,occurrence)
+            if record is None or graph.latest_solid is not manager.current_part:
+                raise ValueError('The modeling context changed. Open Revolve again.')
+            self.component_owner=record[0]
+            self.component_review=(graph,occurrence)
+            if saved_component_scope is None:
+                self.component_context=self.component_review
+            elif saved_component_scope['component']!=self.component_owner:
+                raise ValueError('The reviewed Revolve component owner changed.')
+            if manager.current_part is not None:
+                targets=active_extrude_targets(graph,occurrence)
         self.indices = tuple(index) if isinstance(index, (list, tuple)) else (index,)
         self.index = self.indices[0]
         self.result_shape = None
@@ -1399,11 +1422,12 @@ class RevolveDialog(ExtrudeDialog):
         self.second_angle = self.number(45., .001, 359.999)
         self.second_angle.setSuffix('°')
         self.direction = QtWidgets.QComboBox()
-        for label, key in [('Partial', 'one'), ('Full (360°)', 'full'),
-                           ('Symmetric (angle per side)', 'symmetric'), ('Two sides', 'two'),
-                           ('To face', 'to_face'), ('To body', 'to_body'), ('To plane', 'to_plane'),
-                           ('To vertex', 'to_vertex'), ('To surface', 'to_surface')]:
-            self.direction.addItem(label, key)
+        directions=[('Partial','one'),('Full (360°)','full'),('Symmetric (angle per side)','symmetric'),('Two sides','two')]
+        if self.component_review is None:
+            directions += [('To face','to_face'),('To body','to_body'),('To plane','to_plane'),
+                           ('To vertex','to_vertex'),('To surface','to_surface')]
+        for label,key in directions:
+            self.direction.addItem(label,key)
         self.pick_limit = QtWidgets.QPushButton('Select in scene')
         self.limit_plane = QtWidgets.QComboBox()
         self.limit_surface = QtWidgets.QComboBox()
@@ -1413,7 +1437,8 @@ class RevolveDialog(ExtrudeDialog):
         self.axis.addItem('Sketch horizontal axis', 'horizontal')
         self.axis.addItem('Sketch vertical axis', 'vertical')
         self.axis.addItem('Straight sketch line', 'sketch_line')
-        self.axis.addItem('Straight edge or cylindrical face', 'model_geometry')
+        if self.component_review is None:
+            self.axis.addItem('Straight edge or cylindrical face', 'model_geometry')
         if axis is not None:
             self.axis_selection, self.axis_label = axis
             kind = self.axis_selection['kind']
@@ -1422,9 +1447,29 @@ class RevolveDialog(ExtrudeDialog):
         self.pick_axis.setAutoDefault(False)
         self.project_axis = QtWidgets.QCheckBox('Project axis onto profile plane')
         self.operation = QtWidgets.QComboBox()
-        for label, key in [('New body', 'new_body'), ('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
-            self.operation.addItem(label, key)
-        self.affected = body_scope_menu(manager, self.request_preview)
+        ops=[('New body','new_body')]
+        if self.component_review is None or targets:
+            ops += [('Join','join'),('Cut','cut'),('Intersect','intersect')]
+        if saved_component_scope is not None:
+            # Changing from New Body to boolean (or the reverse) could leave
+            # an existing body assignment pointing to a different result.
+            want_new=saved_component_scope['body'] is None
+            ops=[(label,key) for label,key in ops if (key=='new_body')==want_new]
+        for label,key in ops:
+            self.operation.addItem(label,key)
+        self.affected = None if self.component_review is not None else body_scope_menu(manager,self.request_preview)
+        self.component_target=QtWidgets.QComboBox(self)
+        self.component_target.setObjectName('revolve-component-owned-body')
+        self.component_target.addItem('Select an owned body',None)
+        for i,record in targets:
+            self.component_target.addItem(f'Body {i+1}',record)
+        if saved_component_scope is not None and saved_component_scope['body'] is not None:
+            chosen=self.component_target.findData(saved_component_scope)
+            if chosen<1:
+                raise ValueError('The reviewed Revolve target is missing.')
+            self.component_target.setCurrentIndex(chosen)
+        elif len(targets)==1:
+            self.component_target.setCurrentIndex(1)
         self.add_preview_control(form)
         allow_clear(self.pick_axis, lambda: self.clear_pick_field(self.pick_axis, 'axis_selection'))
         allow_clear(self.pick_limit, lambda: self.clear_pick_field(self.pick_limit, 'limit_selection'))
@@ -1440,6 +1485,7 @@ class RevolveDialog(ExtrudeDialog):
         form.addRow('Limit surface',self.limit_surface)
         form.addRow(self.flip_limit)
         form.addRow('Operation', self.operation)
+        form.addRow('Owned target body',self.component_target)
         if self.affected is not None:
             form.addRow('Affected bodies', self.affected)
         layout.addLayout(form)
@@ -1464,6 +1510,7 @@ class RevolveDialog(ExtrudeDialog):
         self.pick_axis.clicked.connect(self._toggle_axis_picker)
         self.project_axis.toggled.connect(self.request_preview)
         self.operation.currentIndexChanged.connect(self.request_preview)
+        self.component_target.currentIndexChanged.connect(self.request_preview)
         self.finished.connect(self.clear_preview)
         self.update_preview()
         try:
@@ -1471,7 +1518,14 @@ class RevolveDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def update_cut_visibility(self,hidden_ids):
+        self._hidden_revolve_ids=frozenset(hidden_ids or ())
+        self.request_preview()
+
     def build_shape(self):
+        if self.component_context is not None and (self.manager.parametric_graph is not self.component_context[0]
+                or self.manager.active_component_occurrence!=self.component_context[1]):
+            raise ValueError('The modeling context changed. Open Revolve again.')
         return self.manager.build_revolution(self.profile_selection(), self.current_axis(),
                                              self.effective_angle(), self.operation.currentData(), **self.revolution_options())
 
@@ -1489,6 +1543,8 @@ class RevolveDialog(ExtrudeDialog):
         if direction == 'symmetric' and 'angle' in expressions:
             expressions['second_angle'] = expressions['angle']
         options['expressions'] = expressions
+        if self.component_context is not None:
+            options['component_context']=self.component_context
         return options
 
     def revolution_options(self):
@@ -1508,7 +1564,16 @@ class RevolveDialog(ExtrudeDialog):
             if limit is None:
                 raise ValueError('Select the revolution limit.')
             options.update(target=limit, reverse=self.flip_limit.isChecked())
-        if self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):
+        if self.component_review is not None:
+            from UI.model.component_revolve_scope import COMPONENT_REVOLVE_SCOPE
+            occurrence=self.component_review[1]
+            record={'component':self.component_owner,'occurrence':occurrence,'body':None}
+            if self.operation.currentData()!='new_body':
+                record=self.component_target.currentData()
+                if record is None or record['body'] in self._hidden_revolve_ids:
+                    raise ValueError('Select one visible owned target body for the component Revolve.')
+            options[COMPONENT_REVOLVE_SCOPE]=record
+        elif self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):
             options['affected'] = affected
         return options
 
@@ -1618,6 +1683,8 @@ class RevolveDialog(ExtrudeDialog):
         self.form.setRowVisible(self.limit_plane, direction == 'to_plane')
         self.form.setRowVisible(self.limit_surface,direction=='to_surface')
         self.form.setRowVisible(self.flip_limit, limited)
+        self.form.setRowVisible(self.component_target,self.component_review is not None and self.operation.currentData()!='new_body')
+        self.form.setRowVisible(self.project_axis,self.component_review is None)
         if self.affected is not None:
             self.form.setRowVisible(self.affected, self.operation.currentData() != 'new_body')
         label = f'{self.axis_label} · Change' if self.axis_label else 'Select in scene'
@@ -3126,9 +3193,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.controls[key] = field
             form.addRow(title, field)
         if kind == 'shell':
-            self.face_button = QtWidgets.QPushButton()
-            self.face_button.clicked.connect(self.toggle_face_pick)
-            form.addRow('Opening faces', self.face_button)
+            self.openings=SelectionInput('opening faces',self.toggle_face_pick,self.clear_shell_openings)
+            self.face_button=self.openings.button
+            form.addRow('Opening faces',self.openings)
         if kind == 'fillet_selected':
             from UI.main.full_round_controls import FullRoundControls
             from UI.main.rule_fillet_controls import RuleFilletControls
@@ -3355,6 +3422,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             number('tap_start', 'Thread Start Offset', 0., 0.)
             number('tap_length', 'Thread Length', 3., 0.)
             self.hole_cut = HoleCutControls(self, form)
+        self.add_result_preview_control(form)
         layout.addLayout(form)
         if kind == 'fillet_selected':
             self.radius_points = RadiusPoints(self.number(.75, 0., 1000000.), self)
@@ -3742,6 +3810,13 @@ class SolidFeatureDialog(ExtrudeDialog):
                 actor.SetVisibility(was_visible)
             self._original_edge_highlights.clear()
         super().clear_preview(*args)
+
+    def clear_shell_openings(self):
+        self.face_indices.clear()
+        self.face_index=-1
+        self.selected_body=None
+        self.picking_geometry=True
+        self.update_preview()
 
     def toggle_face_pick(self):
         was_placing = self.picking_geometry and not self.picking_depth and self.picking_reference is None
@@ -4677,10 +4752,11 @@ class SolidFeatureDialog(ExtrudeDialog):
                                               reset_camera=False, render=False)
         if self.kind == 'shell':
             label = f'{len(self.face_indices)} selected' if self.face_indices else 'Select in scene'
-            self.face_button.setText(f'Done · {label}' if self.picking_geometry else label)
+            self.openings.set_selection(f'Done · {label}' if self.picking_geometry else label,
+                                        bool(self.face_indices),picking=self.picking_geometry)
         # Keep the canonical edge picker available even when ordinary
         # clicks are locked in preview; Ctrl/Command can still edit the set.
-        self._update_common_preview(live_geometry=self.kind == 'fillet_selected', discard_stale=self.kind == 'hole')
+        self._update_common_preview(live_geometry=self.kind == 'fillet_selected', discard_stale=True)
         if self.kind == 'hole':
             self._show_hole_centers()
         if self.picking_centers:

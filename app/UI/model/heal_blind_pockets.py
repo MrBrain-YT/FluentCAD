@@ -123,6 +123,13 @@ def _mouth_patch(mouth,wire,tolerance):
     return face
 
 
+def _mouth_area(face):
+    if face.geom_type==cad.GeomType.PLANE:
+        return face.area
+    from UI.model.split_face_review import native_face_area
+    return native_face_area(face)
+
+
 def _restore_mouth(mouth, holes, removed, tolerance, area):
     if mouth.geom_type==cad.GeomType.PLANE:
         result = cad.Face(mouth.outer_wire(),[wire for i,wire in enumerate(holes) if i not in removed])
@@ -137,7 +144,7 @@ def _restore_mouth(mouth, holes, removed, tolerance, area):
     expected = [wire for i,wire in enumerate(holes) if i not in removed]
     if (not result.is_valid or result.geom_type!=mouth.geom_type
             or len(result.inner_wires())!=len(expected)
-            or not math.isclose(result.area,area,rel_tol=_REL_VOLUME,abs_tol=tolerance**2)):
+            or not math.isclose(_mouth_area(result),area,rel_tol=_REL_VOLUME,abs_tol=tolerance**2)):
         raise ValueError('The mouth could not be restored without changing retained boundaries.')
     for wire in expected:
         if sum(set(wire.edges())==set(old.edges()) for old in result.inner_wires())!=1:
@@ -172,7 +179,7 @@ def _review_one(body, faces, owners, group, tolerance, curved):
         raise ValueError('The selected pocket is not bounded by one closed cavity shell.')
     if _volume_of_common(body,plug,curved=curved) > max(tolerance**3,(_volume(plug) if curved else plug.volume)*_REL_VOLUME):
         raise ValueError('The proposed plug occupies existing material, not only a blind void.')
-    return BlindPocket(group, mouth, slot, plug, disk.area)
+    return BlindPocket(group, mouth, slot, plug, _mouth_area(disk))
 
 
 def review_blind_pockets(body, selected, *, curved=False):
@@ -226,7 +233,7 @@ def heal_blind_pockets(body, selected, *, curved=False):
         for i, closed in slots.items():
             cap = faces[i]
             holes = tuple(cap.inner_wires())
-            expected = cap.area+sum(pocket.mouth_area for pocket in pockets if pocket.mouth==i)
+            expected = _mouth_area(cap)+sum(pocket.mouth_area for pocket in pockets if pocket.mouth==i)
             remapped[i] = _restore_mouth(cap,holes,closed,tolerance,expected)
         by_face = {face: i for i, face in enumerate(faces)}
         changed = removed | slots.keys()

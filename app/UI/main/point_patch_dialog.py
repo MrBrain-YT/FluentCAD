@@ -240,3 +240,61 @@ class UntrimInternalLoopDialog(PointPatchDialog):
     placeholder = 'Select one internal trim loop'
     description = ('The preview shows only the region to restore on the actual surface. '
                    'The original face, its outer boundary and all other holes are kept.')
+
+
+class UntrimInnerLoopsDialog(QtWidgets.QDialog):
+    """Review several exact internal boundaries in one transaction."""
+    title='Untrim Selected Inner Boundaries'
+
+    def __init__(self,build,source,options,_limit,preview,parent,*,translate=None):
+        super().__init__(parent)
+        self.translate=translate or str
+        self.build=build
+        self.preview=preview
+        self.candidate=None
+        self.setWindowTitle(self.translate(self.title))
+        form=QtWidgets.QFormLayout(self)
+        source_label=QtWidgets.QLabel(source)
+        source_label.setTextFormat(QtCore.Qt.PlainText)
+        form.addRow(self.translate('Trimmed surface'),source_label)
+        self.loops=QtWidgets.QListWidget()
+        self.loops.setObjectName('native-untrim-reviewed-loops')
+        for label,index in options:
+            row=QtWidgets.QListWidgetItem(label)
+            row.setData(QtCore.Qt.UserRole,index)
+            row.setFlags(row.flags()|QtCore.Qt.ItemIsUserCheckable)
+            row.setCheckState(QtCore.Qt.Unchecked)
+            self.loops.addItem(row)
+        form.addRow(self.translate('Internal trim loops'),self.loops)
+        self.message=QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        form.addRow(self.message)
+        self.buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok|QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        form.addRow(self.buttons)
+        self.loops.itemChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self,*_):
+        chosen=[self.loops.item(i).data(QtCore.Qt.UserRole) for i in range(self.loops.count())
+                if self.loops.item(i).checkState()==QtCore.Qt.Checked]
+        self.candidate=None
+        region=None
+        if not 2<=len(chosen)<=16:
+            self.message.setText(self.translate('Select two to sixteen inner trim loops.'))
+        else:
+            try:
+                self.candidate,region=self.build(chosen)
+                self.message.setText(self.translate('The preview shows only the reviewed regions to restore.'))
+            except (ValueError,RuntimeError) as error:
+                message=str(error)
+                _,sep,reason=message.partition(': ')
+                translated=self.translate(reason)
+                self.message.setText(translated if sep and translated!=reason else self.translate(message))
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
+        self.preview(region,chosen)
+
+    def accept(self):
+        if self.candidate is not None:
+            super().accept()

@@ -140,8 +140,12 @@ def _depth(start,direction,target):
     return depth+max(1.e-5,depth*1.e-5)
 
 
-def exact_convex_rib_limit(edge,normal,direction,thickness,start_offset,target,make_prism):
-    if not certified_convex_stock(target):
+def exact_convex_rib_limit(edge,normal,direction,thickness,start_offset,target,make_prism,*,directional=False):
+    if directional:
+        from UI.model.reinforcement_directional_limit import certified_directional_stock
+        if not certified_directional_stock(target,direction):
+            raise ValueError('The target is not a proven prism or turned solid with one material interval per advancing ray.')
+    elif not certified_convex_stock(target):
         raise ValueError('Exact convex To Next requires a reviewed convex solid polyhedron, sphere, cylinder or frustum.')
     normal=cad.Vector(normal).normalized()
     direction=cad.Vector(direction).normalized()
@@ -168,8 +172,12 @@ def exact_convex_rib_limit(edge,normal,direction,thickness,start_offset,target,m
     return _partition_first_contact(prism,start,trailing,target,tolerance)
 
 
-def exact_convex_web_limit(profile,direction,target):
-    if not certified_convex_stock(target):
+def exact_convex_web_limit(profile,direction,target,*,directional=False):
+    if directional:
+        from UI.model.reinforcement_directional_limit import certified_directional_stock
+        if not certified_directional_stock(target,direction):
+            raise ValueError('The target is not a proven prism or turned solid with one material interval per advancing ray.')
+    elif not certified_convex_stock(target):
         raise ValueError('Exact convex To Next requires a reviewed convex solid polyhedron, sphere, cylinder or frustum.')
     direction=cad.Vector(direction).normalized()
     if (profile.geom_type!=cad.GeomType.PLANE or not profile.is_valid or profile.area<=_TOL

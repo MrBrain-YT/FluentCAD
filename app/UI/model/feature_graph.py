@@ -201,6 +201,47 @@ def feature_dependencies(feature):
             dependencies.add(scope[0])
         if args.get('method')==COMPONENT_LOCAL_DATUM and isinstance(witness:=args.get('frame_witness'),str):
             dependencies.add(witness)
+    if feature.kind=='revolve':
+        from UI.model.component_revolve_scope import COMPONENT_REVOLVE_SCOPE
+        if isinstance(scope:=args.get(COMPONENT_REVOLVE_SCOPE),dict) and isinstance(scope.get('component'),str):
+            dependencies.add(scope['component'])
+    if feature.kind=='coil':
+        from UI.model.component_coil_scope import COMPONENT_COIL_TARGET
+        if isinstance(scope:=args.get(COMPONENT_COIL_TARGET),dict) and isinstance(scope.get('component'),str):
+            dependencies.add(scope['component'])
+    if feature.kind == 'split_body':
+        from UI.model.component_split_planes import COMPONENT_SPLIT_PLANES
+        from UI.model.component_split_scope import COMPONENT_SPLIT_SCOPE
+        from UI.model.split_body_planes import split_plane_dependencies
+
+        for marker in (COMPONENT_SPLIT_SCOPE, COMPONENT_SPLIT_PLANES):
+            if isinstance(scope := args.get(marker), dict) and isinstance(scope.get('component'), str):
+                dependencies.add(scope['component'])
+        if isinstance(plane := args.get('plane'), dict) and isinstance(tool := plane.get('feature_id'), str):
+            dependencies.add(tool)
+        dependencies.update(split_plane_dependencies(args))
+    if feature.kind == 'split_face':
+        from UI.model.component_split_face_scope import COMPONENT_SPLIT_FACE
+        if isinstance(record := args.get(COMPONENT_SPLIT_FACE), dict) and isinstance(record.get('component'), str):
+            dependencies.add(record['component'])
+    if feature.kind == 'combine':
+        from UI.model.component_combine_multi import COMPONENT_COMBINE_MULTI
+        from UI.model.component_combine_scope import COMPONENT_COMBINE_SCOPE
+        for marker in (COMPONENT_COMBINE_SCOPE, COMPONENT_COMBINE_MULTI):
+            if isinstance(scope := args.get(marker), dict) and isinstance(scope.get('component'), str):
+                dependencies.add(scope['component'])
+    if feature.kind=='pipe':
+        from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
+        if isinstance(scope:=args.get(COMPONENT_PIPE_TARGET),dict) and isinstance(scope.get('component'),str):
+            dependencies.add(scope['component'])
+    if feature.kind=='sweep':
+        from UI.model.component_sweep_scope import COMPONENT_SWEEP_SCOPE
+        if isinstance(scope:=args.get(COMPONENT_SWEEP_SCOPE),dict) and isinstance(scope.get('component'),str):
+            dependencies.add(scope['component'])
+    if feature.kind=='loft':
+        from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET
+        if isinstance(scope:=args.get(COMPONENT_LOFT_TARGET),dict) and isinstance(scope.get('component'),str):
+            dependencies.add(scope['component'])
     if feature.kind=='extrude':
         from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET
         if isinstance(scope:=args.get(COMPONENT_EXTRUDE_TARGET),dict) and isinstance(scope.get('component'),str):
@@ -211,7 +252,7 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
-    if feature.kind=='revolve' and isinstance(limit:=args.get('target'),dict) and limit.get('kind')=='surface':
+    if feature.kind=='revolve' and isinstance(limit:=args.get('target'),dict) and limit.get('kind') in ('surface','surface_shell'):
         if isinstance(identity:=limit.get('feature_id'),str):dependencies.add(identity)
     if feature.kind == 'thread':
         from UI.model.thread_stations import THREAD_STATION_KEYS
@@ -313,10 +354,6 @@ def feature_dependencies(feature):
                             if isinstance(tool, dict) and isinstance(tool.get('feature_id'), str))
         if isinstance(axis := args.get('split_axis'), dict) and isinstance(axis.get('feature_id'), str):
             dependencies.add(axis['feature_id'])
-    if feature.kind == 'split_body' and 'split_planes' in args:
-        from UI.model.split_body_planes import split_plane_dependencies
-
-        dependencies.update(split_plane_dependencies(args))
     if feature.kind == 'split_body' and isinstance(tool := args.get('surface_tool'), dict):
         if tool.get('kind') == 'surface' and isinstance(tool.get('feature_id'), str):
             dependencies.add(tool['feature_id'])
@@ -978,17 +1015,23 @@ class FeatureGraph:
                     result = rebuild_cylindrical_offset(source, feature.input_id, args,
                                                         body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'restore_outer_trim_surface':
-                    from UI.model.restore_outer_trim import restorable_outer_trim_parent, restore_outer_trim
-                    trimmed_step = next((item for item in features[:index] if item.id == feature.input_id), None)
-                    ancestor_id = args.get('ancestor_surface_id')
-                    if (set(args) != {'ancestor_surface_id'} or not isinstance(ancestor_id, str)
-                            or trimmed_step is None or restorable_outer_trim_parent(trimmed_step) != ancestor_id
-                            or ancestor_id not in results):
-                        raise ValueError('The saved immediate finite trim source is missing or no longer matches.')
-                    result = restore_outer_trim(source, results[ancestor_id])
+                    from UI.model.restore_spline_domain import RESTORE_NATIVE_SPLINE_DOMAIN,restore_spline_domain
+                    if RESTORE_NATIVE_SPLINE_DOMAIN in args:
+                        if args!={RESTORE_NATIVE_SPLINE_DOMAIN:True}:
+                            raise ValueError('Invalid native spline outer restoration settings.')
+                        result=restore_spline_domain(source)
+                    else:
+                        from UI.model.restore_outer_trim import restorable_outer_trim_parent, restore_outer_trim
+                        trimmed_step = next((item for item in features[:index] if item.id == feature.input_id), None)
+                        ancestor_id = args.get('ancestor_surface_id')
+                        if (set(args) != {'ancestor_surface_id'} or not isinstance(ancestor_id, str)
+                                or trimmed_step is None or restorable_outer_trim_parent(trimmed_step) != ancestor_id
+                                or ancestor_id not in results):
+                            raise ValueError('The saved immediate finite trim source is missing or no longer matches.')
+                        result = restore_outer_trim(source, results[ancestor_id])
                 elif feature.kind == 'untrim_surface':
                     from UI.model.selective_untrim import SELECTIVE_UNTRIM, untrim_one_circular_hole
-                    from UI.model.native_untrim import NATIVE_UNTRIM, untrim_native_loop
+                    from UI.model.native_untrim import NATIVE_UNTRIM,NATIVE_MULTI_UNTRIM,untrim_native_loop,untrim_native_loops
                     from UI.model.surface_body import planar_untrim_internal_holes
 
                     if args == {'remove': 'all_internal'}:
@@ -997,6 +1040,10 @@ class FeatureGraph:
                         result, _ = untrim_one_circular_hole(source, args['hole'])
                     elif set(args) == {'remove', 'hole'} and args['remove'] == NATIVE_UNTRIM:
                         result, _ = untrim_native_loop(source, args['hole'])
+                    elif set(args)=={'remove','holes'} and args['remove']==NATIVE_MULTI_UNTRIM:
+                        if not isinstance(args['holes'],list) or len(args['holes'])<2:
+                            raise ValueError('Select at least two distinct native trim loops.')
+                        result,_=untrim_native_loops(source,args['holes'])
                     else:
                         raise ValueError('Untrim requires all internal planar holes or one identifiable trim loop.')
                 elif feature.kind == 'extend_opposite_planar_surface':
@@ -1892,6 +1939,7 @@ class FeatureGraph:
                         from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
                         result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
                 elif feature.kind == 'loft':
+                    from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET,validate_component_loft,reviewed_loft_index,apply_owned_loft
                     from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
                     from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
                     from UI.model.axial_point_loft import AXIAL_POINT_TIPS
@@ -1915,6 +1963,9 @@ class FeatureGraph:
                     from UI.model.loft_section_sources import loft_section_source, resolve_loft_section, loft_native_rims
 
                     dependencies = {loft_section_source(section) for section in sections} | tip_ids
+                    scoped=validate_component_loft(args) if COMPONENT_LOFT_TARGET in args else None
+                    if scoped is not None:
+                        dependencies.add(scoped['component'])
                     guide_refs = args.get('guides', [])
                     if (not isinstance(guide_refs, list) or len(guide_refs) > 100
                             or any(not isinstance(ref, list) or len(ref) != 2
@@ -1970,9 +2021,9 @@ class FeatureGraph:
                     selected = set()
                     for selection in sections:
                         source_id = loft_section_source(selection)
-                        index, profile, sketch = resolve_loft_section(selection, results[source_id],
+                        section_index, profile, sketch = resolve_loft_section(selection, results[source_id],
                                                                       body_names.get(source_id))
-                        identity = (source_id, index)
+                        identity = (source_id, section_index)
                         if identity in selected:
                             raise ValueError('A Loft section was selected more than once.')
                         selected.add(identity)
@@ -2047,12 +2098,18 @@ class FeatureGraph:
                     operation = args.get('operation', 'new_body')
                     indices = (sweep_scope_indices(args['loft_body_scope'], operation, base, names, label='Loft')
                                if 'loft_body_scope' in args else None)
+                    owned_index=None
+                    if scoped is not None:
+                        if base_id!=FeatureGraph._solid_id(features,results,index):
+                            raise ValueError('The reviewed component Loft must follow the active solid state.')
+                        owned_index=reviewed_loft_index(features[:index],results,args,base,names,
+                                                       [item[0] for item in (*guide_keys,*chain_keys)])
                     groups = build_loft_guide_chains(guide_chains, results) if guide_chains else []
-                    result = build_sketch_loft(profiles, base,
+                    result = build_sketch_loft(profiles, None if owned_index is not None else base,
                         guides=[] if centerline else [*(available[key] for key in guide_keys), *groups, *model_guides],
                         ends=ends, ordered_centerline=native_centerline,
                         rim_ends=rim_ends, hole_matches=hole_matches, centerline=centerline,
-                        operation=operation, closed=args.get('closed', False), closed_rectangle=args.get(RECTANGULAR_RING, False),
+                        operation='new_body' if owned_index is not None else operation, closed=args.get('closed', False), closed_rectangle=args.get(RECTANGULAR_RING, False),
                         closed_rotating_ellipse=args.get(ROTATING_ELLIPSE_RING, False),
                         tangent_edges=args.get('loft_tangent_edges'), point_tips=resolve_loft_tips(tip_args, results, number),
                         axial_point_tangent=args.get(AXIAL_POINT_TIPS, False),
@@ -2064,12 +2121,15 @@ class FeatureGraph:
                         elliptical_direction_bore=args.get(ELLIPTICAL_DIRECTION_BORE, False),
                         rectangle_direction=args.get(RECTANGLE_DIRECTION, False),
                         takeoff=takeoff, tangency_weights=tangency_weights, scope_indices=indices, matched_corners=matched)
-                    if indices is not None:
+                    if owned_index is not None:
+                        result=apply_owned_loft(base,result,owned_index,operation)
+                    if indices is not None or owned_index is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
                         result = result.shape
                 elif feature.kind == 'coil':
                     from UI.model.coil import apply_coil, build_coil, coil_parameters
+                    from UI.model.component_coil_scope import COMPONENT_COIL_TARGET,validate_component_coil,reviewed_coil_index,apply_owned_coil
 
                     if args.get('base_id') != feature.input_id or feature.input_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('The Coil must use the active body state at this Timeline position.')
@@ -2081,16 +2141,30 @@ class FeatureGraph:
                         if axis_id not in results:
                             blocked[feature.id] = f'Coil axis {axis_id} is suppressed or blocked.'
                             continue
-                    tool = build_coil(*coil_parameters(args, results, number, body_names=body_names))
                     names = body_names.get(feature.input_id, ())
                     op = args.get('operation', 'new_body')
-                    result, touched, extrusion_origins = apply_coil(tool, op, source, names, args.get('coil_targets'))
-                    if touched:
-                        reviewed_touched[feature.id] = tuple(names[i] for i in touched)
-                        if set(reviewed_touched[feature.id]) != set(args['coil_targets']):
-                            raise ValueError('The Coil no longer touches all reviewed bodies.')
+                    if COMPONENT_COIL_TARGET in args:
+                        scope=validate_component_coil(args)
+                        if scope['component'] not in seen:
+                            raise ValueError('The reviewed Coil owner is missing or later in the timeline.')
+                        if scope['component'] not in results:
+                            blocked[feature.id]='The reviewed Coil owner is suppressed or blocked.'
+                            continue
+                        owned=reviewed_coil_index(features[:index],results,args,source,names)
+                        tool=build_coil(*coil_parameters(args,results,number,body_names=body_names))
+                        scoped=apply_owned_coil(source,tool,owned,op)
+                        reviewed_touched[feature.id]=tuple(names[i] for i in scoped.touched)
+                        result,extrusion_origins=scoped.shape,scoped.source_indices
+                    else:
+                        tool=build_coil(*coil_parameters(args,results,number,body_names=body_names))
+                        result,touched,extrusion_origins=apply_coil(tool,op,source,names,args.get('coil_targets'))
+                        if touched:
+                            reviewed_touched[feature.id]=tuple(names[i] for i in touched)
+                            if set(reviewed_touched[feature.id])!=set(args['coil_targets']):
+                                raise ValueError('The Coil no longer touches all reviewed bodies.')
                 elif feature.kind == 'pipe':
-                    from UI.model.sketch_pipe import pipe_input_id, rebuild_pipe
+                    from UI.model.sketch_pipe import pipe_input_id, rebuild_pipe,pipe_tool
+                    from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET,validate_component_pipe,reviewed_pipe_index,apply_owned_pipe
 
                     path_id = pipe_input_id(args)
                     if path_id != feature.input_id or ('path' in args and not isinstance(source, ParametricSketch)):
@@ -2104,8 +2178,22 @@ class FeatureGraph:
                             continue
                         if not hasattr(results[base_id], 'solids'):
                             raise ValueError('The Pipe base has no solid bodies.')
-                    result, extrusion_origins = rebuild_pipe(
-                        args, results, results.get(base_id), body_names.get(base_id), number, body_names)
+                    if COMPONENT_PIPE_TARGET in args:
+                        record=validate_component_pipe(args)
+                        if record['component'] not in seen or base_id!=FeatureGraph._solid_id(features,results,index):
+                            raise ValueError('The reviewed component Pipe must follow the active solid state.')
+                        if record['component'] not in results:
+                            blocked[feature.id]='The reviewed Pipe owner is suppressed or blocked.'
+                            continue
+                        base,names=results[base_id],body_names[base_id]
+                        owned=reviewed_pipe_index(features[:index],results,args,base,names,path_id)
+                        tool=pipe_tool(args,results,number,body_names)
+                        scoped=apply_owned_pipe(base,tool,owned,args['operation'])
+                        reviewed_touched[feature.id]=tuple(names[i] for i in scoped.touched)
+                        result,extrusion_origins=scoped.shape,scoped.source_indices
+                    else:
+                        result, extrusion_origins = rebuild_pipe(
+                            args, results, results.get(base_id), body_names.get(base_id), number, body_names)
                 elif feature.kind == 'linear_solid_sweep':
                     from UI.model.solid_sweep_linear import build_linear_solid_sweep, linear_solid_sweep_source
 
@@ -2119,6 +2207,7 @@ class FeatureGraph:
                         continue
                     result = build_linear_solid_sweep(source, feature.input_id, results, body_names, args, number)
                 elif feature.kind == 'sweep':
+                    from UI.model.component_sweep_scope import COMPONENT_SWEEP_SCOPE,validate_component_sweep,reviewed_sweep_index,apply_owned_sweep
                     from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_TAPER
                     from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER
                     from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, build_sketch_sweep, sweep_model_path
@@ -2146,6 +2235,9 @@ class FeatureGraph:
                             or not isinstance(ref[0], str) for ref in path):
                         raise ValueError('Select a chain of sketch segments.')
                     dependencies = {ref[0] for ref in path}
+                    owned=validate_component_sweep(args) if COMPONENT_SWEEP_SCOPE in args else None
+                    if owned is not None:
+                        dependencies.add(owned['component'])
                     if solid_path is not None:
                         if (path or not isinstance(solid_path, list)
                                 or not (3 <= len(solid_path) <= MAX_MODEL_SWEEP_EDGES + 1 if chain else len(solid_path) == 2)
@@ -2218,9 +2310,14 @@ class FeatureGraph:
                     base, names = results.get(base_id), body_names.get(base_id, ())
                     operation = args.get('operation', 'new_body')
                     indices = sweep_scope_indices(args[SCOPE], operation, base, names) if SCOPE in args else None
-                    result = build_sketch_sweep(profile, path, results, base,
+                    owned_index=None
+                    if owned is not None:
+                        if base_id!=FeatureGraph._solid_id(features,results,index) or indices is not None:
+                            raise ValueError('The reviewed component Sweep must follow the active solid state.')
+                        owned_index=reviewed_sweep_index(features[:index],results,args,base,names,feature.input_id)
+                    result = build_sketch_sweep(profile, path, results, None if owned_index is not None else base,
                                                orientation=args.get('orientation', 'follow'), twist=number(args.get('twist', 0)),
-                                               guide=guide, support=support, operation=operation,
+                                               guide=guide, support=support, operation='new_body' if owned_index is not None else operation,
                                                fraction=number(args.get('fraction', 1.)), model_path=model_path,
                                                taper=number(args.get('sweep_taper', 0.)),
                                                scaling=args.get('rail_scaling', 'none'), scope_indices=indices,
@@ -2234,7 +2331,9 @@ class FeatureGraph:
                                                polygon_parallel_taper=args.get(POLYGON_PARALLEL_TAPER, False),
                                                curved_rail_scale=args.get(CURVED_RAIL_SCALE, False),
                                                interior_guide=args.get(INTERIOR_GUIDE,False))
-                    if indices is not None:
+                    if owned_index is not None:
+                        result=apply_owned_sweep(base,result,owned_index,operation)
+                    if indices is not None or owned_index is not None:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
                         result = result.shape
@@ -2407,13 +2506,28 @@ class FeatureGraph:
                                 blocked[feature.id] = f'Target plane {target_id} is suppressed or blocked.'
                                 continue
                             limit = revolution_limit(limit, base, base_id, body_names.get(base_id), results)
+                        from UI.model.component_revolve_scope import COMPONENT_REVOLVE_SCOPE,prefix_revolve_index,validate_revolve_scope
+                        scoped_index=None
+                        if COMPONENT_REVOLVE_SCOPE in args:
+                            record=validate_revolve_scope(args)
+                            if record['component'] not in seen:
+                                raise ValueError('The reviewed Revolve component occurs later or is missing.')
+                            if record['component'] not in results:
+                                blocked[feature.id]='The reviewed Revolve component is suppressed or blocked.'
+                                continue
+                            scoped_index=prefix_revolve_index(features[:index],results,args,base,body_names.get(base_id),[feature.input_id])
                         result = build_revolution(profiles, origin, axis, number(args.get('angle', 360), 'angle'),
                             args.get('operation', 'new_body'), base,
                             second_angle=number(args['second_angle'], 'angle') if 'second_angle' in args else None,
                             target=limit, reverse=bool(args.get('reverse', False)),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             project_axis=bool(args.get('project_axis', False)),
-                            full_revolution=args.get('full_revolution', False))
+                            full_revolution=args.get('full_revolution', False),
+                            component_scope_index=scoped_index,capture_scope_provenance=scoped_index is not None)
+                        if scoped_index is not None:
+                            reviewed_touched[feature.id]=tuple(body_names[base_id][i] for i in result.touched)
+                            extrusion_origins=result.source_indices
+                            result=result.shape
                 elif feature.kind == 'form_box':
                     from UI.model.form_box import build_form_box
 
@@ -2927,9 +3041,19 @@ class FeatureGraph:
                     from UI.model.combine_bodies import rebuild_combine
                     from UI.model.combine_body_batch import COMBINE_BODY_BATCH, rebuild_combine_batch
                     from UI.model.combine_body_groups import COMBINE_BODY_GROUPS, review_combine_groups
+                    from UI.model.component_combine_multi import COMPONENT_COMBINE_MULTI, rebuild_component_combine_multi
+                    from UI.model.component_combine_scope import COMPONENT_COMBINE_SCOPE, rebuild_component_combine
 
                     names = body_names.get(feature.input_id, ())
-                    if COMBINE_BODY_BATCH in args or COMBINE_BODY_GROUPS in args:
+                    if COMPONENT_COMBINE_SCOPE in args or COMPONENT_COMBINE_MULTI in args:
+                        if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                            raise ValueError('Component Combine must use the active body state at this Timeline position.')
+                        rebuild = (rebuild_component_combine_multi if COMPONENT_COMBINE_MULTI in args
+                                   else rebuild_component_combine)
+                        scoped = rebuild(features[:index], results, source, names, args)
+                        result, reviewed_pattern_names = scoped.shape, scoped.body_names
+                        reviewed_touched[feature.id] = scoped.touched
+                    elif COMBINE_BODY_BATCH in args or COMBINE_BODY_GROUPS in args:
                         if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
                             raise ValueError('Reviewed Combine must use the active body state at this Timeline position.')
                         if COMBINE_BODY_GROUPS in args:
@@ -2974,6 +3098,22 @@ class FeatureGraph:
                     result, extrusion_origins = partition.shape, partition.origins
                     if partition.affected_indices:
                         reviewed_touched[feature.id] = tuple(names[i] for i in partition.affected_indices)
+                elif feature.kind == 'split_body' and 'component_split_scope' in args:
+                    from UI.model.component_split_scope import rebuild_component_split, validate_component_split
+
+                    if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Component Split Body must use the active body state at this Timeline position.')
+                    record = validate_component_split(args)
+                    tool_id = args['plane'].get('feature_id')
+                    requirements = {record['component'], *([tool_id] if tool_id is not None else [])}
+                    if requirements - seen:
+                        raise ValueError('A reviewed component Split Body owner or plane is unavailable.')
+                    if requirements - results.keys():
+                        blocked[feature.id] = 'A reviewed component Split Body owner or plane is suppressed.'
+                        continue
+                    names = body_names.get(feature.input_id, ())
+                    result, reviewed_pattern_names, reviewed_touched[feature.id] = rebuild_component_split(
+                        feature, args, features[:index], results, source, names, number)
                 elif feature.kind == 'split_body' and 'split_supports' in args:
                     from UI.model.split_body_mixed import mixed_split_dependencies, rebuild_mixed_split
                     from UI.model.split_body_mixed_batch import mixed_batch_used, rebuild_mixed_batch
@@ -2993,20 +3133,30 @@ class FeatureGraph:
                     partition, result, selected = rebuild(source, feature.input_id, names, args, results, number)
                     reviewed_pattern_names = partition.body_names(names, feature.id, selected)
                 elif feature.kind == 'split_body' and 'split_planes' in args:
+                    from UI.model.component_split_planes import (
+                        COMPONENT_SPLIT_PLANES, rebuild_component_split_planes, validate_component_split_planes,
+                    )
                     from UI.model.split_body_planes import rebuild_plane_partition, split_plane_dependencies
 
                     if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Split Body by Planes must use the active source at this Timeline position.')
+                    scoped = validate_component_split_planes(args) if COMPONENT_SPLIT_PLANES in args else None
                     tool_ids = set(split_plane_dependencies(args))
+                    if scoped is not None:
+                        tool_ids.add(scoped['component'])
                     if feature.id in tool_ids or tool_ids - seen:
                         raise ValueError('A splitting plane is unavailable or occurs later in the timeline.')
                     if tool_ids - results.keys():
                         blocked[feature.id] = 'A splitting plane is suppressed or blocked.'
                         continue
                     names = body_names.get(feature.input_id, ())
-                    partition = rebuild_plane_partition(source, feature.input_id, names, args, results, number)
-                    result = partition.shape
-                    reviewed_pattern_names = partition.body_names(names, feature.id)
+                    if scoped is not None:
+                        result, reviewed_pattern_names, reviewed_touched[feature.id] = rebuild_component_split_planes(
+                            feature, args, features[:index], results, source, names, number)
+                    else:
+                        partition = rebuild_plane_partition(source, feature.input_id, names, args, results, number)
+                        result = partition.shape
+                        reviewed_pattern_names = partition.body_names(names, feature.id)
                 elif feature.kind == 'split_body' and 'surface_tool' in args:
                     from UI.model.split_body_surface import split_body_with_surface, split_tool_geometry
 
@@ -3028,9 +3178,16 @@ class FeatureGraph:
                         raise ValueError('Invalid stored analytic splitting tool mode.')
                     if 'toroidal_tool' in args and args['toroidal_tool'] is not True:
                         raise ValueError('Invalid stored toroidal splitting tool mode.')
+                    from UI.model.generated_split_tool import GENERATED_SPLIT_TOOL,SPLINE_RANGE_SPLIT_TOOL
+                    if GENERATED_SPLIT_TOOL in args and args[GENERATED_SPLIT_TOOL] is not True:
+                        raise ValueError('Invalid stored generated splitting tool mode.')
+                    if SPLINE_RANGE_SPLIT_TOOL in args and args[SPLINE_RANGE_SPLIT_TOOL] is not True:
+                        raise ValueError('Invalid stored spline range splitting tool mode.')
                     result = split_body_with_surface(source, target, tool, extend=args.get('extend_tool', False),
                                                      analytic_tool=args.get('analytic_tool', False),
-                                                     toroidal_tool=args.get('toroidal_tool', False))
+                                                     toroidal_tool=args.get('toroidal_tool', False),
+                                                     generated_tool=args.get(GENERATED_SPLIT_TOOL,False),
+                                                     spline_range_tool=args.get(SPLINE_RANGE_SPLIT_TOOL,False))
                 elif feature.kind == 'split_body':
                     from UI.model.split_body import split_body, splitting_plane
 
@@ -3053,6 +3210,34 @@ class FeatureGraph:
                     from UI.model.split_face import split_face, split_face_selections, split_face_tools
                     from UI.model.split_face_groups import SPLIT_FACE_GROUPS, group_dependencies, review_split_face_groups
 
+                    from types import SimpleNamespace
+                    from UI.model.component_split_face_scope import (
+                        COMPONENT_SPLIT_FACE, certify_component_split_face, read_component_split_face,
+                        review_component_split_face, split_face_recipes,
+                    )
+
+                    scoped = None
+                    names = body_names.get(feature.input_id, ())
+                    if COMPONENT_SPLIT_FACE in args:
+                        if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                            raise ValueError('Component Split Face must use the active body state at this Timeline position.')
+                        record, recipe = read_component_split_face(args)
+                        requires = {record['component']}
+                        for row in split_face_recipes(recipe):
+                            if not isinstance(row, dict):
+                                raise ValueError('Invalid reviewed component Split Face group.')
+                            requires.update(tool['feature_id'] for tool in split_face_tools(row) if 'feature_id' in tool)
+                            if isinstance(direction := row.get('split_axis'), dict) and 'feature_id' in direction:
+                                requires.add(direction['feature_id'])
+                        if any(not isinstance(key, str) or key == feature.id or key not in seen for key in requires):
+                            raise ValueError('A scoped splitting tool is missing or comes later in the timeline.')
+                        if requires - results.keys():
+                            blocked[feature.id] = 'A scoped splitting tool or component owner is suppressed.'
+                            continue
+                        prior = features[:index]
+                        prefix = SimpleNamespace(features=prior, results=results,
+                                                 feature_step={step.id: step for step in prior}.get)
+                        scoped, args = review_component_split_face(prefix, source, feature.input_id, names, args)
                     if SPLIT_FACE_GROUPS in args:
                         if set(args) != {SPLIT_FACE_GROUPS}:
                             raise ValueError('Grouped Split Face does not mix group and top-level tool settings.')
@@ -3080,11 +3265,13 @@ class FeatureGraph:
                             raise ValueError('Invalid stored analytic closest-point split mode.')
                         from UI.model.split_face_projected_edges import CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXTENDED_ROUND_SPLIT
                         from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
+                        from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
+                        from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT
                         from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT
                         if (any(key in args and args[key] is not True
                                 for key in ('split_projected_edges', 'split_reverse_vector',
-                                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT))
-                                or any(key in args for key in (EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CLOSEST_ROUND_CURVES_SPLIT))
+                                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT))
+                                or any(key in args for key in (EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT))
                                 and not args.get('split_projected_edges')):
                             raise ValueError('Invalid stored projected-edge Split Face settings.')
                         result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
@@ -3098,7 +3285,13 @@ class FeatureGraph:
                                                clip_planar=args.get(CLIP_PLANAR_SPLIT, False),
                                                clip_axial=args.get(CLIP_AXIAL_SPLIT, False), number=number,
                                                cone_lines=args.get(CONE_VECTOR_SPLIT,False),
-                                               closest_round_curves=args.get(CLOSEST_ROUND_CURVES_SPLIT,False))
+                                               closest_round_curves=args.get(CLOSEST_ROUND_CURVES_SPLIT,False),
+                                               generated_vector=args.get(GENERATED_VECTOR_SPLIT,False),
+                                               generated_closest=args.get(GENERATED_CLOSEST_SPLIT,False),
+                                               spline_iso_vector=args.get(SPLINE_ISO_SPLIT,False))
+                    if scoped is not None:
+                        reviewed_pattern_names = names
+                        reviewed_touched[feature.id] = certify_component_split_face(source, result, names, scoped)
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))

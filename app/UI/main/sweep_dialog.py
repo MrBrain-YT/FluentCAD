@@ -27,6 +27,13 @@ from UI.model.sweep_model_rail import (
 )
 
 
+from UI.model.component_extrude_scope import active_extrude_targets
+from UI.model.component_graph import active_component_creation
+from UI.model.component_sketch_scope import read_sketch_scope
+from UI.model.component_sweep_scope import COMPONENT_SWEEP_SCOPE
+from UI.model.pipe_component import install_component_result
+
+
 class SweepDialog(QtWidgets.QDialog):
     kind = 'sweep'
     def __init__(self, manager, parent=None, *, feature=None, hidden_body_ids=(), hidden_surface_ids=(), translate=None):
@@ -42,6 +49,21 @@ class SweepDialog(QtWidgets.QDialog):
         self.source = self.graph.before(feature.id) if feature is not None else self.graph
         settings = feature.parameters if feature is not None else {}
         self.base_id = settings.get('base_id') if feature is not None else self.source.latest_solid_id
+        self.component_occurrence=getattr(manager,'active_component_occurrence',None)
+        self.saved_component=settings.get(COMPONENT_SWEEP_SCOPE)
+        if feature is not None and self.component_occurrence is not None and (
+                self.saved_component is None or self.saved_component['occurrence']!=self.component_occurrence):
+            raise ValueError('Activate Root or the original owner before editing this Sweep.')
+        occurrence=self.saved_component['occurrence'] if self.saved_component else self.component_occurrence
+        self.component_scope=None
+        self.component_targets=()
+        if occurrence is not None:
+            owner=active_component_creation(self.source,occurrence)
+            if owner is None:
+                raise ValueError('The reviewed Sweep component owner changed.')
+            self.component_scope={'component':owner[0],'occurrence':occurrence,'body':None}
+            if self.base_id:
+                self.component_targets=active_extrude_targets(self.source,occurrence)
         self.profile = None
         self.path = []
         self.guide = []
@@ -75,9 +97,16 @@ class SweepDialog(QtWidgets.QDialog):
         self.candidate = None
         self.edited_feature = None
         self.result_shape = None
-        self.curves = dict(sweep_curves(self.source.results))
+        owned_ids=None
+        if self.component_scope is not None:
+            identity=(self.component_scope['component'],self.component_scope['occurrence'])
+            owned_ids={step.id for step in self.source.features if step.kind=='planar_sketch'
+                       and read_sketch_scope(step.parameters)==identity}
+        self.curves = {key:edge for key,edge in sweep_curves(self.source.results)
+                       if owned_ids is None or key[0] in owned_ids}
         self.sections = [(feature_id, index, face)
                          for feature_id, sketch in self.source.results.items() if isinstance(sketch, ParametricSketch)
+                         and (owned_ids is None or feature_id in owned_ids)
                          for index, face in enumerate(sketch.profiles)]
         if not self.sections and self.stock is None:
             raise ValueError('Create a closed sketch profile or a planar solid face for Sweep.')
@@ -101,7 +130,7 @@ class SweepDialog(QtWidgets.QDialog):
         profile_buttons.addWidget(self.section_picker, 1)
         self.face_button = QtWidgets.QPushButton(self.translate('Planar Face'), self)
         self.face_button.clicked.connect(self.toggle_face)
-        self.face_button.setVisible(self.stock is not None)
+        self.face_button.setVisible(self.stock is not None and self.component_scope is None)
         profile_buttons.addWidget(self.face_button, 1)
         layout.addLayout(profile_buttons)
         self.path_picker = self._selection_field('Sweep Path', self.select_sketch_path, self.remove_path)
@@ -268,8 +297,11 @@ class SweepDialog(QtWidgets.QDialog):
         form.setRowVisible(self.certified_guide, self.guide_surface is not None)
         self.form = form
         self.operation = QtWidgets.QComboBox()
-        self.operation.addItem(self.translate('New body'), 'new_body')
-        if self.base_id is not None:
+        saved_owned_boolean=self.saved_component is not None and self.saved_component['body'] is not None
+        if not saved_owned_boolean:
+            self.operation.addItem(self.translate('New body'), 'new_body')
+        if self.base_id is not None and (self.component_scope is None or self.component_targets and
+                                         (self.saved_component is None or saved_owned_boolean)):
             for label, key in [('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
                 self.operation.addItem(self.translate(label), key)
         self.operation.setCurrentIndex(self.operation.findData(settings.get('operation', 'new_body')))
@@ -285,6 +317,17 @@ class SweepDialog(QtWidgets.QDialog):
             self.scope_mode.setCurrentIndex(self.scope_mode.findData('keep'))
         self.scope_mode.currentIndexChanged.connect(self._settings_changed)
         form.addRow(self.translate('Objects To Cut'), self.scope_mode)
+        self.component_target=QtWidgets.QComboBox(self)
+        self.component_target.setObjectName('sweep-component-target')
+        self.component_target.addItem(self.translate('Select a reviewed component body'),None)
+        for index,record in self.component_targets:
+            self.component_target.addItem(self.translate('Body {number}').format(number=index+1),record)
+        if saved_owned_boolean:
+            self.component_target.setCurrentIndex(max(0,self.component_target.findData(self.saved_component)))
+        elif len(self.component_targets)==1:
+            self.component_target.setCurrentIndex(1)
+        self.component_target.currentIndexChanged.connect(self._settings_changed)
+        form.addRow(self.translate('Owned body'),self.component_target)
         layout.addLayout(form)
         analysis = QtWidgets.QGroupBox(self.translate('Preview Analysis'), self)
         checks = QtWidgets.QFormLayout(analysis)
@@ -526,7 +569,8 @@ class SweepDialog(QtWidgets.QDialog):
         self._refresh_preview()
 
     def accept(self):
-        if self.manager.parametric_graph is not self.graph or self.graph.to_data() != self.revision:
+        if (self.manager.parametric_graph is not self.graph or self.graph.to_data() != self.revision
+                or getattr(self.manager,'active_component_occurrence',None)!=self.component_occurrence):
             self._clear_preview()
             self.message.setText(self.translate('The model changed. Reopen Sweep to review the selected curves.'))
             self.manager.plotter.render()
@@ -536,7 +580,7 @@ class SweepDialog(QtWidgets.QDialog):
         super().accept()
 
     def _eligible_stock_edges(self):
-        if self.stock is None or not hasattr(self.stock, 'edges'):
+        if self.component_scope is not None or self.stock is None or not hasattr(self.stock, 'edges'):
             return {}
         edges = self.stock.edges()
         if len(edges) > 1024:
@@ -1044,6 +1088,8 @@ class SweepDialog(QtWidgets.QDialog):
             self._refresh_preview()
 
     def _candidate_from(self, feature):
+        if self.feature is None and self.component_scope is not None and feature.parameters.get('operation')=='new_body':
+            return install_component_result(self.source,feature,occurrence=self.component_occurrence)
         return FeatureGraph([*self.source.features, feature], self.source.parameters, previous=self.source)
 
     def _scope_selection(self, operation):
@@ -1110,7 +1156,8 @@ class SweepDialog(QtWidgets.QDialog):
         self.finish_rail.setVisible(self.choosing_model_guide)
         self.finish_rail.setEnabled(bool(self.rail_pending))
 
-        self.form.setRowVisible(self.scope_mode, self.operation.currentData() in BOOL_OPERATIONS)
+        self.form.setRowVisible(self.scope_mode,self.operation.currentData() in BOOL_OPERATIONS and self.component_scope is None)
+        self.form.setRowVisible(self.component_target,self.operation.currentData() in BOOL_OPERATIONS and self.component_scope is not None)
         self.face_button.setText(self.translate('Cancel face selection' if self.choosing_face else 'Planar Face'))
         self.edge_button.setText(self.translate('Cancel edge selection' if self.choosing_edge else 'Select Solid Edge'))
         self.chain_button.setText(self.translate('Cancel edge chain selection' if self.choosing_chain else 'Select Model Edge Chain'))
@@ -1164,7 +1211,14 @@ class SweepDialog(QtWidgets.QDialog):
                     selection['rail_scaling'] = self.scaling.currentData()
                 selection['twist'] = self.twist.stored_expression() or self.twist.value()
                 selection['operation'] = self.operation.currentData()
-                if (scope := self._scope_selection(selection['operation'])) is not None:
+                scope=None
+                owned=self.component_scope is not None
+                if owned:
+                    record=self.component_scope if selection['operation']=='new_body' else self.component_target.currentData()
+                    if not record:
+                        raise ValueError('Select a reviewed component body')
+                    selection[COMPONENT_SWEEP_SCOPE]=record
+                elif (scope := self._scope_selection(selection['operation'])) is not None:
                     selection[SCOPE] = scope
                 if self.guide:
                     selection['guide'] = [list(ref) for ref in self.guide]
@@ -1200,7 +1254,7 @@ class SweepDialog(QtWidgets.QDialog):
                 if self.show_preview.isChecked():
                     if selection['operation'] == 'new_body':
                         preview = shape.solids()[-1]
-                    elif scope is not None:
+                    elif scope is not None or owned:
                         preview = self._visible_scope_preview(candidate, shape, feature)
                     else:
                         preview = shape
@@ -1227,6 +1281,6 @@ class SweepDialog(QtWidgets.QDialog):
                 self.message.setText(message)
             except (ValueError, RuntimeError) as exc:
                 self._restore_base_visibility()
-                self.message.setText(str(exc))
+                self.message.setText(self.translate(str(exc)))
         self._refresh_inspection(render=False)
         self.manager.plotter.render()
