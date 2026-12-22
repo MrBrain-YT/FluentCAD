@@ -29,6 +29,7 @@ from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import COMPONENT_MIRROR_KIND, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
 from UI.model.external_component import build_external_component, external_material, same_component_placement_geometry
 from UI.model.derive_solid import DERIVED_KINDS, build_derived_solid, derive_arguments, derived_material, same_derived_geometry
+from UI.model.derive_parameter_pin import PARAMETER_PIN_KIND, build_parameter_pin, pin_arguments
 from UI.model.derive_sketch import (DERIVE_SKETCH_KIND, build_derive_sketch, derive_sketch_arguments,
                                    same_derived_sketch_geometry)
 from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
@@ -248,7 +249,7 @@ def feature_dependencies(feature):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
         dependencies.update(target['feature_id'] for link in args['links'] if isinstance(link, dict)
-                            and isinstance(target := link.get('target_sketch'), dict)
+                            and isinstance(target := (link.get('target_sketch') or link.get('target_face')), dict)
                             and isinstance(target.get('feature_id'), str))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
@@ -660,6 +661,9 @@ class FeatureGraph:
     def _build(features, parameters, previous=None, *, timings=None):
         if issue := validate_rigid_history(features):
             raise RebuildError(issue[1], issue[0])
+        from UI.model.derive_parameters import validate_linked_parameters
+
+        validate_linked_parameters(features, parameters)
         quantities = _resolve_parameter_quantities(parameters)
         _, text_parameters = split_user_parameters(parameters)
         values = {name: float(quantity.value) for name, quantity in quantities.items()}
@@ -689,6 +693,11 @@ class FeatureGraph:
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
         for feature in features:
+            if feature.kind == PARAMETER_PIN_KIND:
+                try:
+                    pin_arguments(feature)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
             if feature.kind == DERIVE_SKETCH_KIND:
                 try:
                     derive_sketch_arguments(feature)
@@ -901,6 +910,10 @@ class FeatureGraph:
                     from UI.model.surface_body import rebuild_surface_body
                     result = rebuild_surface_body(source, feature.input_id, args,
                                                   body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'offset_freeform_surface':
+                    from UI.model.freeform_surface_offset import rebuild_freeform_offset
+                    result = rebuild_freeform_offset(source, feature.input_id, args,
+                                                     body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'offset_conical_surface':
                     from UI.model.conical_surface_offset import rebuild_conical_offset
                     result = rebuild_conical_offset(source, feature.input_id, args,
@@ -1472,6 +1485,21 @@ class FeatureGraph:
                                args.get('mode'), stitch_closed_rectangular_solid)
                     sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
+                elif feature.kind == 'thicken_freeform_surface':
+                    from UI.model.freeform_surface_thicken import freeform_thicken, freeform_thicken_source
+                    from UI.model.solid_operations import combine_solid
+
+                    face = freeform_thicken_source(source, feature.input_id, body_names.get(feature.input_id, ()), args)
+                    base_id = args['base_id']
+                    if base_id is not None and (not isinstance(base_id, str) or base_id == feature.id or base_id not in seen):
+                        raise ValueError('The Thicken base is missing or comes later in the timeline.')
+                    if base_id is not None and base_id not in results:
+                        blocked[feature.id] = 'The Thicken base is suppressed or blocked.'
+                        continue
+                    if base_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
+                    tool = freeform_thicken(face, number(args['thickness'], 'length'), symmetric=args['symmetric'])
+                    result = combine_solid(tool, 'new_body', results.get(base_id))
                 elif feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_cylindrical_surface',
                                       'thicken_cylindrical_surface_symmetric',
                                       'thicken_cylindrical_surface_cut'):
@@ -1526,6 +1554,8 @@ class FeatureGraph:
                     base = results.get(base_id)
                     result = (combine_solid(tool, 'new_body', base) if target is None
                               else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
+                elif feature.kind == PARAMETER_PIN_KIND:
+                    result = build_parameter_pin(feature)
                 elif feature.kind in DERIVED_KINDS:
                     result, reviewed_pattern_names, issue = build_derived_solid(
                         feature, features[:index], results, body_names)
@@ -1712,6 +1742,10 @@ class FeatureGraph:
                         raise ValueError('A sketch link points to a later feature or creates a cycle.')
                     inactive = {link['source_id'] for link in links
                                 if link['source_id'] in blocked and 'fallback' not in link}
+                    from UI.model.sketch_component_origin import ORIGIN_WITNESS
+                    inactive.update(source for link in links if link['kind'] == 'component_origin'
+                                    and link.get('pose_model') == ORIGIN_WITNESS
+                                    for source in (link['source_id'], link['pose_source']) if source in blocked)
                     if inactive:
                         blocked[feature.id] = f'Linked source {min(inactive)} is suppressed or blocked.'
                         continue
@@ -1746,7 +1780,9 @@ class FeatureGraph:
                             continue
                         if link['kind'] == 'component_origin':
                             from UI.model.sketch_component_origin import rebuild_origin_link
-                            geometry = rebuild_origin_link(link, features[:index], results, source)
+                            geometry = rebuild_origin_link(link, features[:index], results, source,
+                                                           body_names=body_names,
+                                                           target_occurrence=scope[1] if scope else None)
                             link['fallback'] = freeze_sketch_geometry(geometry, source)
                             linked.append(geometry)
                             continue
@@ -3255,7 +3291,7 @@ class FeatureGraph:
             if output_names.count(name) == 1:
                 parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'stitch_closed_solid', 'thicken_cylindrical_surface',
                                                                    'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut',
-                                                                   'thicken_round_surface', 'thicken_toroidal_surface')
+                                                                   'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface')
                              else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())
                 output = self.results[feature.id].solids()[output_names.index(name)]

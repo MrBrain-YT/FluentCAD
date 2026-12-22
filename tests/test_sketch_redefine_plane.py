@@ -252,7 +252,7 @@ class SketchRedefinePlaneTest(unittest.TestCase):
         self.assertGreaterEqual(dialog.plane.findData(tilted.id), 1)
         dialog.plane.setCurrentIndex(dialog.plane.findData(tilted.id))
         self.assertTrue(dialog.confirm.isEnabled())
-        self.assertIn('90°', dialog.result.text())
+        self.assertIn('90°', dialog.review_label.text())
         self.assertEqual(graph.to_data(), before)
         dialog.allow_reorient.setChecked(False)
         self.assertIsNone(dialog.plan)
@@ -323,7 +323,7 @@ class SketchRedefinePlaneTest(unittest.TestCase):
             def choose():
                 seen.append((dialog.confirm.isEnabled(), dialog.plane.count()))
                 dialog.plane.setCurrentIndex(dialog.plane.findData(moved.id))
-                seen.append((dialog.confirm.isEnabled(), dialog.result.text(), manager.parametric_graph.to_data()))
+                seen.append((dialog.confirm.isEnabled(), dialog.review_label.text(), manager.parametric_graph.to_data()))
                 buttons = dialog.findChild(QtWidgets.QDialogButtonBox)
                 btn = QtWidgets.QDialogButtonBox.Ok if accept else QtWidgets.QDialogButtonBox.Cancel
                 QtTest.QTest.mouseClick(buttons.button(btn), QtCore.Qt.LeftButton)

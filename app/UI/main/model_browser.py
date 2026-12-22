@@ -45,6 +45,7 @@ _SURFACE_EDIT_COMMANDS = {
     'bezier_surface': ('Edit Bézier Surface…', 'edit_bezier'),
     'patch_rectangular_bezier_rail': ('Edit Rail Patch…', 'edit_rail_patch'),
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
+    'offset_freeform_surface': ('Edit Spline Offset…', 'edit'),
     CONE_OFFSET_KIND: ('Edit Conical Offset…', 'edit_cone_offset'),
     SPHERE_OFFSET_KIND: ('Edit Spherical Offset…', 'edit_sphere_offset'),
     TORUS_OFFSET_KIND: ('Edit Toroidal Offset…', 'edit_torus_offset'),
@@ -607,6 +608,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         entries.append(('Extend Toroidal Edges…', 'extend_torus'))
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
+                if face.geom_type in (GeomType.BEZIER, GeomType.BSPLINE):
+                    from UI.model.freeform_surface_offset import certified_offset_source
+
+                    try:
+                        certified_offset_source(face)
+                    except (ValueError, RuntimeError):
+                        pass
+                    else:
+                        entries.extend([('Offset Spline Surface…', 'offset'), ('Thicken…', 'thicken')])
                 if face.geom_type == GeomType.CONE:
                     entries.append(('Offset Conical Surface…', 'offset_cone'))
                 if face.geom_type in (GeomType.CONE, GeomType.SPHERE):

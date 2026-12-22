@@ -17,6 +17,10 @@ import build123d as cad
 from UI.model.body_material import validate_body_material, validate_body_materials
 from UI.model.component_graph import COMPONENT_KINDS, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND
 from UI.model.external_component import read_source_bytes, validated_selection
+from UI.model.derive_parameters import (
+    PARAMETER_LINKS, PARAMETER_PIN_KIND, insert_parameter_links, parameter_rows, source_parameters, update_parameter_links,
+    validate_revision_dependencies,
+)
 
 DERIVE_KIND = 'derive_solid'
 DERIVED_LOCAL_KIND = 'derived_solid_local'
@@ -70,6 +74,7 @@ class DeriveSource:
     revision: str
     bodies: tuple[DeriveBody, ...]
     graph_digest: str
+    user_parameters: tuple = ()
 
     def select(self, identities):
         identities = tuple(identities)
@@ -103,7 +108,7 @@ def read_derive_source(path, destination_path=None):
         # Reject nested cross-document graphs regardless of suppression to
         # prevent implicit cycles and cached two-way dependency chains.
         if any(isinstance(step, dict) and step.get('kind') in
-               (*COMPONENT_KINDS, EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS, DERIVE_SKETCH_KIND)
+               (*COMPONENT_KINDS, EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
                for step in graph_data.get('features', ())):
             raise ValueError('Derive currently accepts a source without components or other derived links.')
         graph = FeatureGraph.from_data(graph_data)
@@ -121,17 +126,19 @@ def read_derive_source(path, destination_path=None):
         raise ValueError('The source contains an invalid solid.')
     entries = tuple(DeriveBody(identity, names.get(identity, f'Body {i + 1}'), body, graph.body_material(i))
                     for i, (identity, body) in enumerate(zip(ids, bodies, strict=True)))
-    return DeriveSource(source.name, sha256(data).hexdigest(), entries, derive_graph_digest(graph))
+    return DeriveSource(source.name, sha256(data).hexdigest(), entries, derive_graph_digest(graph), source_parameters(graph))
 
 
 def derive_arguments(feature):
     args = feature.parameters
     linked = feature.kind == DERIVE_KIND
-    if set(args) != ({'basename', 'revision', 'members'} if linked else {'members'}):
+    if (set(args) - ({PARAMETER_LINKS} if linked else set())
+            != ({'basename', 'revision', 'members'} if linked else {'members'})):
         raise ValueError('Invalid derived solid data.')
     if linked and (not _filename(args['basename']) or not isinstance(args['revision'], str)
                    or not _DIGEST.fullmatch(args['revision'])):
         raise ValueError('Invalid derived source name or revision.')
+    parameter_rows(args)
     members = args['members']
     if not isinstance(members, list) or not 1 <= len(members) <= _MAX_SELECTED:
         raise ValueError('Invalid derived body selection.')
@@ -217,14 +224,16 @@ def derived_material(features, results, identity):
     return False, None
 
 
-def prepare_derive_insert(graph, source, selected):
+def prepare_derive_insert(graph, source, selected, parameter_selections=()):
     from UI.model.feature_graph import Feature
 
+    metadata, parameters = insert_parameter_links(graph, source, parameter_selections)
     feature = Feature.create('Insert Derive', DERIVE_KIND, {
+        **metadata,
         'basename': source.basename, 'revision': source.revision,
         'members': [body.parameters() for body in source.select(selected)],
     }, graph.latest_solid_id)
-    candidate = graph.inserting(len(graph.features), [feature])
+    candidate = graph.inserting(len(graph.features), [feature], parameters=parameters)
     if feature.id not in candidate.results:
         raise ValueError(candidate.blocked.get(feature.id, 'Could not insert the selected derived bodies.'))
     return candidate, feature.id
@@ -251,14 +260,20 @@ def prepare_derive_update(graph, feature_id, source):
     feature, selected = review_derive_update(graph, feature_id, source)
     if feature.parameters['revision'] == source.revision:
         return graph
-    candidate = graph.replacing(replace(feature, parameters={
-        'basename': source.basename, 'revision': source.revision,
+    from UI.model.feature_graph import FeatureGraph
+
+    metadata, parameters = update_parameter_links(graph, feature.parameters, source)
+    replacement = replace(feature, parameters={
+        **metadata, 'basename': source.basename, 'revision': source.revision,
         'members': [body.parameters() for body in selected],
-    }))
+    })
+    candidate = FeatureGraph([replacement if step.id == feature_id else step for step in graph.features],
+                             parameters, previous=graph)
     if (feature_id not in candidate.results or set(candidate.blocked) - set(graph.blocked)
             or candidate.body_names[feature_id] != graph.body_names[feature_id]
             or candidate.body_names.get(candidate.latest_solid_id) != graph.body_names.get(graph.latest_solid_id)):
         raise ValueError('The new source revision would invalidate a derived body or downstream Timeline step.')
+    validate_revision_dependencies(graph, candidate)
     return candidate
 
 

@@ -14,6 +14,7 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from UI.model.derive_solid import DERIVED_KINDS
+from UI.model.derive_parameters import DERIVE_PARAMETER_ARCHIVE, DERIVE_LINK_KINDS, PARAMETER_LINKS
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
@@ -50,6 +51,20 @@ from UI.model.document_view import validate_document_view
 from UI.model.shell_region_bookmark import SHELL_REGION_SET_ARCHIVE_VERSION, has_shell_region_bookmarks
 from UI.model.component_opacity import COMPONENT_OPACITY_ARCHIVE_VERSION, validate_component_opacities
 from UI.model.component_origin_frame import COMPONENT_ORIGIN_ARCHIVE_VERSION, validate_component_origins
+from UI.model.sketch_component_origin import ORIGIN_WITNESS, ORIGIN_WITNESS_ARCHIVE
+from UI.model.sketch_projection_support import SURFACE_SUPPORT_PROJECTION_ARCHIVE, SURFACE_SUPPORT_REFERENCE
+from UI.model.sketch_rectangle_closest import PLANAR_RECTANGLE_CLOSEST, PLANAR_RECTANGLE_CLOSEST_ARCHIVE
+from UI.model.sketch_disk_closest import PLANAR_DISK_CLOSEST, PLANAR_DISK_CLOSEST_ARCHIVE
+from UI.model.sketch_convex_closest import PLANAR_CONVEX_CLOSEST, PLANAR_CONVEX_CLOSEST_ARCHIVE
+from UI.model.sketch_polygon_closest import PLANAR_POLYGON_CLOSEST, PLANAR_POLYGON_CLOSEST_ARCHIVE
+from UI.model.solid_sweep_translation import TRANSLATION_ARCHIVE, TRANSLATION_MODE
+from UI.model.sketch_annulus_closest import PLANAR_ANNULUS_CLOSEST, PLANAR_ANNULUS_CLOSEST_ARCHIVE
+from UI.model.sketch_surface_intersections import FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_KINDS
+from UI.model.project_to_surface import FREEFORM_SECTION_MODES
+
+from UI.model.sketch_ellipse_cylinder_closest import (
+    ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, ELLIPTICAL_CLOSEST_ARCHIVE, ELLIPTICAL_CYLINDER_CLOSEST,
+)
 from UI.model.component_sketch_scope import COMPONENT_SKETCH_ARCHIVE_VERSION, read_sketch_scope
 from UI.model.modeling_orientation import ORIENTED_VIEWCUBE_ARCHIVE_VERSION, validate_cube_front
 from UI.model.design_intent import (
@@ -59,6 +74,9 @@ from UI.model.face_appearance import validate_face_appearances
 from UI.model.surface_analysis import has_custom_zebra_manifest, has_environment_analysis_manifest
 from UI.model.sketch_fit_insert import has_sketch_fit_insert_manifest
 from UI.model.sketch_fit_tangent import has_sketch_fit_end_tangent_manifest
+from UI.model.sketch_fit_geometry import MIXED_FIT_HANDLES_ARCHIVE, has_mixed_fit_handles
+from UI.model.freeform_surface_offset import FREEFORM_OFFSET_ARCHIVE, FREEFORM_OFFSET_KIND
+from UI.model.freeform_surface_thicken import FREEFORM_THICKEN_ARCHIVE, FREEFORM_THICKEN_KIND
 from UI.model.sketch_fit_interior import has_interior_fit_tangent_manifest
 from UI.model.sketch_fit_curvature import has_fit_curvature_manifest
 from UI.model.surface_analysis import has_mean_curvature_manifest
@@ -625,6 +643,11 @@ def _joint_frame_capabilities(manifest):
     return adjustments, direction, body_lock, multiple_rigid, target_adjustment
 
 
+def _uses_derive_parameters(manifest):
+    return any(PARAMETER_LINKS in args for kind in DERIVE_LINK_KINDS
+               for args in _feature_records(manifest, kind))
+
+
 def _feature_records(manifest, kind):
     for graph in _snapshot_graph_records(manifest):
         if isinstance(graph, dict) and isinstance(graph.get('features'), list):
@@ -774,9 +797,16 @@ _PROJECTION_ARCHIVE_MODES = (
     (251, ADVANCED_SURFACE_SKETCH_MODES),
     (261, SECTION_GROUP_MODES),
     (ROUND_PATCH_PROJECTION_VERSION, NEW_ROUND_PATCH_ARCHIVE_MODES),
+    (ELLIPTICAL_CLOSEST_ARCHIVE, (ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)),
+    (FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_MODES),
+    (PLANAR_RECTANGLE_CLOSEST_ARCHIVE, (PLANAR_RECTANGLE_CLOSEST,)),
+    (PLANAR_DISK_CLOSEST_ARCHIVE, (PLANAR_DISK_CLOSEST,)),
+    (PLANAR_CONVEX_CLOSEST_ARCHIVE, (PLANAR_CONVEX_CLOSEST,)),
+    (PLANAR_POLYGON_CLOSEST_ARCHIVE, (PLANAR_POLYGON_CLOSEST,)),
+    (PLANAR_ANNULUS_CLOSEST_ARCHIVE, (PLANAR_ANNULUS_CLOSEST,)),
     (CONE_VECTOR_LINK_VERSION,VECTOR_CONE_MODES),
 )
-_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
+_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, SURFACE_SUPPORT_PROJECTION_ARCHIVE, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
 
 def _has_detached_intersection_group(manifest):
@@ -796,11 +826,52 @@ def _has_detached_intersection_group(manifest):
     return False
 
 
+def _uses_witnessed_origin_links(manifest):
+    return any(isinstance(links := args.get('links'), list)
+               and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
+                       and link.get('pose_model') == ORIGIN_WITNESS for link in links)
+               for args in _feature_records(manifest, 'planar_sketch'))
+
+
+def _uses_independent_surface_projection(manifest):
+    for args in _feature_records(manifest, 'planar_sketch'):
+        links = args.get('links')
+        if not isinstance(links, list):
+            continue
+        for link in links:
+            if (isinstance(link, dict) and link.get('operation') == 'project_surface'
+                    and any(isinstance(ref := link.get(key), dict) and ref.get('kind') == SURFACE_SUPPORT_REFERENCE
+                            for key in ('source_face', 'target_face'))):
+                return True
+    return False
+
+
+def _uses_freeform_face_pair(manifest):
+    for args in _feature_records(manifest, 'planar_sketch'):
+        links = args.get('links')
+        if not isinstance(links, list):
+            continue
+        for link in links:
+            if not isinstance(link, dict) or link.get('direction_mode') != 'section_face_pair':
+                continue
+            for key in ('source_face', 'target_face'):
+                ref = link.get(key)
+                if not isinstance(ref, dict):
+                    continue
+                descriptor = ref if ref.get('kind') == SURFACE_SUPPORT_REFERENCE else ref.get('local')
+                if isinstance(descriptor, dict) and descriptor.get('geometry') in tuple(kind.name for kind in FREEFORM_SECTION_KINDS):
+                    return True
+    return False
+
+
 def _advanced_projection_archive_version(manifest):
+    occurrence_version = ORIGIN_WITNESS_ARCHIVE if _uses_witnessed_origin_links(manifest) else 0
     detached_group_version = 261 if _has_detached_intersection_group(manifest) else 0
-    version = next((version for version, modes in reversed(_PROJECTION_ARCHIVE_MODES)
-                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), 0)
-    version = max(version, detached_group_version)
+    version = max((version for version, modes in _PROJECTION_ARCHIVE_MODES
+                   if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), default=0)
+    surface_support_version = SURFACE_SUPPORT_PROJECTION_ARCHIVE if _uses_independent_surface_projection(manifest) else 0
+    freeform_pair_version = FREEFORM_SECTION_ARCHIVE if _uses_freeform_face_pair(manifest) else 0
+    version = max(version, detached_group_version, occurrence_version, surface_support_version, freeform_pair_version)
     if version < 96 and any(isinstance(links := args.get('links'), list)
                              and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
                                      for link in links)
@@ -1389,7 +1460,7 @@ def _sheet_archive_version(manifest):
 
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
                              202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
-                             PARAMETRIC_SURFACE_EXTEND_VERSION)
+                             PARAMETRIC_SURFACE_EXTEND_VERSION, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE)
 
 
 def _surface_archive_version(manifest):
@@ -1425,6 +1496,8 @@ def _surface_archive_version(manifest):
         (213, (UNTRIM_KIND,), lambda args: args.get('remove') == NATIVE_UNTRIM),
         (MANIFOLD_STITCH_ARCHIVE_VERSION, (CLOSED_STITCH_KIND,), lambda args: args.get('mode') == MANIFOLD_STITCH_MODE),
         (PARAMETRIC_SURFACE_EXTEND_VERSION, (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND), None),
+        (FREEFORM_OFFSET_ARCHIVE, (FREEFORM_OFFSET_KIND,), None),
+        (FREEFORM_THICKEN_ARCHIVE, (FREEFORM_THICKEN_KIND,), None),
     )
     by_kind = {}
     for version, kinds, accepts in reversed(introduced):
@@ -1671,6 +1744,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               ORIENTED_VIEWCUBE_ARCHIVE_VERSION if _uses_oriented_viewcube(manifest) else 0,
                               SHELL_REGION_SET_ARCHIVE_VERSION if has_shell_region_bookmarks(manifest.get('view')) else 0,
                               MESH_ATTACHMENT_ARCHIVE_VERSION if has_mesh_attachments(manifest.get('meshes')) else 0,
+                              MIXED_FIT_HANDLES_ARCHIVE if has_mixed_fit_handles(_snapshot_graph_records(manifest)) else 0,
                               MESH_COMPONENT_POSE_ARCHIVE if has_component_manifest(manifest, (MESH_COMPONENT_POSE,)) else 0,
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
                               HEAL_ADVANCED_PARTITIONS_VERSION if _uses_advanced_seam_heal(manifest) else 0,
@@ -1731,6 +1805,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               ROUND_PATTERN_ARCHIVE_VERSION if has_new_round_pattern_manifest(manifest) else 0,
                               TORUS_SURFACE_ARCHIVE_VERSION if _uses_toroidal_surface(manifest) else 0,
                               _SOLID_SWEEP_ARCHIVE_VERSION if _legacy_solid_sweep_version(manifest) else 0,
+                              DERIVE_PARAMETER_ARCHIVE if _uses_derive_parameters(manifest) else 0,
+                              TRANSLATION_ARCHIVE if any(TRANSLATION_MODE in args for args in _feature_records(manifest, 'linear_solid_sweep')) else 0,
                               _FULL_REVOLUTION_ARCHIVE_VERSION if _uses_full_revolution(manifest) else 0,
                               _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION
                               if any(SOLID_PATH_CHAIN in args for args in _feature_records(manifest, 'sweep')) else 0,
@@ -2131,7 +2207,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ORIENTED_VIEWCUBE_ARCHIVE_VERSION,
                                                                          SHELL_REGION_SET_ARCHIVE_VERSION,
                                                                          MESH_ATTACHMENT_ARCHIVE_VERSION,
+                                                                         MIXED_FIT_HANDLES_ARCHIVE,
                                                                          MESH_COMPONENT_POSE_ARCHIVE,
+                                                                         ORIGIN_WITNESS_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
                                                                          ARC_RADIUS_ARCHIVE,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
@@ -2144,6 +2222,8 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          HOLE_REFERENCE_ARCHIVE,
                                                                          MODEL_GUIDE_ARCHIVE,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
+                                                                         TRANSLATION_ARCHIVE,
+                                                                         DERIVE_PARAMETER_ARCHIVE,
                                                                          _FULL_REVOLUTION_ARCHIVE_VERSION,
                                                                          _MODEL_SWEEP_CHAIN_ARCHIVE_VERSION,
                                                                          _RULED_SURFACE_LOFT_ARCHIVE_VERSION,
@@ -2186,9 +2266,15 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= ORIGIN_WITNESS_ARCHIVE
+                    and _uses_witnessed_origin_links(manifest) != (version == ORIGIN_WITNESS_ARCHIVE)):
+                raise ValueError('Invalid occurrence frame projection archive version.')
             if (version <= MESH_COMPONENT_POSE_ARCHIVE
                     and has_component_manifest(manifest, (MESH_COMPONENT_POSE,)) != (version == MESH_COMPONENT_POSE_ARCHIVE)):
                 raise ValueError('Invalid native mesh component position archive version.')
+            if (version <= MIXED_FIT_HANDLES_ARCHIVE and
+                    has_mixed_fit_handles(_snapshot_graph_records(manifest)) != (version == MIXED_FIT_HANDLES_ARCHIVE)):
+                raise ValueError('Invalid mixed endpoint/interior fit spline handle data version in snapshot.')
             if (version <= MESH_ATTACHMENT_ARCHIVE_VERSION
                     and has_mesh_attachments(manifest.get('meshes')) != (version == MESH_ATTACHMENT_ARCHIVE_VERSION)):
                 raise ValueError('Invalid native mesh component attachment archive version.')
@@ -2419,6 +2505,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _FULL_REVOLUTION_ARCHIVE_VERSION
                     and full_revolve != (version == _FULL_REVOLUTION_ARCHIVE_VERSION)):
                 raise ValueError('Invalid Full Revolve data version.')
+            derived_parameters = _uses_derive_parameters(manifest)
+            if version <= DERIVE_PARAMETER_ARCHIVE and derived_parameters != (version == DERIVE_PARAMETER_ARCHIVE):
+                raise ValueError('Invalid derived parameter data version.')
+            translation = any(TRANSLATION_MODE in args for args in _feature_records(manifest, 'linear_solid_sweep'))
+            if version <= TRANSLATION_ARCHIVE and translation != (version == TRANSLATION_ARCHIVE):
+                raise ValueError('Invalid reviewed Solid Sweep translation data version.')
             sweep_version = _legacy_solid_sweep_version(manifest)
             if ((version in _LEGACY_SOLID_SWEEP_ARCHIVES and sweep_version != version)
                     or (version == _SOLID_SWEEP_ARCHIVE_VERSION and not sweep_version)

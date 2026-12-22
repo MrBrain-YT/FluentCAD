@@ -6,7 +6,8 @@ import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkTextActor
 
 from UI.model.sketch_dimensions import (
-    ANGULAR_DIMENSIONS, DimensionReferenceOffer, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
+    ANGULAR_DIMENSIONS, DimensionReferenceOffer, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension,
+    point_pair_dimension_for_placement, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
 from UI.model.parametric_sketch import ELLIPSE_AXES, ellipse_radius_name, has_named_ellipse_axes
@@ -175,7 +176,9 @@ class DimensionActors:
         plotter.renderer.add_actor(text, reset_camera=False, render=False)
         self.actors = lines, text
 
-    def update(self, manager, annotation):
+    def update(self, manager, annotation, *, kind=None):
+        if kind is not None:
+            self.kind = kind
         vertices, cells, faces, world, label, angle = _dimension_geometry(manager, annotation, self.kind)
         # Keep actors alive throughout placement, with no intermediate blank frame.
         if not np.array_equal(vertices, self.mesh.points):
@@ -353,6 +356,7 @@ class SketchDimensionSession:
         self.first = None
         self.first_edge = None
         self.pending = None
+        self.auto_point_pair = False
         self.optional_curve = None
         self.rim_pick = None
         self.preview = []
@@ -452,6 +456,7 @@ class SketchDimensionSession:
             self._highlight(first, edge, state)
             self.first, self.first_edge = first, edge
         if self.pending is not None:
+            self.auto_point_pair = self.mode == 'auto' and kinds == ('point', 'point')
             if self.mode == 'auto' and kinds in (('line',), ('circle',)):
                 self.optional_curve = next(iter(targets))
             self._draw_pending(state)
@@ -499,11 +504,17 @@ class SketchDimensionSession:
             self.preview.append(manager.plotter.add_points(world, color=PREVIEW, point_size=15,
                 pickable=False, reset_camera=False, render=False))
 
+    def _placed_pending(self, state, placement):
+        draft = self.pending
+        if self.auto_point_pair:
+            draft = point_pair_dimension_for_placement(draft, state, placement)
+        return place_dimension(draft, state, placement)
+
     def _draw_pending(self, state, placement=None):
         key = None if placement is None else tuple(map(float, placement))
         if self.dimension_actors is not None and key == self.placement_key:
             return
-        dimension = self.pending if key is None else place_dimension(self.pending, state, key)
+        dimension = self.pending if key is None else self._placed_pending(state, key)
         annotation = dimension_annotation(dimension, state, {}, getattr(self.manager, 'document_units', 'mm'))
         if self.dimension_actors is None:
             self.clear_preview(render=False)
@@ -515,7 +526,7 @@ class SketchDimensionSession:
             }
             self.manager.status_callback(prompts[self.optional_curve[0]] if self.optional_curve else PLACE_PROMPT)
         else:
-            self.dimension_actors.update(self.manager, annotation)
+            self.dimension_actors.update(self.manager, annotation, kind=dimension['kind'])
         self.placement_key = key
         self.manager.plotter.render()
 
@@ -598,7 +609,7 @@ class SketchDimensionSession:
                         if first_kind == 'circle':
                             manager.status_callback('Select concentric circles with different radii.')
                             return False
-                dimension = place_dimension(self.pending, state, self._placement())
+                dimension = self._placed_pending(state, self._placement())
                 return self._edit(dimension)
             index = self.label_at_cursor()
             if index is not None and self.first is None:
@@ -637,6 +648,7 @@ class SketchDimensionSession:
                     manager.status_callback('Select distinct geometry for this dimension.')
                 return False
             self.pending = dimension
+            self.auto_point_pair = self.mode == 'auto' and all(item[0] == 'point' for item in selected)
             if self.mode == 'auto' and len(selected) == 1 and reference[0] in ('line', 'circle'):
                 self.optional_curve = reference
             self.hover()
@@ -652,6 +664,7 @@ class SketchDimensionSession:
         manager = self.manager
         self.clear_preview(render=False)
         self.first = self.first_edge = self.pending = self.optional_curve = self.rim_pick = None
+        self.auto_point_pair = False
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         state = graph.results[feature_id].constraint_status

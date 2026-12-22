@@ -19,6 +19,7 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from UI.model.component_graph import EXTERNAL_KIND
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
+from UI.model.derive_parameters import PARAMETER_PIN_KIND
 from UI.model.derive_solid import DERIVE_KIND
 from UI.model.drawing_flat_pattern import FLAT_DRAWING_KIND
 from UI.model.named_project_versions import _identity, _reviewed_file
@@ -74,7 +75,7 @@ def _references(data):
 
 def _references_in_manifest(manifest):
     pins = set()
-    generic = (EXTERNAL_KIND, DERIVE_KIND, DERIVE_SKETCH_KIND, FLAT_DRAWING_KIND)
+    generic = (EXTERNAL_KIND, DERIVE_KIND, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND, FLAT_DRAWING_KIND)
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             continue

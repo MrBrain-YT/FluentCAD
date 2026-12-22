@@ -127,8 +127,9 @@ class InteriorFitTangentTest(unittest.TestCase):
         self.assertIn(INTERIOR_TANGENTS, edited.results[sketch.id].entities[0])
         with self.assertRaisesRegex(ValueError, 'Deactivate interior'):
             insert_fit_point(edited, sketch.id, 0, 1, .5)
-        with self.assertRaisesRegex(ValueError, 'Deactivate interior'):
-            tangent_graph(edited, sketch.id, 0, 0)
+        combined = tangent_graph(edited, sketch.id, 0, 0)
+        self.assertIn('fit_end_tangents', combined.results[sketch.id].entities[0])
+        self.assertIn(INTERIOR_TANGENTS, combined.results[sketch.id].entities[0])
         with self.assertRaisesRegex(ValueError, 'non-zero'):
             interior_tangent_graph(edited, sketch.id, 0, 2, [0., 0.])
         self.assertEqual(edited.to_data(), before)

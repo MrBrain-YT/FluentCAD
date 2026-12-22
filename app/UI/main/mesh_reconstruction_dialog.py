@@ -6,9 +6,10 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES
+from UI.model.document_mesh_planar_large import MAX_PLANAR_TRIANGLES
 from UI.model.document_mesh_reconstruction import (
-    MAX_RECONSTRUCTION_BODIES, MAX_RECONSTRUCTION_TRIANGLES, MODES, ReconstructionRequest,
-    reconstruction_graph, review_native_reconstructions, selected_reconstructions,
+    EXPLICIT_PLANAR_MODES, MODES, ReconstructionRequest,
+    reconstruction_budget, reconstruction_graph, review_native_reconstructions, selected_reconstructions,
 )
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import FeatureGraph
@@ -21,13 +22,14 @@ _CAPTIONS = {
     'automatic': 'Detect supported analytic shape', 'sphere': 'Closed sphere',
     'torus': 'Closed ring torus', 'cone': 'Cone with an apex', 'axial': 'Axial solid or tube',
     'prism': 'Straight prism with optional round bores', 'polygonal': 'Concave polygonal prism',
-    'faceted': 'Faceted only',
+    'planar_regions': 'Planar regions (polyhedral solid)', 'orthogonal_regions': 'Orthogonal regions (fit within tolerance)',
+    'grouped_planar_regions':'Planar regions by mesh face groups','fit_group_planes':'Fit planar face groups within tolerance', 'faceted': 'Faceted only',
 }
 
 
 def reconstruction_sources(scene):
     return tuple(entry for entry in scene.selection_sources()
-                 if 4 <= entry.mesh.geometry.triangle_count <= MAX_FACETED_TRIANGLES)
+                 if 4 <= entry.mesh.geometry.triangle_count <= MAX_PLANAR_TRIANGLES)
 
 
 class MeshReconstructionOptions(QtWidgets.QDialog):
@@ -55,10 +57,17 @@ class MeshReconstructionOptions(QtWidgets.QDialog):
             field.setAccessibleName(text('Reconstruction mode for {name}').format(name=asset.name))
             for mode in MODES:
                 field.addItem(text(_CAPTIONS[mode]), mode)
+            if asset.geometry.triangle_count>MAX_FACETED_TRIANGLES:
+                for index in range(field.count()):
+                    field.model().item(index).setEnabled(field.itemData(index) in EXPLICIT_PLANAR_MODES)
+                field.setCurrentIndex(field.findData('planar_regions'))
+            if not asset.face_groups:
+                for key in ('grouped_planar_regions','fit_group_planes'):
+                    field.model().item(field.findData(key)).setEnabled(False)
             self.mode_fields.append(field)
             self.inputs.setItemWidget(row, 2, field)
         layout.addWidget(self.inputs)
-        self.help = self._label(text('Automatic mode tests only supported analytic shapes. Faceted mode must be chosen explicitly.'))
+        self.help = self._label(text('Automatic mode tests only supported analytic shapes. Planar regions and Faceted modes must be chosen explicitly.'))
         layout.addWidget(self.help)
         form = QtWidgets.QFormLayout()
         self.tolerance = QtWidgets.QDoubleSpinBox(self)
@@ -78,6 +87,8 @@ class MeshReconstructionOptions(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.inputs.itemChanged.connect(self.refresh)
+        for field in self.mode_fields:
+            field.currentIndexChanged.connect(self.refresh)
         self.refresh()
 
     @staticmethod
@@ -98,10 +109,11 @@ class MeshReconstructionOptions(QtWidgets.QDialog):
     def refresh(self):
         chosen = self.choices()
         triangles = sum(source.mesh.geometry.triangle_count for source, _ in chosen)
-        valid = 1 <= len(chosen) <= MAX_RECONSTRUCTION_BODIES and triangles <= MAX_RECONSTRUCTION_TRIANGLES
+        valid = (reconstruction_budget((source.mesh.geometry.triangle_count, mode) for source, mode in chosen)
+                 and all(mode not in ('grouped_planar_regions','fit_group_planes') or source.mesh.face_groups for source,mode in chosen))
         content = self.text('{bodies} mesh bodies · {count} triangles').format(bodies=len(chosen), count=triangles)
         if not valid:
-            content += '\n' + self.text('Review up to eight mesh bodies and 4,800 triangles at a time.')
+            content += '\n' + self.text('Review up to eight mesh bodies, 4,800 analytic/faceted triangles and 40,000 total planar-region triangles.')
         self.selection.setText(content)
         self.check.setEnabled(valid)
 
@@ -164,9 +176,30 @@ class MeshReconstructionReview(QtWidgets.QDialog):
         elif row.issue:
             self.result_note.setText(self.text(row.issue))
         else:
-            self.result_note.setText(self.text('Volume: {before:.7g} → {after:.7g} {unit}³ · {faces} CAD faces').format(
-                before=row.mesh_volume / self.factor ** 3, after=row.solid_volume / self.factor ** 3,
-                unit=self.units, faces=len(row.solid.faces())))
+            note=self.text('Volume: {before:.7g} → {after:.7g} {unit}³ · {faces} CAD faces').format(
+                before=row.mesh_volume/self.factor**3,after=row.solid_volume/self.factor**3,
+                unit=self.units,faces=len(row.solid.faces()))
+            if row.vertex_displacement is not None:
+                note+='\n'+self.text('Maximum source vertex movement: {value:.6g} {unit}').format(
+                    value=row.vertex_displacement/self.factor,unit=self.units)
+                note+='\n'+self.text('Maximum source normal deviation: {value:.6g}°').format(
+                    value=row.normal_deviation_deg)
+            if row.group_faces:
+                from collections import defaultdict
+                groups=defaultdict(list)
+                for record in row.group_faces:
+                    groups[record.group].append(record)
+                for group,records in sorted(groups.items())[:8]:
+                    note+='\n'+self.text('Group {group}: {faces} native faces · {triangles} triangles · {area:.6g} {unit}²').format(
+                        group=group+1,faces=len(records),triangles=sum(record.triangle_count for record in records),
+                        area=sum(record.area for record in records)/self.factor**2,unit=self.units)
+                if len(groups)>8:
+                    note+='\n'+self.text('{count} more source groups').format(count=len(groups)-8)
+            if row.group_area_comparison:
+                for group,before,after in row.group_area_comparison[:8]:
+                    note+='\n'+self.text('Group {group} area: {before:.6g} → {after:.6g} {unit}²').format(
+                        group=group+1,before=before/self.factor**2,after=after/self.factor**2,unit=self.units)
+            self.result_note.setText(note)
         try:
             self.view(row.solid if row is not None and row.accepted else None)
         except (ValueError, RuntimeError) as exc:
@@ -210,7 +243,7 @@ def run_batch_mesh_reconstruction(commands):
     revision = graph.to_data() if graph is not None else None
     entries = reconstruction_sources(scene)
     if not entries:
-        owner.report_status(text('Show a mesh with 4–1200 triangles for reconstruction.'))
+        owner.report_status(text('Show a mesh with 4–20,000 triangles for reconstruction.'))
         return False
     selected = ()
 

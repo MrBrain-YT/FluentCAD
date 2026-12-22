@@ -141,6 +141,21 @@ class OffsetSurfaceDialog(_ReviewedSurfaceDistance):
     description = 'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.'
 
 
+class FreeformOffsetDialog(_ReviewedSurfaceDistance):
+    title = 'Offset Spline Surface'
+    description = ('Positive offsets follow the selected face normal. The native rectangular trim is retained. '
+                   'The allowable distance is bounded to prevent folds and self-intersection.')
+
+    def __init__(self, candidate, unit, source_name, initial, parent, *, certificate, **kwargs):
+        super().__init__(candidate, unit, source_name, initial, parent, **kwargs)
+        limit = certificate.max_distance / LENGTH_UNITS[unit]
+        note = QtWidgets.QLabel(self.translate('Certified distance limit: ±{limit} {unit}').format(
+            limit=f'{limit:.6g}', unit=unit))
+        note.setWordWrap(True)
+        note.setObjectName('splineOffsetLimit')
+        self.layout().insertRow(2, note)
+
+
 class ExtrudeSurfaceDialog(_ReviewedSurfaceDistance):
     title = 'Extrude Surface'
     description = ('Positive distance follows the sketch normal; use a negative distance for the opposite side. '
@@ -374,6 +389,39 @@ class ToroidalThickenDialog(RoundThickenDialog):
     title = 'Thicken Toroidal Surface'
     description = ('Create an exact wall between two concentric toroidal skins. '
                    'Positive thickness follows the source normal. Cut keeps the source and other bodies.')
+
+
+class FreeformThickenDialog(CylindricalThickenDialog):
+    title = 'Thicken Spline Surface'
+    description = ('Create a separate wall using the certified normal thickness. '
+                   'One Side is signed; Symmetric uses half the total on each side.')
+
+    def __init__(self, candidate, unit, source_name, initial, parent, *, certificate, **kwargs):
+        super().__init__(candidate, unit, source_name, initial, parent, **kwargs)
+        self.setProperty('anchorUnderCube', True)
+        self.certificate = certificate
+        self.limit_note = QtWidgets.QLabel()
+        self.limit_note.setWordWrap(True)
+        self.limit_note.setObjectName('splineThickenLimit')
+        self.layout().insertRow(3, self.limit_note)
+        self.direction.currentIndexChanged.connect(self._sync_limit)
+        self._sync_limit()
+
+    def _sync_limit(self, *_):
+        limit = self.certificate.tube_distance/LENGTH_UNITS[self.unit]
+        symmetric = self.direction.currentData()
+        self.limit_note.setText(self.translate('Certified total thickness limit: {limit} {unit}' if symmetric
+                                               else 'Certified distance limit: ±{limit} {unit}').format(
+            limit=f'{limit*(2. if symmetric else 1.):.6g}', unit=self.unit))
+
+
+    def update_preview(self):
+        try:
+            super().update_preview()
+        except (ValueError, RuntimeError) as error:
+            self.last_distance = self.candidate = None
+            self.preview(None)
+            self.message.setText(self.translate(str(error)))
 
 
 class CylindricalExtendDialog(CylindricalOffsetDialog):

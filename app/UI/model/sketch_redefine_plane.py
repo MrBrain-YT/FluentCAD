@@ -29,6 +29,8 @@ class SketchRedefinition:
     rotation: float = 0.
     tilt: float = 0.
     fixed_curves: tuple = ()
+    reprojected_links: tuple = ()
+    resized_extrusions: tuple = ()
 
 
 class SketchFrameChange:
@@ -203,7 +205,7 @@ def _match_profiles(before, after):
     return ((face, profiles[key]) for key, face in zip(old_keys, before.profiles))
 
 
-def _same_local_sketch(old, new, transform, fixed):
+def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
     from UI.model.sketch_curve_identity import same_native_planar_curve
 
     stationary = {name: edge for name, edge in new.spatial_edges}
@@ -222,11 +224,15 @@ def _same_local_sketch(old, new, transform, fixed):
             return False
     for group in ('projectable_curves', 'linked_edges', 'detached_edges', 'offset_edges', 'corner_edges',
                   'mirror_edges', 'pattern_edges'):
+        if reprojecting and group == 'linked_edges':
+            continue
         original, moved = (tuple((name, edge) for name, edge in getattr(sketch, group)
                                  if group != 'detached_edges' or name not in fixed) for sketch in (old, new))
         if not _same_curves(original, moved, transform):
             return False
     for group in ('linked_points', 'detached_points'):
+        if reprojecting and group == 'linked_points':
+            continue
         before, after = getattr(old, group), getattr(new, group)
         if len(before) != len(after) or any((transform.point(point) - moved).length > _TOLERANCE
                                             for point, moved in zip(before, after)):
@@ -240,10 +246,11 @@ def _same_local_sketch(old, new, transform, fixed):
                       'off_plane_edge_names', 'live_blend_projections'):
         if getattr(old, attribute) != getattr(new, attribute):
             return False
-    return all(_same_moved_geometry(face, moved, transform, 'area') for face, moved in profiles)
+    return reprojecting or all(_same_moved_geometry(face, moved, transform, 'area') for face, moved in profiles)
 
 
-def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False):
+def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, allow_reproject=False):
+    from UI.model.sketch_plane_reprojection import review_live_reprojection, review_resized_extrusion
     steps, _, sketch, source = _named_sketch(graph, sketch_id)
     choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient)
     choice = next((item for item in choices if item.identifier == plane_id), None)
@@ -266,21 +273,38 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False):
         raise ValueError('Changing the sketch plane would break another model dependency.')
     changed = candidate.results[sketch_id]
     transform = SketchFrameChange(source, changed.plane)
-    if not _same_local_sketch(original, changed, transform, fixed) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
+    review = None
+    strict = _same_local_sketch(original, changed, transform, fixed)
+    if not strict and allow_reproject and (original.linked_edges or original.linked_points):
+        if not _same_local_sketch(original, changed, transform, fixed, reprojecting=True):
+            raise ValueError('Reprojecting would change native sketch geometry, constraints, or profile identities.')
+        review = review_live_reprojection(original, changed, sketch, candidate.feature_step(sketch_id),
+                                          transform, _same_curves, _same_moved_geometry)
+    if (not strict and review is None) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
         if original.linked_edges or original.linked_points:
             raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
         raise ValueError('Cannot preserve local coordinates, constraints, or exact profile identities on this plane.')
+    resized = []
     for step in extrusions:
+        pairs = []
         selectors = step.parameters.get('profiles', [step.parameters])
         for selector in selectors:
             a = sketch_profile_index(original, selector)
             b = sketch_profile_index(changed, selector)
             key = original.profile_keys[a]
+            pairs.append((key, original.profiles[a], changed.profiles[b]))
             if key is None or key != changed.profile_keys[b] or (selector.get('profile_key') not in (None, key)):
                 raise ValueError(f'Cannot preserve the selected profile identity for “{step.name}”.')
         old, new = graph.results[step.id].solids(), candidate.results[step.id].solids()
+        if review is not None and any(key in review.profile_keys for key, _, _ in pairs):
+            if len(pairs) != 1 or graph.body_names[step.id] != candidate.body_names[step.id]:
+                raise ValueError(f'Cannot preserve the extruded body identity for “{step.name}”.')
+            _, old_profile, new_profile = pairs[0]
+            resized.append(review_resized_extrusion(step, old, new, old_profile, new_profile, source, changed.plane))
+            continue
         if (not old or len(old) != len(new) or graph.body_names[step.id] != candidate.body_names[step.id]
                 or any(not _same_moved_geometry(a, b, transform, 'volume') for a, b in zip(old, new))):
             raise ValueError(f'“{step.name}” did not rebuild as the same exact body on the new plane.')
     return SketchRedefinition(candidate, choice.shift, tuple(step.name for step in extrusions),
-                              transform.rotation, transform.tilt, tuple(fixed))
+                              transform.rotation, transform.tilt, tuple(fixed),
+                              () if review is None else review.link_ids, tuple(resized))

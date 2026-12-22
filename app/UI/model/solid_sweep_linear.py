@@ -10,6 +10,7 @@ from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 from UI.model.geometry_references import resolve_reference
 from UI.model.plane_along_path import native_path_length, point_along_edge, resolve_path_chain, resolve_path_frame
 from UI.model.solid_sweep_extents import axial_cylinder_sweep, axial_frustum_or_tube_sweep, trim_perpendicular_ends
+from UI.model.solid_sweep_translation import TRANSLATION_MODE, TRANSLATION_MODES, reviewed_translation_envelope
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 LINEAR_SOLID_SWEEP = 'linear_solid_sweep'
@@ -24,11 +25,12 @@ _LIMIT = 1.e6
 
 
 def linear_solid_sweep_source(args):
-    if (not isinstance(args, dict) or not _KEYS <= args.keys() <= _KEYS | {ALIGN_AXIS, BOOLEAN, BALL_TOOL, CLOSED_RING, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN}
+    if (not isinstance(args, dict) or not _KEYS <= args.keys() <= _KEYS | {ALIGN_AXIS, BOOLEAN, BALL_TOOL, CLOSED_RING, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN, TRANSLATION_MODE}
             or not isinstance(args['body'], str) or not args['body'] or len(args['body']) > 4096
             or type(args['reverse']) is not bool
             or ALIGN_AXIS in args and args[ALIGN_AXIS] not in ('X', 'Y', 'Z')
-            or BALL_TOOL in args and (args[BALL_TOOL] is not True or ALIGN_AXIS in args)
+            or BALL_TOOL in args and (args[BALL_TOOL] is not True or ALIGN_AXIS in args or TRANSLATION_MODE in args)
+            or TRANSLATION_MODE in args and args[TRANSLATION_MODE] not in TRANSLATION_MODES
             or CLOSED_RING in args and (args[CLOSED_RING] is not True or args.get(BALL_TOOL) is not True or args['reverse'])
             or PERPENDICULAR_ENDS in args and (args[PERPENDICULAR_ENDS] is not True or args.get(CLOSED_RING))
             or SPHERE_PATH_CHAIN in args and (args[SPHERE_PATH_CHAIN] is not True
@@ -348,12 +350,16 @@ def build_linear_solid_sweep(source, source_id, results, body_names, args, numbe
         if args.get(BALL_TOOL):
             output = spherical_sweep_envelope(tool, edge, origin, fraction, perpendicular=args.get(PERPENDICULAR_ENDS) is True)
         else:
-            output = axial_cylinder_sweep(tool, travel)
-            if output is None:
-                output = axial_frustum_or_tube_sweep(tool, travel)
-            if output is None:
-                output = linear_sweep_envelope(tool, travel)
-            if args.get(PERPENDICULAR_ENDS):
+            if TRANSLATION_MODE in args:
+                output = reviewed_translation_envelope(tool, travel, args[TRANSLATION_MODE],
+                    perpendicular_origin=origin if args.get(PERPENDICULAR_ENDS) and args[TRANSLATION_MODE] == 'axial_prism' else None)
+            else:
+                output = axial_cylinder_sweep(tool, travel)
+                if output is None:
+                    output = axial_frustum_or_tube_sweep(tool, travel)
+                if output is None:
+                    output = linear_sweep_envelope(tool, travel)
+            if args.get(PERPENDICULAR_ENDS) and args.get(TRANSLATION_MODE) != 'axial_prism':
                 output = trim_perpendicular_ends(output, origin, travel)
     target_index = linear_sweep_boolean_target(args, names)
     if target_index is None:

@@ -252,6 +252,39 @@ def _sector_for_pointer(u, v, ray, *, allow_supplement=True):
     return max(candidates, key=lambda candidate: candidate[0])[1:]
 
 
+def point_pair_dimension_for_placement(dimension, state, placement):
+    """Select a sketch-axis projection when the label clears the point pair.
+
+    The two extension lines define a strip for each projection. Inside both
+    strips the dimension remains aligned; in the corners the more clearly
+    separated side wins, with a neutral diagonal zone. No state is carried
+    between samples, so clicking and hovering resolve the same dimension.
+    """
+    if dimension['kind'] != 'distance':
+        return dimension
+    a, b = (np.asarray(state.points[name], dtype=float) for name in dimension['entities'])
+    cursor = np.asarray(placement, dtype=float)
+    if cursor.shape != (2,) or not np.isfinite(cursor).all():
+        raise ValueError('Dimension placement must contain two finite coordinates.')
+    delta = b - a
+    span = np.abs(delta)
+    low, high = np.minimum(a, b), np.maximum(a, b)
+    outside = np.maximum(0., np.maximum(low - cursor, cursor - high))
+    tolerance = max(1e-7, float(max(span)) * 1e-8)
+    if outside[1] > max(tolerance, 1.15 * outside[0]) and span[0] > tolerance:
+        axis = 0
+    elif outside[0] > max(tolerance, 1.15 * outside[1]) and span[1] > tolerance:
+        axis = 1
+    else:
+        return dimension
+    # Store a positive default without changing the existing solver's signed
+    # axis convention or the behavior of explicitly authored dimensions.
+    entities = list(dimension['entities'])
+    if delta[axis] < 0:
+        entities.reverse()
+    return {**dimension, 'kind': LINEAR[axis + 1], 'entities': entities, 'value': float(span[axis])}
+
+
 def place_dimension(dimension, state, placement):
     """Encode the selected sector in the ordered line references, not the solver."""
     placed = {**dimension, 'placement': list(map(float, placement))}

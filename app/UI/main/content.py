@@ -20,6 +20,7 @@ from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
 from UI.model.derive_solid import DERIVED_KINDS, DERIVE_KIND
 from UI.model.mesh_component_motion import MESH_COMPONENT_POSE
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
+from UI.model.derive_parameters import PARAMETER_PIN_KIND
 from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
                                             validate_cube_front, validate_modeling_orientation, view_isometric)
 from UI.main.navigation_cube import NavigationCube
@@ -1153,7 +1154,7 @@ class LayoutManager:
         self._timeline_features = entries = graph.features if graph is not None else ()
         self._timeline_component_names = None
         if graph is not None:
-            icons = {DERIVE_SKETCH_KIND: 'derive_sketch', 'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
+            icons = {PARAMETER_PIN_KIND: 'derive_solid', DERIVE_SKETCH_KIND: 'derive_sketch', 'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'local_component_from_external': 'new_component', 'external_component_reference': 'external_component', 'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
@@ -1441,9 +1442,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
-        if feature.kind == SURFACE_KIND:
+        if feature.kind in (SURFACE_KIND, 'offset_freeform_surface'):
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
-        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', *CYLINDRICAL_THICKEN_KINDS):
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
@@ -2071,6 +2072,7 @@ class LayoutManager:
                       'local_component_instance': 'Edit Linked Position…',
                       'external_component_reference': 'Edit External Position…',
                       DERIVE_KIND: 'Update Derived Bodies from File…',
+                      PARAMETER_PIN_KIND: 'Update Derived Parameters from File…',
                       DERIVE_SKETCH_KIND: 'Update Derived Sketch from File…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
@@ -2159,7 +2161,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', *DERIVED_KINDS, DERIVE_SKETCH_KIND)
+                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
                        and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
@@ -2201,9 +2203,10 @@ class LayoutManager:
         if extra_settings is not None:
             extra_settings.setText('Edit Feature Settings…')
         detach_derive = None
-        if feature.kind in (DERIVE_KIND, DERIVE_SKETCH_KIND) and feature.id in graph.results:
+        if feature.kind in (DERIVE_KIND, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND) and feature.id in graph.results:
             detach_derive = menu.addAction(tool_icon('break_link'), 'Break Derived Sketch Link…'
-                                           if feature.kind == DERIVE_SKETCH_KIND else 'Break Derive Link…')
+                                           if feature.kind == DERIVE_SKETCH_KIND else 'Break Derived Parameter Link…'
+                                           if feature.kind == PARAMETER_PIN_KIND else 'Break Derive Link…')
             detach_derive.setEnabled(self._direct_model_allowed())
         edits = [action for action in (primary_edit, detach_derive, animate_joint, animate_link, contact_drive, edit_profile)
                  if action is not None]
@@ -2259,7 +2262,7 @@ class LayoutManager:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
                 return
             if detach_derive is not None and chosen == detach_derive:
-                prefix = 'derive_sketch' if feature.kind == DERIVE_SKETCH_KIND else 'derive'
+                prefix = {DERIVE_SKETCH_KIND: 'derive_sketch', PARAMETER_PIN_KIND: 'derive_parameters'}.get(feature.kind, 'derive')
                 return self.run_browser_command(f'{prefix}:detach:{feature.id}')
             if feature_action is not None and chosen == feature_action:
                 self.edit_feature_settings(feature)
@@ -2483,6 +2486,8 @@ class LayoutManager:
             return self.open_motion_link(feature.id)
         if feature.kind == 'tangent_slider_relationship':
             return self.open_tangent_relationship(edit_id=feature.id)
+        if feature.kind == PARAMETER_PIN_KIND:
+            return self.run_browser_command(f'derive_parameters:update:{feature.id}')
         if feature.kind == DERIVE_SKETCH_KIND:
             return self.run_browser_command(f'derive_sketch:update:{feature.id}')
         if feature.kind == DERIVE_KIND:
@@ -2650,7 +2655,7 @@ class LayoutManager:
             return self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return self.open_cylindrical_offset(edit_id=feature.id)
-        if feature.kind == SURFACE_KIND:
+        if feature.kind in (SURFACE_KIND, 'offset_freeform_surface'):
             return self.open_offset_surface(edit_id=feature.id)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'native_tangent_plane'):
             return self.create_tangent_plane(manager.parametric_graph, editing=feature)
@@ -2664,7 +2669,7 @@ class LayoutManager:
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
             return self.open_point_along_path(editing=feature)
-        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature,
@@ -4037,6 +4042,11 @@ class LayoutManager:
         return open_offset_review(self, surface_ids=surface_ids)
 
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
+        from UI.model.freeform_surface_offset import (FREEFORM_OFFSET_KIND, FREEFORM_SUPPORT_TYPES,
+                                                      certified_offset_source, freeform_solid_reference)
+        from UI.main.offset_surface_dialog import FreeformOffsetDialog
+        from UI.model.geometry_references import resolve_reference
+
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
@@ -4047,36 +4057,64 @@ class LayoutManager:
             return False
         features = graph.features
         editing = None
+        kind, certificate = SURFACE_KIND, None
         try:
             if edit_id is not None:
-                editing = next((item for item in features if item.id == edit_id and item.kind == SURFACE_KIND), None)
+                editing = next((item for item in features if item.id == edit_id and item.kind in (SURFACE_KIND, FREEFORM_OFFSET_KIND)), None)
                 if editing is None or editing.id not in graph.results:
                     return False
                 source_id, settings = editing.input_id, editing.parameters.copy()
+                kind = editing.kind
+                if kind == FREEFORM_OFFSET_KIND:
+                    source_shape = graph.results.get(source_id)
+                    if isinstance(source_shape, SurfaceBody):
+                        face = source_shape.face
+                    elif source_shape is not None and 'face' in settings:
+                        index = resolve_reference(settings['face'], source_shape, source_id, tolerance=1.e-6,
+                                                  body_names=graph.body_names.get(source_id))
+                        face = source_shape.faces()[index]
+                    else:
+                        raise ValueError('The offset source is missing.')
+                    certificate = certified_offset_source(face)
             elif surface_id is not None:
                 if not isinstance(graph.results.get(surface_id), SurfaceBody):
                     return False
                 source_id, settings = surface_id, {}
+                face = graph.results[surface_id].face
+                if face.geom_type in FREEFORM_SUPPORT_TYPES:
+                    kind, certificate = FREEFORM_OFFSET_KIND, certified_offset_source(face)
             else:
                 if graph.latest_solid is not manager.current_part:
                     raise ValueError('Choose a planar face of a parametric solid.')
-                source_id, reference = planar_face_reference(graph, manager.selected_face_id)
+                solid = graph.latest_solid
+                index = manager.selected_face_id
+                if solid is not None and 0 <= index < len(solid.faces()) and solid.faces()[index].geom_type in FREEFORM_SUPPORT_TYPES:
+                    kind = FREEFORM_OFFSET_KIND
+                    certificate = certified_offset_source(solid.faces()[index])
+                    source_id, reference = freeform_solid_reference(graph, index)
+                else:
+                    source_id, reference = planar_face_reference(graph, index)
                 settings = {'face': reference}
             source = next(item for item in features if item.id == source_id)
-        except (ValueError, StopIteration) as exc:
+        except (ValueError, RuntimeError, StopIteration) as exc:
             self.report_status(translate(str(exc) or 'The offset source is missing.'))
             return False
 
+        if certificate is not None and getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status(self._component_context_notice())
+            return False
         initial = settings.get('distance', 0.)
         from dataclasses import replace
         from UI.main.signed_surface_review import SignedSurfaceReview
 
-        authored = editing or Feature.create(translate('Offset Surface'), SURFACE_KIND, {}, source_id)
+        title = 'Offset Spline Surface' if certificate is not None else 'Offset Surface'
+        authored = editing or Feature.create(translate(title), kind, {}, source_id)
         baseline = self._model_edit_baseline(manager, graph)
         plotter = manager.plotter
 
         def current():
-            return baseline() and manager.plotter is plotter
+            return (baseline() and manager.plotter is plotter
+                    and (certificate is None or getattr(manager, 'active_component_occurrence', None) is None))
 
         def candidate(distance):
             if not current():
@@ -4088,8 +4126,10 @@ class LayoutManager:
             return draft
 
         review = SignedSurfaceReview(plotter, authored.id, current)
-        dialog = OffsetSurfaceDialog(candidate, manager.document_units, source.name, initial,
-                                      self.window, preview=review, current=current, translate=translate)
+        dialog_type = FreeformOffsetDialog if certificate is not None else OffsetSurfaceDialog
+        options = {'certificate': certificate} if certificate is not None else {}
+        dialog = dialog_type(candidate, manager.document_units, source.name, initial,
+                             self.window, preview=review, current=current, translate=translate, **options)
         try:
             if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -4103,7 +4143,8 @@ class LayoutManager:
         finally:
             dialog.clear_review()
             dialog.deleteLater()
-        self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
+        self.report_status(translate('Certified spline offset updated. The source geometry was kept.' if certificate is not None
+                                     else 'Exact planar surface updated. The solid was not changed.'))
         return True
 
     def edit_sheet_development(self, feature):
@@ -5532,11 +5573,14 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS)), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', *CYLINDRICAL_THICKEN_KINDS)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
         from build123d import GeomType
+        from UI.model.freeform_surface_offset import FREEFORM_SUPPORT_TYPES, freeform_solid_reference
+        from UI.model.freeform_surface_thicken import FREEFORM_THICKEN_KIND
+        spline = editing is not None and editing.kind == FREEFORM_THICKEN_KIND
         from UI.model.round_surface_thicken import (round_thicken_feature_source,
                                                     round_thicken_solid_reference)
 
@@ -5546,8 +5590,10 @@ class LayoutManager:
                 from UI.model.toroidal_surface_tools import toroidal_solid_reference
                 index = manager.selected_face_id
                 faces = graph.latest_solid.faces() if graph.latest_solid is not None else ()
-                factory = (toroidal_solid_reference if type(index) is int and 0 <= index < len(faces)
-                           and faces[index].geom_type == GeomType.TORUS else round_thicken_solid_reference)
+                kind = faces[index].geom_type if type(index) is int and 0 <= index < len(faces) else None
+                spline = kind in FREEFORM_SUPPORT_TYPES
+                factory = (freeform_solid_reference if spline else toroidal_solid_reference
+                           if kind == GeomType.TORUS else round_thicken_solid_reference)
                 surface_id, ref = factory(graph, index)
                 direct = {'face': ref}
             except (ValueError, RuntimeError) as exc:
@@ -5556,6 +5602,9 @@ class LayoutManager:
         source = next((item for item in features if item.id == surface_id), None)
         if source is None:
             return False
+        result = graph.results.get(surface_id)
+        if spline or (editing is None and isinstance(result, SurfaceBody) and result.face.geom_type in FREEFORM_SUPPORT_TYPES):
+            return self._open_freeform_thicken(graph, source, editing, translate, direct)
         if 'face' in direct:
             try:
                 surface = round_thicken_feature_source(graph.results.get(surface_id), surface_id,
@@ -5624,6 +5673,78 @@ class LayoutManager:
         self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.'
                                      if mode == 'cut' else
                                      'Thicken updated the separate solid. The source surface was not changed.'))
+        return True
+
+    def _open_freeform_thicken(self, graph, source, editing, translate, direct):
+        from UI.main.offset_surface_dialog import FreeformThickenDialog
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.freeform_surface_offset import certified_offset_source
+        from UI.model.freeform_surface_thicken import FREEFORM_THICKEN_KIND, freeform_thicken_source
+
+        manager = self.action_manager
+        if manager.active_component_occurrence is not None:
+            self.report_status(self._component_context_notice())
+            return False
+        plotter = manager.plotter
+        current = self._model_edit_baseline(manager, graph)
+        settings = dict(editing.parameters) if editing else {
+            **direct, 'base_id': graph.latest_solid_id, 'thickness': LENGTH_UNITS[manager.document_units],
+            'symmetric': False,
+        }
+        try:
+            face = freeform_thicken_source(graph.results.get(source.id), source.id,
+                                           graph.body_names.get(source.id, ()), settings)
+            certificate = certified_offset_source(face)
+        except (ValueError, RuntimeError) as error:
+            self.report_status(translate(str(error)))
+            return False
+
+        def candidate(thickness, symmetric, target):
+            if not current() or manager.active_component_occurrence is not None or target is not None:
+                raise ValueError('The model changed while editing the surface.')
+            params = {**settings, 'thickness': thickness, 'symmetric': symmetric}
+            step = (Feature(editing.id, editing.name, FREEFORM_THICKEN_KIND, params, source.id, editing.suppressed)
+                    if editing else Feature.create(translate('Thicken Spline Surface'), FREEFORM_THICKEN_KIND,
+                                                   params, source.id))
+            draft = graph.replacing(step) if editing else graph.inserting(len(graph.features), [step])
+            result = draft.results.get(step.id)
+            if result is None or not result.solids():
+                raise ValueError(draft.blocked.get(step.id, 'The thickened solid could not be rebuilt.'))
+            return draft, result.solids()[-1]
+
+        preview_name = 'spline-thicken-preview'
+
+        def preview(body):
+            plotter.remove_actor(preview_name, render=False)
+            try:
+                if body is not None and current():
+                    mesh = b123d_to_pro_mesh(body)
+                    if mesh.n_cells < 1:
+                        raise ValueError('The surface did not produce visible preview geometry.')
+                    actor = plotter.add_mesh(mesh, name=preview_name, color='#f4a62a', opacity=.7,
+                                             pickable=False, reset_camera=False, render=False)
+                    actor.UseBoundsOff()
+            finally:
+                plotter.render()
+
+        dialog = FreeformThickenDialog(candidate, manager.document_units, source.name, settings['thickness'],
+                                       self.window, certificate=certificate, preview=preview, translate=translate,
+                                       symmetric=settings['symmetric'])
+        try:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if (not current() or manager.active_component_occurrence is not None or not self._direct_model_allowed()):
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            preview(None)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
+        finally:
+            dialog.deleteLater()
+            preview(None)
+        self.report_status(translate('Thicken updated the separate solid. The source surface was not changed.'))
         return True
 
     def _open_radial_thicken(self, graph, source, editing, translate, *, round_support, direct_face=None):
@@ -8161,6 +8282,13 @@ class LayoutManager:
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
             return self.activate_component_context(command.removeprefix('activate_component:'))
+        if command == 'insert_derived_parameters':
+            from UI.main.derive_parameter_pin_commands import insert_parameter_pin
+            return insert_parameter_pin(self)
+        if command.startswith('derive_parameters:'):
+            from UI.main.derive_parameter_pin_commands import parameter_pin_command
+            _, operation, identity = command.split(':', 2)
+            return parameter_pin_command(self, identity, operation)
         if command == 'insert_derived_sketch':
             from UI.main.derive_sketch_commands import insert_derived_sketch
             return insert_derived_sketch(self)
@@ -8902,7 +9030,9 @@ class LayoutManager:
             return False
         preview = SketchPlanePreview(manager.plotter, graph, sketch_id)
         try:
-            dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units, preview=preview.show)
+            translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+            dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units,
+                                               preview=preview.show, translate=translate)
             try:
                 accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
                 plan = dialog.plan
@@ -8911,13 +9041,16 @@ class LayoutManager:
                 dialog.deleteLater()
             if not accepted or plan is None:
                 return False
-            if manager.parametric_graph is not graph or not self._direct_model_allowed():
+            if (self.action_manager is not manager or manager.parametric_graph is not graph
+                    or not self._direct_model_allowed() or manager.active_component_occurrence is not None):
                 raise ValueError('The model changed while choosing the new sketch plane.')
             manager.install_parametric_graph(plan.graph, allow_empty=True, preserve_camera=True)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
-        self.report_status('Sketch plane redefined. Local geometry and constraints were retained.')
+        self.report_status(translate('Sketch plane redefined. Live geometry was reprojected.'
+                                     if plan.reprojected_links else
+                                     'Sketch plane redefined. Local geometry and constraints were retained.'))
         return True
 
     def edit_project_sketch(self, feature):
@@ -9349,7 +9482,7 @@ class LayoutManager:
         from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
         from UI.model.sketch_fit_tangent_session import HANDLE_SCALE, commit_tangent
         from UI.model.sketch_fit_interior import interior_tangent_graph, interior_source
-        from UI.model.spline_tangent_basis import curve_with_interior_derivatives
+        from UI.model.sketch_fit_geometry import local_fit_curve
         from UI.model.document_units import LENGTH_UNITS
 
         manager = self.action_manager
@@ -9360,12 +9493,12 @@ class LayoutManager:
             manager._prepare_named_sketch()
             graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
             if interior:
-                _, _, base, targets = interior_source(graph, sketch_id, index, end)
-                curve = curve_with_interior_derivatives(base, targets)
+                _, entity, base, _ = interior_source(graph, sketch_id, index, end)
                 station, sign = base.x[end], 1.
             else:
-                _, _, curve = tangent_source(graph, sketch_id, index, end)
-                station, sign = curve.x[0 if end == 0 else -1], 1. if end == 0 else -1.
+                _, entity, base = tangent_source(graph, sketch_id, index, end)
+                station, sign = base.x[0 if end == 0 else -1], 1. if end == 0 else -1.
+            curve = local_fit_curve(base(base.x), entity)
             dx, dy = sign * curve(station, 1)
             angle = float(np.degrees(np.arctan2(dy, dx)))
             unit = manager.document_units
@@ -9732,6 +9865,12 @@ class LayoutManager:
             if lost is not None:
                 menu.addAction('Manage Lost Projections…', lambda: self.manage_lost_projections(lost))
             menu.addAction('Break Link…', lambda: self.manage_sketch_link(relink=False))
+        selected_points = tuple(value for kind, value in manager.history_selection_items if kind == 'point')
+        if selected_points and len(selected_points) == len(manager.history_selection_items):
+            graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+            if any(manager.history_point_coincidences(name) for name in selected_points):
+                menu.addAction('Delete Coincident', lambda: manager.delete_history_point_coincidences(
+                    selected_points, expected_graph=graph, expected_sketch=sketch_id))
         if selection[0] == 'link' or len(manager.history_selection_items) > 1:
             return
         if selection[0] == 'point':
@@ -9745,7 +9884,8 @@ class LayoutManager:
                 menu.addAction('Remove Spline Fit Point…',
                                lambda index=fit_points[0], name=selection[1]: self.remove_spline_fit_point(index, name))
             endpoints = tangent_endpoints(manager.history_edit_graph, manager.history_edit_id, selection[1])
-            if len(endpoints) == 1:
+            inner = interior_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
+            if len(endpoints) == 1 and not inner:
                 index, end = endpoints[0]
                 active = (feature.parameters['entities'][index].get('fit_end_tangents') or [None, None])[end] is not None
                 label = 'Edit Tangent Handle' if active else 'Activate Tangent Handle'
@@ -9755,35 +9895,30 @@ class LayoutManager:
                                    lambda: self.deactivate_spline_tangent(index, end, selection[1]))
                 menu.addAction('Set Tangent Direction and Length…',
                                lambda: self.edit_fit_tangent(index, end, precise=True))
-            inner = interior_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
             if not endpoints and len(inner) == 1:
                 index, station = inner[0]
                 authored = feature.parameters['entities'][index]
-                if not authored.get('fit_end_tangents'):
-                    slots = authored.get(INTERIOR_TANGENTS)
-                    active = slots is not None and slots[station - 1] is not None
-                    menu.addAction('Edit Tangent Handle' if active else 'Activate Tangent Handle',
-                                   lambda: self.edit_fit_tangent(index, station, interior=True))
-                    menu.addAction('Set Tangent Direction and Length…',
-                                   lambda: self.edit_fit_tangent(index, station, precise=True, interior=True))
-                    if active:
-                        menu.addAction('Deactivate Tangent Handle',
-                                       lambda: self.deactivate_spline_tangent(index, station, selection[1], interior=True))
-                    menu.addAction('Set Fit-Point Curvature…',
-                                   lambda: self.edit_fit_curvature(index, station, selection[1]))
-                    curvatures = authored.get(FIT_CURVATURES)
-                    has_curvature = curvatures is not None and curvatures[station - 1] is not None
-                    menu.addAction('Edit Curvature Handle' if has_curvature else 'Activate Curvature Handle',
-                                   lambda: self.edit_fit_curvature(index, station, selection[1], drag=True))
-                    if has_curvature:
-                        menu.addAction('Remove Curvature Target…',
-                                       lambda: self.edit_fit_curvature(index, station, selection[1], remove=True))
+                slots = authored.get(INTERIOR_TANGENTS)
+                active = slots is not None and slots[station - 1] is not None
+                menu.addAction('Edit Tangent Handle' if active else 'Activate Tangent Handle',
+                               lambda: self.edit_fit_tangent(index, station, interior=True))
+                menu.addAction('Set Tangent Direction and Length…',
+                               lambda: self.edit_fit_tangent(index, station, precise=True, interior=True))
+                if active:
+                    menu.addAction('Deactivate Tangent Handle',
+                                   lambda: self.deactivate_spline_tangent(index, station, selection[1], interior=True))
+                menu.addAction('Set Fit-Point Curvature…',
+                               lambda: self.edit_fit_curvature(index, station, selection[1]))
+                curvatures = authored.get(FIT_CURVATURES)
+                has_curvature = curvatures is not None and curvatures[station - 1] is not None
+                menu.addAction('Edit Curvature Handle' if has_curvature else 'Activate Curvature Handle',
+                               lambda: self.edit_fit_curvature(index, station, selection[1], drag=True))
+                if has_curvature:
+                    menu.addAction('Remove Curvature Target…',
+                                   lambda: self.edit_fit_curvature(index, station, selection[1], remove=True))
             fixed = any(c.get('kind') == 'fixed' and c.get('entities') == [selection[1]]
                         for c in feature.parameters.get('constraints', []))
             menu.addAction('Unfix point' if fixed else 'Fix point', lambda: self.edit_sketch_selection('unfix' if fixed else 'fix'))
-            coincidences = manager.history_point_coincidences(selection[1])
-            if coincidences:
-                menu.addAction('Delete Coincident', lambda: manager.delete_history_constraints(coincidences))
             menu.addAction('Set point coordinates', lambda: self.edit_sketch_selection('coordinates'))
         elif selection[0] == 'entity':
             from UI.model.sketch_fit_geometry import has_edited_fit_geometry
@@ -11037,6 +11172,7 @@ class LayoutManager:
             ("external_component", "Insert External Component…", lambda: self.run_browser_command('insert_external_component')),
             ("derive_solid", "Insert Derive…", lambda: self.run_browser_command('insert_derive')),
             ("derive_sketch", "Insert Derived Sketch…", lambda: self.run_browser_command('insert_derived_sketch')),
+            ("derive_parameter_pin", "Insert Derived User Parameters…", lambda: self.run_browser_command('insert_derived_parameters')),
             ("import", "Import STEP as new body", import_step),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),
@@ -11712,11 +11848,14 @@ class LayoutManager:
         from UI.main.sketch_tool_settings import SketchModifierPanel
         from UI.model.project_to_surface import (
             ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
+            ELLIPTICAL_CYLINDER_CLOSEST,
             FACE_PAIR_GROUP, INTERSECTION_MODES, SECTION_GROUP_MODES,
             LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
+
+        from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         title = tr('Intersection Curve from Sketches' if sketch_pair else
@@ -11731,8 +11870,9 @@ class LayoutManager:
             graph = manager.history_edit_graph if edit_id is not None else manager.parametric_graph
             original = None
             original_mode = None
-            section_types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS')
-            types = section_types
+            projection_types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE', 'TORUS')
+            section_types = (*projection_types, 'BEZIER', 'BSPLINE')
+            types = section_types if intersection or face_pair else projection_types
             if repair_id is not None:
                 from UI.model.sketch_lost_projections import lost_projections
 
@@ -11761,7 +11901,8 @@ class LayoutManager:
                     return named_surface_projection_lines(sketch)
                 curves = named_surface_projection_curves(sketch)
                 if original_mode in CIRCULAR_CLOSEST_MODES:
-                    return [(key, edge) for key, edge in curves if edge.geom_type.name == 'CIRCLE']
+                    kind = 'ELLIPSE' if original_mode == ELLIPTICAL_CYLINDER_CLOSEST else 'CIRCLE'
+                    return [(key, edge) for key, edge in curves if edge.geom_type.name == kind]
                 if original_mode is not None and original_mode not in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *SKETCH_PAIR_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name != 'LINE']
                 return curves
@@ -11771,12 +11912,12 @@ class LayoutManager:
                         and manager.history_edit_id == edit_id
                         and (manager.history_edit_graph if edit_id is not None else manager.parametric_graph) is graph)
 
-            source_kind = 'face' if face_pair else 'sketch_curve'
+            source_kind = 'projection_face' if face_pair else 'sketch_curve'
             valid_sources = {item.id for item in manager.sketch_link_sources(source_kind)
-                             if (any(face.geom_type.name in section_types for face in graph.results[item.id].faces())
+                             if (any(face.geom_type.name in section_types for face in projection_support_faces(graph.results[item.id]))
                                  if face_pair else usable_sources(graph.results[item.id]))}
             if face_pair and len(valid_sources) < 2:
-                raise ValueError('Choose two different solid features earlier in the Timeline.')
+                raise ValueError('Choose two different solid or surface features earlier in the Timeline.')
             if sketch_pair:
                 normals = {key: graph.results[key].plane.z_dir for key in valid_sources}
                 valid_sources = {key for key, n in normals.items()
@@ -11796,12 +11937,15 @@ class LayoutManager:
                 target_id = self.choose_sketch_link_source('sketch_curve', tr('Choose the Second Sketch'),
                                                           allowed=valid_targets)
             else:
-                valid_targets = {item.id for item in manager.sketch_link_sources('face')
+                valid_targets = {item.id for item in manager.sketch_link_sources('projection_face')
                                  if item.id != source_id
-                                 and any(face.geom_type.name in types for face in graph.results[item.id].faces())}
+                                 and any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))}
                 if not valid_targets:
-                    raise ValueError('No earlier solid has a supported target face.')
-                target_id = self.choose_sketch_link_source('face', tr('Choose the Second Solid') if face_pair else title,
+                    raise ValueError('No earlier body has a supported target face.')
+                second_title = ('Choose the Second Body' if any(is_independent_surface_support(graph.results[key])
+                                                              for key in valid_targets | {source_id})
+                                else 'Choose the Second Solid')
+                target_id = self.choose_sketch_link_source('projection_face', tr(second_title) if face_pair else title,
                                                           allowed=valid_targets)
             if target_id is None or not current():
                 return False
@@ -11810,7 +11954,7 @@ class LayoutManager:
             panel = SketchModifierPanel(title, tr(apply), self.stop_sketch_modifier)
             panel.done_button.setText(tr('Done'))
             if face_pair:
-                note = QtWidgets.QLabel(tr('Select one face on each solid. Only curves on both trimmed faces are kept.'))
+                note = QtWidgets.QLabel(tr('Select one face on each body. Only curves on both trimmed faces are kept.'))
                 note.setWordWrap(True)
                 panel.label_field(tr('Geometry'), note)
 
@@ -11859,7 +12003,7 @@ class LayoutManager:
                 for label, mode in (('Face Normal', 'normal'), ('Along Vector', 'vector'),
                                     ('Closest Point', 'closest')):
                     combo.addItem(tr(label), mode)
-                if any(face.geom_type.name == 'TORUS' for face in graph.results[target_id].faces()):
+                if any(face.geom_type.name == 'TORUS' for face in projection_support_faces(graph.results[target_id])):
                     combo.setCurrentIndex(combo.findData('closest'))
                 combo.setObjectName('sketchSurfaceProjectionDirection')
                 combo.setToolTip(tr('For a toroidal face, choose Closest Point.'))
@@ -12021,7 +12165,8 @@ class LayoutManager:
         sources = self.action_manager.sketch_link_sources(kind)
         if allowed is not None:
             sources = [item for item in sources if item.id in allowed]
-        label = 'Source sketch' if kind == 'sketch_curve' else 'Source solid feature'
+        label = ('Source sketch' if kind == 'sketch_curve' else 'Source solid or surface feature' if kind == 'projection_face'
+                 else 'Source solid feature')
         if not sources:
             raise ValueError(f'{label} must be available before this sketch in the Timeline.')
         if len(sources) == 1:

@@ -12,7 +12,11 @@ import build123d as cad
 from UI.model.component_graph import COMPONENT_KINDS, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND
 from UI.model.derive_solid import DERIVED_KINDS, _DIGEST, _filename, _text
 from UI.model.external_component import read_source_bytes, validated_selection
-from UI.model.parametric_sketch import ParametricSketch, build_sketch
+from UI.model.derive_parameters import (
+    PARAMETER_LINKS, PARAMETER_PIN_KIND, insert_parameter_links, parameter_rows, source_parameters, update_parameter_links,
+    validate_revision_dependencies,
+)
+from UI.model.parametric_sketch import ParametricSketch, build_sketch, circle_radius_name
 
 DERIVE_SKETCH_KIND = 'derive_planar_sketch'
 _MAX_CACHE_BYTES = 512 * 1024
@@ -115,6 +119,106 @@ def _validate_definition(definition):
     return definition
 
 
+
+def materialize_derive_definition(definition, values):
+    """Freeze only numeric fields of the supported native closed-sketch grammar.
+
+    Source identifiers, relation references and entity ordering are untouched.
+    A named circle with a radius expression implicitly drives that solver
+    radius in the source; preserve that exact relation when replacing its
+    expression by its resolved number. Arbitrary projected geometry or
+    parameters scoped to another operation are deliberately not inferred.
+    """
+    from UI.model.expressions import evaluate_expression, expression_dependencies
+
+    if not isinstance(definition, dict) or not {'entities'} <= definition.keys() <= _DEF_FIELDS:
+        raise ValueError('Derived sketches do not yet support projected, patterned or externally driven geometry.')
+    result = deepcopy(definition)
+    points = result.get('points', {})
+    if not isinstance(points, dict) or len(points) > 512:
+        raise ValueError('Invalid derived sketch point table.')
+
+    def numeric(value):
+        if isinstance(value, str):
+            if expression_dependencies(value) - values.keys():
+                raise ValueError('Derived sketch expressions must refer only to source user parameters.')
+            value = evaluate_expression(value, values)
+        return _numeric_literal(value)
+
+    def coordinates(value, *, references=False):
+        if references and isinstance(value, str) and value in points:
+            return value
+        if not isinstance(value, list) or len(value) != 2:
+            raise ValueError('A derived sketch needs two finite local coordinates.')
+        return [numeric(item) for item in value]
+
+    for name in points:
+        points[name] = coordinates(points[name])
+    entities = result['entities']
+    if not isinstance(entities, list) or not 1 <= len(entities) <= 256:
+        raise ValueError('Choose a sketch with 1 to 256 supported entities.')
+    implicit = []
+    for index, entity in enumerate(entities):
+        kind = entity.get('type') if isinstance(entity, dict) else None
+        if not isinstance(kind, str) or kind not in _ENTITY_FIELDS or set(entity) - _ENTITY_FIELDS[kind]:
+            raise ValueError('Derived sketch supports native lines, circular arcs and circles.')
+        if kind == 'circle':
+            authored = entity.get('radius')
+            entity['center'] = coordinates(entity.get('center'), references=True)
+            entity['radius'] = numeric(authored)
+            if isinstance(authored, str) and points:
+                center = entity['center']
+                if not isinstance(center, str):
+                    raise ValueError('A parameterized constrained circle needs a named center.')
+                implicit.append({'kind': 'radius', 'entities': [[center, circle_radius_name(index)]],
+                                 'value': entity['radius']})
+        else:
+            vertices = entity.get('points')
+            if not isinstance(vertices, list) or not 2 <= len(vertices) <= 256:
+                raise ValueError('Invalid derived line or arc vertex count.')
+            entity['points'] = [coordinates(point, references=True) for point in vertices]
+    constraints = result.get('constraints', [])
+    if not isinstance(constraints, list) or len(constraints) + len(implicit) > 512:
+        raise ValueError('Invalid derived sketch constraints.')
+    for item in constraints:
+        kind = item.get('kind') if isinstance(item, dict) else None
+        if not isinstance(kind, str) or kind not in _CONSTRAINTS or set(item) - _CONSTRAINT_FIELDS:
+            raise ValueError('This source sketch constraint is not supported by Derive.')
+        if item.get('value') is not None:
+            item['value'] = coordinates(item['value']) if kind == 'fixed' else numeric(item['value'])
+        if 'placement' in item:
+            item['placement'] = coordinates(item['placement'])
+    if implicit:
+        result['constraints'] = implicit + constraints
+    return _validate_definition(result)
+
+
+def _check_materialized_curves(actual, source):
+    """Match every supported source curve, including construction tools."""
+    first, second = actual.projectable_curves, source.projectable_curves
+    if tuple(name for name, _ in first) != tuple(name for name, _ in second):
+        raise ValueError('The derived sketch could not preserve named native curves.')
+    for (_, a), (_, b) in zip(first, second, strict=True):
+        if a.geom_type != b.geom_type or not math.isclose(a.length, b.length, rel_tol=1.e-9, abs_tol=1.e-8):
+            raise ValueError('The derived sketch could not preserve native curve lengths.')
+        for part, other in ((a, b), (b, a)):
+            for position in (0., .125, .25, .375, .5, .625, .75, .875, 1.):
+                if other.distance_to(cad.Vertex(*part.position_at(position))) > 1.e-7:
+                    raise ValueError('The derived sketch could not preserve exact curve geometry.')
+    a, b = actual.constraint_status, source.constraint_status
+    if (a is None) != (b is None):
+        raise ValueError('The derived sketch could not preserve its solver context.')
+    if a is not None:
+        if (a.points.keys() != b.points.keys() or a.radii.keys() != b.radii.keys()
+                or a.degrees_of_freedom != b.degrees_of_freedom or a.status != b.status):
+            raise ValueError('The derived sketch could not preserve its solver degrees of freedom.')
+        for name, point in a.points.items():
+            if math.dist(point, b.points[name]) > 1.e-7:
+                raise ValueError('The derived sketch could not preserve solved point positions.')
+        for name, value in a.radii.items():
+            if not math.isclose(value, b.radii[name], rel_tol=1.e-9, abs_tol=1.e-8):
+                raise ValueError('The derived sketch could not preserve solved radii.')
+
 def _build(frame, definition):
     shape = build_sketch(_plane(frame), definition['entities'], _numeric_literal,
                          definition.get('points'), definition.get('constraints'))
@@ -152,6 +256,7 @@ class DeriveSketchSource:
     revision: str
     sketches: tuple[DeriveSketchEntry, ...]
     unsupported: int = 0
+    user_parameters: tuple = ()
 
     def selected(self, key):
         for sketch in self.sketches:
@@ -171,10 +276,13 @@ def read_derive_sketch_source(path, destination_path=None):
         if (not isinstance(graph_data, dict) or not isinstance(graph_data.get('features'), list)
                 or manifest.get('sketch_draft') or manifest.get('meshes')):
             raise ValueError('Choose a saved parametric project with finished planar sketches.')
-        excluded = (*COMPONENT_KINDS, EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS, DERIVE_SKETCH_KIND)
+        excluded = (*COMPONENT_KINDS, EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
         if any(isinstance(step, dict) and step.get('kind') in excluded for step in graph_data['features']):
             raise ValueError('Derived Sketch currently requires a source without components or other derived links.')
         graph = FeatureGraph.from_data(graph_data)
+    from UI.model.feature_graph import resolve_parameters
+
+    values = resolve_parameters(graph.parameters)
     entries, unsupported = [], 0
     candidates = [step for step in graph.features if step.kind == 'planar_sketch']
     if len(candidates) > _MAX_SKETCHES:
@@ -186,25 +294,33 @@ def read_derive_sketch_source(path, destination_path=None):
             continue
         frame = _frame(actual.plane)
         try:
-            definition = _validate_definition(step.parameters)
+            try:
+                definition = _validate_definition(step.parameters)
+                materialized = False
+            except ValueError:
+                definition = materialize_derive_definition(step.parameters, values)
+                materialized = True
             reconstructed = _build(frame, definition)
             _check_geometry(reconstructed, actual)
+            if materialized:
+                _check_materialized_curves(reconstructed, actual)
         except (ValueError, RuntimeError, KeyError, TypeError):
             unsupported += 1
             continue
         entries.append(DeriveSketchEntry(step.id, step.name, frame, definition, actual.profile_keys,
                                          sum(face.area for face in actual.profiles)))
     if not entries:
-        raise ValueError('No eligible closed sketches with literal lines, arcs or circles were found.')
-    return DeriveSketchSource(source.name, sha256(data).hexdigest(), tuple(entries), unsupported)
+        raise ValueError('No eligible closed sketches with supported lines, arcs or circles were found.')
+    return DeriveSketchSource(source.name, sha256(data).hexdigest(), tuple(entries), unsupported, source_parameters(graph))
 
 
 def derive_sketch_arguments(feature):
     args = feature.parameters
-    if (feature.input_id is not None or set(args) != {'basename', 'revision', 'source_sketch', 'frame', 'definition'}
+    if (feature.input_id is not None or set(args) - {PARAMETER_LINKS} != {'basename', 'revision', 'source_sketch', 'frame', 'definition'}
             or not _filename(args['basename']) or not isinstance(args['revision'], str)
             or not _DIGEST.fullmatch(args['revision']) or not _text(args['source_sketch'], 128)):
         raise ValueError('Invalid derived sketch identity or revision.')
+    parameter_rows(args)
     _plane(args['frame'])
     _validate_definition(args['definition'])
     return args
@@ -227,12 +343,13 @@ def _arguments(source, item):
             'frame': deepcopy(item.frame), 'definition': deepcopy(item.definition)}
 
 
-def prepare_derive_sketch_insert(graph, source, identity):
+def prepare_derive_sketch_insert(graph, source, identity, parameter_selections=()):
     from UI.model.feature_graph import Feature
 
     item = source.selected(identity)
-    step = Feature.create(item.name, DERIVE_SKETCH_KIND, _arguments(source, item))
-    candidate = graph.inserting(len(graph.features), [step])
+    metadata, parameters = insert_parameter_links(graph, source, parameter_selections)
+    step = Feature.create(item.name, DERIVE_SKETCH_KIND, {**_arguments(source, item), **metadata})
+    candidate = graph.inserting(len(graph.features), [step], parameters=parameters)
     if not isinstance(candidate.results.get(step.id), ParametricSketch):
         raise ValueError('Could not insert the selected derived sketch.')
     if candidate.results[step.id].profile_keys != item.profile_keys:
@@ -257,10 +374,16 @@ def prepare_derive_sketch_update(graph, identity, source):
         return graph
     if selected.profile_keys != graph.results[identity].profile_keys:
         raise ValueError('Source profile topology changed. Insert it separately so existing operations keep their profiles.')
-    candidate = graph.replacing(replace(step, parameters=_arguments(source, selected)))
+    from UI.model.feature_graph import FeatureGraph
+
+    metadata, parameters = update_parameter_links(graph, saved, source)
+    replacement = replace(step, parameters={**_arguments(source, selected), **metadata})
+    candidate = FeatureGraph([replacement if feature.id == identity else feature for feature in graph.features],
+                             parameters, previous=graph)
     if (identity not in candidate.results or set(candidate.blocked) - set(graph.blocked)
             or candidate.body_names.get(candidate.latest_solid_id) != graph.body_names.get(graph.latest_solid_id)):
         raise ValueError('This sketch revision would invalidate a dependent Timeline operation.')
+    validate_revision_dependencies(graph, candidate)
     return candidate
 
 

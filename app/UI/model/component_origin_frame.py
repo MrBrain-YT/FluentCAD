@@ -131,10 +131,12 @@ class ComponentOriginFrames:
                 events.extend((row, step, endpoint) for endpoint in _assembly_endpoints(step))
         return events
 
-    def frame(self, identity):
+    def frame_with_witness(self, identity):
+        """Return the exact frame and the last Timeline step that established it."""
         if identity not in self.roots:
             return None
         birth, occurrence = self.roots[identity]
+        witness = self.entries[birth].id
         pose = _pose_location(occurrence.pose)
         for row, step, endpoint in self.poses:
             if row <= birth or endpoint.get('occurrence') != identity:
@@ -147,10 +149,15 @@ class ComponentOriginFrames:
                 if not _same_transform(pose.wrapped.Transformation(), expected):
                     return None
                 pose = candidate.location
-                continue
-            before = self.graph.solid_id_at(row)
-            move = _actual_rigid_motion(self.graph, before, step.id, endpoint.get('members'))
-            if move is None:
-                return None
-            pose = move * pose
-        return pose
+            else:
+                before = self.graph.solid_id_at(row)
+                move = _actual_rigid_motion(self.graph, before, step.id, endpoint.get('members'))
+                if move is None:
+                    return None
+                pose = move * pose
+            witness = step.id
+        return witness, pose
+
+    def frame(self, identity):
+        found = self.frame_with_witness(identity)
+        return found[1] if found is not None else None

@@ -159,9 +159,17 @@ def _body(link, shape, body_names):
 
 def _project_edge(edge, plane):
     normal = plane.z_dir
-    if edge.geom_type == cad.GeomType.LINE and edge.tangent_at(0).cross(normal).length < 1e-9:
-        local = plane.to_local_coords(edge.position_at(0))
-        return plane.from_local_coords((local.X, local.Y, 0))
+    if edge.geom_type == cad.GeomType.LINE:
+        # Projecting a straight segment stays linear even in a skew world
+        # plane. OCCT's general projection may turn it into a degree-one
+        # B-spline, losing the analytic sketch-edge type and end direction.
+        ends = []
+        for station in (0., 1.):
+            local = plane.to_local_coords(edge.position_at(station))
+            ends.append(plane.from_local_coords((local.X, local.Y, 0.)))
+        if (ends[1] - ends[0]).length <= 1.e-6:
+            return ends[0]
+        return cad.Edge.make_line(*ends)
     adaptor = edge.geom_adaptor()
     first, last = adaptor.FirstParameter(), adaptor.LastParameter()
     curve = Geom_TrimmedCurve(BRep_Tool.Curve_s(edge.wrapped, first, last), first, last)

@@ -2252,6 +2252,11 @@ class ActionManager():
         if self.history_edit_id is not None:
             position = next(i for i, feature in enumerate(features) if feature.id == self.history_edit_id)
             features = features[:position]
+        if kind == 'projection_face':
+            from UI.model.sketch_projection_support import projection_support_faces
+
+            return [feature for feature in reversed(features)
+                    if projection_support_faces(graph.results.get(feature.id))]
         if kind == 'sketch_curve':
             return [feature for feature in reversed(features)
                     if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch')
@@ -2333,7 +2338,7 @@ class ActionManager():
         else:
             self.flush_history_tools()
         graph, key = self.history_edit_graph, self.history_edit_id
-        choice = origin_choices(graph, key, self.active_component_occurrence).get(source_id)
+        choice = origin_choices(graph, key, self.active_component_occurrence, detailed=True).get(source_id)
         if choice is None or choice[1:3] != (occurrence, pose):
             raise ValueError('The selected component origin has changed.')
         step = next(item for item in graph.features if item.id == key)
@@ -2341,7 +2346,7 @@ class ActionManager():
         links = list(params.get('links', []))
         if any(link['kind'] == KIND and link['occurrence'] == occurrence for link in links):
             raise ValueError('That component origin is already projected in this sketch.')
-        params['links'] = [*links, make_origin_link(source_id, occurrence, pose)]
+        params['links'] = [*links, make_origin_link(source_id, occurrence, pose, pose_model=choice[4])]
         candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
         candidate.edit(key, parameters=params)
         if (key not in candidate.results or candidate.blocked.keys() - graph.blocked.keys()
@@ -2359,14 +2364,14 @@ class ActionManager():
         from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
-        target_kind = 'sketch_curve' if sketch_pair else 'face'
-        source_kind = 'face' if face_pair else 'sketch_curve'
+        target_kind = 'sketch_curve' if sketch_pair else 'projection_face'
+        source_kind = 'projection_face' if face_pair else 'sketch_curve'
         if ((sketch_pair and face_pair) or source_id == target_id
                 or not any(item.id == source_id for item in self.sketch_link_sources(source_kind))
                 or not any(item.id == target_id for item in self.sketch_link_sources(target_kind))):
             raise ValueError('Choose two different sketches earlier in the Timeline.' if sketch_pair
-                             else 'Choose two different solid features earlier in the Timeline.' if face_pair
-                             else 'Choose a source sketch and target solid earlier in the Timeline.')
+                             else 'Choose two different solid or surface features earlier in the Timeline.' if face_pair
+                             else 'Choose a source sketch and target body earlier in the Timeline.')
         if self.history_edit_id is None:
             self.promote_current_sketch(allow_empty=True)
         else:
@@ -4976,6 +4981,15 @@ class ActionManager():
         feature = next(item for item in self.history_edit_graph.features if item.id == self.history_edit_id)
         return [index for index, item in enumerate(feature.parameters.get('constraints', []))
                 if item['kind'] in ('coincident', 'coincident_origin') and name in item['entities']]
+
+    def delete_history_point_coincidences(self, names, *, expected_graph, expected_sketch):
+        # The menu can remain open after Undo, a document switch or geometry
+        # publication changes what a constraint index refers to.
+        if self.history_edit_graph is not expected_graph or self.history_edit_id != expected_sketch:
+            self.status_callback('The sketch changed. Select the points again.')
+            return False
+        indices = sorted({index for name in names for index in self.history_point_coincidences(name)})
+        return self.delete_history_constraints(indices)
 
     def convert_history_radial_dimension(self, index):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None

@@ -6,6 +6,8 @@ import build123d as cad
 from UI.model.conical_surface_offset import conical_sector, conical_solid_reference
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.freeform_surface_offset import (FREEFORM_OFFSET_KIND, FREEFORM_SUPPORT_TYPES,
+                                              certified_offset_source, freeform_solid_reference)
 from UI.model.round_surface_thicken import spherical_offset_source, spherical_solid_reference
 from UI.model.toroidal_surface_tools import toroidal_solid_reference, toroidal_trim
 from UI.model.surface_body import (CONE_OFFSET_KIND, CYLINDER_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND,
@@ -41,9 +43,11 @@ class OffsetSource:
 def _spec(face):
     if not isinstance(face, cad.Face) or not face.is_valid:
         raise ValueError('The selected source surface is invalid.')
+    if face.geom_type in FREEFORM_SUPPORT_TYPES:
+        return FREEFORM_OFFSET_KIND, 'Spline', certified_offset_source, freeform_solid_reference
     spec = _BUILDERS.get(face.geom_type)
     if spec is None:
-        raise ValueError('Choose planar, cylindrical, conical, spherical or toroidal faces for this offset.')
+        raise ValueError('Choose planar, cylindrical, conical, spherical, toroidal or supported spline faces for this offset.')
     return spec
 
 

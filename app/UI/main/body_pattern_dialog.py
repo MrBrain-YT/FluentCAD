@@ -116,11 +116,21 @@ class BodyPatternDialog(QtWidgets.QDialog):
         self.timer.setInterval(90)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.update_preview)
-        self.setWindowTitle(tr('Edit ' + TITLES[layout] if editing else TITLES[layout]))
+        self.setWindowTitle(tr('Edit ' + TITLES[layout] if editing else 'Body Pattern'))
         self.setMinimumWidth(310)
         box = QtWidgets.QVBoxLayout(self)
         self.form = compact_form()
         box.addLayout(self.form)
+        self.common_form = self.form
+        self.pattern_type = QtWidgets.QComboBox()
+        self.pattern_type.setObjectName('bodyPatternType')
+        for choice in TITLES:
+            self.pattern_type.addItem(tr(TITLES[choice]), choice)
+        self.pattern_type.setCurrentIndex(self.pattern_type.findData(layout))
+        self.pattern_type.setEnabled(editing is None)
+        if editing:
+            self.pattern_type.setToolTip(tr('An existing pattern keeps its type to preserve dependent geometry identities.'))
+        self.form.addRow(tr('Type'), self.pattern_type)
 
         selected = self._initial_selection()
         self.body_picker = QtWidgets.QListWidget()
@@ -142,6 +152,77 @@ class BodyPatternDialog(QtWidgets.QDialog):
                                             self.clear_bodies)
         self.form.addRow(self.change_bodies)
 
+        # The body selection and preview controls are shared; each mode has
+        # its own fields, references and disabled-instance keys. Pages are
+        # built before docking so the host can configure all compact widgets.
+        self.layout_pages = {}
+        authored_feature = self.feature
+        for choice in (TITLES if editing is None else (layout,)):
+            self._build_layout_page(choice, authored_feature)
+        self._restore_layout_page(layout)
+
+        self.canvas_slots = QtWidgets.QCheckBox(tr('Show instance markers'))
+        self.canvas_slots.setToolTip(tr('Click a green or grey instance marker to include or suppress it.'))
+        self.canvas_slots.toggled.connect(self.queue_refresh)
+        self.form.addRow(self.canvas_slots)
+        self.slot_list = QtWidgets.QListWidget()
+        self.slot_list.setAccessibleName(tr('Pattern instances'))
+        self.slot_list.setMaximumHeight(100)
+        self.slot_list.itemChanged.connect(self.change_slot)
+        self.form.addRow(tr('Pattern instances'), self.slot_list)
+        self.preview = QtWidgets.QCheckBox(tr('Preview'))
+        self.preview.setChecked(True)
+        self.preview.toggled.connect(self.queue_refresh)
+        self.form.addRow(self.preview)
+        self.message = QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        self.message.setAccessibleName(tr('Body Pattern status'))
+        self.form.addRow(self.message)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.ok = buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        box.addWidget(buttons)
+        self.buttons = buttons
+
+        self.input_actor = manager.plotter.actors.get('main_part')
+        self.finished.connect(self.cleanup)
+        try:
+            if editing:
+                self.history = TimelinePreview(manager)
+                self.history.show_solid(self.source_id, pickable=True)
+                self.input_actor = self.history.actor
+            self.update_preview()
+        except BaseException:
+            self.cleanup()
+            raise
+        self._open_layout_handles()
+        self.pattern_type.currentIndexChanged.connect(self.change_layout_type)
+
+    _LAYOUT_COMMON = ('form', 'feature', 'saved', 'inputs', 'count_inputs',
+                      'modes', 'axis_choices', 'axis_buttons', 'edge_specs', 'suppressed')
+    _LAYOUT_FIELDS = {
+        'rectangular': (),
+        'circular': ('circular_direction', '_circle_mode', 'reverse_full'),
+        'path': ('paths', 'model_path_edges', 'saved_model_path', 'path_picker', 'pick_model_path',
+                 'path_length', 'path_distribution', 'pick_start', 'symmetric_path', 'reverse_path',
+                 'path_orientation'),
+    }
+
+    def _build_layout_page(self, layout, authored_feature):
+        self.layout_kind = layout
+        self.feature = (authored_feature if self.editing else
+                        replace(authored_feature, name=TITLES[layout], kind=KINDS[layout], parameters={}))
+        self.saved = saved = self.feature.parameters
+        tr = self.translate
+        self.inputs, self.count_inputs, self.modes = {}, {}, {}
+        self.axis_choices, self.axis_buttons, self.edge_specs = {}, {}, {}
+        self.suppressed = set(saved.get(BODY_PATTERN_OPTIONS, {}).get('suppressed_slots', ()))
+        page = QtWidgets.QWidget()
+        self.form = compact_form()
+        self.form.setContentsMargins(0, 0, 0, 0)
+        page.setLayout(self.form)
+        self.common_form.addRow(page)
         if layout == 'rectangular':
             for key, default_count in (('x', 2), ('y', 1)):
                 self.make_axis(key, f'Direction {key.upper()}', saved.get('direction_' + key, key.upper()))
@@ -179,7 +260,7 @@ class BodyPatternDialog(QtWidgets.QDialog):
                                                        include_closed_circles=True))
             self.model_path_edges = set()
             self.saved_model_path = saved.get(MODEL_BODY_PATH)
-            preselected = getattr(manager, 'selected_edge_indices', ()) if editing is None else ()
+            preselected = getattr(self.manager, 'selected_edge_indices', ()) if self.editing is None else ()
             self.model_path_edges.update(i for i in preselected if type(i) is int and 0 <= i < len(self.edges)
                                          and self._allows_model_path_edge(self.edges[i]))
             if self.saved_model_path:
@@ -223,49 +304,59 @@ class BodyPatternDialog(QtWidgets.QDialog):
                 (('Identical', 'path_pattern'), ('Path Direction', PATH_DIRECTION_PATTERN_KIND)), self.feature.kind)
             self.path_orientation.setToolTip(tr('Path Direction follows the tangent at each reviewed station.'))
 
-        self.canvas_slots = QtWidgets.QCheckBox(tr('Show instance markers'))
-        self.canvas_slots.setToolTip(tr('Click a green or grey instance marker to include or suppress it.'))
-        self.canvas_slots.toggled.connect(self.queue_refresh)
-        self.form.addRow(self.canvas_slots)
-        self.slot_list = QtWidgets.QListWidget()
-        self.slot_list.setAccessibleName(tr('Pattern instances'))
-        self.slot_list.setMaximumHeight(100)
-        self.slot_list.itemChanged.connect(self.change_slot)
-        self.form.addRow(tr('Pattern instances'), self.slot_list)
-        self.preview = QtWidgets.QCheckBox(tr('Preview'))
-        self.preview.setChecked(True)
-        self.preview.toggled.connect(self.queue_refresh)
-        self.form.addRow(self.preview)
-        self.message = QtWidgets.QLabel()
-        self.message.setWordWrap(True)
-        self.message.setAccessibleName(tr('Body Pattern status'))
-        self.form.addRow(self.message)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        self.ok = buttons.button(QtWidgets.QDialogButtonBox.Ok)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        box.addWidget(buttons)
-        self.buttons = buttons
+        state = self._capture_layout_state()
+        self.layout_pages[layout] = (page, state)
 
-        self.input_actor = manager.plotter.actors.get('main_part')
-        self.finished.connect(self.cleanup)
+    def _capture_layout_state(self):
+        return {key: getattr(self, key) for key in (*self._LAYOUT_COMMON, *self._LAYOUT_FIELDS[self.layout_kind])}
+
+    def _restore_layout_page(self, layout):
+        self.layout_kind = layout
+        self.kind = KINDS[layout] if layout == 'path' else layout
+        for key, (page, state) in self.layout_pages.items():
+            self.common_form.setRowVisible(page, key == layout)
+            if key == layout:
+                self.__dict__.update(state)
+        self.layout_form = self.form
+        self.form = self.common_form
+
+    def _open_layout_handles(self):
+        if self.layout_kind == 'path':
+            return
+        specs = ([(self.inputs[key], key.upper(), False) for key in 'xy'] if self.layout_kind == 'rectangular'
+                 else [(self.inputs['angle'], 'pattern', True)])
         try:
-            if editing:
-                self.history = TimelinePreview(manager)
-                self.history.show_solid(self.source_id, pickable=True)
-                self.input_actor = self.history.actor
-            self.update_preview()
-        except BaseException:
-            self.cleanup()
-            raise
-        if layout != 'path':
-            specs = ([(self.inputs[key], key.upper(), False) for key in 'xy'] if layout == 'rectangular'
-                     else [(self.inputs['angle'], 'pattern', True)])
-            try:
-                self.handle = create_operation_handles(self, specs)
-            except (AttributeError, RuntimeError, ValueError):
-                # A backend without manipulators still supports numeric editing.
-                self.handle = None
+            self.handle = create_operation_handles(self, specs)
+        except (AttributeError, RuntimeError, ValueError):
+            # A backend without manipulators still supports numeric editing.
+            self.handle = None
+
+    def change_layout_type(self, *_):
+        layout = self.pattern_type.currentData()
+        if self.closed or layout == self.layout_kind:
+            return
+        if self.editing or layout not in self.layout_pages:
+            with QtCore.QSignalBlocker(self.pattern_type):
+                self.pattern_type.setCurrentIndex(self.pattern_type.findData(self.layout_kind))
+            return
+        # Stop any queued preview and dispose the old handle BEFORE changing
+        # the active numeric or axis fields. No old edge pick may leak into
+        # the new mode, including a late viewport click.
+        self.timer.stop()
+        self.ok.setEnabled(False)
+        self.pick_role = None
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+        self._erase_overlay()
+        self.available_axes.clear()
+        self.active_feature = self.result_shape = None
+        self.render_key = self.render_result = self.render_mesh = None
+        self.form = self.layout_form
+        self.layout_pages[self.layout_kind][1].update(self._capture_layout_state())
+        self._restore_layout_page(layout)
+        self.update_preview()
+        self._open_layout_handles()
 
     def _initial_selection(self):
         if self.editing:
@@ -354,6 +445,8 @@ class BodyPatternDialog(QtWidgets.QDialog):
         return field.stored_expression() or field.value()
 
     def convert_rectangular_distance(self, key):
+        if self.layout_kind != 'rectangular':
+            return
         combo = self.modes[key]
         new = combo.currentData()
         if new != combo.property('lastMode'):
@@ -367,6 +460,8 @@ class BodyPatternDialog(QtWidgets.QDialog):
         self.queue_refresh()
 
     def change_circular_distribution(self, *_):
+        if self.layout_kind != 'circular':
+            return
         mode = self.circular_direction.currentData()
         if mode == 'full':
             self.reverse_full.setChecked(self.number_value(self.read_number('angle')) < 0.)
@@ -376,6 +471,8 @@ class BodyPatternDialog(QtWidgets.QDialog):
         self.queue_refresh()
 
     def change_path_symmetry(self, enabled):
+        if self.layout_kind != 'path':
+            return
         if enabled and self.inputs['path_start'].value() == 0.:
             self.inputs['path_start'].setValue(50.)
         count = self.count_inputs['p'][0]
@@ -384,6 +481,8 @@ class BodyPatternDialog(QtWidgets.QDialog):
         self.queue_refresh()
 
     def change_axis(self, key):
+        if key not in self.axis_choices:
+            return
         if self.axis_choices[key].currentData() == 'edge' and key not in self.edge_specs:
             self.pick_role = key
         elif self.pick_role == key:
@@ -623,36 +722,36 @@ class BodyPatternDialog(QtWidgets.QDialog):
                                         bool(indices), picking=self.pick_role == 'bodies')
         for tag, axis in self.axis_choices.items():
             active = tag == 'c' or self.count_inputs[tag][0].value() > 1
-            self.form.setRowVisible(axis, active)
+            self.layout_form.setRowVisible(axis, active)
             button = self.axis_buttons[tag]
             button.set_selection(self.translate('Edge selected' if tag in self.edge_specs else 'Select'),
                                  tag in self.edge_specs, picking=self.pick_role == tag)
-            self.form.setRowVisible(button, active and axis.currentData() == 'edge')
+            self.layout_form.setRowVisible(button, active and axis.currentData() == 'edge')
             if not active and self.pick_role == tag:
                 self.pick_role = None
         if self.layout_kind == 'rectangular':
             for tag in 'xy':
                 active = self.count_inputs[tag][0].value() > 1
                 for widget in (self.modes[tag], self.inputs[tag], self.inputs['symmetric_' + tag]):
-                    self.form.setRowVisible(widget, active)
+                    self.layout_form.setRowVisible(widget, active)
                 self.inputs[tag].setEnabled(active)
-                label = self.form.labelForField(self.inputs[tag])
+                label = self.layout_form.labelForField(self.inputs[tag])
                 label.setText(self.translate(('Extent ' if self.modes[tag].currentData() == 'extent'
                                               else 'Spacing ') + tag.upper()))
         elif self.layout_kind == 'circular':
             full = self.circular_direction.currentData() == 'full'
-            self.form.setRowVisible(self.reverse_full, full)
-            self.form.setRowVisible(self.inputs['angle'], not full)
+            self.layout_form.setRowVisible(self.reverse_full, full)
+            self.layout_form.setRowVisible(self.inputs['angle'], not full)
             self.inputs['angle'].setEnabled(not full)
             for tag in 'xyz':
-                self.form.setRowVisible(self.inputs['center_' + tag], self.axis_choices['c'].currentData() in tuple('XYZ'))
+                self.layout_form.setRowVisible(self.inputs['center_' + tag], self.axis_choices['c'].currentData() in tuple('XYZ'))
         else:
-            self.form.setRowVisible(self.inputs['distance'], self.path_distribution.currentData() != 'full_path')
+            self.layout_form.setRowVisible(self.inputs['distance'], self.path_distribution.currentData() != 'full_path')
             self.path_length.setText('')
             model = self.path_picker.currentData() == 'model'
             if not model and self.pick_role == 'model_path':
                 self.pick_role = None
-            self.form.setRowVisible(self.pick_model_path, model)
+            self.layout_form.setRowVisible(self.pick_model_path, model)
             self.pick_model_path.set_selection(self.translate('{count} model edges selected').format(count=len(self.model_path_edges)),
                                                bool(self.saved_model_path or self.model_path_edges),
                                                picking=self.pick_role == 'model_path')
@@ -669,6 +768,8 @@ class BodyPatternDialog(QtWidgets.QDialog):
         self.queue_refresh()
 
     def queue_refresh(self, *_):
+        if self.closed:
+            return
         self.ok.setEnabled(False)
         self.timer.start()
 

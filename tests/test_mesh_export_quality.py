@@ -147,7 +147,7 @@ class MeshQualityTest(unittest.TestCase):
         target = self.directory / 'keep.stl'
         target.write_bytes(b'keep')
         for options, message in [
-                ({'max_aspect_ratio': 3.}, 'Aspect ratio limit exceeded'),
+                ({'max_aspect_ratio': 1.2}, 'Aspect ratio limit exceeded'),
                 ({'max_edge_length': .0001}, 'triangle export budget'),
                 ({'max_aspect_ratio': 1.}, 'Aspect ratio must be'),
                 ({'max_edge_length': float('nan')}, 'Maximum edge length must be'),

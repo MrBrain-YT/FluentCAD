@@ -38,6 +38,7 @@ from UI.model.document_mesh_shells import (MAX_SHELL_SOURCE_TRIANGLES, orient_cl
                                            remove_small_shells_copy, reverse_mesh_copy, separate_mesh_copy)
 from UI.model.mesh_surface_error import MAX_CERTIFIED_TRIANGLES
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
+from UI.model.document_mesh_planar_large import MAX_PLANAR_TRIANGLES
 from UI.model.mesh_group_inspection import MAX_INSPECTION_TRIANGLES, inspect_face_groups
 from UI.model.document_mesh_groups import (combine_face_groups, copy_mesh_group_region, generate_face_groups,
                                            split_face_group)
@@ -321,7 +322,7 @@ class MeshCommands:
             if manager.active_component_occurrence is not None:
                 return self.text('Activate the root component before converting a mesh.')
             return '' if reconstruction_sources(scene) else self.text(
-                'Show a mesh with 4–1200 triangles for reconstruction.')
+                'Show a mesh with 4–20,000 triangles for reconstruction.')
         if key == 'mesh_footprint' and manager.active_component_occurrence is not None:
             return self.text('Activate the root component before creating a footprint sketch.')
         if key == 'mesh_compare':
@@ -376,8 +377,9 @@ class MeshCommands:
         if key in ('mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic'):
             if getattr(manager, 'active_component_occurrence', None) is not None:
                 return self.text('Activate the root component before converting a mesh.')
-            if not any(4 <= mesh.geometry.triangle_count <= MAX_FACETED_TRIANGLES for mesh in meshes):
-                return self.text('Faceted conversion supports 4–1200 triangles.')
+            maximum = MAX_PLANAR_TRIANGLES if key == 'mesh_convert_prismatic' else MAX_FACETED_TRIANGLES
+            if not any(4 <= mesh.geometry.triangle_count <= maximum for mesh in meshes):
+                return self.text('Planar-region reconstruction supports up to 20,000 triangles.' if key == 'mesh_convert_prismatic' else 'Faceted conversion supports 4–1200 triangles.')
         if key == 'mesh_section_sketch' and getattr(manager, 'active_component_occurrence', None) is not None:
             return self.text('Activate the root component before creating a mesh section.')
         if key == 'mesh_section_sketch' and manager.parametric_graph is None and manager.current_part is not None:

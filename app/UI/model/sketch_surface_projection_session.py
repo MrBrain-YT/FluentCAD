@@ -9,8 +9,9 @@ from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.sketch_trimmed_round_closest import ROUND_PATCH_PROJECTION_MODES
 from UI.model.project_to_surface import (
-    ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
-    LINEAR_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES,
+    ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
+    ELLIPTICAL_CYLINDER_CLOSEST, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
+    LINEAR_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
     named_surface_projection_lines, same_surface_projection,
 )
@@ -24,6 +25,9 @@ class SectionPreviewRow:
     closed: bool
     pieces: int
     length: float
+
+
+from UI.model.sketch_projection_support import projection_support_faces, projection_support_shape
 
 
 class SketchSurfaceProjectionSession:
@@ -55,14 +59,15 @@ class SketchSurfaceProjectionSession:
         self.source_mesh = self.source_actor = None
         self.lines = {} if face_pair else dict(named(graph.results[source_id]))
         if self.original_mode in CIRCULAR_CLOSEST_MODES:
-            self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name == 'CIRCLE'}
+            curve_type = 'ELLIPSE' if self.original_mode == ELLIPTICAL_CYLINDER_CLOSEST else 'CIRCLE'
+            self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name == curve_type}
         if self.original_mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
             self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name != 'LINE'}
         if not self.lines and not face_pair:
             raise ValueError('Choose an earlier sketch containing supported named curves.')
         if face_pair:
             self.source_hint = 'Select the first support face (blue).'
-            self.source_mesh = b123d_to_pro_mesh(graph.results[source_id])
+            self.source_mesh = b123d_to_pro_mesh(projection_support_shape(graph.results[source_id]))
             self.source_actor = manager.plotter.add_mesh(self.source_mesh, color='#467b9e', opacity=.32,
                                                          pickable=True, reset_camera=False, render=False)
         self.target_shape = graph.results[target_id]
@@ -74,7 +79,7 @@ class SketchSurfaceProjectionSession:
                 raise ValueError('Choose a second earlier sketch containing supported named curves.')
             self.target_actors = {manager.draw_sketch_edge(edge, '#7761a0', 3): key for key, edge in targets}
         else:
-            self.target_mesh = b123d_to_pro_mesh(self.target_shape)
+            self.target_mesh = b123d_to_pro_mesh(projection_support_shape(self.target_shape))
             self.target_actor = manager.plotter.add_mesh(self.target_mesh, color='#7761a0' if face_pair else '#778a9b',
                                                          opacity=.35, pickable=not face_pair, reset_camera=False, render=False)
         self.actors = {manager.draw_sketch_edge(edge, '#436d83', 3): key for key, edge in self.lines.items()}
@@ -159,7 +164,7 @@ class SketchSurfaceProjectionSession:
             self.target_actor.SetPickable(second)
 
     def _outline_source(self, face_index):
-        face = self.manager.history_edit_graph.results[self.source_id].faces()[face_index]
+        face = projection_support_faces(self.manager.history_edit_graph.results[self.source_id])[face_index]
         return tuple(self.manager.draw_sketch_edge(edge, '#549bad', 4, pickable=False)
                      for edge in face.edges())
 
@@ -188,7 +193,13 @@ class SketchSurfaceProjectionSession:
             use_curtain=mode == 'intersection_curtain', preserve_skew=self.original_mode in SKEW_CURVE_MODES,
             preserve_trim=self.original_mode == CLOSEST_CYLINDER_TRIM,
             preserve_sector_arc=self.original_mode == CLOSEST_CYLINDER_SECTOR_ARC,
-            preserve_spatial=self.original_mode == CLOSEST_SPATIAL_CYLINDER)
+            preserve_spatial=self.original_mode == CLOSEST_SPATIAL_CYLINDER,
+            preserve_eccentric=self.original_mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
+            preserve_rectangle=self.original_mode == PLANAR_RECTANGLE_CLOSEST,
+            preserve_disk=self.original_mode == PLANAR_DISK_CLOSEST,
+            preserve_convex=self.original_mode == PLANAR_CONVEX_CLOSEST,
+            preserve_polygon=self.original_mode == PLANAR_POLYGON_CLOSEST,
+            preserve_annulus=self.original_mode == PLANAR_ANNULUS_CLOSEST)
         if self.original_mode is not None and link['direction_mode'] != self.original_mode:
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         return link, geometry
@@ -221,6 +232,8 @@ class SketchSurfaceProjectionSession:
                 rows, circular_results = [], []
                 for support, (link, geometry) in enumerate(pairs, 1):
                     topology = link.get('section_topology', ())
+                    if self.closest_guides and link['direction_mode'] in (PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                        self._closest_path_guides(self.lines[self.source], geometry.edges)
                     by_branch = {}
                     for name, edge in geometry.edges:
                         color = '#d77a22'
@@ -229,7 +242,7 @@ class SketchSurfaceProjectionSession:
                             color = ('#d77a22', '#39b5ab', '#bc85de', '#90b557')[(branch - 1) % 4]
                         actor = manager.draw_sketch_edge(edge, color, 5, pickable=False)
                         self.preview.append(actor)
-                        if link['direction_mode'] in ROUND_PATCH_PROJECTION_MODES:
+                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST):
                             circular_results.append(edge)
                             if self.closest_guides:
                                 self._closest_guides(self.lines[self.source], edge)
@@ -246,9 +259,14 @@ class SketchSurfaceProjectionSession:
                 if groups:
                     pieces = sum(len(chain['types']) for group in groups for chain in group)
                     chains = sum(map(len, groups))
-                    prompt = ('Intersection preview: {chains} curves, {pieces} native edges. Click Apply Intersection.'
-                              if self.face is not None or self.faces else
-                              'Intersection preview: {chains} curves, {pieces} native edges. Click to select.')
+                    if intersection:
+                        prompt = ('Intersection preview: {chains} curves, {pieces} native edges. Click Apply Intersection.'
+                                  if self.face is not None or self.faces else
+                                  'Intersection preview: {chains} curves, {pieces} native edges. Click to select.')
+                    else:
+                        prompt = ('Closest path preview: {chains} curves, {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Closest path preview: {chains} curves, {pieces} native edges. Click to select.')
                     manager.status_callback(self.translate(prompt).format(chains=chains, pieces=pieces))
                 elif circular_results and len(circular_results) == len(pairs):
                     unit = manager.document_units
@@ -295,6 +313,15 @@ class SketchSurfaceProjectionSession:
                                                        pickable=False)
                 self.preview.append(artist)
 
+    def _closest_path_guides(self, source, named_edges):
+        if not named_edges:
+            return
+        first, last = named_edges[0][1].position_at(0.), named_edges[-1][1].position_at(1.)
+        for point, target in ((source.position_at(0.), first), (source.position_at(1.), last)):
+            if (point - target).length > 1.e-6:
+                self.preview.append(self.manager.draw_sketch_edge(cad.Edge.make_line(point, target), '#85b6cf', 2,
+                                                                  pickable=False))
+
     def hover(self):
         if self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id):
             self.clear_preview()
@@ -334,7 +361,7 @@ class SketchSurfaceProjectionSession:
                     self.manager.plotter.render()
                 self.status('Select a curve from the second sketch (violet).' if self.sketch_pair
                             else 'Select the second support face (violet).' if self.face_pair
-                            else 'Now select a face on the target solid.')
+                            else 'Now select a face on the target body.')
             return False
         if (face := self._picked_target()) is not None:
             if self.multiple_faces and face in self.faces:

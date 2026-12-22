@@ -12,11 +12,12 @@ from UI.model.derive_solid import (
     read_derive_source, review_derive_update,
 )
 from UI.model.document_units import LENGTH_UNITS
+from UI.main.derive_parameter_dialog import DerivedParameterSelection, add_parameter_review
 from UI.model.feature_graph import FeatureGraph
 
 
 class DeriveBodySelectionDialog(QtWidgets.QDialog):
-    def __init__(self, source, units, parent=None, *, translate=str):
+    def __init__(self, source, units, parent=None, *, translate=str, graph=None):
         super().__init__(parent)
         self.setObjectName('deriveBodySelection')
         self.setWindowTitle(translate('Insert Derive'))
@@ -55,6 +56,10 @@ class DeriveBodySelectionDialog(QtWidgets.QDialog):
                 ' × '.join(f'{axis / factor:.6g}' for axis in (bounds.X, bounds.Y, bounds.Z))))
             self.table.setItem(row, 3, QtWidgets.QTableWidgetItem(f'{body.shape.volume / factor**3:.7g}'))
         layout.addWidget(self.table)
+        self.parameter_selection = DerivedParameterSelection(source, graph, self, translate=translate)
+        layout.addWidget(self.parameter_selection)
+        if source.user_parameters:
+            self.resize(690, 540)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.insert = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         self.insert.setText(translate('Link Selected Bodies'))
@@ -63,7 +68,11 @@ class DeriveBodySelectionDialog(QtWidgets.QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
-        self.table.itemChanged.connect(lambda _: self.insert.setEnabled(1 <= len(self.selected()) <= 16))
+        self.table.itemChanged.connect(self._selection_changed)
+        self.parameter_selection.table.itemChanged.connect(self._selection_changed)
+
+    def _selection_changed(self, *_):
+        self.insert.setEnabled(1 <= len(self.selected()) <= 16 and self.parameter_selection.validate())
 
     def selected(self):
         return tuple(body.identity for row, body in enumerate(self.source.bodies)
@@ -71,7 +80,7 @@ class DeriveBodySelectionDialog(QtWidgets.QDialog):
 
 
 class DeriveUpdateDialog(QtWidgets.QDialog):
-    def __init__(self, source, prior, rows, units, parent=None, *, translate=str):
+    def __init__(self, source, prior, rows, units, parent=None, *, translate=str, parameter_before=None, parameter_after=None):
         super().__init__(parent)
         self.setObjectName('deriveRevisionReview')
         self.setWindowTitle(translate('Review Derived Body Revision'))
@@ -93,7 +102,11 @@ class DeriveUpdateDialog(QtWidgets.QDialog):
             for c, text in enumerate((body.name, f'{old_volume / divisor:.7g}', f'{body.shape.volume / divisor:.7g}')):
                 self.table.setItem(r, c, QtWidgets.QTableWidgetItem(text))
         layout.addWidget(self.table)
-        note = QtWidgets.QLabel(translate('Updates only the selected bodies in this project. The source file will not change.'))
+        if parameter_before is not None:
+            self.parameter_review = add_parameter_review(layout, parameter_before, parameter_after, translate)
+            if self.parameter_review is not None:
+                self.resize(690, 510)
+        note = QtWidgets.QLabel(translate('Updates only the selected bodies and linked parameters. The source file will not change.'))
         note.setWordWrap(True)
         layout.addWidget(note)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -104,14 +117,14 @@ class DeriveUpdateDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
 
 
-def _choose_bodies(owner, source, units, tr, *, from_source=False):
-    dialog = DeriveBodySelectionDialog(source, units, owner.window, translate=tr)
+def _choose_bodies(owner, source, units, tr, *, from_source=False, graph=None):
+    dialog = DeriveBodySelectionDialog(source, units, owner.window, translate=tr, graph=graph)
     if from_source:
         dialog.setWindowTitle(tr('Derive to New Design'))
         dialog.insert.setText(tr('Create Linked Design'))
     try:
         if dialog.exec() == QtWidgets.QDialog.Accepted:
-            return dialog.selected()
+            return dialog.selected(), dialog.parameter_selection.selections()
         return None
     finally:
         dialog.deleteLater()
@@ -146,14 +159,14 @@ def derive_to_new_design(owner):
         if verified.revision != source.revision:
             raise ValueError('The source file changed after selection. Open Derive again.')
         baseline = FeatureGraph()
-        candidate, _ = prepare_derive_insert(baseline, source, selected)
+        candidate, _ = prepare_derive_insert(baseline, source, *selected)
         new = Document(title=tr('{name} (Derived)').format(name=Path(path).stem), dirty=True, state={
             'graph': candidate, 'current': candidate.latest_solid,
             'units': units, 'history': {'undo': [baseline.to_data()], 'redo': []},
         })
         if not documents.add(new, reuse_blank=False):
             return False
-        owner.report_status(tr('Opened a new unsaved design with {count} linked bodies.').format(count=len(selected)))
+        owner.report_status(tr('Opened a new unsaved design with {count} linked bodies.').format(count=len(selected[0])))
         return True
     except (OSError, RuntimeError, ValueError) as exc:
         owner.report_status(tr(str(exc)))
@@ -174,17 +187,19 @@ def insert_derive(owner):
         return False
     try:
         source = read_derive_source(path, _current_path(owner))
-        selected = _choose_bodies(owner, source, manager.document_units, tr)
+        selected = _choose_bodies(owner, source, manager.document_units, tr, graph=graph)
         if selected is None:
             return False
         if not _unchanged(owner, context, prior):
             raise ValueError('The project changed. Open the Derive command again.')
+        if read_derive_source(path, _current_path(owner)).revision != source.revision:
+            raise ValueError('The source file changed after selection. Open Derive again.')
         baseline = graph if graph is not None else FeatureGraph()
-        candidate, _ = prepare_derive_insert(baseline, source, selected)
+        candidate, _ = prepare_derive_insert(baseline, source, *selected)
         manager.install_parametric_graph(candidate, preserve_camera=part is not None)
         if graph is None:
             manager.graph_undo.append(baseline.to_data())
-        owner.report_status(tr('Inserted {count} linked derived bodies.').format(count=len(selected)))
+        owner.report_status(tr('Inserted {count} linked derived bodies.').format(count=len(selected[0])))
         return True
     except (OSError, RuntimeError, ValueError) as exc:
         owner.report_status(tr(str(exc)))
@@ -196,7 +211,7 @@ def _confirm_detach(owner, tr):
     box.setObjectName('deriveBreakReview')
     box.setWindowTitle(tr('Break Derive Link'))
     box.setTextFormat(QtCore.Qt.PlainText)
-    box.setText(tr('Keep the derived solids as local bodies and stop receiving source revisions?'))
+    box.setText(tr('Keep the derived solids and linked parameters as local data and stop receiving source revisions?'))
     box.setInformativeText(tr('The source file and current geometry will not change. Undo restores the Derive link.'))
     box.setStandardButtons(QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
     box.setDefaultButton(QtWidgets.QMessageBox.Cancel)
@@ -236,14 +251,16 @@ def derive_command(owner, feature_id, operation, *, viewport_review=False):
             args = step.parameters
             old_solids = graph.results[step.id].solids()[-len(selected):]
             rows = tuple((body, old.volume) for body, old in zip(selected, old_solids, strict=True))
-            dialog = DeriveUpdateDialog(source, args['revision'], rows, manager.document_units, owner.window, translate=tr)
+            dialog = DeriveUpdateDialog(source, args['revision'], rows, manager.document_units, owner.window,
+                                        translate=tr, parameter_before=args,
+                                        parameter_after=candidate.feature_step(feature_id).parameters)
             try:
                 result = owner.exec_viewport_tool(dialog) if viewport_review else dialog.exec()
                 if result != QtWidgets.QDialog.Accepted:
                     return False
             finally:
                 dialog.deleteLater()
-            if viewport_review and read_derive_source(path, _current_path(owner)).revision != source.revision:
+            if read_derive_source(path, _current_path(owner)).revision != source.revision:
                 raise ValueError('The saved design changed after preview. Review the revision again.')
         elif operation == 'detach':
             if not _confirm_detach(owner, tr):

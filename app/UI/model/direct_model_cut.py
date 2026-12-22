@@ -11,6 +11,8 @@ from UI.model.joint_origin import JOINT_ORIGIN_KINDS
 from UI.model.surface_body import SURFACE_KINDS
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.legacy_conversion import encode_body
+from UI.model.derive_parameters import PARAMETER_LINKS
+from UI.model.derive_parameter_pin import ParameterPin
 from UI.model.model_dimension_links import dependency_ids as dimension_dependency_ids
 
 
@@ -60,6 +62,11 @@ def analyze_direct_model_cut(graph, boundary_id):
 
     removed = tuple(features[:boundary_index])
     retained = tuple(features[boundary_index + 1:])
+    # User parameters have document-wide scope; their owner can precede
+    # every consuming operation without a geometric feature dependency.
+    # Do not silently detach reviewed revisions during a prefix freeze.
+    if any(PARAMETER_LINKS in item.parameters for item in (*removed,boundary)):
+        raise ValueError('Break the reviewed Derive parameter links before converting their history to direct modeling.')
     prefix_order = {item.id: index for index, item in enumerate((*removed, boundary))}
     removed_ids = {item.id for item in removed}
     blockers = []
@@ -154,6 +161,8 @@ def _confirmed_result(before, after, before_names, after_names):
                     return False
             return True
         return _coincident_face_summary(before, after)
+    if isinstance(before, ParameterPin):
+        return isinstance(after,ParameterPin) and before==after
     # A sketch's measurable profiles and open topology can be preserved only
     # if understood. Refuse unknown result types instead of assuming parity.
     if hasattr(before, 'profiles') and hasattr(after, 'profiles'):
@@ -192,7 +201,7 @@ def convert_to_direct_model(graph, boundary_id):
                              {'name': name, 'reference': describe_body(body)}
                              for name, body in zip(original_names, bodies, strict=True)
                          ]}, None)
-        candidate = FeatureGraph([frozen, *plan.retained], graph.parameters)
+        candidate = FeatureGraph([frozen, *plan.retained], graph.parameters, design_intent=graph.design_intent)
     except ValueError as exc:
         raise ValueError(f'The remaining timeline could not be rebuilt safely: {exc}') from exc
     for index, feature in enumerate((plan.boundary, *plan.retained)):

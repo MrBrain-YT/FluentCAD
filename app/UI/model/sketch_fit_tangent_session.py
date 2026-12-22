@@ -4,7 +4,7 @@ import pyvista as pv
 
 from UI.model.constraints import fit_spline
 from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
-from UI.model.sketch_fit_interior import interior_source, interior_tangent_graph
+from UI.model.sketch_fit_interior import INTERIOR_TANGENTS, fitted_tangent_slots, interior_source, interior_tangent_graph
 from UI.model.sketch_fit_curvature import FIT_CURVATURES, fitted_curvature_slots
 from UI.model.spline_tangent_basis import curve_with_interior_derivatives
 
@@ -18,20 +18,24 @@ class SketchFitTangentSession:
     def __init__(self, manager, index, end, *, interior=False):
         self.manager, self.index, self.end = manager, index, end
         self.interior = interior
-        self.graph = manager.history_edit_graph
+        self.graph, self.sketch_id = manager.history_edit_graph, manager.history_edit_id
         if interior:
-            _, entity, base, targets = interior_source(self.graph, manager.history_edit_id, index, end)
-            self.targets = dict(targets)
-            self.curvatures = fitted_curvature_slots(entity[FIT_CURVATURES], len(base.x)) if FIT_CURVATURES in entity else ()
-            current = curve_with_interior_derivatives(base, targets, self.curvatures)
+            _, entity, base, targets = interior_source(self.graph, self.sketch_id, index, end)
             t = base.x[end]
         else:
-            _, entity, base = tangent_source(self.graph, manager.history_edit_id, index, end)
-            current = base
+            _, entity, base = tangent_source(self.graph, self.sketch_id, index, end)
+            targets = (fitted_tangent_slots(entity[INTERIOR_TANGENTS], len(base.x), 2)
+                       if INTERIOR_TANGENTS in entity else ())
             t = base.x[0 if end == 0 else -1]
+        self.targets = dict(targets)
+        self.curvatures = fitted_curvature_slots(entity[FIT_CURVATURES], len(base.x)) if FIT_CURVATURES in entity else ()
+        current = curve_with_interior_derivatives(base, targets, self.curvatures)
         self.fit_curve = base
         self.fit_points = base(base.x)
-        self.samples = np.concatenate([np.linspace(start, stop, 24, endpoint=False)
+        # Native compact-basis corrections can introduce quarter-interval
+        # knots. Use a constant sampling partition that includes all of them,
+        # even when an edited handle is initially shape-neutral.
+        self.samples = np.concatenate([np.linspace(start, stop, 48, endpoint=False)
                                        for start, stop in zip(base.x, base.x[1:])] + [base.x[-1:]])
         self.sign = 1. if interior or end == 0 else -1.
         self.base = current(t)
@@ -84,7 +88,8 @@ class SketchFitTangentSession:
             else:
                 boundary = self.boundary.copy()
                 boundary[self.end] = derivative
-                curve = fit_spline(self.fit_points, self.fit_curve.x, boundary)
+                base = fit_spline(self.fit_points, self.fit_curve.x, boundary)
+                curve = curve_with_interior_derivatives(base, self.targets.items(), self.curvatures)
             local = curve(self.samples)
             world = (manager.active_center + local[:, :1] * manager.u_axis + local[:, 1:] * manager.v_axis)
             if self.curve_actor is None:
@@ -131,11 +136,12 @@ class SketchFitTangentSession:
             self._draw(self.initial, changed=False)
 
     def hover(self):
-        if not self.dragging or self.manager.history_edit_graph is not self.graph:
+        if not self.dragging or self.manager.history_edit_graph is not self.graph or self.manager.history_edit_id != self.sketch_id:
             return
         try:
             self._draw(self._pointer_derivative(), changed=True)
         except (ValueError, RuntimeError) as exc:
+            self._draw(self.initial, changed=False)
             self.manager.status_callback(str(exc))
 
     refresh_preview = hover
@@ -145,13 +151,13 @@ class SketchFitTangentSession:
             return False
         self.dragging = False
         manager = self.manager
-        if (manager.history_edit_graph is not self.graph
+        if (manager.history_edit_graph is not self.graph or manager.history_edit_id != self.sketch_id
                 or np.linalg.norm(manager.plotter.iren.get_event_position() - self.start_pixel) < 3):
             self._draw(self.initial, changed=False)
             return False
         try:
             edit = interior_tangent_graph if self.interior else tangent_graph
-            candidate = edit(self.graph, manager.history_edit_id, self.index, self.end, self._pointer_derivative())
+            candidate = edit(self.graph, self.sketch_id, self.index, self.end, self._pointer_derivative())
         except (ValueError, RuntimeError) as exc:
             self._draw(self.initial, changed=False)
             manager.status_callback(str(exc))

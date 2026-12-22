@@ -20,7 +20,7 @@ def tangent_endpoints(graph, sketch_id, point):
 
 def tangent_source(graph, sketch_id, index, end):
     # Fit point insertion already protects unstable span/profile identities.
-    params, entity, curve = insertion_source(graph, sketch_id, index, inserting=False)
+    params, entity, curve = insertion_source(graph, sketch_id, index, inserting=False, allow_interior=True)
     if type(end) is not int or end not in (0, 1):
         raise ValueError('Choose the first or last fit point.')
     return params, entity, curve

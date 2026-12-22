@@ -38,8 +38,6 @@ def interior_source(graph, sketch_id, index, station):
     params, entity, base = insertion_source(graph, sketch_id, index, inserting=False, allow_interior=True)
     if type(station) is not int or not 1 <= station < len(base.x) - 1:
         raise ValueError('Choose an interior fit point for an interior tangent.')
-    if entity.get('fit_end_tangents') is not None:
-        raise ValueError('Deactivate endpoint tangent handles before editing an interior handle.')
     slots = entity.get(INTERIOR_TANGENTS)
     targets = fitted_tangent_slots(slots, len(base.x), 2) if slots is not None else []
     return params, entity, base, targets

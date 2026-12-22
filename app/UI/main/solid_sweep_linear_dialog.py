@@ -13,6 +13,7 @@ from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
 from UI.main.solid_sweep_source_picker import SweepSourcePicker
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import Feature
+from UI.model.solid_sweep_translation import TRANSLATION_MODE
 from UI.model.solid_sweep_linear import (
     ALIGN_AXIS, BOOLEAN, LINEAR_SOLID_SWEEP, PERPENDICULAR_ENDS,
 )
@@ -70,6 +71,15 @@ class SolidSweepDialog(QtWidgets.QDialog):
             self.direction.addItem(translate('Align local {axis} with path').format(axis=axis), axis)
         self.direction.setCurrentIndex(max(0, self.direction.findData(self.params.get(ALIGN_AXIS))))
         form.addRow(translate('Tool orientation'), self.direction)
+        self.translation = QtWidgets.QComboBox()
+        self.translation.setObjectName('solidSweepTranslation')
+        self.translation.addItem(translate('Standard'), None)
+        self.translation.addItem(translate('Nonconvex polyhedral tool'), 'polyhedral')
+        self.translation.addItem(translate('Axial constant-section prism'), 'axial_prism')
+        self.translation.addItem(translate('Transverse circle or ellipse prism'), 'transverse_round')
+        self.translation.setCurrentIndex(max(0, self.translation.findData(self.params.get(TRANSLATION_MODE))))
+        self.translation.setToolTip(translate('Polyhedral supports holes and concave planar walls. Axial prism keeps the complete planar cross-section. Transverse round tools can have circular or elliptical holes.'))
+        form.addRow(translate('Translation mode'), self.translation)
         self.extent = QtWidgets.QComboBox()
         self.extent.addItem(translate('Full Extents'), False)
         self.extent.addItem(translate('Perpendicular to Path'), True)
@@ -112,7 +122,7 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.finished.connect(self.timer.stop)
         self.fraction.valueChanged.connect(self.queue)
         self.reverse.toggled.connect(self.queue)
-        for field in (self.direction, self.extent, self.operation, self.target):
+        for field in (self.direction, self.translation, self.extent, self.operation, self.target):
             field.currentIndexChanged.connect(self.queue)
 
     def _selection_row(self, label, widget, reset):
@@ -177,6 +187,8 @@ class SolidSweepDialog(QtWidgets.QDialog):
         path.apply(args)
         if not path.ball and (axis := self.direction.currentData()):
             args[ALIGN_AXIS] = axis
+        if not path.ball and (mode := self.translation.currentData()):
+            args[TRANSLATION_MODE] = mode
         if not path.ring and self.extent.currentData():
             args[PERPENDICULAR_ENDS] = True
         if (operation := self.operation.currentData()) is not None:
@@ -214,6 +226,7 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.curve_field, self.source.paths.currentData() in self.source.catalog)
         self.form.setRowVisible(self.target_field, self.operation.currentData() is not None)
         self.form.setRowVisible(self.direction, not self.source.is_sphere())
+        self.form.setRowVisible(self.translation, not self.source.is_sphere())
         for widget in (self.extent, self.reverse, self.fraction):
             self.form.setRowVisible(widget, not (path and path.ring))
         show = self.show_preview.isChecked()

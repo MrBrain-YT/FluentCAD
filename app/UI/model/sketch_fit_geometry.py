@@ -38,3 +38,25 @@ def transform_fit_geometry(entity, names, *, angle=0., factor=1.):
                                for value in entity[key]]
     if factor != 1. and 'fit_curvatures' in entity:
         entity['fit_curvatures'] = [None if value is None else value / factor for value in entity['fit_curvatures']]
+
+
+MIXED_FIT_HANDLES_ARCHIVE = 326
+
+
+def has_mixed_fit_handles(records):
+    # Detect the newly supported combination in one entity, not across entities.
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get('features'), list):
+            continue
+        for row in record['features']:
+            if not isinstance(row, dict) or row.get('kind') != 'planar_sketch':
+                continue
+            args = row.get('parameters')
+            if not isinstance(args, dict) or not isinstance(args.get('entities'), list):
+                continue
+            if any(isinstance(entity, dict) and entity.get('type') == 'fit_spline'
+                   and 'fit_end_tangents' in entity
+                   and ('fit_interior_tangents' in entity or 'fit_curvatures' in entity)
+                   for entity in args['entities']):
+                return True
+    return False

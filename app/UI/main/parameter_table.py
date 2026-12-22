@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.model_parameter_table import ModelParameterTable
 from UI.main.parameter_csv_dialog import ParameterCsvSelectionDialog
 from UI.model.expressions import expression_dependencies
+from UI.model.derive_parameters import linked_parameter_owners
 from UI.model.feature_graph import FeatureGraph, resolve_parameters
 from UI.model.inline_parameters import reserved_reference_names
 from UI.model.parameter_csv import encode_parameter_csv, read_parameter_csv
@@ -21,6 +22,7 @@ FAVORITE, NAME, EXPRESSION, VALUE, UNITS, COMMENT, USED_BY = range(7)
 RANK = QtCore.Qt.UserRole + 1
 NUMERIC_VALUE = QtCore.Qt.UserRole + 2
 TEXT_PARAMETER = QtCore.Qt.UserRole + 3
+LINKED_PARAMETER = QtCore.Qt.UserRole + 4
 
 
 class FavoriteItem(QtWidgets.QTableWidgetItem):
@@ -103,6 +105,7 @@ class ParametersDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
         self.original_expressions = graph.parameters
         annotations = self.original_expressions.annotations
+        self.linked_owners = linked_parameter_owners(graph.features)
         for name, value in self.original_expressions.items():
             info = annotations.get(name, {})
             self.insert_user(name, value, info)
@@ -179,8 +182,18 @@ class ParametersDialog(QtWidgets.QDialog):
 
     def insert_user(self, name, value, annotation):
         literal = isinstance(value, dict)
-        return self.insert(name, value['text'] if literal else str(value), is_text=literal,
+        item = self.insert(name, value['text'] if literal else str(value), is_text=literal,
                            comment=annotation.get('comment', ''), favorite=annotation.get('favorite', False))
+        if name in self.linked_owners:
+            step, record = self.linked_owners[name]
+            row = item.row()
+            item.setData(LINKED_PARAMETER, name)
+            tooltip = f"{step.parameters['basename']} · {record['source']} · {step.parameters['revision'][:12]}"
+            for col in (NAME, EXPRESSION):
+                cell = self.table.item(row, col)
+                cell.setFlags(cell.flags() & ~QtCore.Qt.ItemIsEditable)
+                cell.setToolTip(tooltip)
+        return item
 
     def add_text_parameter(self):
         self.search.clear()
@@ -193,7 +206,7 @@ class ParametersDialog(QtWidgets.QDialog):
         if column != EXPRESSION:
             return
         item = self.table.item(row, column)
-        if not item.data(TEXT_PARAMETER):
+        if not item.data(TEXT_PARAMETER) or self.table.item(row, NAME).data(LINKED_PARAMETER):
             return
         value, accepted = QtWidgets.QInputDialog.getMultiLineText(self, 'Edit Text Parameter', 'Literal text:', item.text())
         if accepted:
@@ -302,7 +315,8 @@ class ParametersDialog(QtWidgets.QDialog):
         return used
 
     def refresh(self):
-        rows = self.editable_rows()
+        rows = self.editable_rows() + [row for row in range(self.table.rowCount())
+                                      if self.table.item(row, NAME).data(LINKED_PARAMETER)]
         self.parameters = None
         error = ''
         try:
@@ -312,6 +326,9 @@ class ParametersDialog(QtWidgets.QDialog):
                 name = self.table.item(row, NAME).text().strip()
                 if not IDENTIFIER.fullmatch(name):
                     raise ValueError(f'Row {row + 1} needs a parameter name, such as width or base_height.')
+                linked_name = self.table.item(row, NAME).data(LINKED_PARAMETER)
+                if linked_name and linked_name != name:
+                    raise ValueError('A linked parameter cannot be renamed.')
                 if name in values or name in reserved:
                     raise ValueError(f'The parameter name {name} is already in use.')
                 item = self.table.item(row, EXPRESSION)
@@ -325,6 +342,9 @@ class ParametersDialog(QtWidgets.QDialog):
                     'comment': self.table.item(row, COMMENT).text(),
                     'favorite': self.table.item(row, FAVORITE).checkState() == QtCore.Qt.Checked,
                 }
+            from UI.model.derive_parameters import validate_linked_parameters
+
+            validate_linked_parameters(self.graph.features, values)
             parameters = ParameterExpressions(values, annotations)
             key = tuple(values.items())
             if key != self._resolved_key:
@@ -360,7 +380,11 @@ class ParametersDialog(QtWidgets.QDialog):
                 if quantity is not None and not quantity.implicit:
                     units = {(1, 0): 'mm', (0, 1): 'deg', (0, 0): 'Unitless'}.get(quantity.dimension, 'Derived units')
                 self.table.item(row, UNITS).setText(units)
-                self.table.item(row, USED_BY).setText(', '.join(dict.fromkeys(uses.get(name, ()))))
+                entries = list(uses.get(name, ()))
+                if name in self.linked_owners:
+                    step, record = self.linked_owners[name]
+                    entries.insert(0, f"{step.parameters['basename']} · {record['source']}")
+                self.table.item(row, USED_BY).setText(', '.join(dict.fromkeys(entries)))
         self._resort()
         if self.model_parameters.rows:
             self.model_parameters.refresh_values(resolved)

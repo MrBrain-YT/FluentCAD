@@ -10,11 +10,13 @@ from UI.model.derive_sketch import (
     prepare_derive_sketch_update, read_derive_sketch_source,
 )
 from UI.model.document_units import LENGTH_UNITS
+from UI.main.derive_parameter_dialog import DerivedParameterSelection, add_parameter_review
+from UI.model.derive_parameters import PARAMETER_LINKS
 from UI.model.feature_graph import FeatureGraph
 
 
 class DerivedSketchChoice(QtWidgets.QDialog):
-    def __init__(self, source, units, parent=None, *, translate=str):
+    def __init__(self, source, units, parent=None, *, translate=str, graph=None):
         super().__init__(parent)
         self.source = source
         self.setObjectName('derivedSketchChoice')
@@ -49,6 +51,10 @@ class DerivedSketchChoice(QtWidgets.QDialog):
                     cell.setToolTip(sketch.identity)
                 self.table.setItem(row, column, cell)
         layout.addWidget(self.table)
+        self.parameter_selection = DerivedParameterSelection(source, graph, self, translate=translate)
+        layout.addWidget(self.parameter_selection)
+        if source.user_parameters:
+            self.resize(690, 540)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.accept_button = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         self.accept_button.setText(translate('Link Selected Sketch'))
@@ -56,8 +62,12 @@ class DerivedSketchChoice(QtWidgets.QDialog):
         self.buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        self.table.itemSelectionChanged.connect(lambda: self.accept_button.setEnabled(self.identity() is not None))
+        self.table.itemSelectionChanged.connect(self._selection_changed)
+        self.parameter_selection.table.itemChanged.connect(self._selection_changed)
         layout.addWidget(self.buttons)
+
+    def _selection_changed(self, *_):
+        self.accept_button.setEnabled(self.identity() is not None and self.parameter_selection.validate())
 
     def identity(self):
         row = self.table.currentRow()
@@ -94,16 +104,19 @@ def insert_derived_sketch(owner):
         return False
     try:
         source = read_derive_sketch_source(path, _current_path(owner))
-        dialog = DerivedSketchChoice(source, manager.document_units, owner.window, translate=tr)
+        dialog = DerivedSketchChoice(source, manager.document_units, owner.window, translate=tr, graph=graph)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or (identity := dialog.identity()) is None:
                 return False
+            parameter_selections = dialog.parameter_selection.selections()
         finally:
             dialog.deleteLater()
         if not _unchanged(owner, context, prior):
             raise ValueError('The project changed. Open the Derive command again.')
+        if read_derive_sketch_source(path, _current_path(owner)).revision != source.revision:
+            raise ValueError('The source file changed after selection. Open Derive again.')
         baseline = graph if graph is not None else FeatureGraph()
-        candidate, key = prepare_derive_sketch_insert(baseline, source, identity)
+        candidate, key = prepare_derive_sketch_insert(baseline, source, identity, parameter_selections)
         manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=part is not None)
         if graph is None:
             manager.graph_undo.append(baseline.to_data())
@@ -148,14 +161,38 @@ def derived_sketch_command(owner, identity, operation):
             if args['frame'] != candidate.feature_step(identity).parameters['frame']:
                 lines.append(tr('The sketch plane position or orientation changed.'))
             lines.append(tr('The source file will not be changed.'))
-            if not _review(owner, name='Review Derived Sketch Revision',
-                           text=tr('{name}\nPinned: {old} → reviewed: {new}').format(
-                               name=source.basename, old=args['revision'][:12], new=source.revision[:12]),
-                           details='\n'.join(lines), button='Apply Update'):
+            title = tr('{name}\nPinned: {old} → reviewed: {new}').format(
+                name=source.basename, old=args['revision'][:12], new=source.revision[:12])
+            if PARAMETER_LINKS in args:
+                dialog = QtWidgets.QDialog(owner.window)
+                dialog.setWindowTitle(tr('Review Derived Sketch Revision'))
+                dialog.resize(690, 380)
+                layout = QtWidgets.QVBoxLayout(dialog)
+                for text in (title, '\n'.join(lines)):
+                    label = QtWidgets.QLabel(text)
+                    label.setTextFormat(QtCore.Qt.PlainText)
+                    label.setWordWrap(True)
+                    layout.addWidget(label)
+                add_parameter_review(layout, args, candidate.feature_step(identity).parameters, tr)
+                buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+                buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(tr('Apply Update'))
+                buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+                buttons.accepted.connect(dialog.accept)
+                buttons.rejected.connect(dialog.reject)
+                layout.addWidget(buttons)
+                try:
+                    if dialog.exec() != QtWidgets.QDialog.Accepted:
+                        return False
+                finally:
+                    dialog.deleteLater()
+            elif not _review(owner, name='Review Derived Sketch Revision', text=title,
+                             details='\n'.join(lines), button='Apply Update'):
                 return False
+            if read_derive_sketch_source(path, _current_path(owner)).revision != source.revision:
+                raise ValueError('The saved design changed after preview. Review the revision again.')
         elif operation == 'detach':
             if not _review(owner, name='Break Derived Sketch Link',
-                           text=tr('Keep this as an editable local sketch and stop updating it from the source?'),
+                           text=tr('Keep this sketch and linked parameters as editable local data and stop updating from the source?'),
                            details=tr('Dependent features keep their sketch. Undo restores the link. The source file is not edited.'),
                            button='Break Link'):
                 return False

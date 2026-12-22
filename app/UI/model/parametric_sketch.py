@@ -529,16 +529,16 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                                 for vector in end_tangents]
             interior = entity.get('fit_interior_tangents')
             if 'fit_interior_tangents' in entity:
-                if closed_fit or end_tangents is not None:
-                    raise ValueError('Interior tangent handles require an open spline without endpoint handles.')
+                if closed_fit:
+                    raise ValueError('Interior tangent handles require an open spline.')
                 from UI.model.sketch_fit_interior import fitted_tangent_slots
                 x_axis, y_axis = np.asarray(tuple(plane.x_dir)), np.asarray(tuple(plane.y_dir))
                 interior = [(station, vector[0]*x_axis + vector[1]*y_axis)
                             for station, vector in fitted_tangent_slots(interior, len(control), 2)]
             curvature = None
             if 'fit_curvatures' in entity:
-                if closed_fit or end_tangents is not None:
-                    raise ValueError('Curvature targets require an open spline without endpoint handles.')
+                if closed_fit:
+                    raise ValueError('Curvature targets require an open spline.')
                 from UI.model.sketch_fit_curvature import fitted_curvature_slots
                 curvature = fitted_curvature_slots(entity['fit_curvatures'], len(control))
             period = entity.get('fit_period')

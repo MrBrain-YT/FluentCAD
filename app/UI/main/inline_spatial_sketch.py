@@ -9,9 +9,9 @@ from PySide6 import QtCore, QtWidgets
 from UI.model.inline_spatial_geometry import (CURVE_MINIMUM, MAX_SPATIAL_POINTS, MAX_SPATIAL_CURVES,
                                               spatial_curve_edges)
 from UI.model.feature_graph import FeatureGraph
+from UI.main.spatial_sketch_manipulator import PLANE_AXES, SpatialSketchManipulator, handle_hint
 
 
-PLANE_AXES = {'XY': (0, 1, 2), 'XZ': (0, 2, 1), 'YZ': (1, 2, 0)}
 CURVE_TITLES = {'line': 'Line', 'arc': '3-point arc', 'fit_spline': 'Fit-point spline'}
 
 
@@ -25,7 +25,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.kind = self.identity = None
         self.points = []
         self.pending_preview = None
-        self.triad_actors = []
+        self.manipulator = None
         self._display_record_ids = ()
         self.checkbox = QtWidgets.QCheckBox('3D Sketch')
         self.checkbox.setToolTip('Draw spatial curves in this sketch without finishing it')
@@ -233,9 +233,13 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self._update_preview(None)
         manager.plotter.render()
 
+    @property
+    def can_lock_axis(self):
+        return self.active and bool(self.points)
+
     def _sync_axis_lock(self):
         axes = PLANE_AXES[self.plane.currentText()][:2]
-        available = self.kind == 'line' and bool(self.points)
+        available = self.can_lock_axis
         for index in range(1, self.axis_lock.count()):
             self.axis_lock.model().item(index).setEnabled(available and index - 1 in axes)
         if not available or self.axis_lock.currentData() not in (-1, *axes):
@@ -321,35 +325,72 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             actor.SetVisibility(True)
 
     def _show_anchor(self, *, render=True):
-        plotter = self.manager.plotter
-        for actor in self.triad_actors:
-            plotter.remove_actor(actor, render=False)
-        self.triad_actors.clear()
         if self.active:
+            if self.manipulator is None:
+                self.manipulator = SpatialSketchManipulator(
+                    self.manager.plotter, overlay_renderer=self.manager._viewport_overlay_renderer())
             origin, axes = self.basis()
             center = origin + self.anchor @ axes
-            size = max(.5, plotter.camera.parallel_scale * .10)
-            plane_axes = PLANE_AXES[self.plane.currentText()][:2]
-            locked = self.axis_lock.currentData()
-            emphasized = (locked,) if locked in plane_axes else plane_axes
-            for i, color in enumerate(('#d46460', '#53ac74', '#627ee4')):
-                mesh = pv.lines_from_points(np.asarray([center, center + size * axes[i]]))
-                self.triad_actors.append(plotter.add_mesh(mesh, color=color, line_width=3 if i in emphasized else 1,
-                                            pickable=False, reset_camera=False, render=False))
+            self.manipulator.configure(center, axes, self.plane.currentText(), self.axis_lock.currentData(),
+                                       axes_interactive=self.can_lock_axis)
+        elif self.manipulator is not None:
+            self.manipulator.close()
+            self.manipulator = None
         if render:
-            plotter.render()
+            self.manager.plotter.render()
+
+    def _handle_at_cursor(self):
+        if self.manipulator is None or not self.active:
+            return None
+        return self.manipulator.hit(self.manager.plotter.iren.get_event_position(),
+                                    allow_axes=self.can_lock_axis)
+
+    def _choose_handle(self, handle):
+        if handle.kind == 'plane':
+            plane, locked = handle.value, -1
+        else:
+            plane = self.manipulator.axis_plane(handle.value)
+            if plane is None:
+                self.manager.status_callback('Rotate the view to expose a drawing plane for this axis.')
+                return False
+            locked = -1 if self.axis_lock.currentData() == handle.value and self.plane.currentText() == plane else handle.value
+        # The palette may deliberately look at a plane. Choosing a canvas
+        # manipulator target instead preserves the user's current 3D view.
+        with QtCore.QSignalBlocker(self.plane), QtCore.QSignalBlocker(self.axis_lock):
+            self.plane.setCurrentText(plane)
+            self._sync_axis_lock()
+            self.axis_lock.setCurrentIndex(self.axis_lock.findData(locked))
+        self.manipulator.set_hover(None)
+        self._update_preview(None)
+        self._show_anchor()
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        status = ('3D drawing plane: {plane}. Axis lock: {axis}.' if locked >= 0 else
+                  '3D drawing plane: {plane}.')
+        self.manager.status_callback(translate(status).format(plane=plane, axis='XYZ'[locked] if locked >= 0 else ''))
+        return True
 
     def hover(self):
-        if not self.points:
-            return
-        try:
-            self._update_preview(self._point_at_cursor())
-        except ValueError:
+        target = self._handle_at_cursor()
+        if self.manipulator is not None and self.manipulator.set_hover(target):
+            if target is not None:
+                message, label = handle_hint(target)
+                translate = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                self.manager.status_callback(f'{label}: {translate(message)}')
+            else:
+                self.manager.status_callback('Pick the next 3D point or enter its coordinates.')
+        if target is not None or not self.points:
             self._update_preview(None)
+        else:
+            try:
+                self._update_preview(self._point_at_cursor())
+            except ValueError:
+                self._update_preview(None)
         self.manager.plotter.render()
 
     def click(self):
         try:
+            if (target := self._handle_at_cursor()) is not None:
+                return self._choose_handle(target)
             return self.add_point(self._point_at_cursor())
         except (ValueError, RuntimeError) as exc:
             self.manager.status_callback(str(exc))

@@ -4,6 +4,7 @@ import math
 import build123d as cad
 import numpy as np
 from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
 from OCP.Geom import Geom_Ellipse, Geom_TrimmedCurve
@@ -16,8 +17,10 @@ from UI.model.curve_spans import make_curve_edge, native_curve
 
 PLANAR_CURVE_KINDS = (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
 SOURCE_KINDS = (cad.GeomType.LINE, *PLANAR_CURVE_KINDS)
+FREEFORM_SECTION_KINDS = (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+FREEFORM_SECTION_ARCHIVE = 322
 CURTAIN_KINDS = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE,
-                 cad.GeomType.TORUS)
+                 cad.GeomType.TORUS, *FREEFORM_SECTION_KINDS)
 _MIN_LENGTH = 1.e-6
 _MAX_SPAN = 100_000.
 _MAX_TOLERANCE = 2.e-6
@@ -66,11 +69,26 @@ def _check_face(face):
         raise ValueError('Select a valid target face.')
     if len(face.edges()) > _MAX_BOUNDARIES:
         raise ValueError('Select a target face with no more than 96 boundary edges.')
+    if face.geom_type in FREEFORM_SECTION_KINDS:
+        adaptor = BRepAdaptor_Surface(face.wrapped, True)
+        surface = adaptor.Bezier() if face.geom_type == cad.GeomType.BEZIER else adaptor.BSpline()
+        # The kernel must intersect complete finite native surfaces. Keep the
+        # input degree/poles bounded, with positive finite rational weights.
+        nu, nv = surface.NbUPoles(), surface.NbVPoles()
+        if (not 2 <= nu <= 64 or not 2 <= nv <= 64 or nu * nv > 1024
+                or not 1 <= surface.UDegree() <= 12 or not 1 <= surface.VDegree() <= 12):
+            raise ValueError('The freeform intersection support exceeds its native degree or control-net limit.')
+        for i in range(1, nu + 1):
+            for j in range(1, nv + 1):
+                point, weight = surface.Pole(i, j).Coord(), surface.Weight(i, j)
+                if (not all(math.isfinite(value) and abs(value) <= _MAX_SPAN * 10 for value in point)
+                        or not math.isfinite(weight) or not 1.e-6 <= weight <= 1.e6):
+                    raise ValueError('The freeform intersection support has an invalid pole or weight.')
 
 
-def _require_valid_edge(edge):
+def _require_valid_edge(edge, *, kernel_tolerance=_MAX_TOLERANCE):
     if (edge.geom_type not in SOURCE_KINDS or not edge.is_valid or not math.isfinite(edge.length)
-            or edge.length <= _MIN_LENGTH or BRep_Tool.Tolerance_s(edge.wrapped) > _MAX_TOLERANCE):
+            or edge.length <= _MIN_LENGTH or BRep_Tool.Tolerance_s(edge.wrapped) > kernel_tolerance):
         raise ValueError('Could not construct a nondegenerate native curve within the geometry tolerance.')
 
 
@@ -222,7 +240,7 @@ def project_curve_to_plane(edge, source_normal, face, direction, *, forward=Fals
 def intersect_sketch_curtain(edge, source_normal, target):
     """Intersect the source's bounded normal extrusion with one trimmed face."""
     if target.geom_type not in CURTAIN_KINDS:
-        raise ValueError('Choose a trimmed planar, cylindrical, conical, spherical or toroidal face.')
+        raise ValueError('Choose a trimmed analytic, Bézier or B-spline face.')
     if target.geom_type == cad.GeomType.PLANE:
         return project_curve_to_plane(edge, source_normal, target, source_normal, clip=True)
     _check_face(target)
@@ -258,12 +276,24 @@ def _section_edge(first, second, *, all_pieces=False):
         raise ValueError('Intersection Curve requires exactly one native edge; split branches and seams are not supported.')
     if not 1 <= len(pieces) <= 16:
         raise ValueError('The intersection needs between 1 and 16 native edges.')
+    freeform = any(face.geom_type in FREEFORM_SECTION_KINDS for face in (first, second))
     for piece in pieces:
-        _require_valid_edge(piece)
+        # OCCT's native freeform section defaults to a 0.000005 mm edge
+        # tolerance. Never edit that tolerance downward
+        # to pass validation: check the tighter witness distance separately.
+        _require_valid_edge(piece, kernel_tolerance=5.1e-6 if freeform else _MAX_TOLERANCE)
     if any(all(vertex.distance_to(piece) > _MAX_TOLERANCE for piece in pieces) for vertex in shape.vertices()):
         raise ValueError('The section includes disconnected tangent points.')
     for result in pieces:
-        for station in (0., .125, .25, .375, .5, .625, .75, .875, 1.):
+        if freeform:
+            if not BRep_Tool.SameParameter_s(result.wrapped):
+                raise ValueError('The freeform section has no consistent native surface parameterization.')
+            if result.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE):
+                control = native_curve(result)[0]
+                if control.NbPoles() > 256 or control.Degree() > 12:
+                    raise ValueError('The freeform section exceeds its native curve complexity limit.')
+        stations = tuple(i / 32. for i in range(33)) if freeform else (0., .125, .25, .375, .5, .625, .75, .875, 1.)
+        for station in stations:
             point = result.position_at(station)
             witness = cad.Vertex(*tuple(point))
             if max(witness.distance_to(first), witness.distance_to(second)) > _MAX_TOLERANCE:
@@ -311,7 +341,7 @@ def intersect_two_sketch_curves(edge, source_normal, other, other_normal, *, all
 def intersect_sketch_curtain_pieces(edge, source_normal, target):
     """Preserve every finite crossing edge, including native seam pieces."""
     if target.geom_type not in CURTAIN_KINDS:
-        raise ValueError('Choose a trimmed planar, cylindrical, conical, spherical or toroidal face.')
+        raise ValueError('Choose a trimmed analytic, Bézier or B-spline face.')
     _check_face(target)
     frame = _source_frame(edge, source_normal)
     if target.geom_type == cad.GeomType.PLANE:
@@ -325,7 +355,7 @@ def intersect_trimmed_faces(first, second):
     """Section of two finite model faces with a native transverse orientation."""
     for face in (first, second):
         if face.geom_type not in CURTAIN_KINDS:
-            raise ValueError('Choose two planar, cylindrical, conical, spherical or toroidal faces.')
+            raise ValueError('Choose two trimmed analytic, Bézier or B-spline faces.')
         _check_face(face)
         _station_range(face, cad.Plane(origin=face.center()))
     if first.is_same(second):

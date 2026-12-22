@@ -11,6 +11,11 @@ from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES
 from UI.model.document_mesh_cone import fit_conical_mesh
 from UI.model.document_mesh_prism_fit import fit_prism_mesh
 from UI.model.document_mesh_polygonal_prism import fit_polygonal_prism
+from UI.model.document_mesh_planar_regions import fit_planar_regions
+from UI.model.document_mesh_orthogonal_fit import fit_orthogonal_regions
+from UI.model.document_mesh_grouped_fit import fit_grouped_planar_regions
+from UI.model.document_mesh_group_plane_fit import fit_group_planes
+from UI.model.document_mesh_planar_large import MAX_PLANAR_TRIANGLES
 from UI.model.document_mesh_sphere import fit_spherical_mesh
 from UI.model.document_mesh_torus import fit_toroidal_mesh
 from UI.model.document_units import LENGTH_UNITS
@@ -37,6 +42,10 @@ class MeshPrismaticOptions(QtWidgets.QDialog):
         self.mode.addItem(translate('Cone with an apex'), 'cone')
         self.mode.addItem(translate('Closed ring torus'), 'torus')
         self.mode.addItem(translate('Concave polygonal prism'), 'polygonal')
+        self.mode.addItem(translate('Planar regions (polyhedral solid)'), 'planar_regions')
+        self.mode.addItem(translate('Orthogonal regions (fit within tolerance)'), 'orthogonal_regions')
+        self.mode.addItem(translate('Planar regions by mesh face groups'), 'grouped_planar_regions')
+        self.mode.addItem(translate('Fit planar face groups within tolerance'), 'fit_group_planes')
         layout.addRow(translate('Analytic shape'), self.mode)
         info = QtWidgets.QLabel(self)
         info.setTextFormat(QtCore.Qt.PlainText)
@@ -49,9 +58,20 @@ class MeshPrismaticOptions(QtWidgets.QDialog):
             'Use a closed cone with one flat circular base and one centered point. Use Axial for a truncated cone.',
             'Use a closed torus sampled on a regular grid in both circular directions. Twisted grids are not supported.',
             'Use matching polygonal profiles on both ends. Concavities and up to eight straight through-openings are supported.',
+            'Merge coplanar triangles into native faces, keeping creases and holes. Curved surfaces are not inferred.',
+            'Fit near-orthogonal planar supports with at most two degrees of normal deviation. Review the maximum vertex displacement before creating a solid.',
+            'Preserve authored mesh face-group boundaries as native face boundaries. Physical creases and disconnected regions remain separate.',
+            'Fit each connected source group to one near-planar surface, with arbitrary stable crease angles and a verified displacement limit.',
         )
+        if source.geometry.triangle_count > MAX_FACETED_TRIANGLES:
+            for index in range(self.mode.count()):
+                self.mode.model().item(index).setEnabled(self.mode.itemData(index) in ('planar_regions','orthogonal_regions','grouped_planar_regions','fit_group_planes'))
+            self.mode.setCurrentIndex(self.mode.findData('planar_regions'))
+        if not source.face_groups:
+            for key in ('grouped_planar_regions','fit_group_planes'):
+                self.mode.model().item(self.mode.findData(key)).setEnabled(False)
         self.mode.currentIndexChanged.connect(lambda value: info.setText(translate(helps[value])))
-        info.setText(translate(helps[0]))
+        info.setText(translate(helps[self.mode.currentIndex()]))
         self.limit = QtWidgets.QDoubleSpinBox(self)
         self.limit.setObjectName('meshPrismaticTolerance')
         self.limit.setDecimals(10)
@@ -107,6 +127,24 @@ def _review_details(candidate, mode, text, units):
             count=candidate.outer_sides, height=candidate.height / divisor, unit=units)]
         rows.extend(text('Opening {index}: {sides} straight sides').format(index=i, sides=sides)
                     for i, sides in enumerate(candidate.openings, 1))
+    elif mode in ('planar_regions','orthogonal_regions','grouped_planar_regions','fit_group_planes'):
+        caption = text('Verified planar regions')
+        rows = [text('{triangles} source triangles → {faces} planar faces').format(
+            triangles=candidate.source_triangles, faces=candidate.planar_faces),
+            text('Removed internal seams: {count}').format(count=candidate.removed_seams),
+            text('Openings in planar faces: {count}').format(count=candidate.openings)]
+        if mode in ('grouped_planar_regions','fit_group_planes'):
+            rows.extend(text('Group {group}: {faces} native faces · {triangles} triangles · {area:.6g} {unit}²').format(
+                group=group+1,faces=faces,triangles=triangles,area=area/divisor**2,unit=units)
+                for group,faces,triangles,area in candidate.group_summary())
+        if mode in ('orthogonal_regions','fit_group_planes'):
+            rows.extend((text('Maximum source vertex movement: {value:.6g} {unit}').format(
+                value=candidate.vertex_displacement/divisor, unit=units),
+                text('Maximum source normal deviation: {value:.6g}°').format(value=candidate.normal_deviation_deg)))
+        if mode=='fit_group_planes':
+            rows.extend(text('Group {group} area: {before:.6g} → {after:.6g} {unit}²').format(
+                group=group+1,before=before/divisor**2,after=after/divisor**2,unit=units)
+                for group,before,after in candidate.area_comparison())
     else:
         caption = text('Prism cross-section')
         rows = [text('{count} straight sides · {height:.6g} {unit} high').format(
@@ -140,8 +178,8 @@ def convert_prismatic_mesh(commands):
         owner.report_status(text(str(exc)))
         return False
     pose_witness = scene.presentation(source.identity)
-    if not 4 <= source.geometry.triangle_count <= MAX_FACETED_TRIANGLES:
-        owner.report_status(text('Faceted conversion supports 4–1200 triangles.'))
+    if not 4 <= source.geometry.triangle_count <= MAX_PLANAR_TRIANGLES:
+        owner.report_status(text('Planar-region reconstruction supports up to 20,000 triangles.'))
         return False
     graph, part, units, plotter = manager.parametric_graph, manager.current_part, manager.document_units, owner.plotter
     revision = graph.to_data() if graph is not None else None
@@ -174,9 +212,12 @@ def convert_prismatic_mesh(commands):
         finally:
             panel.deleteLater()
         require_current()
+        if mode not in ('planar_regions','orthogonal_regions','grouped_planar_regions','fit_group_planes') and source.geometry.triangle_count>MAX_FACETED_TRIANGLES:
+            raise ValueError('Choose planar regions for meshes with more than 1200 triangles.')
         fit = {'axial': fit_axial_mesh, 'prism': fit_prism_mesh,
                'sphere': fit_spherical_mesh, 'cone': fit_conical_mesh, 'torus': fit_toroidal_mesh,
-               'polygonal': fit_polygonal_prism}[mode]
+               'polygonal': fit_polygonal_prism, 'planar_regions': fit_planar_regions, 'orthogonal_regions': fit_orthogonal_regions,
+               'grouped_planar_regions':fit_grouped_planar_regions,'fit_group_planes':fit_group_planes}[mode]
         def calculate(cancelled):
             try:
                 return fit(world_source, limit, cancelled=cancelled)

@@ -14,6 +14,9 @@ from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_projection_curves import sketch_curve_name
 from UI.model.sketch_cylinder_closest import CLOSEST_SPATIAL_CYLINDER, closest_projection_of_oblique_segment
+from UI.model.sketch_ellipse_cylinder_closest import (
+    ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST, closest_ellipse_on_cylinder,
+)
 from UI.model.sketch_round_vector import (
     VECTOR_CYLINDER_MODES, VECTOR_SPHERE_MODES as FULL_VECTOR_SPHERE_MODES, complete_sphere as _complete_sphere,
     project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere,
@@ -24,7 +27,7 @@ from UI.model.sketch_trimmed_round_closest import (
     closest_on_sphere_patch, closest_on_torus, vector_on_sphere_patch,
 )
 from UI.model.sketch_surface_intersections import (
-    CURTAIN_KINDS, PLANAR_CURVE_KINDS, intersect_sketch_curtain, intersect_sketch_curtain_pieces,
+    CURTAIN_KINDS, FREEFORM_SECTION_KINDS, PLANAR_CURVE_KINDS, intersect_sketch_curtain, intersect_sketch_curtain_pieces,
     intersect_trimmed_faces, intersect_two_sketch_curves, project_curve_to_plane,
 )
 from UI.model.sketch_intersection_groups import (
@@ -32,6 +35,16 @@ from UI.model.sketch_intersection_groups import (
 )
 
 from UI.model.cone_line_projection import VECTOR_CONE_MODES, project_line_along_vector_to_cone
+from UI.model.sketch_rectangle_closest import PLANAR_RECTANGLE_CLOSEST, nearest_segment_on_rectangle
+from UI.model.sketch_disk_closest import PLANAR_DISK_CLOSEST, nearest_segment_on_disk
+from UI.model.sketch_convex_closest import PLANAR_CONVEX_CLOSEST, nearest_segment_on_convex_polygon
+from UI.model.sketch_polygon_closest import PLANAR_POLYGON_CLOSEST, nearest_segment_on_polygon_region
+from UI.model.sketch_annulus_closest import PLANAR_ANNULUS_CLOSEST, nearest_segment_on_annulus
+from UI.model.sketch_projection_support import (
+    is_independent_surface_support, projection_support_faces, reference_support_identity,
+    resolve_surface_support_reference, surface_support_reference, valid_surface_support_reference,
+)
+
 
 PROJECT_SURFACE = 'project_surface'
 PARALLEL_CURVE_MODES = ('normal_curve', 'vector_curve')
@@ -44,7 +57,10 @@ FACE_PAIR_GROUP = 'section_face_pair'
 SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP)
 _CURTAIN_GROUP_TARGET_MODES = {kind: mode + '_group' for kind, mode in _CURTAIN_TARGET_MODES.items()}
 CURTAIN_GROUP_MODES = tuple(_CURTAIN_GROUP_TARGET_MODES.values())
-SECTION_GROUP_MODES = (*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, FACE_PAIR_GROUP)
+FREEFORM_SECTION_MODES = tuple(_CURTAIN_TARGET_MODES[kind] for kind in FREEFORM_SECTION_KINDS) + tuple(
+    _CURTAIN_GROUP_TARGET_MODES[kind] for kind in FREEFORM_SECTION_KINDS)
+
+SECTION_GROUP_MODES = (*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, FACE_PAIR_GROUP, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES, *SKETCH_PAIR_MODES, FACE_PAIR_GROUP)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
 PLANAR_CLOSEST = 'closest_planar'
@@ -62,7 +78,8 @@ _CIRCULAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.TORUS: TORUS_CIRCLE_CLOSEST,
 }
 CIRCULAR_CLOSEST_MODES = (*_CIRCULAR_CLOSEST_TARGET_MODES.values(), SPHERE_PATCH_CIRCLE_CLOSEST,
-                          CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST)
+                          CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST,
+                          ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)
 _LINEAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.CYLINDER: 'closest',
     cad.GeomType.SPHERE: 'closest_sphere',
@@ -72,7 +89,7 @@ _LINEAR_CLOSEST_TARGET_MODES = {
 CLOSEST_CYLINDER_TRIM = 'closest_trim_cylinder'
 CLOSEST_CYLINDER_SECTOR_ARC = 'closest_sector_arc_cylinder'
 LINEAR_CLOSEST_MODES = (*_LINEAR_CLOSEST_TARGET_MODES.values(), CLOSEST_CYLINDER_TRIM,
-                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER, SPHERE_PATCH_LINE_CLOSEST)
+                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER, SPHERE_PATCH_LINE_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 
 
 def named_surface_projection_lines(sketch):
@@ -673,7 +690,7 @@ def closest_projection_of_circle(edge, face):
 
 
 def _exact_face_reference(target):
-    return (isinstance(target, dict) and target.get('kind') == 'face'
+    return valid_surface_support_reference(target) or (isinstance(target, dict) and target.get('kind') == 'face'
             and isinstance(target.get('feature_id'), str) and bool(target['feature_id'])
             and isinstance(target.get('body_id'), str) and bool(target['body_id'])
             and target.get('version') == 3 and target.get('body_frame') is True
@@ -690,9 +707,9 @@ def validate_surface_projection(link):
         first, second = link.get('source_face'), link.get('target_face')
         if (link.get('kind') != 'face' or not _exact_face_reference(first) or not _exact_face_reference(second)
                 or first['feature_id'] != link.get('source_id') or first['feature_id'] == second['feature_id']
-                or first['body_id'] == second['body_id']
+                or reference_support_identity(first) == reference_support_identity(second)
                 or any(field in link for field in ('curve', 'vector', 'target_sketch'))):
-            raise ValueError('Face section needs two exact faces from different solid features.')
+            raise ValueError('Face section needs two exact faces from different body features.')
         return
     if link.get('kind') != 'sketch_curve' or 'source_face' in link:
         raise ValueError('Project to Surface requires a named sketch curve.')
@@ -792,6 +809,24 @@ def _face_group(link, source, plane, face, *, creating=False):
         raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
 
 
+def _planar_closest_group(link, source, plane, face, *, creating=False):
+    try:
+        projectors = {PLANAR_DISK_CLOSEST: nearest_segment_on_disk,
+                      PLANAR_RECTANGLE_CLOSEST: nearest_segment_on_rectangle,
+                      PLANAR_CONVEX_CLOSEST: nearest_segment_on_convex_polygon,
+                      PLANAR_POLYGON_CLOSEST: nearest_segment_on_polygon_region,
+                      PLANAR_ANNULUS_CLOSEST: nearest_segment_on_annulus}
+        projector = projectors[link['direction_mode']]
+        pieces = projector(source, face)
+        return _section_geometry(link, pieces, plane, creating=creating)
+    except SurfaceProjectionReferenceLost:
+        raise
+    except (ValueError, RuntimeError) as exc:
+        if creating:
+            raise
+        raise SurfaceProjectionReferenceLost('The finite planar closest path no longer has the same native curve branches.') from exc
+
+
 def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sketch, other_key, *, link_id=None,
                                    all_pieces=False):
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'sketch_curve',
@@ -803,10 +838,16 @@ def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sket
         return link, geometry
     return link, rebuild_surface_projection(link, sketch, other_sketch, None)
 
-def _pin_section_face(feature_id, shape, names, index):
-    if (type(index) is not int or not 0 <= index < len(shape.faces())
-            or shape.faces()[index].geom_type not in CURTAIN_KINDS):
-        raise ValueError('Choose a supported face on the selected solid feature.')
+def _pin_projection_face(feature_id, shape, names, index):
+    faces = projection_support_faces(shape)
+    if type(index) is not int or not 0 <= index < len(faces):
+        raise ValueError('Choose an identifiable face on the selected support.')
+    if is_independent_surface_support(shape):
+        ref = surface_support_reference(feature_id, shape, index)
+        face, _ = resolve_surface_support_reference(ref, shape)
+        if not face.is_same(faces[index]):
+            raise ValueError('The selected surface face cannot be identified uniquely.')
+        return ref
     ref = make_reference(feature_id, shape, 'face', index, names, body_frame=True)
     ref['track_survivors'] = False
     if (not _exact_face_reference(ref)
@@ -815,8 +856,20 @@ def _pin_section_face(feature_id, shape, names, index):
     return ref
 
 
+def _pin_section_face(feature_id, shape, names, index):
+    faces = projection_support_faces(shape)
+    if type(index) is not int or not 0 <= index < len(faces) or faces[index].geom_type not in CURTAIN_KINDS:
+        raise ValueError('Choose a supported face on the selected solid or surface feature.')
+    return _pin_projection_face(feature_id, shape, names, index)
+
+
 def _resolve_section_face(reference, shape, names):
-    if shape is None or not shape.solids():
+    if valid_surface_support_reference(reference):
+        try:
+            return resolve_surface_support_reference(reference, shape)
+        except (ValueError, KeyError, IndexError) as exc:
+            raise SurfaceProjectionReferenceLost(str(exc)) from exc
+    if not callable(getattr(shape, 'solids', None)) or not shape.solids():
         raise SurfaceProjectionReferenceLost('A solid used by the face section is no longer available.')
     feature_id = reference['feature_id']
     try:
@@ -824,7 +877,7 @@ def _resolve_section_face(reference, shape, names):
         body_index = names.index(reference['body_id'])
         body = shape.solids()[body_index]
         return shape.faces()[index], body
-    except (ValueError, KeyError, IndexError) as exc:
+    except (ValueError, KeyError, IndexError, AttributeError) as exc:
         raise SurfaceProjectionReferenceLost('A support face of the linked intersection is unresolved.') from exc
 
 
@@ -832,8 +885,9 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
     first, first_body = _resolve_section_face(link['source_face'], source_shape, source_names)
     second, second_body = _resolve_section_face(link['target_face'], target_shape, target_names)
     try:
-        if link['source_face']['body_id'] == link['target_face']['body_id'] or first_body.is_same(second_body):
-            raise ValueError('Choose support faces owned by two separate solids.')
+        if (reference_support_identity(link['source_face']) == reference_support_identity(link['target_face'])
+                or first_body.is_same(second_body)):
+            raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
         return _section_geometry(link, intersect_trimmed_faces(first, second), plane, creating=creating)
     except SurfaceProjectionReferenceLost:
@@ -847,7 +901,7 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
 def make_face_pair_intersection(source_id, source_shape, source_names, face_index,
                                 target_id, target_shape, target_names, target_index, *, link_id=None):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
-        raise ValueError('Face section needs two exact faces from different solid features.')
+        raise ValueError('Face section needs two exact faces from different body features.')
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'face',
             'source_id': source_id, 'direction_mode': FACE_PAIR_GROUP,
             'source_face': _pin_section_face(source_id, source_shape, source_names, face_index),
@@ -879,14 +933,19 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
         edge = intersect_two_sketch_curves(source, tuple(sketch.plane.z_dir), other, tuple(target_shape.plane.z_dir))
         return LinkedSketchGeometry(((f"{link['id']}:section", edge),), (), spatial=True)
     target = link['target_face']
-    if target_shape is None or not target_shape.solids():
-        raise SurfaceProjectionReferenceLost('The target solid face of Project to Surface is unavailable.')
-    try:
-        face_index = resolve_reference(target, target_shape, target['feature_id'], tolerance=1.e-6,
-                                       body_names=target_names)
-    except ValueError as exc:
-        raise SurfaceProjectionReferenceLost(f'The target face reference is unresolved: {exc}') from exc
-    face = list(target_shape.faces())[face_index]
+    if valid_surface_support_reference(target):
+        face, _owner = _resolve_section_face(target, target_shape, target_names)
+    else:
+        if not callable(getattr(target_shape, 'solids', None)) or not target_shape.solids():
+            raise SurfaceProjectionReferenceLost('The target solid face of Project to Surface is unavailable.')
+        try:
+            face_index = resolve_reference(target, target_shape, target['feature_id'], tolerance=1.e-6,
+                                           body_names=target_names)
+        except ValueError as exc:
+            raise SurfaceProjectionReferenceLost(f'The target face reference is unresolved: {exc}') from exc
+        face = list(target_shape.faces())[face_index]
+    if mode in (PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+        return _planar_closest_group(link, source, sketch.plane, face)
     if mode in CURTAIN_GROUP_MODES:
         return _face_group(link, source, sketch.plane, face)
     if mode in PARALLEL_CURVE_MODES:
@@ -926,6 +985,8 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
         if face.geom_type != expected:
             raise ValueError('The selected circular projection support changed type.')
         result = closest_circle_on_radial_patch(source, face)
+    elif mode in (ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST):
+        result = closest_ellipse_on_cylinder(source, face, circle=mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)
     elif mode in CIRCULAR_CLOSEST_MODES:
         if _CIRCULAR_CLOSEST_TARGET_MODES.get(face.geom_type) != mode:
             raise ValueError('The selected circular projection support changed type.')
@@ -961,7 +1022,8 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
 def make_surface_projection(source_id, sketch, key, target_id, target_shape, face_index, target_names, vector=None,
                             *, closest=False, intersection=False, link_id=None, preserve_trim=False,
                             preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False,
-                            all_pieces=False):
+                            all_pieces=False, preserve_eccentric=False, preserve_rectangle=False, preserve_disk=False, preserve_convex=False,
+                            preserve_polygon=False, preserve_annulus=False):
     if (closest and intersection or (use_curtain or all_pieces) and not intersection
             or preserve_skew and (closest or intersection) or (closest or intersection) and vector is not None):
         raise ValueError('Choose one projection mode.')
@@ -972,21 +1034,28 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         accepted.update((cad.GeomType.CYLINDER,cad.GeomType.SPHERE,cad.GeomType.CONE))
     if intersection:
         accepted.update(_CURTAIN_TARGET_MODES)
-    if not 0 <= face_index < len(target_shape.faces()) or target_shape.faces()[face_index].geom_type not in accepted:
-        raise ValueError('Select a planar, cylindrical, spherical, conical or toroidal solid face for Closest Point.' if closest
-                         else 'Select a planar, cylindrical, spherical, conical or toroidal solid face for Intersection Curve.'
+    faces = projection_support_faces(target_shape)
+    if type(face_index) is not int or not 0 <= face_index < len(faces) or faces[face_index].geom_type not in accepted:
+        raise ValueError('Select a planar, cylindrical, spherical, conical or toroidal face for Closest Point.' if closest
+                         else 'Select a trimmed analytic, Bézier or B-spline face for Intersection Curve.'
                          if intersection else 'Along Vector supports planes and regular cylindrical, conical and spherical faces.'
                          if vector is not None else 'Select an actual planar solid face.')
-    face = target_shape.faces()[face_index]
+    face = faces[face_index]
     target_kind = face.geom_type
     source = dict(named_surface_projection_curves(sketch)).get(key)
     if source is None:
         raise ValueError('The selected named sketch curve is missing or ambiguous.')
     curved = source.geom_type != cad.GeomType.LINE
-    if closest and curved and target_kind != cad.GeomType.PLANE and source.geom_type != cad.GeomType.CIRCLE:
+    ellipse_cylinder = target_kind == cad.GeomType.CYLINDER and source.geom_type == cad.GeomType.ELLIPSE
+    if (closest and curved and target_kind != cad.GeomType.PLANE
+            and source.geom_type != cad.GeomType.CIRCLE and not ellipse_cylinder):
         raise ValueError('On this curved face, Closest Point requires a line, coaxial circle or circular arc.')
     if ((preserve_trim or preserve_sector_arc or preserve_spatial)
             and (not closest or curved or target_kind != cad.GeomType.CYLINDER)):
+        raise ValueError('Relink must keep the original surface projection direction and mode.')
+    if (preserve_rectangle or preserve_disk or preserve_convex or preserve_polygon or preserve_annulus) and (not closest or target_kind != cad.GeomType.PLANE or curved):
+        raise ValueError('Relink must keep the original surface projection direction and mode.')
+    if preserve_eccentric and (not closest or target_kind != cad.GeomType.CYLINDER or source.geom_type != cad.GeomType.CIRCLE):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
     if preserve_skew and not curved:
         raise ValueError('Relink requires another curved sketch edge.')
@@ -995,6 +1064,13 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     elif intersection:
         mode = (_CURTAIN_TARGET_MODES[target_kind] if curved or use_curtain
                 or target_kind not in _INTERSECTION_TARGET_MODES else _INTERSECTION_TARGET_MODES[target_kind])
+    elif closest and ellipse_cylinder:
+        mode = ELLIPTICAL_CYLINDER_CLOSEST
+    elif preserve_eccentric:
+        mode = ECCENTRIC_CIRCLE_CYLINDER_CLOSEST
+    elif preserve_rectangle or preserve_disk or preserve_convex or preserve_polygon or preserve_annulus:
+        mode = (PLANAR_ANNULUS_CLOSEST if preserve_annulus else PLANAR_POLYGON_CLOSEST if preserve_polygon else PLANAR_CONVEX_CLOSEST if preserve_convex
+                else PLANAR_DISK_CLOSEST if preserve_disk else PLANAR_RECTANGLE_CLOSEST)
     elif closest:
         mode = (PLANAR_CLOSEST if target_kind == cad.GeomType.PLANE
                 else _CIRCULAR_CLOSEST_TARGET_MODES[target_kind] if curved
@@ -1029,15 +1105,16 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         mode = SKEW_CURVE_MODES[vector is not None] if skew else PARALLEL_CURVE_MODES[vector is not None]
     else:
         mode = 'normal' if vector is None else 'vector'
-    reference = make_reference(target_id, target_shape, 'face', face_index, target_names, body_frame=True)
-    reference['track_survivors'] = False
+    reference = _pin_projection_face(target_id, target_shape, target_names, face_index)
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'sketch_curve', 'source_id': source_id,
             'curve': key, 'target_face': reference,
             'direction_mode': mode}
     if vector is not None:
         link['vector'] = list(vector)
-    if resolve_reference(reference, target_shape, target_id, tolerance=1.e-6, body_names=target_names) != face_index:
-        raise ValueError('The selected face cannot be identified uniquely.')
+    if mode in (PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+        geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+        validate_surface_projection(link)
+        return link, geometry
     if all_pieces:
         geometry = _face_group(link, source, sketch.plane, face, creating=True)
         validate_surface_projection(link)
@@ -1048,6 +1125,33 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     except SurfaceProjectionReferenceLost:
         raise
     except ValueError:
+        if link['direction_mode'] == PLANAR_CLOSEST and not curved:
+            boundary = tuple(face.edges())
+            if len(boundary) == 2 and all(edge.geom_type == cad.GeomType.CIRCLE for edge in boundary):
+                link['direction_mode'] = PLANAR_ANNULUS_CLOSEST
+                geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+                validate_surface_projection(link)
+                return link, geometry
+            link['direction_mode'] = (PLANAR_DISK_CLOSEST if len(boundary) == 1 and
+                                      boundary[0].geom_type == cad.GeomType.CIRCLE else PLANAR_RECTANGLE_CLOSEST)
+            try:
+                geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+            except ValueError:
+                if link['direction_mode'] == PLANAR_DISK_CLOSEST:
+                    raise
+                link['direction_mode'] = PLANAR_CONVEX_CLOSEST
+                try:
+                    geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+                except ValueError:
+                    link['direction_mode'] = PLANAR_POLYGON_CLOSEST
+                    geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+            validate_surface_projection(link)
+            return link, geometry
+        if link['direction_mode'] in ('closest_circle_cylinder', CYLINDER_PATCH_CIRCLE_CLOSEST):
+            # Preserve the old recipe when it succeeds; the newer one
+            # certifies offset circles and regular sector boundary clamping.
+            link['direction_mode'] = ECCENTRIC_CIRCLE_CYLINDER_CLOSEST
+            return link, rebuild_surface_projection(link, sketch, target_shape, target_names)
         if link['direction_mode'] != 'closest':
             raise
         # Existing in-band projections keep their exact recipe and version.
@@ -1058,7 +1162,7 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             raise
         except ValueError as trim_error:
             try:
-                cylinder, _, full, _, _ = cylindrical_rectangle(target_shape.faces()[face_index])
+                cylinder, _, full, _, _ = cylindrical_rectangle(face)
             except ValueError:
                 raise trim_error from None
             chord = source.position_at(1.) - source.position_at(0.)

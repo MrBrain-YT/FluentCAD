@@ -19,6 +19,8 @@ from OCP.TopoDS import TopoDS
 
 from UI.model.body_appearance import DEFAULT_BODY_COLOR
 from UI.model.mesh_export_quality import MAX_CONSTRAINED_TRIANGLES, constrain_triangles, quality_options
+from UI.model.mesh_rectangular_quality import UnsupportedRectangularMesh, rectangular_quality_grid
+from UI.model.mesh_orthogonal_quality import orthogonal_quality_grid
 from UI.model.slicer_color_3mf import _mesh, write_slicer_color_3mf
 
 
@@ -139,9 +141,24 @@ def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False
             dtype = np.float64
             if constrained:
                 native = _geometry(points, triangles, dtype=np.float64)
-                points, triangles = constrain_triangles(native.points, native.facets, format_name,
-                                                       max_edge_length, max_aspect_ratio,
-                                                       MAX_CONSTRAINED_TRIANGLES - count)
+                try:
+                    points, triangles = constrain_triangles(native.points, native.facets, format_name,
+                                                           max_edge_length, max_aspect_ratio,
+                                                           MAX_CONSTRAINED_TRIANGLES - count)
+                except ValueError as original:
+                    if max_aspect_ratio is None or not str(original).startswith('Aspect ratio limit exceeded'):
+                        raise
+                    try:
+                        points, triangles = rectangular_quality_grid(
+                            copy, format_name, max_edge_length, max_aspect_ratio,
+                            MAX_CONSTRAINED_TRIANGLES - count)
+                    except UnsupportedRectangularMesh:
+                        try:
+                            points, triangles = orthogonal_quality_grid(
+                                copy, format_name, max_edge_length, max_aspect_ratio,
+                                MAX_CONSTRAINED_TRIANGLES - count)
+                        except UnsupportedRectangularMesh:
+                            raise original from None
                 dtype = points.dtype
             count += len(triangles)
             if include_preview and count > MAX_PREVIEW_TRIANGLES:
