@@ -10,6 +10,7 @@ from UI.main.seed_boundary import SeedBoundaryDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature,FeatureGraph
 from UI.model.seed_boundary import FaceIncidence,solid_region,solid_region_to_faces
+from test_sketch_scene_constraints import dispose_viewport_test_widget
 
 
 class FaceBarrierModelTest(unittest.TestCase):
@@ -52,7 +53,7 @@ class FaceBarrierViewportTest(unittest.TestCase):
         self.edges=set(manager._body_face_geometry(self.top)[0])
         self.visible=set(range(len(manager._body_faces)))
         self.owner=SimpleNamespace(window=QtWidgets.QMainWindow(),action_manager=manager)
-        self.addCleanup(self.owner.window.close)
+        self.addCleanup(dispose_viewport_test_widget,self.owner.window)
 
     def test_native_barriers_derive_top_and_four_side_separators(self):
         for seed,barriers,expected in ((self.bottom,{self.top},self.body-{self.top}),
@@ -79,7 +80,7 @@ class FaceBarrierViewportTest(unittest.TestCase):
         manager=self.manager
         dialog=SeedBoundaryDialog(self.owner,manager.plotter.actors['main_part'],
                                   self.bottom,self.edges,lambda x:x)
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose_viewport_test_widget,dialog)
         self.assertEqual(dialog.matches,self.body-{self.top})
         dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData('faces'))
         self.assertTrue(dialog.loop.isHidden())
@@ -128,7 +129,7 @@ class FaceBarrierViewportTest(unittest.TestCase):
         manager.selected_edge_indices=set(self.edges)
         dialog=SeedBoundaryDialog(self.owner,manager.plotter.actors['main_part'],
                                   self.bottom,self.edges,lambda x:x)
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose_viewport_test_widget,dialog)
         dialog.boundary_kind.setCurrentIndex(1)
         self.pick(dialog,self.top)
         self.assertTrue(dialog.ok.isEnabled())

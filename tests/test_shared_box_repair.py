@@ -121,7 +121,7 @@ class SharedCageRepairTest(unittest.TestCase):
 
 class SharedRepairDialogTest(unittest.TestCase):
     def test_rejected_ui_move_highlights_real_bound_and_explicit_repair_transaction(self):
-        from PySide6 import QtCore,QtWidgets
+        from PySide6 import QtWidgets
         import pyvista as pv
         from UI.main.content import LayoutManager
         from UI.main.form_shared_box_dialog import open_shared_form_box
@@ -164,11 +164,11 @@ class SharedRepairDialogTest(unittest.TestCase):
             buttons.button(QtWidgets.QDialogButtonBox.Ok if accept else QtWidgets.QDialogButtonBox.Cancel).click()
             return dialog.result()
         for accept in (False,True):
-            with patch('UI.main.form_shared_box_dialog.run_viewport_tool',side_effect=lambda o,d:drive(o,d,accept)):
+            with patch('UI.main.form_shared_box_dialog.run_viewport_tool',side_effect=lambda o,d:drive(o,d,accept)) as run_tool:
                 self.assertEqual(open_shared_form_box(owner),accept)
             self.assertFalse(any(name.startswith('shared-form-box-') for name in plotter.actors))
             if not accept:self.assertIsNone(manager.parametric_graph)
-            app.sendPostedEvents(None,QtCore.QEvent.DeferredDelete)
+            dispose_viewport_test_widget(run_tool.call_args.args[1])
         step=manager.parametric_graph.features[-1]
         bounds=shared_box_review(step.parameters).component_bounds
         self.assertLess(max(bounds),.85)

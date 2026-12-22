@@ -107,7 +107,7 @@ class AsymmetricCornerTest(unittest.TestCase):
 
 class AsymmetricCornerDialogTest(unittest.TestCase):
     def test_independent_inputs_preview_cancel_commit_and_restore_shared_mode(self):
-        from PySide6 import QtCore,QtWidgets
+        from PySide6 import QtWidgets
         import pyvista as pv
         from UI.main.content import LayoutManager
         from UI.main.sheet_corner_relief_dialog import open_sheet_corner_relief
@@ -160,19 +160,20 @@ class AsymmetricCornerDialogTest(unittest.TestCase):
             return dialog.result()
         for accept in (False,True):
             with patch('UI.main.sheet_corner_relief_dialog.run_viewport_tool',
-                       side_effect=lambda o,d:drive(o,d,accept)):
+                       side_effect=lambda o,d:drive(o,d,accept)) as run_tool:
                 self.assertEqual(open_sheet_corner_relief(owner),accept)
             self.assertNotIn('sheet-corner-relief-preview',plotter.actors)
             self.assertTrue(plotter.actors['main_part'].GetVisibility())
             if not accept:self.assertIs(manager.parametric_graph,graph)
-            app.sendPostedEvents(None,QtCore.QEvent.DeferredDelete)
+            dispose_viewport_test_widget(run_tool.call_args.args[1])
         step=manager.parametric_graph.features[-1]
         self.assertAlmostEqual(float(step.parameters['setback']),4.)
         self.assertAlmostEqual(float(step.parameters[CORNER_Y_SETBACK]),2.)
         self.assertEqual(len(manager.graph_undo),1)
         with patch('UI.main.sheet_corner_relief_dialog.run_viewport_tool',
-                   side_effect=lambda o,d:drive(o,d,True,True)):
+                   side_effect=lambda o,d:drive(o,d,True,True)) as run_tool:
             self.assertTrue(open_sheet_corner_relief(owner,edit_id=step.id))
+        dispose_viewport_test_widget(run_tool.call_args.args[1])
         self.assertEqual(manager.parametric_graph.features[-1].id,step.id)
         self.assertNotIn(CORNER_Y_SETBACK,manager.parametric_graph.features[-1].parameters)
         self.assertTrue(manager.undo_solid())

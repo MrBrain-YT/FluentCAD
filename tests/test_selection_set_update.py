@@ -28,11 +28,15 @@ class SelectionSetUpdateTest(unittest.TestCase):
         owner.report_status = Mock()
         owner.documents = SimpleNamespace(refresh=Mock())
         owner.model_browser = browser = ModelBrowser()
+
         def close_browser():
             browser.command_requested.disconnect()
             browser.close()
             browser.deleteLater()
-            QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+            # The menus are browser children. Drain only this fixture, not
+            # deferred destruction of unrelated native viewports in the cohort.
+            QtCore.QCoreApplication.sendPostedEvents(browser, QtCore.QEvent.DeferredDelete)
+
         self.addCleanup(close_browser)
         browser.manager = owner.action_manager
         browser.command_requested.connect(owner.run_browser_command)
@@ -44,7 +48,6 @@ class SelectionSetUpdateTest(unittest.TestCase):
         group = browser.groups['Selection Sets']
         row = group.child(0)
         menu = browser._selection_set_menu(row)
-        self.addCleanup(menu.deleteLater)
         self.assertTrue(menu.actions()[1].isEnabled())
         menu.actions()[1].trigger()
         self.assertEqual(selection.sets, {'Pair': [['body_name', 'b'], ['sketch', 'plane-sketch']],
@@ -55,7 +58,6 @@ class SelectionSetUpdateTest(unittest.TestCase):
 
         keys.return_value = set()
         menu = browser._selection_set_menu(group.child(0))
-        self.addCleanup(menu.deleteLater)
         self.assertFalse(menu.actions()[1].isEnabled())
         self.assertFalse(selection.update('Pair'))
         self.assertEqual(len(selection.sets['Pair']), 2)

@@ -174,7 +174,7 @@ class PerimeterReliefTest(unittest.TestCase):
 
 class PerimeterReliefDialogTest(unittest.TestCase):
     def test_docked_panel_cancel_commit_timeline_edit_and_undo(self):
-        from PySide6 import QtCore,QtWidgets
+        from PySide6 import QtWidgets
         import pyvista as pv
         from UI.main.content import LayoutManager
         from UI.main.sheet_perimeter_relief_dialog import open_sheet_perimeter_relief
@@ -224,20 +224,21 @@ class PerimeterReliefDialogTest(unittest.TestCase):
             buttons.button(QtWidgets.QDialogButtonBox.Ok if accept else QtWidgets.QDialogButtonBox.Cancel).click()
             return dialog.result()
         for accept in (False,True):
-            with patch('UI.main.sheet_perimeter_relief_dialog.run_viewport_tool',side_effect=lambda o,d:drive(o,d,accept)):
+            with patch('UI.main.sheet_perimeter_relief_dialog.run_viewport_tool',side_effect=lambda o,d:drive(o,d,accept)) as run_tool:
                 self.assertEqual(open_sheet_perimeter_relief(owner),accept)
             self.assertNotIn('sheet-perimeter-preview',plotter.actors)
             self.assertTrue(plotter.actors['main_part'].GetVisibility())
             if not accept:self.assertIs(manager.parametric_graph,graph)
-            app.sendPostedEvents(None,QtCore.QEvent.DeferredDelete)
+            dispose_viewport_test_widget(run_tool.call_args.args[1])
         step=manager.parametric_graph.features[-1]
         data=step.parameters[PERIMETER_RELIEF]
         self.assertEqual(float(data['corners'][CORNERS[0]]['x']),3.)
         self.assertEqual(data['corners'][CORNERS[0]]['x'],data['corners'][CORNERS[0]]['y'])
         self.assertEqual(len(manager.graph_undo),1)
         with patch('UI.main.sheet_perimeter_relief_dialog.run_viewport_tool',
-                   side_effect=lambda o,d:drive(o,d,True,True)):
+                   side_effect=lambda o,d:drive(o,d,True,True)) as run_tool:
             self.assertTrue(owner.edit_feature_settings(step))
+        dispose_viewport_test_widget(run_tool.call_args.args[1])
         changed=manager.parametric_graph.features[-1]
         self.assertEqual(changed.id,step.id)
         self.assertEqual(float(changed.parameters[PERIMETER_RELIEF]['corners'][CORNERS[0]]['x']),4.)
