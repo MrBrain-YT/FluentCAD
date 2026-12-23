@@ -1,6 +1,6 @@
 """Exact four-sided spatial Coons patch from polynomial native solid edges.
 
-Common cubic knot bases preserve all four boundary curves. A projected
+Common polynomial knot bases preserve all four boundary curves. A projected
 displacement derivative contraction certifies global one-to-one projection
 of the native tensor chart, rather than relying on sampled visual shape.
 """
@@ -18,15 +18,33 @@ from OCP.TopoDS import TopoDS
 
 from UI.model.curve_spans import native_curve
 from UI.model.form_shared_box import _knot_arrays
-from UI.model.form_plane import _greville
 
 COONS_SPATIAL_BOUNDARY='coons_spatial_boundary'
 COONS_PATCH_ARCHIVE=355
+HIGH_ORDER_COONS_BOUNDARY = 'higher_polynomial_spatial_boundary'
+HIGH_ORDER_COONS_ARCHIVE = 479
+_HIGH_ORDER_LIMIT = 6
 _MAX_POLES=20
+_MAX_HIGH_ORDER_POLES = 36
 _TOL=1.e-7
 
 
-def _elevate(points,degree=3):
+def _greville_stations(knots, degree):
+    return np.array([sum(knots[i + 1:i + degree + 1]) / degree
+                     for i in range(len(knots) - degree - 1)])
+
+
+def _spline_degrees(edges):
+    return tuple(edge.geom_adaptor().Degree()
+                 if edge.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE) else 1
+                 for edge in edges)
+
+
+def higher_polynomial_boundary(edges):
+    return any(degree > 3 for degree in _spline_degrees(edges))
+
+
+def _elevate(points,degree):
     points=np.asarray(points,dtype=float)
     while len(points)<degree+1:
         n=len(points)
@@ -35,33 +53,33 @@ def _elevate(points,degree=3):
     return points
 
 
-def _native_polynomial(edge):
+def _native_polynomial(edge, degree, limit):
     if edge.geom_type==cad.GeomType.LINE:
         endpoints=np.array([tuple(edge.position_at(t)) for t in (0.,1.)])
-        return (0.,)*4+(1.,)*4,_elevate(endpoints)
+        return (0.,)*(degree+1)+(1.,)*(degree+1),_elevate(endpoints,degree)
     if edge.geom_type not in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE):
         raise ValueError('Spatial Coons Patch requires straight or nonrational polynomial spline edges.')
     try:
         native,first,last=native_curve(edge)
         curve=native.Copy()
         if (not isinstance(curve,(Geom_BezierCurve,Geom_BSplineCurve)) or curve.IsRational()
-                or curve.IsPeriodic() or not 1<=curve.Degree()<=3 or not last>first):
-            raise ValueError('Spatial Coons Patch requires bounded nonrational spline edges of degree at most three.')
+                or curve.IsPeriodic() or not 1<=curve.Degree()<=degree or not last>first):
+            raise ValueError('Spatial Coons Patch requires bounded, nonperiodic, nonrational polynomial curves.')
         if isinstance(curve,Geom_BezierCurve):
             if first!=0. or last!=1.:
                 curve.Segment(first,last)
-            knots=(0.,)*4+(1.,)*4
-            points=_elevate([curve.Pole(i).Coord() for i in range(1,curve.NbPoles()+1)])
+            knots=(0.,)*(degree+1)+(1.,)*(degree+1)
+            points=_elevate([curve.Pole(i).Coord() for i in range(1,curve.NbPoles()+1)],degree)
         else:
             curve.Segment(first,last)
-            curve.IncreaseDegree(3)
-            if curve.NbPoles()>_MAX_POLES:
+            curve.IncreaseDegree(degree)
+            if curve.NbPoles()>limit:
                 raise ValueError('Spatial Coons Patch has too many spline poles.')
             lo,hi=curve.FirstParameter(),curve.LastParameter()
             knots=tuple((curve.Knot(i)-lo)/(hi-lo) for i in range(1,curve.NbKnots()+1)
                         for _ in range(curve.Multiplicity(i)))
             points=np.asarray([curve.Pole(i).Coord() for i in range(1,curve.NbPoles()+1)])
-            if knots[:4]!=(0.,)*4 or knots[-4:]!=(1.,)*4:
+            if knots[:degree+1]!=(0.,)*(degree+1) or knots[-degree-1:]!=(1.,)*(degree+1):
                 raise ValueError('Spatial Coons Patch requires clamped polynomial spline edges.')
     except Standard_Failure as error:
         raise ValueError('Could not extract the selected native polynomial boundary.') from error
@@ -75,17 +93,17 @@ def _native_polynomial(edge):
     return knots,points
 
 
-def _common_basis(first,second):
+def _common_basis(first,second,degree,limit):
     counts=Counter(first[0])|Counter(second[0])
     stations=sorted(counts)
     if any(b-a<1.e-5 for a,b in zip(stations,stations[1:])):
         raise ValueError('Opposite Spatial Patch spline knot stations are too close to combine.')
     knots=tuple(value for value in stations for _ in range(counts[value]))
-    if len(knots)-4>_MAX_POLES:
+    if len(knots)-degree-1>limit:
         raise ValueError('The Spatial Patch common knot basis would contain too many poles.')
     curves=[]
     for old,poles in (first,second):
-        spline=BSpline(old,poles,3,extrapolate=False)
+        spline=BSpline(old,poles,degree,extrapolate=False)
         refined=spline
         for station,count in (counts-Counter(old)).items():
             refined=refined.insert_knot(station,m=count)
@@ -97,15 +115,15 @@ def _common_basis(first,second):
     return knots,*curves
 
 
-def _coons_net(bottom,right,top,left):
-    ku,bottom,top=_common_basis(bottom,top)
-    kv,left,right=_common_basis(left,right)
+def _coons_net(bottom,right,top,left,du,dv,limit):
+    ku,bottom,top=_common_basis(bottom,top,du,limit)
+    kv,left,right=_common_basis(left,right,dv,limit)
     a,b=bottom[0],bottom[-1]
     d,c=top[0],top[-1]
     if max(np.linalg.norm(x-y) for x,y in ((a,left[0]),(d,left[-1]),(b,right[0]),(c,right[-1])))>_TOL:
         raise ValueError('Spatial Patch boundary curves do not share coincident corners.')
-    x=np.asarray(_greville(ku))
-    y=np.asarray(_greville(kv))
+    x=_greville_stations(ku,du)
+    y=_greville_stations(kv,dv)
     u=x[None,:,None]
     v=y[:,None,None]
     bilinear=(1-u)*(1-v)*a+u*(1-v)*b+(1-u)*v*d+u*v*c
@@ -122,11 +140,11 @@ def _coons_net(bottom,right,top,left):
     X,Y=np.meshgrid(x,y)
     offsets=local-np.stack((X,Y),axis=-1)
     bounds=np.zeros(2)
-    for axis,knots in ((1,ku),(0,kv)):
+    for axis,knots,degree in ((1,ku,du),(0,kv,dv)):
         n=offsets.shape[axis]
-        gaps=np.array([knots[i+4]-knots[i+1] for i in range(n-1)])
+        gaps=np.array([knots[i+degree+1]-knots[i+1] for i in range(n-1)])
         shape=[1,1,1];shape[axis]=-1
-        bounds+=np.max(np.abs(np.diff(offsets,axis=axis)*3./gaps.reshape(shape)),axis=(0,1))
+        bounds+=np.max(np.abs(np.diff(offsets,axis=axis)*degree/gaps.reshape(shape)),axis=(0,1))
     if not np.all(np.isfinite(bounds)) or np.any(bounds>.8):
         raise ValueError('The Spatial Patch boundary does not certify a fold-free projection.')
     if np.max(np.linalg.norm(poles-a,axis=2))>4.*singular[0]:
@@ -135,7 +153,7 @@ def _coons_net(bottom,right,top,left):
     return ku,kv,poles,normal
 
 
-def coons_spatial_patch(edges,*,body_location=None):
+def coons_spatial_patch(edges,*,body_location=None,higher_order=False):
     from UI.model.surface_body import (SurfaceBody,BOUNDARY_PATCH_KIND,_ordered_patch_boundary,
                                        _patch_display_normal)
 
@@ -143,9 +161,18 @@ def coons_spatial_patch(edges,*,body_location=None):
         raise ValueError('Spatial Coons Patch needs exactly four connected polynomial solid edges.')
     ordered=_ordered_patch_boundary(edges,polynomial=True)
     # Opposite curves must run in like tensor directions.
-    charts=tuple(_native_polynomial(edge) for edge in
-                 (ordered[0],ordered[1],ordered[2].reversed(),ordered[3].reversed()))
-    ku,kv,points,normal=_coons_net(*charts)
+    oriented = ordered[0],ordered[1],ordered[2].reversed(),ordered[3].reversed()
+    degrees = _spline_degrees(oriented)
+    if higher_order:
+        if not 4 <= max(degrees) <= _HIGH_ORDER_LIMIT:
+            raise ValueError('Higher-order Spatial Patch needs at least one polynomial edge of degree four to six.')
+    elif max(degrees) > 3:
+        raise ValueError('Spatial Coons Patch requires spline edges of degree at most three in this mode.')
+    du,dv = max(3,degrees[0],degrees[2]),max(3,degrees[1],degrees[3])
+    limit = _MAX_HIGH_ORDER_POLES if higher_order else _MAX_POLES
+    charts=tuple(_native_polynomial(edge,degree,limit) for edge,degree in
+                 zip(oriented,(du,dv,du,dv),strict=True))
+    ku,kv,points,normal=_coons_net(*charts,du,dv,limit)
     nv,nu=points.shape[:2]
     poles=TColgp_Array2OfPnt(1,nu,1,nv)
     for j in range(nv):
@@ -153,7 +180,7 @@ def coons_spatial_patch(edges,*,body_location=None):
             poles.SetValue(i+1,j+1,cad.Vector(tuple(points[j,i])).to_pnt())
     uk,um=_knot_arrays(ku)
     vk,vm=_knot_arrays(kv)
-    support=Geom_BSplineSurface(poles,uk,vk,um,vm,3,3,False,False)
+    support=Geom_BSplineSurface(poles,uk,vk,um,vm,du,dv,False,False)
     maker=BRepBuilderAPI_MakeFace(support,0.,1.,0.,1.,_TOL)
     if not maker.IsDone():
         raise ValueError('Could not construct the exact native Spatial Coons Patch.')
@@ -162,8 +189,8 @@ def coons_spatial_patch(edges,*,body_location=None):
         raise ValueError('Could not construct the exact native Spatial Coons Patch.')
     # Check every source boundary on common normalized parameter stations,
     # including internal knot stations and intervals between them.
-    for index,(knots,control) in enumerate(charts):
-        curve=BSpline(knots,control,3)
+    for index,((knots,control),degree) in enumerate(zip(charts,(du,dv,du,dv),strict=True)):
+        curve=BSpline(knots,control,degree)
         breaks=sorted(set(knots))
         samples=(*breaks,*(.5*(a+b) for a,b in zip(breaks,breaks[1:])))
         for t in samples:

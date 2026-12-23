@@ -78,6 +78,19 @@ def model_parameter_fields(feature):
                            ('second_taper', 'Opposite taper', 'angle')))
         if args.get('thin') or 'thickness' in args:
             fields.append(('thickness', 'Wall thickness', 'length'))
+    elif feature.kind == 'thicken_polygonal_native_spline':
+        fields = [('thickness','Thickness','length')]
+    elif feature.kind == 'offset_polygonal_native_spline':
+        fields = [('distance','Offset','length')]
+    elif feature.kind == 'continue_polynomial_polygon_spline':
+        fields = [('distance','Distance','length')]
+    elif feature.kind == 'adjust_native_polygon_spline_side':
+        if isinstance(distances:=args.get('distances'),list):
+            for i,value in enumerate(distances):
+                if type(value) in (str,int,float):
+                    yield ModelParameterField('distances',f'Side {i+1} distance','length',value,i)
+        else:
+            fields = [('distance','Distance','length')]
     elif feature.kind == 'revolve' and not args.get('target'):
         fields = [('angle', 'Angle', 'angle'), ('second_angle', 'Opposite angle', 'angle')]
     for key, label, dimension in fields:

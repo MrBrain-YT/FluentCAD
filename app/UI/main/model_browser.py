@@ -31,6 +31,10 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
+from UI.model.split_projected_spline import SPLIT_PROJECTED_SPLINE_INNER, SPLIT_PROJECTED_SPLINE_KIND
+from UI.model.trim_polynomial_spline_concave import CONCAVE_SPLINE_TRIM_KIND, can_trim_concave_stock
+from UI.model.trim_polynomial_spline_conic import CONIC_SPLINE_TRIM_KIND
+from UI.model.trim_polynomial_spline_polygon import TRIM_POLYNOMIAL_POLYGON_KIND, can_trim_polynomial_with_sketch
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
@@ -46,6 +50,7 @@ _SURFACE_EDIT_COMMANDS = {
     'patch_rectangular_bezier_rail': ('Edit Rail Patch…', 'edit_rail_patch'),
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
     'offset_freeform_surface': ('Edit Spline Offset…', 'edit'),
+    'offset_polygonal_native_spline': ('Edit Polygonal Spline Offset…','edit'),
     CONE_OFFSET_KIND: ('Edit Conical Offset…', 'edit_cone_offset'),
     SPHERE_OFFSET_KIND: ('Edit Spherical Offset…', 'edit_sphere_offset'),
     TORUS_OFFSET_KIND: ('Edit Toroidal Offset…', 'edit_torus_offset'),
@@ -64,7 +69,14 @@ _SURFACE_EDIT_COMMANDS = {
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
     SOLID_TRIM_SURFACE_KIND: ('Edit Surface Trim by Solid…', 'edit_trim_by_solid'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
+    TRIM_POLYNOMIAL_POLYGON_KIND: ('Edit Spline Sketch Trim…', 'edit_trim'),
+    CONIC_SPLINE_TRIM_KIND: ('Edit Spline Conic Trim…', 'edit_trim'),
+    CONCAVE_SPLINE_TRIM_KIND: ('Edit Concave Spline Trim…', 'edit_trim'),
+    SPLIT_PROJECTED_SPLINE_KIND: ('Edit Spline Surface Split…', 'edit_projected_split'),
+    SPLIT_PROJECTED_SPLINE_INNER: ('Edit Spline Surface Split…', 'edit_projected_split'),
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
+    'adjust_native_polygon_spline_side': ('Edit Polygonal Spline Side…','edit_polygonal_spline_range'),
+    'continue_polynomial_polygon_spline': ('Edit Polynomial Spline Continuation…','edit_polygonal_spline_range'),
     EXTEND_OPPOSITE_SURFACE_KIND: ('Edit Opposite Edge Extension…', 'edit_extend_opposite'),
     PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
     OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
@@ -582,6 +594,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             graph = self.manager.parametric_graph if self.manager is not None else None
             surface = graph.results.get(mesh[1]) if graph is not None else None
             face = getattr(surface, 'face', None)
+            if face is not None and face.geom_type != GeomType.PLANE:
+                entries = [(label, command) for label, command in entries if command != 'trim']
             if isinstance(surface, SewnSurfaceBody):
                 entries = [('Inspect Open Shell…', 'inspect_shell')]
                 from UI.model.hinged_surface_extension import hinged_surface_choices
@@ -657,7 +671,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     try:
                         certified_offset_source(face)
                     except (ValueError, RuntimeError):
-                        pass
+                        from UI.model.polygonal_spline_offset import certified_polygonal_offset
+
+                        try:
+                            certified_polygonal_offset(face,preserve_holes=bool(face.inner_wires()))
+                        except (ValueError,RuntimeError):
+                            pass
+                        else:
+                            entries.append(('Offset Polygonal Spline Surface…','offset'))
+                            from UI.model.polygonal_spline_thicken import certified_polygonal_wall
+
+                            try:
+                                certified_polygonal_wall(face,preserve_holes=bool(face.inner_wires()))
+                            except (ValueError,RuntimeError):
+                                pass
+                            else:
+                                entries.append(('Thicken…','thicken'))
                     else:
                         entries.extend([('Offset Spline Surface…', 'offset'), ('Thicken…', 'thicken')])
                 if face.geom_type == GeomType.CONE:
@@ -714,8 +743,42 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 native=is_generated_surface(surface)
                 preserve=not native and bool(face.inner_wires())
                 from UI.model.restore_spline_domain import can_restore_spline_domain
-                if can_restore_spline_domain(surface):
-                    entries.insert(0,('Restore Outer Trim as Copy…','restore_outer_trim'))
+                from UI.model.restore_polygonal_spline_domain import can_restore_polygonal_domain
+                from UI.model.restore_projected_spline_trim import can_restore_projected_parent
+
+                step = next((item for item in graph.features if item.id == mesh[1]), None) if graph is not None else None
+                if (can_restore_projected_parent(step, graph) or can_restore_spline_domain(surface)
+                        or can_restore_polygonal_domain(surface)):
+                    entries.insert(0, ('Restore Outer Trim as Copy…', 'restore_outer_trim'))
+                if not native:
+                    from UI.model.polygonal_spline_range import polygonal_spline_sides
+
+                    try:
+                        polygon_sides=polygonal_spline_sides(surface,preserve_holes=preserve)
+                    except (ValueError,RuntimeError):
+                        pass
+                    else:
+                        if any(max(side.inward_mm,side.outward_mm)>1.e-5 for side in polygon_sides):
+                            entries.append(('Adjust Polygonal Spline Side…','polygonal_spline_range'))
+                    if face.geom_type in (GeomType.BEZIER, GeomType.BSPLINE):
+                        if (can_trim_polynomial_with_sketch(surface, preserve_holes=preserve)
+                                or can_trim_concave_stock(surface, preserve_holes=preserve)):
+                            label = ('Trim Spline Surface, Keep Existing Holes…' if preserve else
+                                     'Trim Spline Surface with Sketch…')
+                            entries.append((label, 'trim'))
+                            entries.append(('Split Spline Surface with Sketch…', 'projected_split'))
+                    if face.geom_type in (GeomType.BEZIER, GeomType.BSPLINE) and not preserve:
+                        from UI.model.bezier_polygon_continuation import bezier_continuation_sides
+
+                        try:
+                            continuations=bezier_continuation_sides(surface,bspline=face.geom_type==GeomType.BSPLINE)
+                        except (ValueError,RuntimeError):
+                            pass
+                        else:
+                            if continuations:
+                                label=('Continue B-spline Trim Side…' if face.geom_type==GeomType.BSPLINE
+                                       else 'Continue Bézier Trim Side…')
+                                entries.append((label,'bezier_continuation'))
                 if not any(key=='isocurve' for _,key in entries):
                     entries.append(('Isocurve Analysis…','isocurve'))
                 try:
@@ -734,6 +797,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if not any(key == 'isocurve' for _, key in entries):
                     entries.append(('Isocurve Analysis…', 'isocurve'))
             if face is not None and graph is not None:
+                from UI.model.triangular_patch import TRIANGULAR_PATCH_BOUNDARY
+
+                source_step = next((step for step in graph.features if step.id == mesh[1]),None)
+                if (source_step is not None and source_step.kind == 'patch_boundary_surface'
+                        and source_step.parameters.get(TRIANGULAR_PATCH_BOUNDARY) is True):
+                    entries.extend([('Patch Triangle to Interior Point…','point_patch'),
+                                    ('Patch Triangle to Two Interior Points…','two_point_patch'),
+                                    ('Patch Triangle to Interior Rail…','rail_patch')])
                 if graph.latest_solid is not None:
                     entries.append(('Trim Surface with Solid…', 'trim_by_solid'))
                 if face.inner_wires():

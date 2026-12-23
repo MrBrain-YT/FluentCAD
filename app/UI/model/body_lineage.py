@@ -31,7 +31,7 @@ def frozen_body_lineage(entries, bodies):
     return tuple(names)
 
 
-def body_names_for_feature(feature, result, results, names, parameters, *, extrusion_origins=None):
+def body_names_for_feature(feature,result,results,names,parameters,*,extrusion_origins=None,stitch_anchors=None):
     from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KINDS,
                                                    cylindrical_thicken_cut_target)
 
@@ -39,7 +39,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         return ()
     output = list(result.solids())
     parent_id = feature.input_id
-    if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_axial_surface_shell', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_polygonal_native_spline', 'thicken_axial_surface_shell', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         parent_id = feature.parameters.get('base_id')
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
@@ -114,7 +114,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
             raise ValueError(f'{feature.kind.title()} New Body did not preserve the existing bodies.')
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, f'body:{feature.id}')
-    if feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_axial_surface_shell', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_polygonal_native_spline', 'thicken_axial_surface_shell', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         from UI.model.surface_body import thicken_cut_target
         if feature.kind in ('thicken_round_surface', 'thicken_toroidal_surface'):
             from UI.model.round_surface_thicken import round_thicken_cut_target
@@ -134,6 +134,13 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
                            for i, (old, new) in enumerate(zip(inputs, output)))):
                 raise ValueError('Thicken Cut did not preserve all other solid bodies.')
             return tuple(input_names)
+        if feature.kind=='stitch_closed_solid' and stitch_anchors is not None:
+            if (not 2<=len(stitch_anchors)<=6 or len(set(stitch_anchors))!=len(stitch_anchors)
+                    or len(output)!=len(inputs)+len(stitch_anchors)
+                    or not all(a.is_same(b) for a,b in zip(output,inputs))):
+                raise ValueError('Independent Stitch could not preserve the reviewed body identities.')
+            originals=tuple(input_names) if len(input_names)==len(inputs) else (None,)*len(inputs)
+            return (*originals,*(f'body:{feature.id}:shell:{anchor}' for anchor in stitch_anchors))
         # New Body appends the exact generated solid. Overlapping or coincident solids
         # must not cause another body's material/visibility/owner to migrate.
         if len(output) != len(inputs) + 1 or not all(a.is_same(b) for a, b in zip(output, inputs)):

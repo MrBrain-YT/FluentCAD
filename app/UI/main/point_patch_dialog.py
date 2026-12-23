@@ -115,18 +115,30 @@ class TwoPointPatchDialog(PointPatchDialog):
                    'The boundary stays unchanged; rails are not supported.')
 
 
+class TriangularPointPatchDialog(PointPatchDialog):
+    title = 'Patch Triangle to Interior Point'
+    description = ('Moves the interior of the triangular surface through one named point, '
+                   'preserving its three exact boundary curves.')
+
+
+class TriangularTwoPointPatchDialog(TwoPointPatchDialog):
+    title = 'Patch Triangle to Two Interior Points'
+    description = ('Moves the interior of the triangular surface through two separated named points, '
+                   'preserving its three exact boundary curves.')
+
+
 class RailPatchDialog(QtWidgets.QDialog):
     title = 'Patch Rectangle to Interior Rail'
 
     def __init__(self, candidate, boundary, options, selected, preview, parent, *,
-                 translate=None, point_options=(), selected_points=()):
+                 translate=None, point_options=(), selected_points=(), triangular=False):
         super().__init__(parent)
         text=self.translate=translate or str
         self.build_candidate=candidate
         self.preview=preview
         self.candidate=None
         self.setObjectName('railPatchOperationPanel')
-        self.setWindowTitle(text(self.title))
+        self.setWindowTitle(text('Patch Triangle to Interior Rail' if triangular else self.title))
         self.setProperty('anchorUnderCube',True)
         form=QtWidgets.QFormLayout(self)
         label=QtWidgets.QLabel(boundary)
@@ -134,7 +146,7 @@ class RailPatchDialog(QtWidgets.QDialog):
         form.addRow(text('Boundary surface'),label)
         self.count=QtWidgets.QSpinBox()
         self.count.setObjectName('railPatchCount')
-        self.count.setRange(1,8)
+        self.count.setRange(1,2 if triangular else 8)
         self.count.setValue(len(selected or ()) or 1)
         form.addRow(text('Interior rail count'),self.count)
         self.selectors=[]
@@ -155,7 +167,7 @@ class RailPatchDialog(QtWidgets.QDialog):
         self.point=self.selectors[0]
         self.point_count=QtWidgets.QSpinBox()
         self.point_count.setObjectName('railPatchPointCount')
-        self.point_count.setRange(0,min(4,len(point_options)))
+        self.point_count.setRange(0,min(2 if triangular else 4,len(point_options)))
         self.point_count.setValue(len(selected_points))
         self.point_count.setEnabled(bool(point_options))
         form.addRow(text('Interior construction point count'),self.point_count)
@@ -174,7 +186,8 @@ class RailPatchDialog(QtWidgets.QDialog):
             self.point_rows.append(row);self.point_clear_buttons.append(clear)
             self.point_selectors.append(selector)
         self.note=QtWidgets.QLabel(text(
-            'Exact cubic Bézier or Form Plane rails may span opposite edges of the rectangle. '
+            'Choose one or two compatible cubic rails across the triangle and up to two interior points. The three boundary curves stay fixed.'
+            if triangular else 'Exact cubic Bézier or Form Plane rails may span opposite edges of the rectangle. '
             'Use up to four rails in each direction; crossing rails must agree at the intersection. '
             'Up to four construction points may shape the surface without changing the rails.'))
         self.note.setWordWrap(True)

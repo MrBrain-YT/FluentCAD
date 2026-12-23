@@ -426,6 +426,25 @@ def feature_dependencies(feature):
         dependencies.add(point)
     if feature.kind == 'stitch_closed_solid' and isinstance(surfaces := args.get('surface_ids'), list):
         dependencies.update(identity for identity in surfaces if isinstance(identity, str))
+    if feature.kind in ('trim_polynomial_surface_with_sketch', 'trim_polynomial_surface_with_conic',
+                        'trim_polynomial_surface_with_concave'):
+        from UI.model.trim_polynomial_spline_polygon import polynomial_trim_profiles
+
+        try:
+            references = polynomial_trim_profiles(args)
+        except ValueError:
+            pass
+        else:
+            dependencies.update(identity for identity, _key in references)
+    if feature.kind == 'split_projected_spline':
+        from UI.model.split_projected_spline import projected_split_references
+
+        try:
+            refs = projected_split_references(args)
+        except ValueError:
+            pass
+        else:
+            dependencies.update(identity for identity, _key in refs)
     if feature.kind == 'restore_outer_trim_surface' and isinstance(ancestor := args.get('ancestor_surface_id'), str):
         dependencies.add(ancestor)
     if feature.kind == 'patch_two_interior_points' and isinstance(points := args.get('point_ids'), list):
@@ -487,6 +506,19 @@ def feature_dependencies(feature):
 
 
 class FeatureGraph:
+    @staticmethod
+    def _triangular_point_result(prior,feature,source,args,points):
+        from UI.model.triangular_patch import (
+            TRIANGULAR_PATCH_BOUNDARY, TRIANGULAR_POINT_CONSTRAINTS, fit_triangular_point_patch,
+        )
+        if args.get(TRIANGULAR_POINT_CONSTRAINTS) is not True:
+            return None
+        base = next((item for item in prior if item.id == feature.input_id),None)
+        if (base is None or base.kind != 'patch_boundary_surface'
+                or base.parameters.get(TRIANGULAR_PATCH_BOUNDARY) is not True):
+            raise ValueError('Choose an earlier native triangular Spatial Patch.')
+        return fit_triangular_point_patch(source,points,feature.kind)
+
     def __init__(self, features=(), parameters=None, *, previous=None, design_intent=None):
         from UI.model.design_intent import HYBRID_DESIGN, validate_design_intent
 
@@ -861,7 +893,7 @@ class FeatureGraph:
                     continue
                 source = results[input_id]
             failed = False
-            extrusion_origins = reviewed_pattern_names = None
+            extrusion_origins = reviewed_pattern_names = stitch_anchors = None
             try:
                 args = (construction_parameters(feature) if DISPLAY_EXTENT in feature.parameters
                         else feature.parameters)
@@ -996,6 +1028,10 @@ class FeatureGraph:
                     from UI.model.freeform_surface_offset import rebuild_freeform_offset
                     result = rebuild_freeform_offset(source, feature.input_id, args,
                                                      body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'offset_polygonal_native_spline':
+                    from UI.model.polygonal_spline_offset import rebuild_polygonal_offset
+
+                    result = rebuild_polygonal_offset(source,feature.input_id,args,body_names.get(feature.input_id,()),number)
                 elif feature.kind == 'offset_conical_surface':
                     from UI.model.conical_surface_offset import rebuild_conical_offset
                     result = rebuild_conical_offset(source, feature.input_id, args,
@@ -1023,7 +1059,29 @@ class FeatureGraph:
                                                         body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'restore_outer_trim_surface':
                     from UI.model.restore_spline_domain import RESTORE_NATIVE_SPLINE_DOMAIN,restore_spline_domain
-                    if RESTORE_NATIVE_SPLINE_DOMAIN in args:
+                    from UI.model.restore_polygonal_spline_domain import (
+                        RESTORE_HOLED_POLYGONAL_DOMAIN,RESTORE_POLYGONAL_SPLINE_DOMAIN,restore_polygonal_domain,
+                    )
+                    from UI.model.restore_projected_spline_trim import (
+                        RESTORE_PROJECTED_SPLINE, restore_projected_parent_id, restore_projected_spline_outer,
+                    )
+                    if RESTORE_PROJECTED_SPLINE in args:
+                        trimmed_step = next((item for item in features[:index] if item.id == feature.input_id), None)
+                        ancestor_id = args.get('ancestor_surface_id')
+                        if (set(args) != {RESTORE_PROJECTED_SPLINE, 'ancestor_surface_id'}
+                                or args[RESTORE_PROJECTED_SPLINE] is not True
+                                or not isinstance(ancestor_id, str)
+                                or restore_projected_parent_id(trimmed_step) != ancestor_id
+                                or ancestor_id not in results):
+                            raise ValueError('The saved immediate finite trim source is missing or no longer matches.')
+                        result = restore_projected_spline_outer(trimmed_step, source, results[ancestor_id])
+                    elif RESTORE_POLYGONAL_SPLINE_DOMAIN in args or RESTORE_HOLED_POLYGONAL_DOMAIN in args:
+                        with_holes = RESTORE_HOLED_POLYGONAL_DOMAIN in args
+                        marker = RESTORE_HOLED_POLYGONAL_DOMAIN if with_holes else RESTORE_POLYGONAL_SPLINE_DOMAIN
+                        if args != {marker:True}:
+                            raise ValueError('Invalid polygonal native spline restoration settings.')
+                        result = restore_polygonal_domain(source,preserve_holes=with_holes)
+                    elif RESTORE_NATIVE_SPLINE_DOMAIN in args:
                         if args!={RESTORE_NATIVE_SPLINE_DOMAIN:True}:
                             raise ValueError('Invalid native spline outer restoration settings.')
                         result=restore_spline_domain(source)
@@ -1130,6 +1188,49 @@ class FeatureGraph:
                         blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
                         continue
                     result = trim_planar_surface(source, results[sketch_id], args)
+                elif feature.kind in ('trim_polynomial_surface_with_sketch', 'trim_polynomial_surface_with_conic',
+                                       'trim_polynomial_surface_with_concave'):
+                    from UI.model.surface_body import resolve_closed_planar_profile
+                    from UI.model.trim_polynomial_spline_concave import CONCAVE_SPLINE_TRIM_KIND, trim_polynomial_with_concave
+                    from UI.model.trim_polynomial_spline_conic import CONIC_SPLINE_TRIM_KIND, trim_polynomial_with_conics
+                    from UI.model.trim_polynomial_spline_polygon import (
+                        PRESERVE_SPLINE_TRIM_HOLES, polynomial_trim_profiles, trim_polynomial_with_polygons,
+                    )
+
+                    references = polynomial_trim_profiles(args)
+                    sketches = {item.id for item in features[:index] if item.kind == 'planar_sketch'}
+                    if any(identity not in sketches for identity, _key in references):
+                        raise ValueError('Projected Spline Trim needs an earlier saved planar sketch.')
+                    if any(identity not in results for identity, _key in references):
+                        blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
+                        continue
+                    profiles = tuple(resolve_closed_planar_profile(results[identity], key) for identity, key in references)
+                    preserve = args.get(PRESERVE_SPLINE_TRIM_HOLES) is True
+                    recipes = {CONCAVE_SPLINE_TRIM_KIND: trim_polynomial_with_concave,
+                               CONIC_SPLINE_TRIM_KIND: trim_polynomial_with_conics}
+                    recipe = recipes.get(feature.kind, trim_polynomial_with_polygons)
+                    result = recipe(source, profiles, args['operation'], preserve_holes=preserve)
+                elif feature.kind == 'split_projected_spline':
+                    from UI.model.split_projected_spline import projected_split_references, split_projected_spline_regions
+                    from UI.model.surface_body import resolve_closed_planar_profile
+                    from UI.model.trim_polynomial_spline_polygon import PRESERVE_SPLINE_TRIM_HOLES
+
+                    refs = projected_split_references(args)
+                    sketches = {item.id for item in features[:index] if item.kind == 'planar_sketch'}
+                    if any(identity not in sketches for identity, _key in refs):
+                        raise ValueError('Projected Spline Trim needs an earlier saved planar sketch.')
+                    if any(identity not in results for identity, _key in refs):
+                        blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
+                        continue
+                    regions = tuple(((identity, key), resolve_closed_planar_profile(results[identity], key))
+                                    for identity, key in refs)
+                    result = split_projected_spline_regions(source, regions, preserve_holes=args.get(PRESERVE_SPLINE_TRIM_HOLES) is True)
+                elif feature.kind == 'split_projected_spline_inside':
+                    from UI.model.split_projected_spline import projected_split_inside
+
+                    siblings = tuple(item.parameters for item in features[:index]
+                                     if item.kind == feature.kind and item.input_id == feature.input_id)
+                    result = projected_split_inside(source, args, siblings=siblings)
                 elif feature.kind == 'patch_two_interior_points':
                     from UI.model.surface_body import interior_patch_two_ids, patch_two_interior_points
                     point_ids = interior_patch_two_ids(args)
@@ -1139,7 +1240,10 @@ class FeatureGraph:
                     if any(identity not in results for identity in point_ids):
                         blocked[feature.id] = 'A Two-Point Patch construction point is suppressed or blocked.'
                         continue
-                    result = patch_two_interior_points(source, *(results[identity] for identity in point_ids))
+                    points = tuple(results[identity] for identity in point_ids)
+                    result = FeatureGraph._triangular_point_result(features[:index], feature, source, args, points)
+                    if result is None:
+                        result = patch_two_interior_points(source, *points)
                 elif feature.kind == 'surface_body_mirror':
                     from UI.model.surface_body_mirror import surface_mirror, surface_mirror_dependencies
                     refs = surface_mirror_dependencies(args)
@@ -1213,39 +1317,53 @@ class FeatureGraph:
                     result = bezier_surface(args)
                 elif feature.kind == 'patch_rectangular_bezier_rail':
                     from UI.model.rail_patch import rail_arguments, rectangular_rail_patch
-                    from UI.model.multi_rail_patch import (MULTI_RAILS,NATIVE_RAILS,multi_rail_arguments,rail_point_arguments,
-                                                          rectangular_multi_rail_patch)
+                    from UI.model.multi_rail_patch import (MULTI_RAILS,NATIVE_RAILS,RAIL_POINTS,multi_rail_arguments,
+                                                          rail_point_arguments,rectangular_multi_rail_patch)
+                    from UI.model.triangular_patch import TRIANGULAR_PATCH_BOUNDARY
+                    from UI.model.triangular_patch_rail import (
+                        TRIANGULAR_RAIL_CONSTRAINT, TRIANGULAR_RAIL_FAMILY,
+                        fit_triangular_rail_family, triangular_family_references,
+                    )
 
-                    if MULTI_RAILS in args:
-                        references=multi_rail_arguments(args)
-                        point_ids=rail_point_arguments(args)
-                        if any(identity in (feature.id,feature.input_id) or identity not in seen
-                               for identity,_ in references):
-                            raise ValueError('Every Bézier rail must come from a distinct earlier surface.')
-                        if any(identity not in results for identity,_ in references):
-                            blocked[feature.id]='A source Bézier rail is suppressed or blocked.'
-                            continue
-                        if any(not any(item.id==identity and item.kind=='datum_point'
-                                       for item in features[:index]) for identity in point_ids):
-                            raise ValueError('Choose earlier construction points for the rail patch.')
-                        if any(identity not in results for identity in point_ids):
-                            blocked[feature.id]='A source construction point is suppressed or blocked.'
-                            continue
-                        if NATIVE_RAILS in args:
-                            from UI.model.native_rail_patch import rectangular_native_rail_patch
-                            builder=rectangular_native_rail_patch
-                        else:
-                            builder=rectangular_multi_rail_patch
-                        result=builder(source,[(results[identity],side) for identity,side in references],
-                                       [results[identity] for identity in point_ids])
+                    family = TRIANGULAR_RAIL_FAMILY in args
+                    triangular = family or args.get(TRIANGULAR_RAIL_CONSTRAINT) is True
+                    if family:
+                        references = triangular_family_references(args)
+                    elif MULTI_RAILS in args:
+                        references = multi_rail_arguments(args)
                     else:
-                        rail_id, side = rail_arguments(args)
-                        if rail_id == feature.id or rail_id == feature.input_id or rail_id not in seen:
-                            raise ValueError('The Bézier rail must come from a distinct earlier surface.')
-                        if rail_id not in results:
-                            blocked[feature.id] = 'The source Bézier rail is suppressed or blocked.'
-                            continue
-                        result = rectangular_rail_patch(source, results[rail_id], side)
+                        excluded = (TRIANGULAR_RAIL_CONSTRAINT,RAIL_POINTS) if triangular else ()
+                        references = (rail_arguments({key:value for key,value in args.items() if key not in excluded}),)
+                    if any(identity in (feature.id,feature.input_id) or identity not in seen
+                           for identity,_ in references):
+                        raise ValueError('Every Bézier rail must come from a distinct earlier surface.')
+                    if any(identity not in results for identity,_ in references):
+                        blocked[feature.id] = 'A source Bézier rail is suppressed or blocked.'
+                        continue
+                    point_ids = rail_point_arguments(args) if MULTI_RAILS in args or triangular else ()
+                    datum_ids = {item.id for item in features[:index] if item.kind=='datum_point'}
+                    if (triangular and len(point_ids)>2) or any(identity not in datum_ids for identity in point_ids):
+                        raise ValueError('Triangular Rail Patch needs up to two earlier construction points.'
+                                         if triangular else 'Choose earlier construction points for the rail patch.')
+                    if any(identity not in results for identity in point_ids):
+                        blocked[feature.id] = 'A source construction point is suppressed or blocked.'
+                        continue
+                    boundaries = tuple((results[identity],side) for identity,side in references)
+                    points = tuple(results[identity] for identity in point_ids)
+                    if triangular:
+                        boundary = next((item for item in features[:index] if item.id == feature.input_id),None)
+                        if (boundary is None or boundary.kind != 'patch_boundary_surface'
+                                or boundary.parameters.get(TRIANGULAR_PATCH_BOUNDARY) is not True):
+                            raise ValueError('Choose an earlier native triangular Spatial Patch.')
+                        result = fit_triangular_rail_family(source,boundaries,points)
+                    elif NATIVE_RAILS in args:
+                        from UI.model.native_rail_patch import rectangular_native_rail_patch
+                        result = rectangular_native_rail_patch(source,boundaries,points)
+                    elif MULTI_RAILS in args:
+                        result = rectangular_multi_rail_patch(source,boundaries,points)
+                    else:
+                        (rail,side), = boundaries
+                        result = rectangular_rail_patch(source,rail,side)
 
                 elif feature.kind == 'patch_interior_point':
                     from UI.model.surface_body import interior_patch_point_id, patch_interior_point
@@ -1255,7 +1373,9 @@ class FeatureGraph:
                     if point_id not in results:
                         blocked[feature.id] = 'The Point Patch construction point is suppressed or blocked.'
                         continue
-                    result = patch_interior_point(source, results[point_id])
+                    result = FeatureGraph._triangular_point_result(features[:index], feature, source, args, (results[point_id],))
+                    if result is None:
+                        result = patch_interior_point(source, results[point_id])
                 elif feature.kind == 'patch_surface':
                     from UI.model.surface_body import patch_planar_profile
                     if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
@@ -1295,6 +1415,14 @@ class FeatureGraph:
                     from UI.model.axial_surface_offset import axial_offset_record, offset_axial_shell
 
                     result = offset_axial_shell(source, number(axial_offset_record(args), 'length'))
+                elif feature.kind == 'continue_polynomial_polygon_spline':
+                    from UI.model.bezier_polygon_continuation import rebuild_bezier_polygon_continuation
+
+                    result=rebuild_bezier_polygon_continuation(source,args,lambda raw:number(raw,'length'))
+                elif feature.kind == 'adjust_native_polygon_spline_side':
+                    from UI.model.polygonal_spline_range import rebuild_polygon_spline_side
+
+                    result = rebuild_polygon_spline_side(source,args,lambda raw:number(raw,'length'))
                 elif feature.kind == 'extend_axial_surface_shell':
                     from UI.model.axial_surface_range import rebuild_axial_range
 
@@ -1619,6 +1747,8 @@ class FeatureGraph:
                     from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, stitch_convex_planar_solid
                     from UI.model.capped_surface_stitch import CAPPED_ROTATIONAL_STITCH, stitch_capped_rotational_solid
                     from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE, stitch_native_manifold_solid
+                    from UI.model.cavity_surface_stitch import CAVITY_STITCH_MODE,stitch_native_cavity_solid
+                    from UI.model.independent_surface_stitch import INDEPENDENT_STITCH_MODE,stitch_independent_shells
 
                     surface_ids = closed_stitch_surface_ids(feature.input_id, args)
                     base_id = args['base_id']
@@ -1634,15 +1764,26 @@ class FeatureGraph:
                         raise ValueError('Closed Stitch no longer matches the active solid at this Timeline position.')
                     sew = {CONVEX_PLANAR_STITCH: stitch_convex_planar_solid,
                            CAPPED_ROTATIONAL_STITCH: stitch_capped_rotational_solid,
-                           MANIFOLD_STITCH_MODE: stitch_native_manifold_solid}.get(
+                           MANIFOLD_STITCH_MODE: stitch_native_manifold_solid,
+                           CAVITY_STITCH_MODE:stitch_native_cavity_solid}.get(
                                args.get('mode'), stitch_closed_rectangular_solid)
-                    sewn = sew([results[identity] for identity in surface_ids])
+                    if args.get('mode')==INDEPENDENT_STITCH_MODE:
+                        ordered=tuple(item.id for item in features[:index] if item.id in surface_ids)
+                        parts=stitch_independent_shells([results[identity] for identity in ordered],ordered)
+                        sewn,stitch_anchors=parts.shape,parts.anchors
+                    else:
+                        sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
-                elif feature.kind == 'thicken_freeform_surface':
+                elif feature.kind in ('thicken_freeform_surface','thicken_polygonal_native_spline'):
                     from UI.model.freeform_surface_thicken import freeform_thicken, freeform_thicken_source
+                    from UI.model.polygonal_spline_thicken import (
+                        POLYGON_SPLINE_THICKEN_KIND,PRESERVE_POLYGON_THICKEN_HOLES,polygonal_spline_thicken,
+                    )
                     from UI.model.solid_operations import combine_solid
 
-                    face = freeform_thicken_source(source, feature.input_id, body_names.get(feature.input_id, ()), args)
+                    preserve=feature.kind==POLYGON_SPLINE_THICKEN_KIND and args.get(PRESERVE_POLYGON_THICKEN_HOLES) is True
+                    clean={key:value for key,value in args.items() if key!=PRESERVE_POLYGON_THICKEN_HOLES} if preserve else args
+                    face = freeform_thicken_source(source, feature.input_id, body_names.get(feature.input_id, ()), clean)
                     base_id = args['base_id']
                     if base_id is not None and (not isinstance(base_id, str) or base_id == feature.id or base_id not in seen):
                         raise ValueError('The Thicken base is missing or comes later in the timeline.')
@@ -1651,7 +1792,11 @@ class FeatureGraph:
                         continue
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
-                    tool = freeform_thicken(face, number(args['thickness'], 'length'), symmetric=args['symmetric'])
+                    thickness=number(args['thickness'],'length')
+                    if feature.kind==POLYGON_SPLINE_THICKEN_KIND:
+                        tool=polygonal_spline_thicken(face,thickness,symmetric=args['symmetric'],preserve_holes=preserve)
+                    else:
+                        tool=freeform_thicken(face,thickness,symmetric=args['symmetric'])
                     result = combine_solid(tool, 'new_body', results.get(base_id))
                 elif feature.kind == 'thicken_axial_surface_shell':
                     from UI.model.axial_concave_wall import CONCAVE_AXIAL_WALL_MODE, thicken_simple_closed_shell
@@ -3558,7 +3703,7 @@ class FeatureGraph:
                 from UI.model.body_lineage import body_names_for_feature
                 body_names[feature.id] = (reviewed_pattern_names if reviewed_pattern_names is not None else
                                           body_names_for_feature(feature, result, results, body_names, values,
-                                                                 extrusion_origins=extrusion_origins))
+                                                                 extrusion_origins=extrusion_origins, stitch_anchors=stitch_anchors))
                 if active_links and (stops_solid_history(feature) or
                                      hasattr(result, 'solids') and result.solids()):
                     prior_key = FeatureGraph._solid_id(features, results, index)
@@ -3727,7 +3872,7 @@ class FeatureGraph:
             if output_names.count(name) == 1:
                 parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'stitch_closed_solid', 'thicken_cylindrical_surface',
                                                                    'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut',
-                                                                   'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface')
+                                                                   'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_polygonal_native_spline')
                              else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())
                 output = self.results[feature.id].solids()[output_names.index(name)]

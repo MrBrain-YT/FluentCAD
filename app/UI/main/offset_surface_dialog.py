@@ -159,6 +159,12 @@ class FreeformOffsetDialog(_ReviewedSurfaceDistance):
         self.layout().insertRow(2, note)
 
 
+class PolygonalSplineOffsetDialog(FreeformOffsetDialog):
+    title = 'Offset Polygonal Spline Surface'
+    description = ('Positive offsets follow the selected face normal. The native polygonal trim is retained. '
+                   'The allowable distance is bounded to prevent folds and self-intersection.')
+
+
 class ExtrudeSurfaceDialog(_ReviewedSurfaceDistance):
     title = 'Extrude Surface'
     description = ('Positive distance follows the sketch normal; use a negative distance for the opposite side. '
@@ -533,6 +539,13 @@ class FreeformThickenDialog(CylindricalThickenDialog):
             self.last_distance = self.candidate = None
             self.preview(None)
             self.message.setText(self.translate(str(error)))
+
+
+
+class PolygonalSplineThickenDialog(FreeformThickenDialog):
+    title = 'Thicken Polygonal Spline Surface'
+    description = ('Create a separate solid wall following the original polygonal spline trim. '
+                   'One Side is signed; Symmetric uses half the total on each side.')
 
 
 class CylindricalExtendDialog(CylindricalOffsetDialog):

@@ -19,6 +19,17 @@ from OCP.TopoDS import TopoDS, TopoDS_Iterator
 from UI.model.axial_surface_range import AXIAL_SURFACE_RANGE_KIND
 from UI.model.axial_surface_offset import AXIAL_SURFACE_OFFSET_KIND
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.planar_prism_metrics import planar_prism_matches
+from UI.model.polygonal_spline_range import POLYGON_SPLINE_SIDE_KIND
+from UI.model.split_projected_spline import SPLIT_PROJECTED_SPLINE_INNER, SPLIT_PROJECTED_SPLINE_KIND
+from UI.model.bezier_polygon_continuation import BEZIER_POLYGON_CONTINUE_KIND
+from UI.model.trim_polynomial_spline_concave import CONCAVE_SPLINE_TRIM_KIND
+from UI.model.trim_polynomial_spline_conic import CONIC_SPLINE_TRIM_KIND
+from UI.model.trim_polynomial_spline_polygon import TRIM_POLYNOMIAL_POLYGON_KIND
+from UI.model.polygonal_spline_offset import POLYGON_SPLINE_OFFSET_KIND
+from UI.model.planar_spline_patch import (
+    PATCH_SPLINE_EDGES, PLANAR_SPLINE_BOUNDARY, certify_planar_spline_boundary,
+)
 from UI.model.body_visibility import resolve_solid_body_reference
 
 from UI.model.form_plane import FORM_PLANE_KIND
@@ -70,7 +81,7 @@ SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 SURFACE_PATH_FRACTION = 'path_fraction'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((AXIAL_SURFACE_OFFSET_KIND, AXIAL_SURFACE_RANGE_KIND, SURFACE_KIND, FREEFORM_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND,
+SURFACE_KINDS = frozenset((SPLIT_PROJECTED_SPLINE_KIND, SPLIT_PROJECTED_SPLINE_INNER, CONCAVE_SPLINE_TRIM_KIND, CONIC_SPLINE_TRIM_KIND, TRIM_POLYNOMIAL_POLYGON_KIND,BEZIER_POLYGON_CONTINUE_KIND, POLYGON_SPLINE_SIDE_KIND, POLYGON_SPLINE_OFFSET_KIND, AXIAL_SURFACE_OFFSET_KIND, AXIAL_SURFACE_RANGE_KIND, SURFACE_KIND, FREEFORM_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND,
                           EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND,
                           PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, EXTRACT_GENERATED_SPAN_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
@@ -86,6 +97,18 @@ class SurfaceBody:
     """A trimmed OCC face, intentionally not a solid result."""
     face: cad.Face
     operation: str = SURFACE_KIND
+
+
+@dataclass(frozen=True)
+class ProjectedSplineSplitBody(SurfaceBody):
+    inside: cad.Face = None
+    regions: tuple = ()
+
+
+@dataclass(frozen=True)
+class PolygonalSplineEditBody(SurfaceBody):
+    """Exact edited face plus the reviewable added or removed strip."""
+    strip: cad.Shape = None
 
 
 @dataclass(frozen=True)
@@ -524,17 +547,21 @@ SPATIAL_PATCH_BOUNDARY = 'bilinear_spatial_boundary'
 PATCH_CONIC_EDGES = frozenset((cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE))
 
 
-def _ordered_patch_boundary(edges, *, curved=False, polynomial=False):
+def _ordered_patch_boundary(edges, *, curved=False, polynomial=False, spline=False):
     minimum = 1 if curved else 3
     kinds = ({cad.GeomType.LINE,cad.GeomType.BEZIER,cad.GeomType.BSPLINE} if polynomial else
              PATCH_CONIC_EDGES | {cad.GeomType.LINE} if curved else {cad.GeomType.LINE})
+    if spline:
+        kinds = kinds | PATCH_SPLINE_EDGES
     if not minimum <= len(edges) <= _MAX_BOUNDARY_EDGES or any(
             not isinstance(edge, cad.Edge) or edge.geom_type not in kinds or not edge.is_valid
             or not math.isfinite(edge.length) or edge.length <= 1.e-7 for edge in edges):
-        raise ValueError('Select straight or polynomial solid edges for one closed Spatial Patch boundary.' if polynomial else
+        raise ValueError('Select one closed planar loop with native spline edges.' if spline else
+                         'Select straight or polynomial solid edges for one closed Spatial Patch boundary.' if polynomial else
                          'Select straight, circular or elliptical solid edges for one closed planar Patch boundary.'
                          if curved else 'Select 3–64 straight solid edges for one closed planar Patch boundary.')
-    if curved and len(edges) == 1 and edges[0].is_closed and edges[0].geom_type in PATCH_CONIC_EDGES:
+    if (curved and len(edges) == 1 and edges[0].is_closed
+            and edges[0].geom_type in (PATCH_CONIC_EDGES | (PATCH_SPLINE_EDGES if spline else set()))):
         return list(edges)
     if any(edge.is_closed for edge in edges):
         raise ValueError('The Patch boundary must be one connected loop, not multiple loops.')
@@ -602,9 +629,10 @@ def _patch_kept_exact_edges(ordered, result):
     return all(len(group) == 1 for group in matches) and len(set.union(*matches)) == len(ordered)
 
 
-def patch_boundary_edges(edges, *, body_location=None, curved=False):
+def patch_boundary_edges(edges, *, body_location=None, curved=False, spline=False):
     """Close one existing topological loop; never infer a missing connector."""
-    ordered = _ordered_patch_boundary(edges, curved=curved)
+    curved = curved or spline
+    ordered = _ordered_patch_boundary(edges, curved=curved, spline=spline)
     normal = None
     if not curved:
         points = [edge.position_at(0) for edge in ordered]
@@ -633,6 +661,8 @@ def patch_boundary_edges(edges, *, body_location=None, curved=False):
     if (not face.is_valid or face.geom_type != cad.GeomType.PLANE or face.inner_wires()
             or len(face.edges()) != len(edges) or not math.isfinite(face.area) or face.area <= 1.e-9):
         raise ValueError('The Patch boundary is invalid, degenerate, or self-intersecting.')
+    if spline:
+        certify_planar_spline_boundary(ordered, face)
     if curved and not _patch_kept_exact_edges(ordered, list(face.outer_wire().edges())):
         raise ValueError('The planar Patch changed a selected boundary curve.')
     normal = _patch_display_normal(face.normal_at() if normal is None else normal, body_location)
@@ -706,23 +736,35 @@ def boundary_patch_references(graph, indices, *, curved=False):
 
 
 def rebuild_boundary_patch(solid, source_id, selection, names):
-    from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY,coons_spatial_patch
+    from UI.model.spatial_coons_patch import (
+        COONS_SPATIAL_BOUNDARY, HIGH_ORDER_COONS_BOUNDARY, coons_spatial_patch,
+    )
+    from UI.model.planar_patch_loops import PLANAR_PATCH_LOOPS, patch_with_native_holes
+    from UI.model.triangular_patch import TRIANGULAR_PATCH_BOUNDARY, triangular_spatial_patch
 
     refs = selection.get('edges')
     curved = selection.get(ANALYTIC_PATCH_BOUNDARY) is True
     spatial = selection.get(SPATIAL_PATCH_BOUNDARY) is True
     coons = selection.get(COONS_SPATIAL_BOUNDARY) is True
-    allowed = ({'edges', COONS_SPATIAL_BOUNDARY} if coons else
+    high_order = selection.get(HIGH_ORDER_COONS_BOUNDARY) is True
+    spline = selection.get(PLANAR_SPLINE_BOUNDARY) is True
+    holes = selection.get(PLANAR_PATCH_LOOPS) is True
+    triangular = selection.get(TRIANGULAR_PATCH_BOUNDARY) is True
+    allowed = ({'edges', HIGH_ORDER_COONS_BOUNDARY} if high_order else
+               {'edges', COONS_SPATIAL_BOUNDARY} if coons else
                {'edges', SPATIAL_PATCH_BOUNDARY} if spatial else
+               {'edges', PLANAR_SPLINE_BOUNDARY} if spline else
+               {'edges', PLANAR_PATCH_LOOPS} if holes else
+               {'edges', TRIANGULAR_PATCH_BOUNDARY} if triangular else
                {'edges', ANALYTIC_PATCH_BOUNDARY} if curved else {'edges'})
     if (set(selection) != allowed or not isinstance(refs, list)
-            or not (1 if curved else 3) <= len(refs) <= _MAX_BOUNDARY_EDGES
+            or not (1 if curved or spline or holes else 3) <= len(refs) <= _MAX_BOUNDARY_EDGES
             or not all(isinstance(ref, dict) and ref.get('version') == 3 and ref.get('kind') == 'edge'
                        and ref.get('body_frame') is True and ref.get('track_survivors') is False
                        and isinstance(ref.get('body_id'), str) and ref['body_id'] for ref in refs)
             or len({ref['body_id'] for ref in refs}) != 1 or not hasattr(solid, 'solids') or not solid.solids()):
         raise ValueError('Patch needs a closed boundary of persistent body-local edges from one solid.'
-                         if curved else
+                         if curved or spline or holes else
                          'Patch needs a closed boundary of persistent body-local straight edges from one solid.')
     indices = [resolve_reference(ref, solid, source_id, body_names=names) for ref in refs]
     if len(indices) != len(set(indices)):
@@ -730,11 +772,15 @@ def rebuild_boundary_patch(solid, source_id, selection, names):
     edges = list(solid.edges())
     body = solid.solids()[list(names).index(refs[0]['body_id'])]
     selected = [edges[index] for index in indices]
-    if coons:
-        return coons_spatial_patch(selected,body_location=body.location)
+    if triangular:
+        return triangular_spatial_patch(selected,body_location=body.location)
+    if coons or high_order:
+        return coons_spatial_patch(selected,body_location=body.location,higher_order=high_order)
     if spatial:
         return spatial_patch_boundary(selected, body_location=body.location)
-    return patch_boundary_edges(selected, body_location=body.location, curved=curved)
+    if holes:
+        return patch_with_native_holes(selected, body_location=body.location)
+    return patch_boundary_edges(selected, body_location=body.location, curved=curved, spline=spline)
 
 
 def trim_surface_profile(selection):
@@ -1133,16 +1179,23 @@ def unstitch_surface_face(body, selection):
 POINT_PATCH_TOLERANCE_MM = 1.e-4
 
 
+def _point_patch_keys(selection, point_key):
+    from UI.model.triangular_patch import TRIANGULAR_POINT_CONSTRAINTS
+
+    return ({point_key, TRIANGULAR_POINT_CONSTRAINTS}
+            if selection.get(TRIANGULAR_POINT_CONSTRAINTS) is True else {point_key})
+
+
 def interior_patch_point_id(selection):
     point_id = selection.get('point_id')
-    if set(selection) != {'point_id'} or not isinstance(point_id, str) or not point_id:
+    if set(selection) != _point_patch_keys(selection, 'point_id') or not isinstance(point_id, str) or not point_id:
         raise ValueError('Choose one persistent construction point for Patch.')
     return point_id
 
 
 def interior_patch_two_ids(selection):
     points = selection.get('point_ids')
-    if (set(selection) != {'point_ids'} or not isinstance(points, list) or len(points) != 2
+    if (set(selection) != _point_patch_keys(selection, 'point_ids') or not isinstance(points, list) or len(points) != 2
             or any(not isinstance(identity, str) or not identity for identity in points)
             or points[0] == points[1]):
         raise ValueError('Choose two distinct named construction points for Patch.')
@@ -1280,8 +1333,8 @@ def planar_thicken(surface, thickness, symmetric=False):
     normal = face.normal_at()
     profile = face.moved(cad.Pos(*tuple(normal * (-.5 * thickness)))) if symmetric else face
     solid = cad.Solid.extrude(profile, normal * thickness)
-    if (not solid.is_valid or len(solid.solids()) != 1 or solid.volume <= 0.
-            or not math.isclose(solid.volume, face.area * abs(thickness), rel_tol=1.e-7, abs_tol=1.e-9)):
+    if (not solid.is_valid or len(solid.solids()) != 1
+            or not planar_prism_matches(face, solid, thickness)):
         raise ValueError('Thicken could not produce a valid solid with the requested thickness.')
     return solid
 

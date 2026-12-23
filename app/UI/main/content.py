@@ -124,6 +124,13 @@ from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.parametric_surface_extension import EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND
+from UI.model.polygonal_spline_range import POLYGON_SPLINE_SIDE_KIND
+from UI.model.bezier_polygon_continuation import BEZIER_POLYGON_CONTINUE_KIND
+from UI.model.split_projected_spline import SPLIT_PROJECTED_SPLINE_INNER, SPLIT_PROJECTED_SPLINE_KIND
+from UI.model.trim_polynomial_spline_concave import CONCAVE_SPLINE_TRIM_KIND
+from UI.model.trim_polynomial_spline_conic import CONIC_SPLINE_TRIM_KIND
+from UI.model.trim_polynomial_spline_polygon import TRIM_POLYNOMIAL_POLYGON_KIND
+from UI.model.polygonal_spline_offset import POLYGON_SPLINE_OFFSET_KIND
 from UI.model.cylindrical_surface_extend import cylindrical_extend_rims, cylindrical_extension_band
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
@@ -1406,6 +1413,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
+        if feature.kind in (POLYGON_SPLINE_SIDE_KIND,BEZIER_POLYGON_CONTINUE_KIND):
+            return None if from_preview else lambda: self.open_polygonal_spline_range(edit_id=feature.id)
         if feature.kind in (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND):
             return None if from_preview else lambda: self.open_parametric_surface_range(edit_id=feature.id)
         if feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND):
@@ -1416,9 +1425,11 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_mirror_component(edit_id=feature.id)
         if feature.kind in (EXTEND_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND):
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
+        if feature.kind in (SPLIT_PROJECTED_SPLINE_KIND, SPLIT_PROJECTED_SPLINE_INNER):
+            return None if from_preview else lambda: self.open_projected_spline_split(edit_id=feature.id)
         if feature.kind == SOLID_TRIM_SURFACE_KIND:
             return None if from_preview else lambda: self.open_solid_surface_trim(edit_id=feature.id)
-        if feature.kind == TRIM_SURFACE_KIND:
+        if feature.kind in (TRIM_SURFACE_KIND, TRIM_POLYNOMIAL_POLYGON_KIND, CONIC_SPLINE_TRIM_KIND, CONCAVE_SPLINE_TRIM_KIND):
             return None if from_preview else lambda: self.open_trim_surface(edit_id=feature.id)
         if feature.kind == 'surface_body_mirror':
             from UI.main.surface_body_mirror_dialog import open_surface_body_mirror
@@ -1463,9 +1474,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
-        if feature.kind in (SURFACE_KIND, 'offset_freeform_surface'):
+        if feature.kind in (SURFACE_KIND, 'offset_freeform_surface', POLYGON_SPLINE_OFFSET_KIND):
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
-        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', 'thicken_polygonal_native_spline', *CYLINDRICAL_THICKEN_KINDS):
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
@@ -2552,6 +2563,8 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind in (POLYGON_SPLINE_SIDE_KIND,BEZIER_POLYGON_CONTINUE_KIND):
+            return self.open_polygonal_spline_range(edit_id=feature.id)
         if feature.parameters.get('method')=='component_local_datum':
             return self.open_component_datum(editing=feature)
         if feature.kind == MESH_COMPONENT_POSE:
@@ -2709,9 +2722,11 @@ class LayoutManager:
             return self.open_mirror_component(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return self.open_extend_surface(edit_id=feature.id)
+        if feature.kind in (SPLIT_PROJECTED_SPLINE_KIND, SPLIT_PROJECTED_SPLINE_INNER):
+            return self.open_projected_spline_split(edit_id=feature.id)
         if feature.kind == SOLID_TRIM_SURFACE_KIND:
             return self.open_solid_surface_trim(edit_id=feature.id)
-        if feature.kind == TRIM_SURFACE_KIND:
+        if feature.kind in (TRIM_SURFACE_KIND, TRIM_POLYNOMIAL_POLYGON_KIND, CONIC_SPLINE_TRIM_KIND, CONCAVE_SPLINE_TRIM_KIND):
             return self.open_trim_surface(edit_id=feature.id)
         if feature.kind == 'surface_body_mirror':
             from UI.main.surface_body_mirror_dialog import open_surface_body_mirror
@@ -2756,7 +2771,7 @@ class LayoutManager:
             return self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return self.open_cylindrical_offset(edit_id=feature.id)
-        if feature.kind in (SURFACE_KIND, 'offset_freeform_surface'):
+        if feature.kind in (SURFACE_KIND, 'offset_freeform_surface', POLYGON_SPLINE_OFFSET_KIND):
             return self.open_offset_surface(edit_id=feature.id)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'native_tangent_plane'):
             return self.create_tangent_plane(manager.parametric_graph, editing=feature)
@@ -2770,7 +2785,7 @@ class LayoutManager:
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
             return self.open_point_along_path(editing=feature)
-        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', *CYLINDRICAL_THICKEN_KINDS):
+        if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', 'thicken_polygonal_native_spline', *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature,
@@ -3996,13 +4011,21 @@ class LayoutManager:
         selected = manager.extrusion_profile_indices()
         if graph is None or len(selected) != 1 or not 0 <= selected[0] < len(manager.profiles):
             raise ValueError('Select exactly one visible profile from a saved planar sketch.')
-        profile = manager.profiles[selected[0]]
+        return self._saved_planar_profile_at(
+            graph, selected[0], 'Select exactly one visible profile from a saved planar sketch.',
+        )
+
+    def _saved_planar_profile_at(self, graph, at, selection_error):
+        manager = self.action_manager
+        if not 0 <= at < len(manager.profiles):
+            raise ValueError(selection_error)
+        profile = manager.profiles[at]
         source_id = profile.get('sketch_id')
         source = next((item for item in graph.features if item.id == source_id and item.kind == 'planar_sketch'), None)
         actor = manager.plotter.actors.get(profile.get('name'))
         if (source is None or profile.get('temporary') or actor is None
                 or not actor.GetVisibility() or not actor.GetPickable()):
-            raise ValueError('Select exactly one visible profile from a saved planar sketch.')
+            raise ValueError(selection_error)
         sketch = graph.results.get(source_id)
         keys, faces = getattr(sketch, 'profile_keys', ()), getattr(sketch, 'profiles', ())
         index = profile.get('profile_index')
@@ -4010,6 +4033,16 @@ class LayoutManager:
                 or not keys[index] or not faces[index].is_same(profile['face'])):
             raise ValueError('The source profile is missing or ambiguous after rebuild.')
         return source_id, keys[index]
+
+    def _selected_saved_spline_trim_profiles(self, graph, positions):
+        from UI.model.trim_polynomial_spline_polygon import MAX_TRIM_HOLES
+
+        message = 'Select one to eight visible profiles from saved planar sketches.'
+        selection = self.action_manager.extrusion_profile_indices()
+        if not 1 <= len(selection) <= MAX_TRIM_HOLES:
+            raise ValueError(message)
+        unique = {self._saved_planar_profile_at(graph, at, message) for at in selection}
+        return sorted(unique, key=lambda reference: (positions[reference[0]], reference[1]))
 
     def open_patch_surface(self):
         if not self._direct_model_allowed():
@@ -4039,13 +4072,17 @@ class LayoutManager:
         if not self._direct_model_allowed():
             return False
         from UI.model.surface_body import ANALYTIC_PATCH_BOUNDARY, PATCH_CONIC_EDGES, SPATIAL_PATCH_BOUNDARY
-        from UI.model.spatial_coons_patch import COONS_SPATIAL_BOUNDARY
-        from build123d import GeomType
+        from UI.model.spatial_coons_patch import (
+            COONS_SPATIAL_BOUNDARY, HIGH_ORDER_COONS_BOUNDARY, higher_polynomial_boundary,
+        )
+        from UI.model.planar_spline_patch import PATCH_SPLINE_EDGES, PLANAR_SPLINE_BOUNDARY
+        from UI.model.planar_patch_loops import PLANAR_PATCH_LOOPS, selected_patch_components
+        from UI.model.triangular_patch import TRIANGULAR_PATCH_BOUNDARY
 
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose = ('Spatial Patch needs exactly four connected straight or polynomial solid edges.' if spatial else
+        choose = ('Spatial Patch needs three polynomial or four connected solid edges.' if spatial else
                   'Select the edges of one closed planar boundary on a solid body.')
         if (graph is None or graph.latest_solid is None or graph.latest_solid is not manager.current_part
                 or not manager.selected_edge_indices):
@@ -4058,20 +4095,35 @@ class LayoutManager:
             if editing is None or edit_id not in graph.results or editing.input_id != graph.latest_solid_id:
                 self.report_status(translate('To reselect a Patch boundary, show its original solid result.'))
                 return False
-            spatial = editing.parameters.get(SPATIAL_PATCH_BOUNDARY) is True or editing.parameters.get(COONS_SPATIAL_BOUNDARY) is True
+            spatial = any(editing.parameters.get(key) is True for key in
+                          (SPATIAL_PATCH_BOUNDARY, COONS_SPATIAL_BOUNDARY, HIGH_ORDER_COONS_BOUNDARY,
+                           TRIANGULAR_PATCH_BOUNDARY))
         try:
             edges = tuple(graph.latest_solid.edges())
             indices = manager.selected_edge_indices
             if any(not 0 <= index < len(edges) for index in indices):
                 raise ValueError(choose)
-            curved = not spatial and any(edges[index].geom_type in PATCH_CONIC_EDGES for index in indices)
-            if spatial and len(indices) != 4:
-                raise ValueError('Spatial Patch needs exactly four connected straight solid edges.')
+            selected = [edges[index] for index in sorted(indices)]
+            holes = not spatial and len(selected_patch_components(selected)) > 1
+            polynomial = any(edge.geom_type in PATCH_SPLINE_EDGES for edge in selected)
+            curved = not spatial and (polynomial or any(edges[index].geom_type in PATCH_CONIC_EDGES
+                                                        for index in indices))
+            if spatial and not (len(indices) == 4 or (len(indices) == 3 and polynomial)):
+                raise ValueError('Spatial Patch needs three polynomial or four connected solid edges.')
             source_id, refs = boundary_patch_references(graph, indices, curved=curved)
             params = {'edges': refs}
             if spatial:
-                polynomial=any(edges[index].geom_type in (GeomType.BEZIER,GeomType.BSPLINE) for index in indices)
-                params[COONS_SPATIAL_BOUNDARY if polynomial else SPATIAL_PATCH_BOUNDARY] = True
+                if len(indices) == 3:
+                    params[TRIANGULAR_PATCH_BOUNDARY] = True
+                elif polynomial:
+                    coons_key = HIGH_ORDER_COONS_BOUNDARY if higher_polynomial_boundary(selected) else COONS_SPATIAL_BOUNDARY
+                    params[coons_key] = True
+                else:
+                    params[SPATIAL_PATCH_BOUNDARY] = True
+            elif holes:
+                params[PLANAR_PATCH_LOOPS] = True
+            elif polynomial:
+                params[PLANAR_SPLINE_BOUNDARY] = True
             elif curved:
                 params[ANALYTIC_PATCH_BOUNDARY] = True
             if editing is None:
@@ -4220,7 +4272,8 @@ class LayoutManager:
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
         from UI.model.freeform_surface_offset import (FREEFORM_OFFSET_KIND, FREEFORM_SUPPORT_TYPES,
                                                       certified_offset_source, freeform_solid_reference)
-        from UI.main.offset_surface_dialog import FreeformOffsetDialog
+        from UI.main.offset_surface_dialog import FreeformOffsetDialog,PolygonalSplineOffsetDialog
+        from UI.model.polygonal_spline_offset import PRESERVE_POLYGON_OFFSET_HOLES,certified_polygonal_offset
         from UI.model.geometry_references import resolve_reference
 
         if not self._direct_model_allowed():
@@ -4231,17 +4284,26 @@ class LayoutManager:
         if graph is None:
             self.report_status(translate('Offset Surface requires a parametric source face.'))
             return False
+        def polygon_certificate(face):
+            return certified_polygonal_offset(face,preserve_holes=bool(face.inner_wires()))
+
+        def spline_source(face):
+            try:
+                return FREEFORM_OFFSET_KIND,certified_offset_source(face)
+            except ValueError:
+                return POLYGON_SPLINE_OFFSET_KIND,polygon_certificate(face)
+
         features = graph.features
         editing = None
         kind, certificate = SURFACE_KIND, None
         try:
             if edit_id is not None:
-                editing = next((item for item in features if item.id == edit_id and item.kind in (SURFACE_KIND, FREEFORM_OFFSET_KIND)), None)
+                editing = next((item for item in features if item.id == edit_id and item.kind in (SURFACE_KIND, FREEFORM_OFFSET_KIND, POLYGON_SPLINE_OFFSET_KIND)), None)
                 if editing is None or editing.id not in graph.results:
                     return False
                 source_id, settings = editing.input_id, editing.parameters.copy()
                 kind = editing.kind
-                if kind == FREEFORM_OFFSET_KIND:
+                if kind in (FREEFORM_OFFSET_KIND,POLYGON_SPLINE_OFFSET_KIND):
                     source_shape = graph.results.get(source_id)
                     if isinstance(source_shape, SurfaceBody):
                         face = source_shape.face
@@ -4251,26 +4313,30 @@ class LayoutManager:
                         face = source_shape.faces()[index]
                     else:
                         raise ValueError('The offset source is missing.')
-                    certificate = certified_offset_source(face)
+                    certificate = (certified_polygonal_offset(face,preserve_holes=settings.get(PRESERVE_POLYGON_OFFSET_HOLES) is True)
+                                   if kind==POLYGON_SPLINE_OFFSET_KIND else certified_offset_source(face))
             elif surface_id is not None:
                 if not isinstance(graph.results.get(surface_id), SurfaceBody):
                     return False
                 source_id, settings = surface_id, {}
                 face = graph.results[surface_id].face
                 if face.geom_type in FREEFORM_SUPPORT_TYPES:
-                    kind, certificate = FREEFORM_OFFSET_KIND, certified_offset_source(face)
+                    kind, certificate = spline_source(face)
             else:
                 if graph.latest_solid is not manager.current_part:
                     raise ValueError('Choose a planar face of a parametric solid.')
                 solid = graph.latest_solid
                 index = manager.selected_face_id
-                if solid is not None and 0 <= index < len(solid.faces()) and solid.faces()[index].geom_type in FREEFORM_SUPPORT_TYPES:
-                    kind = FREEFORM_OFFSET_KIND
-                    certificate = certified_offset_source(solid.faces()[index])
-                    source_id, reference = freeform_solid_reference(graph, index)
+                if (solid is not None and type(index) is int and 0<=index<len(solid.faces())
+                        and solid.faces()[index].geom_type in FREEFORM_SUPPORT_TYPES):
+                    kind,certificate = spline_source(solid.faces()[index])
+                    checked = polygon_certificate if kind==POLYGON_SPLINE_OFFSET_KIND else certified_offset_source
+                    source_id,reference = freeform_solid_reference(graph,index,certify=checked)
                 else:
                     source_id, reference = planar_face_reference(graph, index)
                 settings = {'face': reference}
+            if editing is None and kind==POLYGON_SPLINE_OFFSET_KIND and certificate.holes:
+                settings[PRESERVE_POLYGON_OFFSET_HOLES]=True
             source = next(item for item in features if item.id == source_id)
         except (ValueError, RuntimeError, StopIteration) as exc:
             self.report_status(translate(str(exc) or 'The offset source is missing.'))
@@ -4283,7 +4349,8 @@ class LayoutManager:
         from dataclasses import replace
         from UI.main.signed_surface_review import SignedSurfaceReview
 
-        title = 'Offset Spline Surface' if certificate is not None else 'Offset Surface'
+        title = ('Offset Polygonal Spline Surface' if kind==POLYGON_SPLINE_OFFSET_KIND else
+                 'Offset Spline Surface' if certificate is not None else 'Offset Surface')
         authored = editing or Feature.create(translate(title), kind, {}, source_id)
         baseline = self._model_edit_baseline(manager, graph)
         plotter = manager.plotter
@@ -4302,7 +4369,8 @@ class LayoutManager:
             return draft
 
         review = SignedSurfaceReview(plotter, authored.id, current)
-        dialog_type = FreeformOffsetDialog if certificate is not None else OffsetSurfaceDialog
+        dialog_type = (PolygonalSplineOffsetDialog if kind==POLYGON_SPLINE_OFFSET_KIND else
+                       FreeformOffsetDialog if certificate is not None else OffsetSurfaceDialog)
         options = {'certificate': certificate} if certificate is not None else {}
         dialog = dialog_type(candidate, manager.document_units, source.name, initial,
                              self.window, preview=review, current=current, translate=translate, **options)
@@ -4367,7 +4435,9 @@ class LayoutManager:
     def _open_datum_patch(self, surface_id, edit_id, *, two):
         if not self._direct_model_allowed():
             return False
+        from UI.main.point_patch_dialog import TriangularPointPatchDialog, TriangularTwoPointPatchDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.triangular_patch import TRIANGULAR_PATCH_BOUNDARY, TRIANGULAR_POINT_CONSTRAINTS
 
         manager = self.action_manager
         graph = manager.parametric_graph
@@ -4396,11 +4466,20 @@ class LayoutManager:
             surface_id = editing.input_id
             current_point = (interior_patch_two_ids if two else interior_patch_point_id)(editing.parameters)
             limit = next(i for i, item in enumerate(features) if item.id == edit_id)
-        try:
-            rectangular_surface_edges(graph.results.get(surface_id))
-        except ValueError as exc:
-            self.report_status(translate(str(exc)))
-            return False
+        source_step = next((item for item in features[:limit] if item.id == surface_id),None)
+        triangular = (source_step is not None and source_step.kind == BOUNDARY_PATCH_KIND
+                      and source_step.parameters.get(TRIANGULAR_PATCH_BOUNDARY) is True)
+        if triangular:
+            dialog_type = TriangularTwoPointPatchDialog if two else TriangularPointPatchDialog
+            if surface_id not in graph.results:
+                self.report_status(translate('Choose an earlier native triangular Spatial Patch.'))
+                return False
+        else:
+            try:
+                rectangular_surface_edges(graph.results.get(surface_id))
+            except ValueError as exc:
+                self.report_status(translate(str(exc)))
+                return False
         units = LENGTH_UNITS[manager.document_units]
         available = [(f"{item.name} ({', '.join(f'{v / units:.5g}' for v in graph.results[item.id])})", item.id)
                      for item in features[:limit] if item.kind == 'datum_point' and item.id in graph.results]
@@ -4413,6 +4492,8 @@ class LayoutManager:
             if not current():
                 raise ValueError('The model changed while editing the surface.')
             params = {'point_ids': list(point_id)} if two else {'point_id': point_id}
+            if triangular:
+                params[TRIANGULAR_POINT_CONSTRAINTS] = True
             if editing is not None:
                 step = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
                 draft = graph.replacing(step)
@@ -4465,7 +4546,8 @@ class LayoutManager:
             self.report_status(translate('Two-Point Patch updated. Measured point deviations: {first:.6g} mm and '
                                          '{second:.6g} mm (maximum allowed 0.0001 mm).').format(first=a, second=b))
         else:
-            self.report_status(translate('Point Patch updated. The rectangular boundary and the construction point were kept.'))
+            self.report_status(translate('Triangular Patch updated. The boundary and construction point were kept.'
+                                         if triangular else 'Point Patch updated. The rectangular boundary and the construction point were kept.'))
         return True
 
     def open_convex_stitch(self, *, surface_id=None):
@@ -4479,6 +4561,8 @@ class LayoutManager:
         from UI.model.capped_surface_stitch import (CAPPED_ROTATIONAL_STITCH, rotational_side_boundary,
                                                    rotational_disk_boundary)
         from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE
+        from UI.model.cavity_surface_stitch import CAVITY_STITCH_MODE
+        from UI.model.independent_surface_stitch import INDEPENDENT_STITCH_MODE
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
@@ -4497,8 +4581,9 @@ class LayoutManager:
                 return False
             surface_id = editing.input_id
             mode = editing.parameters.get('mode')
-            if mode == MANIFOLD_STITCH_MODE:
-                return self.open_manifold_stitch(edit_id=edit_id)
+            if mode in (MANIFOLD_STITCH_MODE,CAVITY_STITCH_MODE,INDEPENDENT_STITCH_MODE):
+                return self.open_manifold_stitch(edit_id=edit_id,cavities=mode==CAVITY_STITCH_MODE,
+                                                 independent=mode==INDEPENDENT_STITCH_MODE)
             selected = closed_stitch_surface_ids(surface_id, editing.parameters)[1:]
             base_id = editing.parameters['base_id']
             limit = next(i for i, item in enumerate(features) if item.id == edit_id)
@@ -4551,11 +4636,19 @@ class LayoutManager:
         self.report_status(translate('Watertight stitched solid updated. All original surfaces were kept.'))
         return True
 
-    def open_manifold_stitch(self, *, surface_ids=(), edit_id=None):
+    def open_cavity_stitch(self, *, surface_ids=()):
+        return self.open_manifold_stitch(surface_ids=surface_ids,cavities=True)
+
+    def open_independent_stitch(self, *, surface_ids=()):
+        return self.open_manifold_stitch(surface_ids=surface_ids,independent=True)
+
+    def open_manifold_stitch(self, *, surface_ids=(), edit_id=None,cavities=False,independent=False):
         from dataclasses import replace
 
         from UI.main.manifold_stitch_dialog import ManifoldStitchDialog
         from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_MODE, MIN_MANIFOLD_SOURCES
+        from UI.model.cavity_surface_stitch import CAVITY_STITCH_MODE
+        from UI.model.independent_surface_stitch import INDEPENDENT_STITCH_MODE
 
         if not self._direct_model_allowed():
             return False
@@ -4569,12 +4662,15 @@ class LayoutManager:
         def current():
             return baseline() and manager.active_component_occurrence is None
 
+        mode=INDEPENDENT_STITCH_MODE if independent else CAVITY_STITCH_MODE if cavities else MANIFOLD_STITCH_MODE
+        title=('Stitch Separate Closed Solids' if independent else
+               'Stitch Solid with Cavities' if cavities else 'Stitch Closed Manifold Solid')
         editing, limit = None, len(graph.features)
         base_id, selected = graph.latest_solid_id, tuple(surface_ids)
         if edit_id is not None:
             editing = graph.feature_step(edit_id)
             if (editing is None or editing.kind != CLOSED_STITCH_KIND or edit_id not in graph.results
-                    or editing.parameters.get('mode') != MANIFOLD_STITCH_MODE):
+                    or editing.parameters.get('mode') != mode):
                 return False
             limit = next(i for i, step in enumerate(graph.features) if step.id == edit_id)
             base_id = editing.parameters['base_id']
@@ -4585,7 +4681,9 @@ class LayoutManager:
                      for row, identity, name, _ in graph.surface_body_steps()
                      if row <= limit and (identity not in hidden or identity in saved)]
         if len(available) < MIN_MANIFOLD_SOURCES:
-            self.report_status(tr('Show at least two earlier native surfaces before starting Closed Manifold Stitch.'))
+            self.report_status(tr('Show at least two earlier native surfaces before starting Independent Stitch.' if independent else
+                                  'Show at least two earlier native surfaces before starting Cavity Stitch.' if cavities else
+                                  'Show at least two earlier native surfaces before starting Closed Manifold Stitch.'))
             return False
         allowed = {identity for _, identity in available}
 
@@ -4593,39 +4691,59 @@ class LayoutManager:
             if not current() or not set(ids) <= allowed:
                 raise ValueError('The model changed while editing the surface.')
             first, *rest = ids
-            params = {'mode': MANIFOLD_STITCH_MODE, 'surface_ids': rest, 'base_id': base_id}
+            params = {'mode': mode, 'surface_ids': rest, 'base_id': base_id}
             if editing is None:
-                step = Feature.create(tr('Stitch Closed Manifold Solid'), CLOSED_STITCH_KIND, params, first)
+                step = Feature.create(tr(title), CLOSED_STITCH_KIND, params, first)
                 draft = graph.inserting(limit, [step])
             else:
                 step = replace(editing, input_id=first, parameters=params)
                 draft = graph if step == editing else graph.replacing(step)
             if step.id not in draft.results or draft.blocked.keys() - graph.blocked.keys():
                 raise ValueError(draft.blocked.get(step.id, 'A later operation could not rebuild after Closed Manifold Stitch.'))
-            return draft, draft.results[step.id].solids()[-1]
+            solids=draft.results[step.id].solids()
+            if independent:
+                from build123d import Compound
 
-        overlay = None
+                prior=graph.results.get(base_id)
+                count=len(prior.solids()) if prior is not None else 0
+                return draft,Compound(solids[count:])
+            return draft,solids[-1]
+
+        overlays=[]
 
         def preview(solid):
-            nonlocal overlay
-            plotter = manager.plotter
-            if overlay is None and (solid is None or not current()):
+            plotter=manager.plotter
+            if not overlays and (solid is None or not current()):
                 return
-            if overlay is not None:
-                plotter.remove_actor(overlay, render=False)
-                overlay = None
+            for actor in overlays:
+                plotter.remove_actor(actor,render=False)
+            overlays.clear()
             if solid is not None and current():
                 from UI.model.ModelConverter import b123d_to_pro_mesh
+                from build123d import Compound
 
-                overlay = plotter.add_mesh(b123d_to_pro_mesh(solid), name='closed-manifold-stitch-preview',
-                                           color='#51bbac', opacity=.68, pickable=False, reset_camera=False, render=False)
-                overlay.UseBoundsOff()
+                shapes=((solid,'closed-manifold-stitch-preview','#51bbac',.68),)
+                if independent:
+                    colors=('#51bbac','#ef9d57','#88abef','#e493c7','#b6ce68','#9f91ea')
+                    shapes=tuple((body,f'independent-stitch-preview-{index}',colors[index],.7)
+                                 for index,body in enumerate(solid.solids()))
+                elif cavities:
+                    shells=list(solid.shells())
+                    outer=max(shells,key=lambda shell:float(np.prod(tuple(shell.bounding_box().size))))
+                    inner=Compound([shell for shell in shells if not shell.is_same(outer)])
+                    shapes=((outer,'closed-manifold-stitch-preview','#51bbac',.30),
+                            (inner,'cavity-stitch-inner-preview','#ef9d57',.72))
+                for shape,name,color,opacity in shapes:
+                    actor=plotter.add_mesh(b123d_to_pro_mesh(shape),name=name,color=color,opacity=opacity,
+                                           pickable=False,reset_camera=False,render=False)
+                    actor.UseBoundsOff()
+                    overlays.append(actor)
             plotter.render()
 
         dialog = None
         try:
             dialog = ManifoldStitchDialog(self.window, available, selected, build=review, show=preview,
-                                          current=current, translate=tr)
+                                          current=current, translate=tr,cavities=cavities,independent=independent)
             accepted = self.exec_viewport_tool(dialog) == QtWidgets.QDialog.Accepted
             preview(None)
             if not accepted or dialog.candidate is None:
@@ -4640,7 +4758,8 @@ class LayoutManager:
             preview(None)
             if dialog is not None:
                 dialog.deleteLater()
-        self.report_status(tr('Watertight stitched solid updated. All original surfaces were kept.'))
+        self.report_status(tr('Separate watertight solids updated. All original surfaces were kept.' if independent else
+                              'Watertight stitched solid updated. All original surfaces were kept.'))
         return True
 
     def open_tolerant_stitch(self, *, surface_id=None, edit_id=None):
@@ -5096,6 +5215,10 @@ class LayoutManager:
     def open_extend_spline_edge(self, *, surface_id=None):
         return self.open_parametric_surface_range(surface_id=surface_id)
 
+    def open_polygonal_spline_range(self, *, source_id=None, edit_id=None, continuation=False):
+        from UI.main.polygonal_spline_range_dialog import open_polygonal_spline_range
+        return open_polygonal_spline_range(self,source_id=source_id,edit_id=edit_id,continuation=continuation)
+
     def open_parametric_surface_range(self, *, surface_id=None, edit_id=None, trim=False):
         from dataclasses import replace
         from build123d import Compound
@@ -5532,6 +5655,11 @@ class LayoutManager:
         self.report_status(translate('Two exact rectangular surfaces were created. The original surface and sketch were kept.'))
         return True
 
+    def open_projected_spline_split(self, *, surface_id=None, edit_id=None):
+        from UI.main.split_projected_spline_dialog import open_projected_spline_split
+
+        return open_projected_spline_split(self, surface_id=surface_id, edit_id=edit_id)
+
     def open_solid_surface_trim(self, *, surface_id=None, edit_id=None):
         from UI.main.solid_surface_trim_dialog import open_solid_surface_trim
 
@@ -5540,7 +5668,17 @@ class LayoutManager:
     def open_trim_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
+        from build123d import GeomType
+        from UI.main.trim_surface_dialog import (
+            ConcaveSplineTrimDialog, ConicSplineTrimDialog, MixedSplineTrimDialog,
+            MultipleConcaveSplineTrimDialog, MultipleSplineTrimDialog, PolynomialSplineTrimDialog,
+        )
         from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.surface_body import resolve_closed_planar_profile
+        from UI.model.trim_polynomial_spline_concave import has_concave_trim_profile
+        from UI.model.trim_polynomial_spline_conic import is_closed_trim_conic
+        from UI.model.trim_polynomial_spline_polygon import PRESERVE_SPLINE_TRIM_HOLES, polynomial_trim_profiles
+
         manager = self.action_manager
         graph = manager.parametric_graph
         if graph is None:
@@ -5552,40 +5690,73 @@ class LayoutManager:
         positions = {item.id: index for index, item in enumerate(features)}
         editing = None
         mode = 'remove'
-        if edit_id is None:
-            try:
-                profiles = [self._selected_saved_planar_profile(graph)]
-            except ValueError as exc:
-                self.report_status(translate(str(exc)))
-                return False
-        else:
-            editing = next((item for item in features if item.id == edit_id and item.kind == TRIM_SURFACE_KIND), None)
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id
+                            and item.kind in (TRIM_SURFACE_KIND, TRIM_POLYNOMIAL_POLYGON_KIND, CONIC_SPLINE_TRIM_KIND, CONCAVE_SPLINE_TRIM_KIND)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
             mode = editing.parameters['operation']
-            profiles = [trim_surface_profile(editing.parameters)]
-            try:
-                selected = self._selected_saved_planar_profile(graph)
-            except ValueError:
-                selected = None
-            if selected and selected != profiles[0] and positions[selected[0]] < positions[edit_id]:
-                profiles.append(selected)
-        if not isinstance(graph.results.get(surface_id), SurfaceBody):
+        target = graph.results.get(surface_id)
+        if not isinstance(target, SurfaceBody):
             self.report_status(translate('Choose one planar surface body from the Browser.'))
             return False
+        native = (editing.kind in (TRIM_POLYNOMIAL_POLYGON_KIND, CONIC_SPLINE_TRIM_KIND, CONCAVE_SPLINE_TRIM_KIND) if editing else
+                  target.face.geom_type in (GeomType.BEZIER, GeomType.BSPLINE))
+        conic = editing is not None and editing.kind == CONIC_SPLINE_TRIM_KIND
+        concave = editing is not None and editing.kind == CONCAVE_SPLINE_TRIM_KIND
+        preserve = native and (editing.parameters.get(PRESERVE_SPLINE_TRIM_HOLES) is True if editing else
+                               bool(target.face.inner_wires()))
+        saved = ()
+        if editing:
+            saved = (polynomial_trim_profiles(editing.parameters) if native
+                     else (trim_surface_profile(editing.parameters),))
+        try:
+            selected = (self._selected_saved_spline_trim_profiles(graph, positions) if native
+                        else [self._selected_saved_planar_profile(graph)])
+        except ValueError as exc:
+            if not editing:
+                self.report_status(translate(str(exc)))
+                return False
+            selected = []
+        if editing:
+            selected = [item for item in selected if positions[item[0]] < positions[edit_id]]
+        if native and editing is None:
+            try:
+                regions = tuple(resolve_closed_planar_profile(graph.results[sketch], key) for sketch, key in selected)
+                conic = any(is_closed_trim_conic(face) for face in regions)
+                concave = not conic and has_concave_trim_profile(target, regions, preserve_holes=preserve)
+            except ValueError as exc:
+                self.report_status(translate(str(exc)))
+                return False
+        kind = (CONIC_SPLINE_TRIM_KIND if conic else CONCAVE_SPLINE_TRIM_KIND if concave else
+                TRIM_POLYNOMIAL_POLYGON_KIND if native else TRIM_SURFACE_KIND)
+        active = saved or tuple(selected)
+        profiles = tuple(dict.fromkeys((*saved, *selected)))
+        multiple = native and (len(active) > 1 or len(selected) > 1)
+        if conic:
+            dialog_type = MixedSplineTrimDialog if multiple else ConicSplineTrimDialog
+        elif concave:
+            dialog_type = MultipleConcaveSplineTrimDialog if multiple else ConcaveSplineTrimDialog
+        elif native:
+            dialog_type = MultipleSplineTrimDialog if multiple else PolynomialSplineTrimDialog
+        else:
+            dialog_type = TrimSurfaceDialog
 
         def candidate(profile, operation):
             if not current():
                 raise ValueError('The model changed while editing the surface.')
-            sketch_id, key = profile
-            params = {'profiles': [{'sketch_id': sketch_id, 'profile_key': key}], 'operation': operation}
+            references = profile if multiple else (profile,)
+            params = {'profiles': [{'sketch_id': identity, 'profile_key': key} for identity, key in references],
+                      'operation': operation}
+            if preserve:
+                params[PRESERVE_SPLINE_TRIM_HOLES] = True
             if editing is not None:
-                changed = Feature(editing.id, editing.name, TRIM_SURFACE_KIND, params, surface_id, editing.suppressed)
+                changed = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
                 draft = graph.replacing(changed)
                 identity = changed.id
             else:
-                step = Feature.create(translate('Trim Planar Surface as Copy'), TRIM_SURFACE_KIND, params, surface_id)
+                step = Feature.create(translate(dialog_type.title), kind, params, surface_id)
                 draft = graph.inserting(len(features), [step])
                 identity = step.id
             result = draft.results.get(identity)
@@ -5608,11 +5779,19 @@ class LayoutManager:
         labels = []
         for i, (identity, key) in enumerate(profiles):
             label = features[positions[identity]].name
-            if editing is not None:
-                label += f" ({translate('Current region' if i == 0 else 'Replacement region')})"
-            labels.append((label, [identity, key]))
-        dialog = TrimSurfaceDialog(candidate, features[positions[surface_id]].name, labels, mode,
-                                   self.window, preview=preview, translate=translate)
+            if multiple:
+                sketch = graph.results[identity]
+                region = sketch.profile_keys.index(key)
+                if len(sketch.profile_keys) > 1:
+                    label += f" · {translate('Region')} {region + 1}"
+                labels.append((label, [identity, key], (identity, key) in active))
+            else:
+                if editing:
+                    label += f" ({translate('Current region' if i == 0 else 'Replacement region')})"
+                labels.append((label, [identity, key]))
+        kwargs = {'preserve_holes': True} if preserve else {}
+        dialog = dialog_type(candidate, features[positions[surface_id]].name, labels, mode,
+                             self.window, preview=preview, translate=translate, **kwargs)
         try:
             dialog.refresh_preview()
             if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
@@ -5627,7 +5806,11 @@ class LayoutManager:
         finally:
             dialog.deleteLater()
             preview(None)
-        self.report_status(translate('Planar trim copy updated. The original surface and sketch were kept.'))
+        message = ('Spline trim copy updated. All original holes were preserved.' if preserve else
+                   'Spline trim copy updated. The original surface and sketches were kept.' if multiple else
+                   'Spline trim copy updated. The original surface and sketch were kept.' if native else
+                   'Planar trim copy updated. The original surface and sketch were kept.')
+        self.report_status(translate(message))
         return True
 
     def open_restore_outer_trim(self, surface_id):
@@ -5635,7 +5818,13 @@ class LayoutManager:
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.restore_outer_trim import restorable_outer_trim_parent
+        from UI.model.restore_projected_spline_trim import (
+            RESTORE_PROJECTED_SPLINE, can_restore_projected_parent, restore_projected_parent_id,
+        )
         from UI.model.restore_spline_domain import RESTORE_NATIVE_SPLINE_DOMAIN,can_restore_spline_domain
+        from UI.model.restore_polygonal_spline_domain import (
+            RESTORE_HOLED_POLYGONAL_DOMAIN,RESTORE_POLYGONAL_SPLINE_DOMAIN,can_restore_polygonal_domain,
+        )
 
         manager = self.action_manager
         graph = manager.parametric_graph
@@ -5648,8 +5837,17 @@ class LayoutManager:
         if trimmed is None:
             return False
         try:
-            if can_restore_spline_domain(graph.results[surface_id]):
+            if can_restore_projected_parent(trimmed, graph):
+                ancestor = restore_projected_parent_id(trimmed)
+                parameters = {RESTORE_PROJECTED_SPLINE: True, 'ancestor_surface_id': ancestor}
+                origin = graph.feature_name(ancestor)
+            elif can_restore_spline_domain(graph.results[surface_id]):
                 parameters={RESTORE_NATIVE_SPLINE_DOMAIN:True}
+                origin=translate('Original finite native spline domain')
+            elif can_restore_polygonal_domain(graph.results[surface_id]):
+                with_holes=bool(graph.results[surface_id].face.inner_wires())
+                marker=RESTORE_HOLED_POLYGONAL_DOMAIN if with_holes else RESTORE_POLYGONAL_SPLINE_DOMAIN
+                parameters={marker:True}
                 origin=translate('Original finite native spline domain')
             else:
                 ancestor=restorable_outer_trim_parent(trimmed)
@@ -5828,14 +6026,15 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', *CYLINDRICAL_THICKEN_KINDS)), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', 'thicken_polygonal_native_spline', *CYLINDRICAL_THICKEN_KINDS)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
         from build123d import GeomType
         from UI.model.freeform_surface_offset import FREEFORM_SUPPORT_TYPES, freeform_solid_reference
         from UI.model.freeform_surface_thicken import FREEFORM_THICKEN_KIND
-        spline = editing is not None and editing.kind == FREEFORM_THICKEN_KIND
+        from UI.model.polygonal_spline_thicken import POLYGON_SPLINE_THICKEN_KIND,certified_polygonal_wall
+        spline = editing is not None and editing.kind in (FREEFORM_THICKEN_KIND,POLYGON_SPLINE_THICKEN_KIND)
         from UI.model.round_surface_thicken import (round_thicken_feature_source,
                                                     round_thicken_solid_reference)
 
@@ -5849,7 +6048,14 @@ class LayoutManager:
                 spline = kind in FREEFORM_SUPPORT_TYPES
                 factory = (freeform_solid_reference if spline else toroidal_solid_reference
                            if kind == GeomType.TORUS else round_thicken_solid_reference)
-                surface_id, ref = factory(graph, index)
+                if spline:
+                    try:
+                        surface_id,ref = freeform_solid_reference(graph,index)
+                    except ValueError:
+                        surface_id,ref = freeform_solid_reference(
+                            graph,index,certify=lambda face:certified_polygonal_wall(face,preserve_holes=bool(face.inner_wires())))
+                else:
+                    surface_id, ref = factory(graph, index)
                 direct = {'face': ref}
             except (ValueError, RuntimeError) as exc:
                 self.report_status(translate(str(exc)))
@@ -5931,10 +6137,13 @@ class LayoutManager:
         return True
 
     def _open_freeform_thicken(self, graph, source, editing, translate, direct):
-        from UI.main.offset_surface_dialog import FreeformThickenDialog
+        from UI.main.offset_surface_dialog import FreeformThickenDialog,PolygonalSplineThickenDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.freeform_surface_offset import certified_offset_source
         from UI.model.freeform_surface_thicken import FREEFORM_THICKEN_KIND, freeform_thicken_source
+        from UI.model.polygonal_spline_thicken import (
+            POLYGON_SPLINE_THICKEN_KIND,PRESERVE_POLYGON_THICKEN_HOLES,certified_polygonal_wall,
+        )
 
         manager = self.action_manager
         if manager.active_component_occurrence is not None:
@@ -5947,9 +6156,25 @@ class LayoutManager:
             'symmetric': False,
         }
         try:
+            preserve=settings.get(PRESERVE_POLYGON_THICKEN_HOLES) is True
+            clean={key:value for key,value in settings.items() if key!=PRESERVE_POLYGON_THICKEN_HOLES} if preserve else settings
             face = freeform_thicken_source(graph.results.get(source.id), source.id,
-                                           graph.body_names.get(source.id, ()), settings)
-            certificate = certified_offset_source(face)
+                                           graph.body_names.get(source.id, ()), clean)
+            if editing is not None:
+                kind=editing.kind
+                certificate=(certified_polygonal_wall(face,preserve_holes=preserve)[0].regular if kind==POLYGON_SPLINE_THICKEN_KIND
+                             else certified_offset_source(face))
+            else:
+                try:
+                    certificate=certified_offset_source(face)
+                    kind=FREEFORM_THICKEN_KIND
+                except ValueError:
+                    preserve=bool(face.inner_wires())
+                    certificate=certified_polygonal_wall(face,preserve_holes=preserve)[0].regular
+                    if preserve:
+                        settings[PRESERVE_POLYGON_THICKEN_HOLES]=True
+                    kind=POLYGON_SPLINE_THICKEN_KIND
+                    settings['thickness']=min(settings['thickness'],.25*certificate.tube_distance)
         except (ValueError, RuntimeError) as error:
             self.report_status(translate(str(error)))
             return False
@@ -5958,9 +6183,9 @@ class LayoutManager:
             if not current() or manager.active_component_occurrence is not None or target is not None:
                 raise ValueError('The model changed while editing the surface.')
             params = {**settings, 'thickness': thickness, 'symmetric': symmetric}
-            step = (Feature(editing.id, editing.name, FREEFORM_THICKEN_KIND, params, source.id, editing.suppressed)
-                    if editing else Feature.create(translate('Thicken Spline Surface'), FREEFORM_THICKEN_KIND,
-                                                   params, source.id))
+            title = 'Thicken Polygonal Spline Surface' if kind==POLYGON_SPLINE_THICKEN_KIND else 'Thicken Spline Surface'
+            step=(Feature(editing.id,editing.name,kind,params,source.id,editing.suppressed)
+                  if editing else Feature.create(translate(title),kind,params,source.id))
             draft = graph.replacing(step) if editing else graph.inserting(len(graph.features), [step])
             result = draft.results.get(step.id)
             if result is None or not result.solids():
@@ -5982,7 +6207,8 @@ class LayoutManager:
             finally:
                 plotter.render()
 
-        dialog = FreeformThickenDialog(candidate, manager.document_units, source.name, settings['thickness'],
+        widget=PolygonalSplineThickenDialog if kind==POLYGON_SPLINE_THICKEN_KIND else FreeformThickenDialog
+        dialog = widget(candidate, manager.document_units, source.name, settings['thickness'],
                                        self.window, certificate=certificate, preview=preview, translate=translate,
                                        symmetric=settings['symmetric'])
         try:
@@ -8770,6 +8996,12 @@ class LayoutManager:
             return open_extract_generated_span(self, command.split(':', 1)[1])
         if command.startswith('surface_body_unstitch:'):
             return self.open_unstitch_surface(command.split(':', 1)[1])
+        if separator and verb == 'surface_body_bezier_continuation':
+            return self.open_polygonal_spline_range(source_id=identity,continuation=True)
+        if separator and verb == 'surface_body_polygonal_spline_range':
+            return self.open_polygonal_spline_range(source_id=identity)
+        if separator and verb == 'surface_body_edit_polygonal_spline_range':
+            return self.open_polygonal_spline_range(edit_id=identity)
         if verb in ('surface_body_trim_parametric_range','surface_body_extend_parametric_range') and separator:
             return self.open_parametric_surface_range(surface_id=identity,trim=verb=='surface_body_trim_parametric_range')
         if command.startswith('surface_body_isocurve:'):
@@ -8802,6 +9034,10 @@ class LayoutManager:
             return open_surface_body_pattern(self, command.split(':', 1)[1])
         if command.startswith('surface_body_restore_outer_trim:'):
             return self.open_restore_outer_trim(command.split(':', 1)[1])
+        if command.startswith('surface_body_projected_split:'):
+            return self.open_projected_spline_split(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_projected_split:'):
+            return self.open_projected_spline_split(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_split_trim:'):
             return self.open_split_trim_surface(command.split(':', 1)[1])
         if command.startswith('surface_body_trim_by_solid:'):

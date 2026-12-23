@@ -7,14 +7,17 @@ from UI.model.manifold_surface_stitch import MAX_MANIFOLD_SOURCES, MIN_MANIFOLD_
 
 
 class ManifoldStitchDialog(QtWidgets.QDialog):
-    def __init__(self, parent, sources, selected, *, build, show, current, translate):
+    def __init__(self, parent, sources, selected, *, build, show, current, translate,cavities=False,independent=False):
         super().__init__(parent)
         self.t, self.build, self.show_result, self.current = translate, build, show, current
         self.candidate = None
         self.result_shape = None
         self.last = None
         self.presented = None
-        self.setWindowTitle(self.t('Stitch Closed Manifold Solid'))
+        self.cavities=cavities
+        self.independent=independent
+        self.setWindowTitle(self.t('Stitch Separate Closed Solids' if independent else
+                                   'Stitch Solid with Cavities' if cavities else 'Stitch Closed Manifold Solid'))
         self.setObjectName('stitchClosedManifold')
         self.setProperty('anchorUnderCube', True)
         form = QtWidgets.QVBoxLayout(self)
@@ -43,8 +46,11 @@ class ManifoldStitchDialog(QtWidgets.QDialog):
         form.addWidget(self.sources)
         self.count = QtWidgets.QLabel(self)
         form.addWidget(self.count)
-        hint = QtWidgets.QLabel(self.t('Choose surfaces or open shells with matching seams. '
-                                       'A valid closed region becomes one solid; the source surfaces stay separate.'), self)
+        hint = QtWidgets.QLabel(self.t(
+            'Choose separate closed shells. Intersecting or nested groups are rejected rather than merged.'
+            if independent else 'Choose one exterior shell and enclosed cavity shells. Touching or intersecting shells are rejected.'
+            if cavities else 'Choose surfaces or open shells with matching seams. '
+                             'A valid closed region becomes one solid; the source surfaces stay separate.'),self)
         hint.setWordWrap(True)
         form.addWidget(hint)
         self.message = QtWidgets.QLabel(self)
@@ -116,7 +122,8 @@ class ManifoldStitchDialog(QtWidgets.QDialog):
             if not self.current():
                 raise ValueError('The model changed while editing the surface.')
             if not MIN_MANIFOLD_SOURCES <= len(identities) <= MAX_MANIFOLD_SOURCES:
-                raise ValueError('Closed Manifold Stitch requires 2 to 24 distinct surface bodies.')
+                raise ValueError('Independent Stitch requires 2 to 24 distinct native surface bodies.' if self.independent else
+                                 'Cavity Stitch requires 2 to 24 distinct native surface bodies.' if self.cavities else 'Closed Manifold Stitch requires 2 to 24 distinct surface bodies.')
             if self.candidate is None or identities != self.last:
                 self.candidate, self.result_shape = self.build(identities)
                 self.last = identities
@@ -130,7 +137,14 @@ class ManifoldStitchDialog(QtWidgets.QDialog):
             self.message.setText(translated if separator and translated != reason else self.t(message))
             self.ok.setEnabled(False)
             return False
-        self.message.setText(self.t('Verified closed shell · {count} faces').format(count=len(self.result_shape.faces())))
+        if self.independent:
+            self.message.setText(self.t('Verified {bodies} separate solids · {count} faces').format(
+                bodies=len(self.result_shape.solids()),count=len(self.result_shape.faces())))
+        elif self.cavities:
+            self.message.setText(self.t('Verified solid · {holes} cavities · {count} faces').format(
+                holes=len(self.result_shape.shells())-1,count=len(self.result_shape.faces())))
+        else:
+            self.message.setText(self.t('Verified closed shell · {count} faces').format(count=len(self.result_shape.faces())))
         self.ok.setEnabled(True)
         return True
 

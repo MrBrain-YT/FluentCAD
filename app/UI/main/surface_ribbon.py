@@ -39,6 +39,8 @@ MODIFY = (
     ('surface_stitch_convex', 'Stitch Convex Planar Solid…', 'open_convex_stitch', 'named'),
     ('surface_stitch_closed', 'Stitch Six Rectangles into a Solid…', 'open_closed_stitch', 'named'),
     ('surface_stitch_manifold', 'Stitch Closed Manifold Solid…', 'open_manifold_stitch', 'multi_optional'),
+    ('surface_stitch_cavity','Stitch Solid with Cavities…','open_cavity_stitch','multi_optional'),
+    ('surface_stitch_independent','Stitch Separate Closed Solids…','open_independent_stitch','multi_optional'),
     ('surface_unstitch_faces', 'Unstitch Faces as Copies…', 'open_unstitch_surface', 'positional'),
     ('surface_extract_solid_faces', 'Extract Solid Faces as Surfaces…', 'open_extract_solid_faces', ''),
     ('surface_trim', 'Trim Planar Surface as Copy…', 'open_trim_surface', 'named'),

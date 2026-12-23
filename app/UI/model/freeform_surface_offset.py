@@ -306,11 +306,11 @@ def freeform_offset(face, distance):
         raise ValueError(_BOUNDARY_ERROR) from error
 
 
-def freeform_solid_reference(graph, index):
+def freeform_solid_reference(graph,index,*,certify=certified_offset_source):
     solid, identity = graph.latest_solid, graph.latest_solid_id
     if solid is None or type(index) is not int or not 0 <= index < len(faces := solid.faces()):
         raise ValueError('Select one supported spline face of the solid.')
-    certified_offset_source(faces[index])
+    certify(faces[index])
     names = graph.body_names.get(identity)
     ref = make_reference(identity, solid, 'face', index, names, body_frame=True)
     if ref.get('version') != 3 or ref.get('body_frame') is not True:
@@ -321,7 +321,7 @@ def freeform_solid_reference(graph, index):
     return identity, ref
 
 
-def rebuild_freeform_offset(source, identity, settings, names, number):
+def rebuild_freeform_offset(source,identity,settings,names,number,*,build=freeform_offset,kind=FREEFORM_OFFSET_KIND):
     from UI.model.surface_body import SurfaceBody
 
     if isinstance(source, SurfaceBody) and set(settings) == {'distance'}:
@@ -335,4 +335,4 @@ def rebuild_freeform_offset(source, identity, settings, names, number):
         face = source.faces()[index]
     else:
         raise ValueError('Spline Offset needs one supported spline face or surface body.')
-    return SurfaceBody(freeform_offset(face, number(settings['distance'])), FREEFORM_OFFSET_KIND)
+    return SurfaceBody(build(face,number(settings['distance'])),kind)

@@ -5063,6 +5063,337 @@ _RU = {
         'Выберите рёбра одного замкнутого плоского контура на твёрдом теле.',
     'Select straight, circular or elliptical solid edges for one closed planar Patch boundary.':
         'Выберите прямые, круговые или эллиптические рёбра одного замкнутого плоского контура.',
+    'Select between one and 64 solid edges for Patch.':
+        'Выберите от 1 до 64 рёбер твёрдого тела.',
+    'All Patch loops must share one native plane.':
+        'Все выбранные контуры должны лежать в одной плоскости.',
+    'Each Patch loop must be simple and closed.':
+        'Каждый контур должен быть замкнутым и без самопересечений.',
+    'Patch loop containment is ambiguous at the selected tolerance.':
+        'При данном допуске не удалось определить, какой контур находится внутри.',
+    'Selected Patch loops touch or intersect.':
+        'Выбранные контуры касаются или пересекаются.',
+    'Select one exterior Patch loop containing every hole.':
+        'Выберите один внешний контур, содержащий все отверстия.',
+    'A Patch hole cannot contain another selected loop.':
+        'Внутри отверстия не должно быть другого выбранного контура.',
+    'Choose one exterior Patch loop and one to eight holes.':
+        'Выберите один внешний контур и от одного до восьми отверстий.',
+    'Could not build one planar Patch with the selected holes.':
+        'Не удалось построить плоскую поверхность с выбранными отверстиями.',
+    'The planar Patch did not preserve every selected hole and edge.':
+        'Не удалось сохранить все выбранные отверстия и рёбра поверхности.',
+    'Select one closed planar loop with native spline edges.':
+        'Выберите один замкнутый плоский контур со сплайновыми рёбрами.',
+    'Planar Spline Patch requires bounded native curves of degree 1–8.':
+        'Для плоской поверхности нужны конечные сплайны степени от 1 до 8.',
+    'Planar Spline Patch needs finite native edge bounds.':
+        'Для плоской поверхности нужны конечные границы рёбер.',
+    'Planar Spline Patch has too many native knot spans.':
+        'В выбранном сплайне слишком много интервалов между узлами.',
+    'Planar Spline Patch has too many native control points.':
+        'В выбранном контуре слишком много контрольных точек.',
+    'Every selected spline span must be exactly coplanar.':
+        'Все выбранные участки сплайнов должны лежать в одной плоскости.',
+    'Could not certify the finite native Planar Spline Patch boundary.':
+        'Не удалось проверить конечные участки сплайнового контура.',
+    'Planar Spline Patch expects at least one native spline edge.':
+        'Выберите хотя бы одно сплайновое ребро.',
+    'Higher-order Spatial Patch needs at least one polynomial edge of degree four to six.':
+        'Для пространственной поверхности выберите хотя бы одно полиномиальное ребро степени от 4 до 6.',
+    'Spatial Coons Patch requires spline edges of degree at most three in this mode.':
+        'Этот режим пространственной поверхности поддерживает сплайны степени не выше 3.',
+    'Spatial Coons Patch requires bounded, nonperiodic, nonrational polynomial curves.':
+        'Для пространственной поверхности нужны конечные непериодические нерациональные сплайны.',
+    'Spatial Patch needs three polynomial or four connected solid edges.':
+        'Для пространственной поверхности выберите три ребра со сплайном или четыре соединённых ребра.',
+    'The triangular Patch corner frame is degenerate or too elongated.':
+        'Треугольный контур вырожден или слишком вытянут.',
+    'Triangular Spatial Patch edges must project affinely onto the three corner sides.':
+        'Рёбра должны проецироваться на три прямые стороны треугольника без изменения параметризации.',
+    'Triangular Spatial Patch edges must share their exact corner endpoints.':
+        'Рёбра треугольника должны точно совпадать в вершинах.',
+    'The selected triangular Patch exceeds its bounded height range.':
+        'Превышен допустимый прогиб поверхности по треугольному контуру.',
+    'The triangular Patch would require excessive polynomial extrapolation.':
+        'Для этого контура требуется слишком большое продолжение поверхности.',
+    'Could not build an exact triangular trim edge.':
+        'Не удалось построить точное ребро треугольного контура.',
+    'The native triangular surface changed a selected boundary.':
+        'Треугольная поверхность изменила одно из выбранных рёбер.',
+    'Could not build the exact trimmed triangular Spatial Patch.':
+        'Не удалось построить точную поверхность по треугольному контуру.',
+    'Triangular Spatial Patch needs three connected polynomial solid edges.':
+        'Выберите три соединённых полиномиальных ребра твёрдого тела.',
+    'Triangular Spatial Patch requires polynomial edges of degree one to six.':
+        'Для треугольной поверхности нужны полиномиальные рёбра степени от 1 до 6.',
+    'Triangular Spatial Patch needs one polynomial span per side.':
+        'Каждая сторона треугольника должна состоять из одного полиномиального участка.',
+    'Patch Triangle to Interior Point': 'Поверхность по треугольнику и внутренней точке',
+    'Patch Triangle to Interior Point…': 'Поверхность по треугольнику и внутренней точке…',
+    'Patch Triangle to Two Interior Points': 'Поверхность по треугольнику и двум внутренним точкам',
+    'Patch Triangle to Two Interior Points…': 'Поверхность по треугольнику и двум внутренним точкам…',
+    'Moves the interior of the triangular surface through one named point, preserving its three exact boundary curves.':
+        'Проводит треугольную поверхность через одну точку построения, сохраняя три точных ребра.',
+    'Moves the interior of the triangular surface through two separated named points, preserving its three exact boundary curves.':
+        'Проводит треугольную поверхность через две разнесённые точки построения, сохраняя три точных ребра.',
+    'Triangular Patch supports one or two named construction points.':
+        'Выберите одну или две точки построения для треугольной поверхности.',
+    'The selected triangular points cannot be constrained independently.':
+        'Не удалось независимо задать положения выбранных точек. Разнесите точки.',
+    'Choose a finite construction point for Triangular Patch.':
+        'Выберите точку построения с конечными координатами.',
+    'Triangular Patch points must project at least 8% inside all three sides.':
+        'Проекции точек должны отстоять от каждой стороны треугольника минимум на 8%.',
+    'Native triangular Patch could not verify an interior point constraint.':
+        'Не удалось проверить прохождение треугольной поверхности через внутреннюю точку.',
+    'Choose an earlier native triangular Spatial Patch.':
+        'Выберите ранее построенную треугольную пространственную поверхность.',
+    'Triangular Patch updated. The boundary and construction point were kept.':
+        'Треугольная поверхность обновлена. Контур и точка построения сохранены.',
+    'Patch Triangle to Interior Rail': 'Поверхность по треугольнику и внутренней направляющей',
+    'Patch Triangle to Interior Rail…': 'Поверхность по треугольнику и внутренней направляющей…',
+    'Choose one or two compatible cubic rails across the triangle and up to two interior points. The three boundary curves stay fixed.':
+        'Выберите одну или две совместимые кубические направляющие и до двух внутренних точек. Три граничных ребра сохраняются.',
+    'Choose one or two compatible triangular rails.':
+        'Выберите одну или две совместимые направляющие для треугольника.',
+    'Choose two compatible triangular rails.':
+        'Выберите две совместимые направляющие для треугольника.',
+    'The triangular rails do not form a well-conditioned crossing.':
+        'Пересечение направляющих нельзя вычислить с нужной точностью.',
+    'Crossing rails must meet strictly inside the triangular boundary.':
+        'Направляющие должны пересекаться строго внутри треугольника.',
+    'The two triangular rails disagree at their interior crossing.':
+        'Направляющие не совпадают по высоте в точке пересечения.',
+    'The two triangular rails must be separated by at least 10% of the triangle altitude.':
+        'Расстояние между направляющими должно быть не меньше 10% высоты треугольника.',
+    'The triangular rail must have a straight affine projection.':
+        'Проекция направляющей должна быть прямой с равномерной параметризацией.',
+    'The triangular rail must span two sides parallel to the third side.':
+        'Направляющая должна соединять две стороны треугольника параллельно третьей.',
+    'The triangular rail must be a single polynomial span.':
+        'Направляющая должна состоять из одного полиномиального участка.',
+    'Both triangular rail endpoints must meet the existing boundary curves.':
+        'Оба конца направляющей должны лежать на существующих граничных рёбрах.',
+    'The triangular rail would require an unsupported polynomial degree.':
+        'Для такой направляющей нужна неподдерживаемая степень полинома.',
+    'The triangular rail exceeds the bounded surface height.':
+        'Направляющая превышает допустимую высоту поверхности.',
+    'The triangular surface did not preserve the complete native rail.':
+        'Не удалось сохранить всю исходную направляющую на поверхности.',
+    'Triangular Rail Patch needs degree at most five.':
+        'Для поверхности по направляющей допустима степень до 5.',
+    'Triangular Rail Patch supports at most two construction points.':
+        'Для треугольной поверхности можно выбрать не более двух точек построения.',
+    'Triangular Rail Patch needs up to two earlier construction points.':
+        'Выберите не более двух ранее построенных точек.',
+    'A triangular construction point disagrees with the selected rail.':
+        'Точка построения не лежит на выбранной направляющей в месте её проекции.',
+    'This trim edit needs a clamped finite polynomial support with separated knot stations.':
+        'Для обрезки нужна конечная закреплённая полиномиальная поверхность с разнесёнными узлами.',
+    'The finite polynomial support has a degenerate projection frame.':
+        'Проекция конечной полиномиальной поверхности вырождена.',
+    'The original finite spline support cannot be verified to stay fold-free.':
+        'Не удалось подтвердить, что исходная сплайновая поверхность не образует складок.',
+    'The original finite spline support exceeds the reviewed spatial range.':
+        'Исходная сплайновая поверхность выходит за проверенный пространственный диапазон.',
+    'Choose a finite nonrational Bézier or B-spline support.':
+        'Выберите конечную нерациональную поверхность Безье или B-сплайн.',
+    'The native polynomial spline exceeds the reviewed degree or pole limits.':
+        'Превышен допустимый порядок или число полюсов сплайновой поверхности.',
+    'The native polynomial spline knot and pole counts disagree.':
+        'Число узлов и полюсов сплайновой поверхности не согласовано.',
+    'The original finite spline control points must be finite.':
+        'Координаты контрольных точек должны быть конечными.',
+    'Could not certify the finite native polynomial support.':
+        'Не удалось проверить конечную полиномиальную поверхность.',
+    'Choose a finite spline face with one polygonal outer loop and no inner trims.':
+        'Выберите конечную сплайновую грань с одним многоугольным контуром без отверстий.',
+    'The outer trim must consist of exact straight native parameter edges.':
+        'Внешний контур должен состоять из точных прямых рёбер в координатах поверхности.',
+    'The original trim is outside the verified finite spline domain.':
+        'Исходный контур выходит за проверенную конечную область сплайна.',
+    'The polygonal native trim has a degenerate edge.':
+        'У многоугольного контура есть вырожденное ребро.',
+    'The polygonal native trim is open or ambiguous.':
+        'Многоугольный контур разомкнут или определяется неоднозначно.',
+    'Could not restore the original polygon-trimmed spline domain.':
+        'Не удалось восстановить исходную сплайновую поверхность за многоугольным контуром.',
+    'Choose a valid polygonally trimmed spline face with one to 32 intact holes.':
+        'Выберите корректную сплайновую грань с многоугольным контуром и 1–32 целыми отверстиями.',
+    'Every original spline hole must remain strictly inside the finite domain.':
+        'Все исходные отверстия должны оставаться строго внутри конечной области сплайна.',
+    'Could not copy the original polygonal spline and its inner trim wires.':
+        'Не удалось скопировать сплайновую поверхность и её внутренние контуры.',
+    'Could not keep all original holes in the polygonal spline domain.':
+        'Не удалось сохранить все исходные отверстия в области сплайновой поверхности.',
+    'The polygonal spline restore did not change only the exterior region.':
+        'При восстановлении изменилась не только внешняя область поверхности.',
+    'Invalid polygonal native spline restoration settings.':
+        'Некорректные настройки восстановления многоугольной сплайновой поверхности.',
+    'Adjust Polygonal Spline Side': 'Сместить сторону сплайнового контура',
+    'Adjust Polygonal Spline Side…': 'Сместить сторону сплайнового контура…',
+    'Edit Polygonal Spline Side…': 'Изменить смещение стороны сплайнового контура…',
+    'Move selected sides on the original finite spline support. Distances are measured in the corner projection. The preview highlights only the regions to add or remove.':
+        'Сместите выбранные стороны в пределах исходной сплайновой поверхности. Расстояния измеряются в проекции углов. Предпросмотр выделяет только изменяемые области.',
+    'Side count': 'Количество сторон',
+    'Adjustment {number}': 'Смещение {number}',
+    'A native polygonal trim side may only be adjusted once per operation.':
+        'Каждую сторону можно сместить только один раз за операцию.',
+    'Choose persistent native polygonal trim sides and distances.':
+        'Выберите стороны исходного контура и укажите расстояния.',
+    'Choose two to eight distinct trim sides and one distance per side.':
+        'Выберите от двух до восьми разных сторон и укажите расстояние для каждой.',
+    'Extend within native support': 'Продлить в пределах исходной поверхности',
+    'Trim inward': 'Обрезать внутрь',
+    'Native trim side': 'Сторона исходного контура',
+    'Available distance: {distance:.5g} {unit}': 'Доступное расстояние: {distance:.5g} {unit}',
+    'Side {number} · {centre}': 'Сторона {number} · {centre}',
+    'Choose one convex polygonal spline face.':
+        'Выберите одну выпуклую многоугольную сплайновую грань.',
+    'The selected polygonal spline edit would touch or change an original hole.':
+        'При таком смещении контур затронет исходное отверстие.',
+    'Choose one convex polygonal spline face without holes.':
+        'Выберите одну выпуклую многоугольную сплайновую грань без отверстий.',
+    'Choose one persistent native polygonal trim side.':
+        'Выберите одну сторону исходного многоугольного контура.',
+    'The saved native spline trim side is missing or ambiguous.':
+        'Сохранённая сторона сплайнового контура не найдена или определяется неоднозначно.',
+    'Choose a finite positive distance for the spline trim edit.':
+        'Задайте конечное положительное расстояние смещения контура.',
+    'The distance would leave the native domain or collapse an adjacent trim side.':
+        'При таком смещении контур выйдет за исходную область или соседняя сторона исчезнет.',
+    'This spline range edit requires a strictly convex native parameter polygon.':
+        'Для смещения нужен строго выпуклый контур в координатах поверхности.',
+    'The exact spline edit did not preserve the unchanged portion of the face.':
+        'Не удалось сохранить неизменяемую область поверхности.',
+    'Choose one persistent native polygonal trim side and a distance.':
+        'Выберите одну сторону исходного контура и введите расстояние.',
+    'Offset Polygonal Spline Surface': 'Сместить сплайновую поверхность с многоугольным контуром',
+    'Offset Polygonal Spline Surface…': 'Сместить сплайновую поверхность с многоугольным контуром…',
+    'Edit Polygonal Spline Offset…': 'Изменить смещение многоугольной сплайновой поверхности…',
+    'Positive offsets follow the selected face normal. The native polygonal trim is retained. The allowable distance is bounded to prevent folds and self-intersection.':
+        'Положительное смещение направлено по нормали к грани. Исходный многоугольный контур сохраняется. Расстояние ограничено, чтобы избежать складок и пересечений.',
+    'Choose a supported convex polygonal spline face without holes.':
+        'Выберите поддерживаемую выпуклую многоугольную сплайновую грань без отверстий.',
+    'Choose a supported convex polygonal spline face.':
+        'Выберите поддерживаемую выпуклую многоугольную сплайновую грань.',
+    'Choose a polygonal spline face with one to sixteen native offset holes.':
+        'Выберите многоугольную сплайновую грань с 1–16 исходными отверстиями.',
+    'Every original spline offset hole must have a bounded native trim.':
+        'У каждого исходного отверстия должен быть конечный проверяемый контур.',
+    'Could not preserve every original spline hole in the normal offset.':
+        'Не удалось сохранить все исходные отверстия при смещении по нормали.',
+    'The spline offset did not preserve the exact polygonal UV trim.':
+        'Не удалось сохранить точный контур смещённой поверхности в исходных координатах.',
+    'Thicken Polygonal Spline Surface': 'Утолщить многоугольную сплайновую поверхность',
+    'Polygonal spline': 'Многоугольный сплайн',
+    'Create a separate solid wall following the original polygonal spline trim. One Side is signed; Symmetric uses half the total on each side.':
+        'Создаётся отдельное твёрдое тело по исходному многоугольному контуру. Односторонняя толщина может быть отрицательной; симметричная делится пополам.',
+    'Polygonal spline walls require convex inner polygons with straight native trim sides.':
+        'Для утолщения внутренние контуры должны быть выпуклыми многоугольниками с прямыми сторонами в координатах поверхности.',
+    'The polygonal spline wall has an open or ambiguous hole trim.':
+        'Контур отверстия разомкнут или не определяется однозначно.',
+    'The polygonal spline wall crosses too many verified knot cells.':
+        'Утолщение пересекает слишком много проверенных узловых областей сплайна.',
+    'The spline wall did not preserve the complete polygonal offset and its normal side strips.':
+        'Не удалось сохранить весь многоугольный контур и боковые стенки вдоль нормалей.',
+    'The polygonal spline wall did not pass the independent normal-volume check.':
+        'Объём утолщённой многоугольной поверхности не прошёл независимую проверку.',
+    'Continue Bézier Trim Side': 'Продолжить сторону поверхности Безье',
+    'Continue Bézier Trim Side…': 'Продолжить сторону поверхности Безье…',
+    'Edit Bézier Continuation…': 'Изменить продолжение поверхности Безье…',
+    'Continue original Bézier support': 'Продолжить исходную поверхность Безье',
+    'Continue the original polynomial beyond its current boundary. Only the certified continuation and its changed strip are previewed.':
+        'Продлите исходный полином за текущую границу. В предпросмотре показана только добавляемая область.',
+    'Beyond-boundary range: {minimum:.5g}–{maximum:.5g} {unit}':
+        'Диапазон за исходной границей: {minimum:.5g}–{maximum:.5g} {unit}',
+    'Beyond-domain continuation needs a nonrational Bézier face.':
+        'Для продолжения за исходную область нужна нерациональная грань Безье.',
+    'Bézier continuation is limited to 20% of the original support span.':
+        'Продолжение Безье ограничено 20% исходной области.',
+    'The selected side is still within the original finite Bézier support.':
+        'Сторона всё ещё находится внутри исходной области Безье.',
+    'Could not continue the exact original Bézier polynomial.':
+        'Не удалось точно продолжить исходный полином Безье.',
+    'Bézier continuation did not keep the complete unchanged source region.':
+        'При продолжении не удалось сохранить всю исходную область.',
+    'Choose one Bézier trim side and a continuation distance.':
+        'Выберите одну сторону контура Безье и расстояние продолжения.',
+    'No polygonal side can continue beyond the original Bézier boundary.':
+        'Ни одну сторону контура нельзя продолжить за исходную границу Безье.',
+    'Continue B-spline Trim Side': 'Продолжить сторону B-сплайна',
+    'Continue B-spline Trim Side…': 'Продолжить сторону B-сплайна…',
+    'Edit Polynomial Spline Continuation…': 'Изменить продолжение полиномиальной поверхности…',
+    'Continue original B-spline end spans': 'Продолжить исходные крайние участки B-сплайна',
+    'Continue the original B-spline end spans without moving any interior knots. Only the certified continuation and its changed strip are previewed.':
+        'Продлите исходные крайние участки B-сплайна без изменения внутренних узлов. В предпросмотре показана только добавляемая область.',
+    'Beyond-domain continuation needs a finite nonrational B-spline face.':
+        'Для продолжения за исходную область нужна конечная нерациональная грань B-сплайна.',
+    'The selected side is still within the original finite B-spline support.':
+        'Сторона всё ещё находится внутри исходной конечной области B-сплайна.',
+    'The saved polynomial continuation source type has changed.':
+        'Тип исходной полиномиальной поверхности для продолжения изменился.',
+    'No polygonal side can continue beyond the original spline boundary.':
+        'Ни одну сторону контура нельзя продолжить за исходную границу сплайна.',
+    'B-spline continuation is limited to 20% of the original support span.':
+        'Продолжение B-сплайна ограничено 20% исходной области.',
+    'The B-spline continuation has an ill-conditioned native knot basis.':
+        'Для продолжения не удалось устойчиво перестроить узловой базис B-сплайна.',
+    'Could not change basis for the original native B-spline end spans.':
+        'Не удалось заменить базис исходных крайних участков B-сплайна.',
+    'The new B-spline basis did not preserve each original and continued knot span.':
+        'Новый базис B-сплайна не сохранил все исходные и продлённые участки между узлами.',
+    'Could not build the continued native B-spline support.':
+        'Не удалось построить продолженную исходную поверхность B-сплайна.',
+    'The continued B-spline changed the original native surface.':
+        'Продолжение B-сплайна изменило исходную поверхность.',
+    'Spline continuation did not keep the complete unchanged source region.':
+        'При продолжении не удалось сохранить всю исходную область сплайна.',
+    'Choose one spline trim side and a continuation distance.':
+        'Выберите одну сторону контура сплайна и укажите расстояние продолжения.',
+    'Stitch Solid with Cavities': 'Сшить твёрдое тело с полостями',
+    'Stitch Solid with Cavities…': 'Сшить твёрдое тело с полостями…',
+    'Choose one exterior shell and enclosed cavity shells. Touching or intersecting shells are rejected.':
+        'Выберите наружную оболочку и оболочки внутренних полостей. Касания и пересечения недопустимы.',
+    'Show at least two earlier native surfaces before starting Cavity Stitch.':
+        'Перед сшиванием полостей покажите не менее двух ранее построенных поверхностей.',
+    'Verified solid · {holes} cavities · {count} faces':
+        'Проверенное тело: полостей {holes}, граней {count}',
+    'Cavity Stitch needs one closed exterior and strictly separated closed cavity shells.':
+        'Нужны одна замкнутая наружная оболочка и раздельные замкнутые оболочки полостей.',
+    'Cavity Stitch requires 2 to 24 distinct native surface bodies.':
+        'Для сшивания полостей выберите от 2 до 24 разных поверхностных тел.',
+    'Cavity Stitch needs an exterior shell and one to six enclosed cavities.':
+        'Нужны наружная оболочка и от одной до шести внутренних полостей.',
+    'Cavity shells touch, cross or have insufficient clearance.':
+        'Оболочки полостей касаются, пересекаются или расположены слишком близко.',
+    'Cavity shell containment is ambiguous.':
+        'Не удалось однозначно определить, какая оболочка находится внутри.',
+    'Select one exterior shell containing every cavity shell.':
+        'Выберите одну наружную оболочку, содержащую все полости.',
+    'A cavity cannot contain another selected cavity or disconnected material island.':
+        'Полость не может содержать другую выбранную полость или отдельный островок материала.',
+    'The selected cavity shells do not leave one positive material volume.':
+        'Выбранные оболочки не образуют единый положительный объём материала.',
+    'Stitch Separate Closed Solids': 'Сшить отдельные замкнутые тела',
+    'Stitch Separate Closed Solids…': 'Сшить отдельные замкнутые тела…',
+    'Choose separate closed shells. Intersecting or nested groups are rejected rather than merged.':
+        'Выберите отдельные замкнутые оболочки. Пересекающиеся и вложенные группы не объединяются.',
+    'Verified {bodies} separate solids · {count} faces':
+        'Проверено отдельных тел: {bodies}, граней: {count}',
+    'Show at least two earlier native surfaces before starting Independent Stitch.':
+        'Перед сшиванием отдельных тел покажите хотя бы две ранее построенные поверхности.',
+    'Independent Stitch requires 2 to 24 distinct native surface bodies.':
+        'Для сшивания отдельных тел выберите от 2 до 24 разных поверхностных тел.',
+    'Independent Stitch requires two to six complete closed shells.':
+        'Для сшивания отдельных тел нужны от двух до шести замкнутых оболочек.',
+    'Independent Stitch shells touch, intersect or have insufficient clearance.':
+        'Отдельные оболочки касаются, пересекаются или расположены слишком близко.',
+    'Independent Stitch will not turn an enclosed cavity into a filled body.':
+        'Сшивание отдельных тел не заполняет вложенную полость.',
+    'Separate watertight solids updated. All original surfaces were kept.':
+        'Отдельные замкнутые тела обновлены. Все исходные поверхности сохранены.',
     'Patch Spatial Boundary': 'Поверхность по пространственному контуру',
     'Spatial Patch needs exactly four connected straight solid edges.':
         'Выберите ровно четыре соединённых прямых ребра твёрдого тела.',
@@ -5229,6 +5560,148 @@ _RU = {
         'Наружный контур не был уменьшен. Для отверстий выберите операцию внутренних отверстий.',
     'The internal holes changed; outer-only restoration would be ambiguous.':
         'Внутренние отверстия изменились, однозначно восстановить только наружный контур нельзя.',
+    'Trim Spline Surface with Sketch': 'Обрезать сплайн-поверхность эскизом',
+    'Trim Spline Surface with Sketch…': 'Обрезать сплайн-поверхность эскизом…',
+    'Edit Spline Sketch Trim…': 'Изменить обрезку сплайн-поверхности…',
+    'The planar sketch is projected into the affine native surface chart. Keep the exact overlap or remove one wholly contained polygon as a hole.': 'Эскиз проецируется на поверхность. Оставьте точное пересечение или вырежьте один многоугольник, целиком лежащий внутри.',
+    'Spline trim copy updated. The original surface and sketch were kept.': 'Обрезанная копия обновлена. Исходная сплайн-поверхность и эскиз сохранены.',
+    'Projected Spline Trim needs an earlier saved planar sketch.': 'Для обрезки нужен сохранённый плоский эскиз, созданный раньше этой операции.',
+    'The projected sketch exceeds the reviewed spline range.': 'Проекция эскиза выходит за допустимый диапазон.',
+    'The projected trim sketch does not enclose an area.': 'Проекция эскиза не ограничивает область.',
+    'The spline needs an affine corner projection to transfer a sketch polygon exactly.': 'Для точного переноса многоугольника нужна поверхность с аффинной проекцией.',
+    'Choose one closed straight-edged sketch polygon without holes.': 'Выберите замкнутый многоугольник из прямых отрезков без отверстий.',
+    'The trim sketch plane must be parallel to the spline corner projection.': 'Плоскость эскиза должна быть параллельна плоскости проекции поверхности.',
+    'Could not certify the projected spline intersection in its finite domain.': 'Не удалось проверить пересечение в границах поверхности.',
+    'The projected trim hole must lie strictly inside the source spline face.': 'Проекция отверстия должна быть строго внутри исходной грани.',
+    'The projected sketch does not enclose an area on the source spline.': 'Проекция эскиза не ограничивает область на исходной поверхности.',
+    'Could not build the exact native spline trim hole.': 'Не удалось вырезать точное отверстие в сплайн-поверхности.',
+    'Choose Keep or Remove for the projected spline trim.': 'Выберите, оставить или удалить область проекции.',
+    'The projected sketch does not remove any source spline area.': 'Проекция эскиза не уменьшает площадь исходной поверхности.',
+    'Choose one profile to keep or one to eight separate profiles to remove.':
+        'Выберите один профиль, который нужно оставить, или до восьми разных профилей для удаления.',
+    'Choose distinct saved trim profiles.': 'Выберите разные сохранённые профили для обрезки.',
+    'Projected trim holes must not intersect, touch, or contain one another.':
+        'Отверстия в проекции не должны пересекаться, касаться или находиться внутри друг друга.',
+    'Trim profiles': 'Профили обрезки',
+    'Select one to eight visible profiles from saved planar sketches.':
+        'Выберите от одного до восьми видимых профилей сохранённых плоских эскизов.',
+    'Check at least one saved trim profile.': 'Отметьте хотя бы один сохранённый профиль обрезки.',
+    'Remove checked profiles as separate holes. Keep requires one checked profile. '
+    'Select additional saved profiles in the canvas before editing this operation.':
+        'Отмеченные профили удаляются как отдельные отверстия. Чтобы оставить область, отметьте один профиль. '
+        'Перед изменением операции дополнительные профили можно выбрать в окне модели.',
+    'Spline trim copy updated. The original surface and sketches were kept.':
+        'Обрезанная копия обновлена. Исходная сплайн-поверхность и эскизы сохранены.',
+    'Trim Spline Surface, Keep Existing Holes…': 'Обрезать сплайн-поверхность с сохранением отверстий…',
+    'The existing holes stay unchanged. Keep must enclose all of them; '
+    'Remove must leave clearance around every existing hole.':
+        'Существующие отверстия не изменяются. Оставляемая область должна включать их все, '
+        'а удаляемая не должна примыкать ни к одному из них.',
+    'Spline trim copy updated. All original holes were preserved.':
+        'Обрезанная копия обновлена. Все исходные отверстия сохранены.',
+    'An original spline hole has no certifiable enclosing range.':
+        'Не удалось проверить границы исходного отверстия.',
+    'The kept overlap must retain every original spline hole with clearance.':
+        'Оставляемая область должна включать все исходные отверстия с отступом от их краёв.',
+    'A projected cut is too close to an original native spline hole.':
+        'Проекция удаляемой области слишком близка к исходному отверстию.',
+    'Spline Trim can preserve at most 32 combined holes.':
+        'После обрезки на поверхности может остаться не более 32 отверстий.',
+    'Could not isolate the original spline trims.': 'Не удалось отделить исходные контуры обрезки.',
+    'The spline trim did not preserve the original holes and exact removed area.':
+        'Не удалось сохранить исходные отверстия и точную площадь удаляемой области.',
+    'Trim Spline with Circle or Ellipse': 'Обрезать сплайн-поверхность по окружности или эллипсу',
+    'Edit Spline Conic Trim…': 'Изменить обрезку по окружности или эллипсу…',
+    'Keep or remove a full circle or ellipse as a native trim. '
+    'Its projection must lie entirely inside the original spline boundary.':
+        'Оставьте или удалите точную область внутри окружности или эллипса. '
+        'Её проекция должна полностью лежать внутри исходной поверхности.',
+    'Choose a full circular or elliptical saved sketch profile without holes.':
+        'Выберите сохранённый замкнутый профиль окружности или эллипса без отверстий.',
+    'The projected conic dimensions are outside the reviewed range.':
+        'Размеры спроецированной окружности или эллипса выходят за допустимый диапазон.',
+    'Could not construct the native conic trim on the original spline support.':
+        'Не удалось построить точный контур на исходной сплайн-поверхности.',
+    'The entire projected conic must lie strictly inside the source spline face.':
+        'Вся проекция окружности или эллипса должна лежать строго внутри исходной грани.',
+    'Trim Spline with Mixed Sketch Profiles': 'Обрезать сплайн-поверхность разными профилями',
+    'Remove separate conic and polygonal holes in one operation. '
+    'Check at least one circle or ellipse. Keep requires one conic.':
+        'Круглые, эллиптические и многоугольные отверстия удаляются за одну операцию. '
+        'Для удаления отметьте хотя бы одну окружность или эллипс. Чтобы оставить область, отметьте один такой профиль.',
+    'Projected holes must have strictly separated native boundaries.':
+        'Между контурами спроецированных отверстий должен оставаться зазор.',
+    'Choose a projected spline Keep result with its immediate finite parent.':
+        'Выберите результат «Оставить область» и его исходную ограниченную сплайн-поверхность.',
+    'The original spline openings no longer match this Keep result.':
+        'Внутренние отверстия исходной поверхности больше не совпадают с результатом обрезки.',
+    'The projected trim is not inside its immediate finite spline parent.':
+        'Обрезанный контур не лежит внутри исходной ограниченной сплайн-поверхности.',
+    'Choose a simple projected polygon with three to sixteen sides and no self-contact.':
+        'Выберите простой многоугольник из 3–16 сторон без самопересечений и касаний.',
+    'The projected spline cutouts overlap or do not have certified clearance.':
+        'Спроецированные вырезы пересекаются или между ними нельзя подтвердить зазор.',
+    'The exact concave spline face does not match its certified component areas.':
+        'Площадь вогнутой грани не совпадает с площадью проверенных частей.',
+    'Select at least one closed, concave polygon in this spline trim operation.':
+        'Для этой операции выберите хотя бы один замкнутый вогнутый многоугольник.',
+    'Edit Concave Spline Trim…': 'Изменить обрезку по вогнутому контуру…',
+    'Trim Concave Spline Region': 'Обрезать вогнутую область сплайн-поверхности',
+    'Trim Concave Spline Regions': 'Обрезать вогнутые области сплайн-поверхности',
+    'The complete sketch must lie inside the source spline. '
+    'Re-entrant corners stay sharp and the source is unchanged.':
+        'Контур должен целиком лежать внутри поверхности. Внутренние углы и исходная поверхность сохраняются.',
+    'Remove separated polygonal holes, including concave profiles. '
+    'Keep requires one fully contained profile.':
+        'Удаляет отдельные многоугольные области, включая вогнутые. '
+         'Чтобы оставить область, выберите один контур целиком внутри поверхности.',
+    'The projected sketch crosses or touches the original concave spline boundary.':
+        'Проекция эскиза пересекает или касается исходного вогнутого контура.',
+    'Choose one polygonal native spline face.': 'Выберите одну сплайн-грань с многоугольным контуром.',
+
+    'Split Spline Surface with Sketch': 'Разделить сплайн-поверхность эскизом',
+    'Split Spline Surface with Sketch…': 'Разделить сплайн-поверхность эскизом…',
+    'Edit Spline Surface Split': 'Изменить разделение сплайн-поверхности',
+    'Edit Spline Surface Split…': 'Изменить разделение сплайн-поверхности…',
+    'Split Spline Outside': 'Наружная область сплайн-поверхности',
+    'Split Spline Inside': 'Внутренняя область сплайн-поверхности',
+    'Split Spline Surface requires one wholly contained saved sketch region.':
+        'Для разделения нужен один сохранённый профиль, целиком лежащий внутри поверхности.',
+    'Could not verify the exact complementary spline regions and shared trim.':
+        'Не удалось проверить обе части сплайн-поверхности и их общий точный контур.',
+    'The paired inside spline region requires its primary split operation.':
+        'Внутренняя область зависит от исходной операции разделения.',
+    'The orange outside and blue inside share one exact edge loop. '
+    'Both are separate surface bodies; the source and sketch stay unchanged.':
+        'Оранжевая наружная и голубая внутренняя области имеют общий точный контур. '
+        'Обе станут отдельными поверхностями. Исходная поверхность и эскиз сохранятся.',
+    'The inside and outside spline surfaces were updated together.':
+        'Внутренняя и наружная области обновлены вместе.',
+    'Choose one to eight disjoint saved sketch regions to split.':
+        'Для разделения выберите от одной до восьми непересекающихся областей сохранённых эскизов.',
+    'Choose unambiguous saved profiles for this spline split.':
+        'Для разделения выберите однозначные профили сохранённых эскизов.',
+    'The split profiles touch or overlap after projection.':
+        'Спроецированные профили разделения касаются или пересекаются.',
+    'Choose the saved profile of this inside spline region.':
+        'Выберите сохранённый профиль внутренней области.',
+    'The saved inside spline region is missing from its primary split.':
+        'Сохранённая внутренняя область не найдена в исходной операции разделения.',
+    'All selected profiles': 'Все выбранные профили',
+    'Inside surfaces': 'Внутренние поверхности',
+    'Show source during preview': 'Показывать исходную поверхность',
+    'The outside shares an exact edge loop with each colored inside surface. '
+    'To replace one sketch profile, edit the corresponding inside body.':
+        'У каждой цветной внутренней поверхности общий точный контур с наружной. '
+        'Чтобы заменить профиль, откройте изменение соответствующей внутренней поверхности.',
+    'Highlight shared trim edges': 'Подсветить общие границы разреза',
+    'Split area: {area:.4g} {unit}² · Shared trim: {length:.4g} {unit}':
+        'Площадь частей: {area:.4g} {unit}² · Общая граница: {length:.4g} {unit}',
+    'Each saved split region can produce only one inside surface.':
+        'Для каждой сохранённой области разделения можно создать только одну внутреннюю поверхность.',
+    'Outside: {area:.4g} {unit}²': 'Наружная область: {area:.4g} {unit}²',
+    '{name}: {area:.4g} {unit}², shared trim {length:.4g} {unit}':
+        '{name}: {area:.4g} {unit}², общая граница {length:.4g} {unit}',
     'Trim Planar Surface as Copy': 'Обрезать плоскую поверхность в копию',
     'Split Rectangular Surface by Strip': 'Разделить прямоугольную поверхность полосой',
     'Split Rectangular Surface by Strip…': 'Разделить прямоугольную поверхность полосой…',

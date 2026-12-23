@@ -20,9 +20,7 @@ class TrimSurfaceDialog(QtWidgets.QDialog):
         source = QtWidgets.QLabel(name)
         source.setTextFormat(QtCore.Qt.PlainText)
         layout.addRow(text('Surface'), source)
-        self.profile = QtWidgets.QComboBox()
-        for label, ref in profiles:
-            self.profile.addItem(label, ref)
+        self.profile = self.make_profile_picker(profiles)
         layout.addRow(text(self.selector), self.profile)
         self.operation = QtWidgets.QComboBox()
         self.operation.addItem(text('Remove selected region'), 'remove')
@@ -41,15 +39,24 @@ class TrimSurfaceDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addRow(self.buttons)
         self.resize(440, self.sizeHint().height())
-        self.profile.currentIndexChanged.connect(self.refresh_preview)
         self.operation.currentIndexChanged.connect(self.refresh_preview)
+
+    def make_profile_picker(self, profiles):
+        picker = QtWidgets.QComboBox()
+        for label, ref in profiles:
+            picker.addItem(label, ref)
+        picker.currentIndexChanged.connect(self.refresh_preview)
+        return picker
+
+    def selected_profiles(self):
+        return self.profile.currentData()
 
     def refresh_preview(self, _index=None):
         self.candidate = None
         self.message.clear()
         face = None
         try:
-            ref = self.profile.currentData()
+            ref = self.selected_profiles()
             mode = self.operation.currentData()
             if ref is None or mode is None:
                 raise ValueError(self.selection_error)
@@ -120,3 +127,65 @@ class RestoreOuterTrimDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         form.addRow(self.buttons)
         self.resize(450, self.sizeHint().height())
+
+
+class PolynomialSplineTrimDialog(TrimSurfaceDialog):
+    title = 'Trim Spline Surface with Sketch'
+    note = ('The planar sketch is projected into the affine native surface chart. '
+            'Keep the exact overlap or remove one wholly contained polygon as a hole.')
+
+    def __init__(self, *args, preserve_holes=False, **kwargs):
+        if preserve_holes:
+            self.note = ('The existing holes stay unchanged. Keep must enclose all of them; '
+                         'Remove must leave clearance around every existing hole.')
+        super().__init__(*args, **kwargs)
+        self.setProperty('anchorUnderCube', True)
+
+
+class MultipleSplineTrimDialog(PolynomialSplineTrimDialog):
+    selector = 'Trim profiles'
+    note = ('Remove checked profiles as separate holes. Keep requires one checked profile. '
+            'Select additional saved profiles in the canvas before editing this operation.')
+    selection_error = 'Check at least one saved trim profile.'
+
+    def make_profile_picker(self, profiles):
+        picker = QtWidgets.QListWidget()
+        picker.setAccessibleName(self.translate(self.selector))
+        picker.setMinimumHeight(85)
+        picker.setMaximumHeight(170)
+        for label, ref, active in profiles:
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, ref)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.Checked if active else QtCore.Qt.Unchecked)
+            picker.addItem(item)
+        picker.itemChanged.connect(self.refresh_preview)
+        return picker
+
+    def selected_profiles(self):
+        picked = [self.profile.item(index) for index in range(self.profile.count())]
+        references = [item.data(QtCore.Qt.UserRole) for item in picked if item.checkState() == QtCore.Qt.Checked]
+        return references or None
+
+
+class ConicSplineTrimDialog(PolynomialSplineTrimDialog):
+    title = 'Trim Spline with Circle or Ellipse'
+    note = ('Keep or remove a full circle or ellipse as a native trim. '
+            'Its projection must lie entirely inside the original spline boundary.')
+
+
+class MixedSplineTrimDialog(MultipleSplineTrimDialog):
+    title = 'Trim Spline with Mixed Sketch Profiles'
+    note = ('Remove separate conic and polygonal holes in one operation. '
+            'Check at least one circle or ellipse. Keep requires one conic.')
+
+class ConcaveSplineTrimDialog(PolynomialSplineTrimDialog):
+    title = 'Trim Concave Spline Region'
+    note = ('The complete sketch must lie inside the source spline. '
+            'Re-entrant corners stay sharp and the source is unchanged.')
+
+
+class MultipleConcaveSplineTrimDialog(MultipleSplineTrimDialog):
+    title = 'Trim Concave Spline Regions'
+    note = ('Remove separated polygonal holes, including concave profiles. '
+            'Keep requires one fully contained profile.')

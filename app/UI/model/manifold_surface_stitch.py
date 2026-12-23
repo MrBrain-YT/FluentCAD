@@ -108,6 +108,7 @@ def _verify_face_map(sewing, copied, output):
     if len(copied) != len(output):
         raise ValueError('Sewing changed the number of selected source faces.')
     used = set()
+    correspondence = []
     for entry in copied:
         native = entry.topology
         remapped = [native]
@@ -125,6 +126,8 @@ def _verify_face_map(sewing, copied, output):
                 or not _bounded_tolerances(face.wrapped)):
             raise ValueError('Sewing changed an exact support, trim loop, or boundary tolerance.')
         used.add(index)
+        correspondence.append(index)
+    return tuple(correspondence)
 
 
 def _verify_oriented_edges(faces):
