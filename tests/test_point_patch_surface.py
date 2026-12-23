@@ -205,7 +205,12 @@ class PointPatchRenderedTest(unittest.TestCase):
 
         menu_out = browser._object_menu(browser.groups['Surface Bodies'].child(1))
         self.addCleanup(menu_out.deleteLater)
-        self.assertEqual([item.text() for item in menu_out.actions()], ['Edit Point Patch…', 'Isocurve Analysis…', 'Surface Body Pattern…', 'Mirror Surface Body…'])
+        self.assertEqual([item.text() for item in menu_out.actions()], [
+            'Edit Point Patch…', 'Restore Outer Trim as Copy…', 'Adjust Polygonal Spline Side…',
+            'Trim Spline Surface with Sketch…', 'Split Spline Surface with Sketch…',
+            'Continue B-spline Trim Side…', 'Isocurve Analysis…',
+            'Surface Body Pattern…', 'Mirror Surface Body…',
+        ])
         with patch.object(PointPatchDialog, 'exec', lambda dialog: choose(dialog, other)):
             menu_out.actions()[0].trigger()
         self.assertLess(manager.parametric_graph.results[feature.id].face.distance_to(cad.Vertex(1., 1., 1.)),
