@@ -8,6 +8,7 @@ from OCP.BRepCheck import BRepCheck_Analyzer, BRepCheck_NoError, BRepCheck_Wire
 from OCP.GeomConvert import GeomConvert_BSplineCurveToBezierCurve
 from OCP.Standard import Standard_Failure
 from OCP.TopoDS import TopoDS_Edge
+from OCP.gp import gp_Pln
 
 PLANAR_SPLINE_PATCH_ARCHIVE = 477
 PLANAR_SPLINE_BOUNDARY = 'native_planar_spline_boundary'
@@ -52,30 +53,33 @@ def _in_plane(point, origin, normal):
     return all(math.isfinite(value) for value in tuple(vector)) and abs(vector.dot(normal)) <= _PLANE_TOLERANCE
 
 
-def certify_planar_spline_boundary(edges, face):
-    """Check the finite original curves, not sampled points or extended supports.
+def _poles_in_plane(span, origin, normal):
+    return all(math.isfinite(weight := span.Weight(i)) and weight > 0.
+               and _in_plane(span.Pole(i), origin, normal)
+               for i in range(1, span.NbPoles() + 1))
 
-    A positive-weight rational Bézier span is a convex combination of its
-    poles. Bounding every pole's signed plane distance certifies the whole
-    selected native span, including thin intervals and rational conics.
-    """
-    plane = BRepAdaptor_Surface(face.wrapped).Plane()
-    origin = cad.Vector(plane.Location().Coord())
-    normal = cad.Vector(plane.Axis().Direction().Coord())
+
+def _prove_boundary_plane(edges, origin, normal):
     total = 0
     try:
         for edge in edges:
             adaptor = _bounded_spline_adaptor(edge)
             if edge.geom_type in PATCH_SPLINE_EDGES:
-                for span in _finite_bezier_spans(edge, adaptor):
+                basis = adaptor.Bezier() if edge.geom_type == cad.GeomType.BEZIER else adaptor.BSpline()
+                # When the entire basis lies in the plane, every finite
+                # interval does too. In particular do not split a reopened
+                # periodic curve at a nearly coincident parameter seam.
+                if _poles_in_plane(basis, origin, normal):
+                    spans = (basis,)
+                else:
+                    # An unused part of a multispan support may be off-plane.
+                    spans = _finite_bezier_spans(edge, adaptor)
+                for span in spans:
                     total += span.NbPoles()
                     if total > _MAX_TOTAL_CONTROL:
                         raise ValueError('Planar Spline Patch has too many native control points.')
-                    for index in range(1, span.NbPoles() + 1):
-                        weight = span.Weight(index)
-                        if (not math.isfinite(weight) or weight <= 0.
-                                or not _in_plane(span.Pole(index), origin, normal)):
-                            raise ValueError('Every selected spline span must be exactly coplanar.')
+                    if not _poles_in_plane(span, origin, normal):
+                        raise ValueError('Every selected spline span must be exactly coplanar.')
             elif edge.geom_type == cad.GeomType.LINE:
                 if any(abs((edge.position_at(t) - origin).dot(normal)) > _PLANE_TOLERANCE
                        for t in (0., 1.)):
@@ -91,6 +95,33 @@ def certify_planar_spline_boundary(edges, face):
         raise ValueError('Could not certify the finite native Planar Spline Patch boundary.') from error
     if not total:
         raise ValueError('Planar Spline Patch expects at least one native spline edge.')
+
+def planar_spline_boundary_plane(edges):
+    """Choose a well-conditioned plane, then prove it on the full finite curves."""
+    # A periodic one-edge wire can have identical start and end vertices.
+    # Choose the basis from well-separated on-curve points, not the seam
+    # or the kernel's approximate plane finder. These are only candidates:
+    # _prove_boundary_plane still checks every necessary native pole.
+    probes = [edge.position_at(t) for edge in edges for t in (0., .18, .39, .63, .82, 1.)]
+    anchor = probes[0]
+    axis = max((point - anchor for point in probes), key=lambda value: value.length)
+    if axis.length <= _PLANE_TOLERANCE:
+        raise ValueError('The selected planar Patch boundary is degenerate.')
+    axis = axis.normalized()
+    perpendicular = max((axis.cross(point - anchor) for point in probes), key=lambda value: value.length)
+    if perpendicular.length <= _PLANE_TOLERANCE:
+        raise ValueError('The selected planar Patch boundary is degenerate.')
+    normal = perpendicular.normalized()
+    _prove_boundary_plane(edges, anchor, normal)
+    return gp_Pln(anchor.to_pnt(), normal.to_dir())
+
+
+def certify_planar_spline_boundary(edges, face):
+    """Certify the plane of the resulting face and validate every native pcurve."""
+    plane = BRepAdaptor_Surface(face.wrapped).Plane()
+    origin = cad.Vector(plane.Location().Coord())
+    normal = cad.Vector(plane.Axis().Direction().Coord())
+    _prove_boundary_plane(edges, origin, normal)
     # Face validity alone can depend on kernel defaults. Ask explicitly
     # for the complete pcurve check, including a loop formed by one spline.
     wire_check = BRepCheck_Wire(face.outer_wire().wrapped)

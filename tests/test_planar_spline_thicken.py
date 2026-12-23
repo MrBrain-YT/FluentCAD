@@ -110,6 +110,10 @@ class PlanarSplineThickenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'adaptive-thicken.fcad'
             save_snapshot(path,result.latest_solid,[],[],feature_graph=result)
-            *_, reopened = load_snapshot(path,include_feature_graph=True)
+            # A fully planar periodic basis must not be resegmented at
+            # its near-coincident seam after the BRep is deserialized.
+            with patch('UI.model.planar_spline_patch._finite_bezier_spans',
+                       side_effect=AssertionError('Periodic planar support must not be split')):
+                *_, reopened = load_snapshot(path,include_feature_graph=True)
             self.assertEqual(reopened.to_data(),result.to_data())
             self.assertEqual(len(reopened.latest_solid.solids()),2)

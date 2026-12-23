@@ -28,7 +28,7 @@ from UI.model.trim_polynomial_spline_conic import CONIC_SPLINE_TRIM_KIND
 from UI.model.trim_polynomial_spline_polygon import TRIM_POLYNOMIAL_POLYGON_KIND
 from UI.model.polygonal_spline_offset import POLYGON_SPLINE_OFFSET_KIND
 from UI.model.planar_spline_patch import (
-    PATCH_SPLINE_EDGES, PLANAR_SPLINE_BOUNDARY, certify_planar_spline_boundary,
+    PATCH_SPLINE_EDGES, PLANAR_SPLINE_BOUNDARY, certify_planar_spline_boundary, planar_spline_boundary_plane,
 )
 from UI.model.body_visibility import resolve_solid_body_reference
 
@@ -654,7 +654,8 @@ def patch_boundary_edges(edges, *, body_location=None, curved=False, spline=Fals
     wire = cad.Wire(copies)
     if not wire.is_closed or len(wire.edges()) != len(edges):
         raise ValueError('The Patch boundary could not be joined into exactly one closed wire.')
-    maker = BRepBuilderAPI_MakeFace(wire.wrapped, True)
+    maker = (BRepBuilderAPI_MakeFace(planar_spline_boundary_plane(ordered), wire.wrapped, True)
+             if spline else BRepBuilderAPI_MakeFace(wire.wrapped, True))
     if not maker.IsDone():
         raise ValueError('Could not construct a planar face from the closed Patch boundary.')
     face = cad.Face(maker.Face())
