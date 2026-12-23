@@ -114,7 +114,7 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     else:
         tools = [_extrusion_tool(profile, normal, distance, operation, current_part,
                                  offset, taper, symmetric, second_distance, extent, second_taper) for profile in profiles]
-    if any(not tool.is_valid or not tool.solids() or tool.volume <= 1e-9 for tool in tools):
+    if any(not _valid_extrusion_tool(tool) for tool in tools):
         raise ValueError('The extrusion does not produce a valid solid.')
     tool = tools[0]
     if len(tools) > 1:
@@ -319,7 +319,46 @@ def _extrusion_tool(face, normal, distance, operation, current_part, offset, tap
         second = cad.extrude(shifted_face, amount=-second_distance, dir=tuple(normal),
                              taper=taper if second_taper is None else second_taper)
         return _solid_result(first.fuse(second))
-    return cad.extrude(shifted_face, amount=distance, dir=tuple(normal), both=symmetric, taper=taper)
+    tool = cad.extrude(shifted_face, amount=distance, dir=tuple(normal), both=symmetric, taper=taper)
+    if extent == 'distance' and taper and not symmetric and not _valid_extrusion_tool(tool):
+        recovered = _extrude_taper_in_profile_coordinates(shifted_face, normal, distance, taper)
+        if recovered is not None:
+            return recovered
+    return tool
+
+
+def _valid_extrusion_tool(tool):
+    return tool.is_valid and bool(tool.solids()) and tool.volume > 1e-9
+
+
+def _extrude_taper_in_profile_coordinates(face, normal, distance, taper):
+    # The kernel can reject the world-space draft on a tilted planar face.
+    # Retry the same signed draft using a rigid frame, never a flattened
+    # approximation, straight extrude, reduced angle, or changed boundary.
+    # Limit the fallback to the unpierced straight-sided profiles it covers.
+    if not face.is_valid or face.inner_wires() or any(
+            edge.geom_type != cad.GeomType.LINE for edge in face.outer_wire().edges()):
+        return None
+    support = cad.Plane(face)
+    world_direction = cad.Vector(*normal)
+    if world_direction.cross(support.z_dir).length > 1.e-10:
+        return None
+    local_direction = 1. if world_direction.dot(support.z_dir) > 0 else -1.
+    frame = cad.Plane(origin=face.center(), x_dir=support.x_dir, z_dir=support.z_dir)
+    try:
+        cap = face.moved(frame.location.inverse())
+        # A reversed cap has the same boundary. Keep the explicit direction
+        # and make build123d use its native offset-and-loft route instead
+        # of repeating LocOpe_DPrism on the failing inward draft.
+        if cap.normal_at().Z * local_direction * distance > 0.:
+            cap = -cap
+        draft = cad.extrude(cap, amount=distance, dir=(0., 0., local_direction), taper=taper)
+        if not _valid_extrusion_tool(draft) or len(draft.solids()) != 1:
+            return None
+        result = draft.moved(frame.location)
+        return result if _valid_extrusion_tool(result) else None
+    except (ValueError, RuntimeError):
+        return None
 
 
 def _solid_result(result):

@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import build123d as cad
 from PySide6 import QtWidgets
@@ -148,5 +149,52 @@ class PolygonDraftRedefinitionTest(unittest.TestCase):
         self.assertEqual(len(panel.plan.resized_extrusions[0].bodies), 2)
         panel.preview_enabled.setChecked(False)
         self.assertIsNone(previews[-1])
+        panel.reject()
+        self.assertEqual(graph.to_data(), before)
+
+    def test_dialog_recovers_invalid_world_space_draft_without_relaxing_the_review(self):
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        graph, sketch, target, _ = projected_blocks()
+        before = graph.to_data()
+        native_extrude = cad.extrude
+        tilted_attempts = []
+        local_caps = []
+
+        def extrude(profile, *args, **kwargs):
+            direction = kwargs.get('dir')
+            if kwargs.get('taper') and direction is not None:
+                if abs(direction[1]) > .5 and abs(direction[2]) > .5:
+                    tilted_attempts.append(profile.area)
+                    return cad.Part()
+                if tuple(direction) == (0., 0., 1.):
+                    local_caps.append((profile.center().Z, profile.normal_at().Z))
+            return native_extrude(profile, *args, **kwargs)
+
+        previews = []
+        panel = SketchRedefinePlaneDialog(graph, sketch.id, preview=previews.append)
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.reject)
+        with patch('UI.model.solid_operations.cad.extrude', side_effect=extrude):
+            panel.allow_reorient.setChecked(True)
+            panel.plane.setCurrentIndex(panel.plane.findData(target.id))
+            self.assertFalse(panel.confirm.isEnabled())
+            tilted_attempts.clear()
+            local_caps.clear()
+            panel.allow_reproject.setChecked(True)
+        self.assertTrue(panel.confirm.isEnabled(), panel.review_label.text())
+        self.assertEqual(len(tilted_attempts), 2)
+        # Replay may also check the existing XY draft. Inspect the two
+        # normalized retry caps, rather than assuming a global run count.
+        retried_normals = [normal for z, normal in local_caps if abs(z) < 1.e-7]
+        self.assertEqual(retried_normals, [-1., -1.])
+        self.assertIs(previews[-1], panel.plan)
+        review, = panel.plan.resized_extrusions
+        self.assertAlmostEqual(review.new_volume, sum(
+            rectangle_volume(width, length / math.sqrt(2.), 5., 6.)
+            for width, length in ((8., 4.), (6., 6.))))
+        self.assertEqual(len(review.bodies), 2)
+        for body in review.bodies:
+            self.assertAlmostEqual(body.span[0], 1.5)
+            self.assertAlmostEqual(body.span[1], 6.5)
         panel.reject()
         self.assertEqual(graph.to_data(), before)
