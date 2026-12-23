@@ -70,11 +70,30 @@ class ProjectDataPanelTest(unittest.TestCase):
 
     def wait_for_thumbnails(self, thumbnails):
         # A background preview may still have the test's FCAD file open on Windows.
-        for _ in range(200):
-            if not thumbnails.running and not thumbnails.pending:
-                return
-            QtTest.QTest.qWait(25)
-        self.fail('Project thumbnails did not finish before fixture cleanup')
+        # Pump Qt without holding the GIL in QTest.qWait: the preview worker is a
+        # Python thread and may otherwise only run between successive waits.
+        def idle():
+            return thumbnails.running is None and not thumbnails.pending
+
+        if idle():
+            return
+        loop = QtCore.QEventLoop()
+        deadline = QtCore.QTimer(loop)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
+
+        def finish_if_idle(_path, _image):
+            if idle():
+                loop.quit()
+
+        thumbnails.ready.connect(finish_if_idle)
+        try:
+            deadline.start(5000)
+            loop.exec()
+        finally:
+            deadline.stop()
+            thumbnails.ready.disconnect(finish_if_idle)
+        self.assertTrue(idle(), 'Project thumbnails did not finish before fixture cleanup')
 
     def snapshot(self, folder, x):
         path = self.directory / folder / 'Bracket.fcad'
@@ -665,6 +684,11 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(renamed))
         self.assertFalse(copied.exists())
         self.assertEqual(renamed.read_bytes(), asset.read_bytes())
+        thumbnails = panel.projects.thumbnails
+        self.wait_for_thumbnails(thumbnails)
+        images = [image for key, image in thumbnails.cache.items() if key[0] == str(renamed)]
+        self.assertEqual(len(images), 1)
+        self.assertFalse(images[0].isNull())
 
     def test_new_project_can_save_inside_example_or_any_chosen_folder(self):
         panel, _ = self.example_panel()
