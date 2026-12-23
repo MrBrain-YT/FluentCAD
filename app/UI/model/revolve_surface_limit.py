@@ -78,6 +78,44 @@ def exact_revolve_shell(surface):
     return shell
 
 
+def same_visible_revolve_frontier(stock, native, in_front, behind):
+    """Only an exact shared boundary can override a near stock mesh hit.
+
+    Extracted faces and solid display actors may have different triangulations
+    on the same support. Reconcile only a small ray interval around those hits;
+    a distinct solid face remains an occluder even within that interval.
+    """
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
+    from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
+
+    if (stock is None or not isinstance(native, (SurfaceBody, SewnSurfaceBody))
+            or not all(math.isfinite(value) for value in (*in_front, *behind))):
+        return False
+    a, b = cad.Vector(in_front), cad.Vector(behind)
+    span = (b - a).length
+    if not 1.e-7 < span <= .025:
+        return False
+    ray = gp_Lin(gp_Pnt(*a), gp_Dir(*(b - a)))
+    target = native.face if isinstance(native, SurfaceBody) else native.shell
+
+    def first(shape, estimate):
+        intersector = IntCurvesFace_ShapeIntersector()
+        intersector.Load(shape.wrapped, 1.e-7)
+        intersector.Perform(ray, -.025, span + .025)
+        if not intersector.IsDone() or not intersector.NbPnt():
+            return None
+        hit = min(intersector.WParameter(i) for i in range(1, intersector.NbPnt() + 1))
+        return hit if abs(hit - estimate) <= .025 else None
+
+    try:
+        solid_hit = first(stock, 0.)
+        native_hit = first(target, span)
+    except Standard_Failure:
+        return False
+    return solid_hit is not None and native_hit is not None and abs(solid_hit - native_hit) <= 2.e-7
+
+
 def revolve_to_finite_surface(profile,axis,surface,reverse):
     """Keep the uniquely connected first sector of a finite split revolution.
 

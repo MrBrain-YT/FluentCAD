@@ -535,6 +535,23 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 x_axis, y_axis = np.asarray(tuple(plane.x_dir)), np.asarray(tuple(plane.y_dir))
                 interior = [(station, vector[0]*x_axis + vector[1]*y_axis)
                             for station, vector in fitted_tangent_slots(interior, len(control), 2)]
+            periodic_tangents = None
+            if 'fit_periodic_tangents' in entity:
+                if not closed_fit or any(key in entity for key in ('fit_end_tangents', 'fit_interior_tangents', 'fit_curvatures')):
+                    raise ValueError('Periodic tangent handles require a closed fit spline without open handles.')
+                from UI.model.sketch_fit_periodic_tangent import periodic_tangent_slots
+
+                x_axis, y_axis = np.asarray(tuple(plane.x_dir)), np.asarray(tuple(plane.y_dir))
+                periodic_tangents = tuple((station, vector[0]*x_axis + vector[1]*y_axis)
+                                          for station, vector in periodic_tangent_slots(
+                                              entity['fit_periodic_tangents'], len(control), 2))
+            periodic_curvature = None
+            if 'fit_periodic_curvatures' in entity:
+                from UI.model.sketch_fit_periodic_curvature import periodic_curvature_slots
+
+                if not closed_fit or 'fit_curvatures' in entity:
+                    raise ValueError('Periodic curvature targets require a closed fit spline without open targets.')
+                periodic_curvature = periodic_curvature_slots(entity['fit_periodic_curvatures'], len(control))
             curvature = None
             if 'fit_curvatures' in entity:
                 if closed_fit:
@@ -549,7 +566,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 fit_spline_endpoint(control, 1, fit_parameters, end_tangents)
             tool = SimpleNamespace(type='fit_spline', points=control, fit_parameters=fit_parameters,
                                    fit_end_tangents=end_tangents, fit_closed=closed_fit,
-                                   fit_interior_tangents=interior, fit_curvatures=curvature, fit_period=period)
+                                   fit_interior_tangents=interior, fit_curvatures=curvature,
+                                   fit_periodic_tangents=periodic_tangents, fit_periodic_curvatures=periodic_curvature, fit_period=period)
         elif kind == 'nurbs':
             from UI.model.nurbs import nurbs_data, nurbs_contact
             values = entity.get('points')

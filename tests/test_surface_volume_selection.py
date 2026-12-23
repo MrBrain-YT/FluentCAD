@@ -421,6 +421,337 @@ class SurfaceVolumeCommandTest(unittest.TestCase):
         self.assertFalse(self.manager.interaction_locked)
         self.owner.report_status.assert_called_with('Selected 1 ruled loft face(s).')
 
+    def test_browser_selects_issued_extrusion_spans_and_labels_them_separately(self):
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+        from test_surface_extrude_chain import design
+
+        graph, _, step = design()
+        graph = graph.inserting(len(graph.features), [step])
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        menu = self.browser._object_menu(self.item(step.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertIn('Select Shell Region…', actions)
+        self.assertIn('Edit Extrude Surface…', actions)
+        self.assertNotIn('Unstitch Faces as Copies…', actions)
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+
+        def inspect(dialog):
+            keys = graph.results[step.id].region_face_ids
+            low, center, high = map(dialog.topology.face_sources.index, keys)
+            dialog.seed.setCurrentIndex(dialog.seed.findData(center))
+            self.assertEqual(dialog.seed.currentText(), 'Extrusion span 2')
+            dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData('faces'))
+            dialog.face_rows[low].setCheckState(QtCore.Qt.Checked)
+            dialog.face_rows[high].setCheckState(QtCore.Qt.Checked)
+            self.assertEqual(dialog.region.source_face_ids, (keys[1],))
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(ShellSeedBoundaryDialog, 'exec', inspect):
+            actions['Select Shell Region…'].trigger()
+        self.assertIs(self.manager.parametric_graph, graph)
+        self.assertEqual(len(self.manager.project_selection.shell_region(step.id).faces), 1)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertFalse(self.manager.interaction_locked)
+        self.owner.report_status.assert_called_with('Selected 1 extruded shell face(s).')
+
+    def test_extruded_shell_region_prefills_non_destructive_span_extraction_with_one_undo(self):
+        from UI.model.surface_body import EXTRACT_GENERATED_SPAN_KIND
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+        from test_surface_extrude_chain import design
+
+        graph, _, step = design()
+        graph = graph.inserting(len(graph.features), [step])
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        source = self.scene.selection_source(graph, step.id)
+        topology = OpenShellTopology(source)
+        keys = graph.results[step.id].region_face_ids
+        a, center, b = map(topology.face_sources.index, keys)
+        region = topology.region_from_faces(center, {a, b})
+        self.assertTrue(self.manager.project_selection.select_shell_region(region, topology))
+        menu = self.browser._object_menu(self.item(step.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertNotIn('Unstitch Faces as Copies…', actions)
+        self.assertIn('Extract Shell Spans as Copies…', actions)
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+
+        def copy(dialog):
+            self.assertEqual(dialog.windowTitle(), 'Extract Shell Spans as Copies')
+            self.assertEqual([box.isChecked() for box in dialog.faces], [False, True, False])
+            overlays = [actor for name, actor in self.manager.plotter.actors.items()
+                        if name.startswith('generated-span-preview-')]
+            self.assertEqual(len(overlays), 1)
+            self.assertFalse(overlays[0].GetPickable())
+            self.assertFalse(overlays[0].GetUseBounds())
+            dialog.faces[0].setChecked(True)
+            self.assertFalse(self.manager.graph_undo)
+            dialog.accept()
+            self.assertIsNotNone(dialog.candidate, dialog.message.text())
+            return dialog.result()
+
+        with patch.object(UnstitchSurfaceDialog, 'exec', copy):
+            actions['Extract Shell Spans as Copies…'].trigger()
+        installed = self.manager.parametric_graph
+        copies = installed.features[-2:]
+        self.assertEqual([clone.kind for clone in copies], [EXTRACT_GENERATED_SPAN_KIND] * 2)
+        self.assertEqual([clone.parameters['span'] for clone in copies], list(keys[:2]))
+        self.assertIs(installed.results[step.id], graph.results[step.id])
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertFalse(any(name.startswith('generated-span-preview-') for name in self.manager.plotter.actors))
+        self.assertTrue(self.manager.undo_solid())
+        self.assertTrue(all(clone.id not in self.manager.parametric_graph.results for clone in copies))
+        self.assertIn(step.id, self.manager.parametric_graph.results)
+
+    def test_closed_extrusion_shell_thicken_menu_reviews_symmetric_solid_and_edits(self):
+        from UI.main.axial_surface_wall import AxialSurfaceWallDialog
+        from UI.model.axial_surface_wall import AXIAL_WALL_KIND
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+        from test_surface_extrude_chain import design
+
+        graph, _, step = design(closed=True)
+        graph = graph.inserting(len(graph.features), [step])
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        menu = self.browser._object_menu(self.item(step.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertIn('Thicken Extruded Shell…', actions)
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+
+        def apply(dialog):
+            dialog.distance.setText('.5')
+            dialog.side.setCurrentIndex(dialog.side.findData('symmetric'))
+            dialog.preview_button.click()
+            self.assertTrue(dialog.preview_button.isChecked(), dialog.message.text())
+            actors = [a for name, a in self.manager.plotter.actors.items() if name.startswith('axial-shell-wall-preview-')]
+            self.assertEqual(len(actors), 1)
+            self.assertFalse(actors[0].GetPickable())
+            self.assertFalse(actors[0].GetUseBounds())
+            self.assertIs(self.manager.parametric_graph, graph)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceWallDialog, 'exec', apply):
+            actions['Thicken Extruded Shell…'].trigger()
+        built = self.manager.parametric_graph
+        wall = built.features[-1]
+        self.assertEqual(wall.kind, AXIAL_WALL_KIND)
+        self.assertAlmostEqual(built.latest_solid.volume, 50., places=6)
+        self.assertIs(built.results[step.id], graph.results[step.id])
+
+        def edit(dialog):
+            self.assertEqual(dialog.side.currentData(), 'symmetric')
+            dialog.side.setCurrentIndex(dialog.side.findData('inward'))
+            dialog.distance.setText('.5')
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceWallDialog, 'exec', edit):
+            self.assertTrue(self.owner.timeline_feature_editor(wall, built)())
+        self.assertAlmostEqual(self.manager.parametric_graph.latest_solid.volume, 45., places=6)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertAlmostEqual(self.manager.parametric_graph.latest_solid.volume, 50., places=6)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertIsNone(self.manager.parametric_graph.latest_solid)
+
+    def test_open_extruded_shell_thicken_uses_chain_sides_and_can_cancel_without_new_body(self):
+        from UI.main.axial_surface_wall import AxialSurfaceWallDialog
+        from UI.model.axial_open_wall import OPEN_AXIAL_WALL_MODE
+        from test_axial_surface_wall import open_axial_graph
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+
+        graph, step = open_axial_graph()
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        menu = self.browser._object_menu(self.item(step.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        action = next(action for action in menu.actions() if action.text() == 'Thicken Extruded Shell…')
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+
+        def inspect(dialog, commit):
+            self.assertEqual([dialog.side.itemText(i) for i in range(dialog.side.count())],
+                             ['Right of chain', 'Left of chain', 'Symmetric'])
+            dialog.side.setCurrentIndex(dialog.side.findData('inward'))
+            dialog.distance.setText('.5')
+            dialog.preview_button.click()
+            self.assertTrue(dialog.preview_button.isChecked(), dialog.message.text())
+            self.assertIs(self.manager.parametric_graph, graph)
+            if commit:
+                dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            else:
+                dialog.reject()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceWallDialog, 'exec', lambda dialog: inspect(dialog, False)):
+            action.trigger()
+        self.assertIs(self.manager.parametric_graph, graph)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertFalse(any(name.startswith('axial-shell-wall-preview-') for name in self.manager.plotter.actors))
+        with patch.object(AxialSurfaceWallDialog, 'exec', lambda dialog: inspect(dialog, True)):
+            action.trigger()
+        final = self.manager.parametric_graph
+        self.assertEqual(final.features[-1].parameters['section'], OPEN_AXIAL_WALL_MODE)
+        self.assertAlmostEqual(final.latest_solid.volume, 4.75 * 5., places=6)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertIsNone(self.manager.parametric_graph.latest_solid)
+
+    def test_axial_shell_range_reviews_both_rims_invalidates_and_can_edit_with_undo(self):
+        from UI.main.axial_surface_range import AxialSurfaceRangeDialog
+        from UI.model.axial_surface_range import AXIAL_SURFACE_RANGE_KIND
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+        from test_surface_extrude_chain import design
+        from test_surface_extrude_extent import end_stations
+
+        graph, sketch, step = design(closed=True)
+        graph = graph.inserting(len(graph.features), [step])
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        menu = self.browser._object_menu(self.item(step.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        action = next(action for action in menu.actions() if action.text() == 'Adjust Extruded Shell Rims…')
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+
+        def review(dialog):
+            dialog.distance.setText('-3')
+            dialog.end.setText('-3')
+            dialog.preview_button.click()
+            self.assertIn('remain in order', dialog.message.text())
+            self.assertIsNone(dialog.preview.actor)
+            dialog.distance.setText('2')
+            dialog.end.setText('-1')
+            dialog.preview_button.click()
+            self.assertTrue(dialog.preview_button.isChecked(), dialog.message.text())
+            self.assertIsNotNone(dialog.preview.actor)
+            self.assertFalse(dialog.preview.actor.GetPickable())
+            dialog.end.setText('1')
+            self.assertIsNone(dialog.preview.actor)
+            self.assertIsNone(dialog.candidate)
+            self.assertIs(self.manager.parametric_graph, graph)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceRangeDialog, 'exec', review):
+            action.trigger()
+        installed = self.manager.parametric_graph
+        adjusted = installed.features[-1]
+        self.assertEqual(adjusted.kind, AXIAL_SURFACE_RANGE_KIND)
+        self.assertEqual(end_stations(installed.results[adjusted.id].shell, installed.results[sketch.id]), [-6., 2.])
+        self.assertIs(installed.results[step.id], graph.results[step.id])
+        def edit(dialog):
+            self.assertEqual(dialog.distance.text(), '2')
+            self.assertEqual(dialog.end.text(), '1')
+            dialog.end.setText('-1')
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceRangeDialog, 'exec', edit):
+            self.assertTrue(self.owner.timeline_feature_editor(adjusted, installed)())
+        edited = self.manager.parametric_graph
+        self.assertEqual(end_stations(edited.results[adjusted.id].shell, edited.results[sketch.id]), [-4., 2.])
+        self.assertTrue(self.manager.undo_solid())
+        self.assertEqual(self.manager.parametric_graph.to_data(), installed.to_data())
+
+    def test_shell_wall_cut_requires_explicit_body_and_previews_only_removed_volume(self):
+        from UI.main.axial_surface_wall import AxialSurfaceWallDialog
+        from test_axial_wall_boolean import wall_stock
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+
+        graph, shell, stock, _ = wall_stock()
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        menu = self.browser._object_menu(self.item(shell.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        action = next(action for action in menu.actions() if action.text() == 'Thicken Extruded Shell…')
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+        options = graph.body_names[stock.id]
+
+        def pick(dialog):
+            self.assertFalse(dialog.layout().isRowVisible(dialog.target))
+            dialog.operation.setCurrentIndex(dialog.operation.findData('cut'))
+            self.assertTrue(dialog.layout().isRowVisible(dialog.target))
+            self.assertIsNone(dialog.target.currentData())
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            self.assertIn('one named solid', dialog.message.text())
+            dialog.distance.setText('.5')
+            dialog.target.setCurrentIndex(dialog.target.findData(options[1]))
+            dialog.preview_button.click()
+            self.assertIn('positive volume', dialog.message.text())
+            dialog.target.setCurrentIndex(dialog.target.findData(options[0]))
+            dialog.preview_button.click()
+            self.assertTrue(dialog.preview_button.isChecked(), dialog.message.text())
+            actor, = [value for name, value in self.manager.plotter.actors.items()
+                      if name.startswith('axial-shell-wall-preview-')]
+            xmin, xmax, ymin, ymax, zmin, zmax = actor.GetBounds()
+            self.assertAlmostEqual(xmax - xmin, 4., places=5)
+            self.assertAlmostEqual(ymax - ymin, .5, places=5)
+            self.assertAlmostEqual(zmax - zmin, 3., places=5)
+            self.assertIs(self.manager.parametric_graph, graph)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceWallDialog, 'exec', pick):
+            action.trigger()
+        built = self.manager.parametric_graph
+        self.assertEqual(built.features[-1].parameters['target_body'], options[0])
+        self.assertAlmostEqual(built.latest_solid.solids()[0].volume, 26., places=6)
+        self.assertTrue(built.latest_solid.solids()[1].is_same(graph.latest_solid.solids()[1]))
+        self.assertTrue(self.manager.undo_solid())
+        self.assertAlmostEqual(self.manager.parametric_graph.latest_solid.solids()[0].volume, 32., places=6)
+
+    def test_axial_shell_offset_menu_previews_copy_and_reopens_signed_edit(self):
+        from UI.main.axial_surface_range import AxialSurfaceOffsetDialog
+        from UI.model.axial_surface_offset import AXIAL_SURFACE_OFFSET_KIND
+        from test_axial_surface_wall import concave_axial_graph
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+
+        graph, _, step = concave_axial_graph()
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        menu = self.browser._object_menu(self.item(step.id))
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        action = next(action for action in menu.actions() if action.text() == 'Offset Extruded Shell…')
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+        def stage(dialog):
+            dialog.distance.setText('0')
+            dialog.preview_button.click()
+            self.assertTrue(dialog.preview_button.isChecked(), dialog.message.text())
+            self.assertIsNotNone(dialog.preview.actor)
+            self.assertIs(self.manager.parametric_graph, graph)
+            dialog.distance.setText('.5')
+            self.assertIsNone(dialog.preview.actor)
+            self.assertIsNone(dialog.candidate)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceOffsetDialog, 'exec', stage):
+            action.trigger()
+        built = self.manager.parametric_graph
+        feature = built.features[-1]
+        self.assertEqual(feature.kind, AXIAL_SURFACE_OFFSET_KIND)
+        self.assertAlmostEqual(built.results[feature.id].shell.area, 180., places=6)
+        self.assertIs(built.results[step.id], graph.results[step.id])
+        def edit(dialog):
+            dialog.distance.setText('-.5')
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(AxialSurfaceOffsetDialog, 'exec', edit):
+            self.assertTrue(self.owner.timeline_feature_editor(feature, built)())
+        self.assertAlmostEqual(self.manager.parametric_graph.results[feature.id].shell.area, 140., places=6)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertAlmostEqual(self.manager.parametric_graph.results[feature.id].shell.area, 180., places=6)
+
     def test_shell_region_refuses_stale_or_incomplete_tessellation_provenance(self):
         self.show(self.shell.id)
         topology = self.shell_topology()

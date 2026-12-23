@@ -48,7 +48,10 @@ class _SurfaceScalarDialog(QtWidgets.QDialog):
         self.unit, self.translate = unit, text
 
     def _value(self):
-        raw = self.scalar.text().strip()
+        return self._parse_scalar(self.scalar)
+
+    def _parse_scalar(self, widget):
+        raw = widget.text().strip()
         try:
             float(raw.replace(',', '.'))
             raw = raw.replace(',', '.')
@@ -159,12 +162,110 @@ class FreeformOffsetDialog(_ReviewedSurfaceDistance):
 class ExtrudeSurfaceDialog(_ReviewedSurfaceDistance):
     title = 'Extrude Surface'
     description = ('Positive distance follows the sketch normal; use a negative distance for the opposite side. '
-                   'This creates a surface from one line segment or circular arc, not a solid.')
+                   'An open curve or connected chain creates a surface, not a solid.')
+
+    def __init__(self, candidate, unit, source_name, initial, parent, *, extent=None, targets=(), pick_solid=False, **kwargs):
+        super().__init__(candidate, unit, source_name, initial, parent, **kwargs)
+        extent = extent or {}
+        self.extent_mode = QtWidgets.QComboBox()
+        self.extent_mode.setObjectName('extrudeSurfaceSides')
+        for label, mode in (('One Side', 'one_side'), ('Symmetric', 'symmetric'), ('Two Sides', 'two_sides'),
+                            ('Offset Start', 'offset_start')):
+            self.extent_mode.addItem(self.translate(label), mode)
+        if targets or pick_solid or extent.get('mode') == 'to_object':
+            self.extent_mode.addItem(self.translate('To Object'), 'to_object')
+        self.extent_mode.setCurrentIndex(self.extent_mode.findData(extent.get('mode', 'one_side')))
+        self.target = QtWidgets.QComboBox()
+        self.target.setObjectName('extrudeSurfaceTarget')
+        self.target.addItem(self.translate('Select a target…'), None)
+        for label, record in targets:
+            self.target.addItem(label, record)
+            if record == extent.get('target'):
+                self.target.setCurrentIndex(self.target.count() - 1)
+        self.pick_solid_face = QtWidgets.QPushButton(self.translate('Pick Solid Face'))
+        self.pick_solid_face.setCheckable(True)
+        self.pick_solid_face.setObjectName('extrudeSurfacePickFace')
+        self._pick_solid_enabled = bool(pick_solid)
+        self.opposite_distance = QtWidgets.QLineEdit()
+        self.opposite_distance.setObjectName('extrudeSurfaceOppositeDistance')
+        opposite = extent.get('opposite', 10.)
+        try:
+            opposite = f'{float(opposite) / LENGTH_UNITS[unit]:.12g}'
+        except (ValueError, TypeError):
+            opposite = str(opposite)
+        self.opposite_distance.setText(opposite)
+        self.start_offset = QtWidgets.QLineEdit()
+        self.start_offset.setObjectName('extrudeSurfaceStartOffset')
+        offset = extent.get('offset', 0.)
+        try:
+            offset = f'{float(offset) / LENGTH_UNITS[unit]:.12g}'
+        except (ValueError, TypeError):
+            offset = str(offset)
+        self.start_offset.setText(offset)
+        form = self.layout()
+        form.insertRow(1, self.translate('Sides'), self.extent_mode)
+        form.insertRow(3, f'{self.translate("Opposite distance")} ({unit})', self.opposite_distance)
+        form.insertRow(4, self.translate('Target'), self.target)
+        form.insertRow(5, self.pick_solid_face)
+        form.insertRow(6, f'{self.translate("Start offset")} ({unit})', self.start_offset)
+        self.target.currentIndexChanged.connect(self._target_changed)
+        self.extent_mode.currentIndexChanged.connect(self._extent_changed)
+        self.opposite_distance.textChanged.connect(self._invalidate)
+        self.start_offset.textChanged.connect(self._invalidate)
+        self._extent_changed(self.extent_mode.currentIndex())
+
+    @QtCore.Slot(int)
+    def _extent_changed(self, _index):
+        mode = self.extent_mode.currentData()
+        labels = {'one_side': 'Distance', 'symmetric': 'Total width', 'two_sides': 'Forward distance',
+                  'offset_start': 'Distance'}
+        form = self.layout()
+        if mode in labels:
+            form.labelForField(self.distance).setText(f'{self.translate(labels[mode])} ({self.unit})')
+        form.setRowVisible(self.distance, mode in labels)
+        form.setRowVisible(self.opposite_distance, mode == 'two_sides')
+        form.setRowVisible(self.start_offset, mode == 'offset_start')
+        form.setRowVisible(self.target, mode == 'to_object')
+        form.setRowVisible(self.pick_solid_face, mode == 'to_object' and self._pick_solid_enabled)
+        if mode != 'to_object':
+            self.pick_solid_face.setChecked(False)
+        self._invalidate('')
+
+    @QtCore.Slot(int)
+    def _target_changed(self, _index):
+        self.pick_solid_face.setChecked(False)
+        self._invalidate('')
+
+    def replace_picked_solid(self, label, record):
+        from UI.model.surface_extrude_target import EXTRUDE_SOLID_KINDS
+
+        for index in range(self.target.count() - 1, 0, -1):
+            if (self.target.itemData(index) or {}).get('kind') in EXTRUDE_SOLID_KINDS:
+                self.target.removeItem(index)
+        self.target.addItem(label, record)
+        self.target.setCurrentIndex(self.target.count() - 1)
+
+    def _value(self):
+        mode = self.extent_mode.currentData()
+        if mode == 'to_object':
+            if self.pick_solid_face.isChecked():
+                raise ValueError('Finish choosing the target face in the viewport.')
+            target = self.target.currentData()
+            if target is None:
+                raise ValueError('Choose a saved target plane or one finite planar surface.')
+            return None, {'mode': mode, 'target': target}
+        distance = super()._value()
+        extent = None if mode == 'one_side' else {'mode': mode}
+        if mode == 'two_sides':
+            extent['opposite'] = self._parse_scalar(self.opposite_distance)
+        elif mode == 'offset_start':
+            extent['offset'] = self._parse_scalar(self.start_offset)
+        return distance, extent
 
 
 class RevolveSurfaceDialog(_SurfaceScalarDialog):
     title = 'Revolve Surface'
-    description = ('Rotate a coplanar open line or arc around a construction axis. '
+    description = ('Rotate a coplanar open line, arc or spline around a construction axis. '
                    'Use Full for 360° or enter a signed partial angle.')
     angular = True
 

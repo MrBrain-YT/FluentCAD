@@ -6,8 +6,12 @@ import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from UI.model.seed_boundary import build_native_incidence
-from UI.model.shell_region_bookmark import ShellRegionBookmark, is_loft_span_id
-from UI.model.surface_body import SewnSurfaceBody, unstitch_selection
+from UI.model.axial_surface_range import AXIAL_SURFACE_RANGE_KIND
+from UI.model.axial_surface_offset import AXIAL_SURFACE_OFFSET_KIND
+from UI.model.ruled_surface_loft import RULED_LOFT_KIND
+from UI.model.shell_region_bookmark import ShellRegionBookmark, is_extrusion_span_id, is_loft_span_id
+from UI.model.surface_body_pattern import SURFACE_PATTERN_KIND
+from UI.model.surface_body import EXTRUDE_SURFACE_KIND, SewnSurfaceBody, unstitch_selection
 
 
 @dataclass(frozen=True)
@@ -31,12 +35,18 @@ class OpenShellTopology:
         self.edge_ids = {edge: i for i, edge in enumerate(self.edges)}
         if not 2 <= len(self.faces) <= 48 or len(self.edge_ids) != len(self.edges):
             raise ValueError('This shell has no bounded, unique native face and edge table.')
-        # A ruled loft has authored span identities instead of two extractable
-        # source faces. Both routes use native occurrences, never mesh indices.
+        # Generated shells carry authored span identities rather than extractable
+        # source faces. Pattern copies retain those identities at new locations.
         slots = native.region_face_ids
-        if slots and (native.source_ids or len(slots) != len(self.faces) or not all(map(is_loft_span_id, slots))):
-            raise ValueError('The ruled loft has no unambiguous face span identities.')
-        self.loft_spans = {key: position for position, key in enumerate(slots, 1)}
+        loft = bool(slots and native.operation in (RULED_LOFT_KIND, SURFACE_PATTERN_KIND)
+                    and all(map(is_loft_span_id, slots)))
+        extrude = bool(slots and native.operation in (EXTRUDE_SURFACE_KIND, SURFACE_PATTERN_KIND, AXIAL_SURFACE_RANGE_KIND, AXIAL_SURFACE_OFFSET_KIND)
+                       and all(map(is_extrusion_span_id, slots)))
+        if slots and (native.source_ids or len(slots) != len(self.faces) or not (loft or extrude)):
+            raise ValueError('This shell has no unambiguous authored face span identities.')
+        numbered = {key: position for position, key in enumerate(slots, 1)}
+        self.loft_spans = numbered if loft else {}
+        self.extrusion_spans = numbered if extrude else {}
         self.can_unstitch = not slots
         authored = slots or native.source_ids
         provenance = []

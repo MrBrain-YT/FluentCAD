@@ -80,7 +80,13 @@ def _loft_result(solid, operation, base, tangent_edges, scope_indices):
 def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=None, hole_matches=None,
                       centerline=(), operation='new_body', closed=False, tangent_edges=None, point_tips=None,
                       takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None, ordered_centerline=False, closed_rectangle=False, closed_rotating_ellipse=False,
-                      axial_point_tangent=False, rectangle_direction=False, variable_axial_tangent=False, offset_axial_centers=False, rotated_axial_sections=False, polygon_point_tangent=False, elliptical_direction=False, elliptical_direction_bore=False):
+                      axial_point_tangent=False, rectangle_direction=False, variable_axial_tangent=False, offset_axial_centers=False, rotated_axial_sections=False, polygon_point_tangent=False, elliptical_direction=False, elliptical_direction_bore=False, polygon_direction=False, polygon_walls=None):
+    if polygon_walls and not polygon_direction:
+        raise ValueError('Polygon wall supports require the Polygon Direction mode.')
+    if (type(polygon_direction) is not bool or polygon_direction and
+            (not (takeoff or polygon_walls) or rectangle_direction or elliptical_direction or point_tips or closed
+             or matched_corners is not None or guides or centerline or ends or rim_ends or tangency_weights)):
+        raise ValueError('Polygon Direction needs an open Loft with Takeoff Angle or wall supports, without guides or individual face supports.')
     if (type(polygon_point_tangent) is not bool
             or polygon_point_tangent and (not point_tips or axial_point_tangent or variable_axial_tangent)):
         raise ValueError('Choose one Point Tangent section law.')
@@ -183,6 +189,11 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
                 if 0 in rims:
                     conditions[side] = rims[0]
             solid = elliptical_direction_loft(profiles, takeoff or {}, conditions, tangency_weights or {})
+            return _loft_result(solid, operation, base, tangent_edges, scope_indices)
+        if polygon_direction:
+            from UI.model.polygon_direction_loft import polygon_direction_loft
+
+            solid = polygon_direction_loft(profiles, takeoff or {}, hole_matches, polygon_walls)
             return _loft_result(solid, operation, base, tangent_edges, scope_indices)
         if rectangle_direction:
             from UI.model.rectangular_loft_direction import rectangular_direction_loft

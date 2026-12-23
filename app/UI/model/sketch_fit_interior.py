@@ -1,4 +1,4 @@
-"""Interior fit-point handles for independent open planar splines."""
+"""Interior fit-point handles for planar splines and reviewed simple profiles."""
 import numpy as np
 
 from UI.model.sketch_fit_insert import _has_sketch_fit_manifest, insertion_source
@@ -35,7 +35,7 @@ def interior_point_candidates(graph, sketch_id, name):
 
 
 def interior_source(graph, sketch_id, index, station):
-    params, entity, base = insertion_source(graph, sketch_id, index, inserting=False, allow_interior=True)
+    params, entity, base = insertion_source(graph, sketch_id, index, inserting=False, allow_interior=True, allow_profile_tangent=True)
     if type(station) is not int or not 1 <= station < len(base.x) - 1:
         raise ValueError('Choose an interior fit point for an interior tangent.')
     slots = entity.get(INTERIOR_TANGENTS)
@@ -64,7 +64,7 @@ def interior_tangent_graph(graph, sketch_id, index, station, derivative=None, *,
         entity[INTERIOR_TANGENTS] = slots
     else:
         entity.pop(INTERIOR_TANGENTS, None)
-    return _validate_tangent_edit(graph, sketch_id, params)
+    return _validate_tangent_edit(graph, sketch_id, params, profile_curve_index=index)
 
 
 def has_interior_fit_tangent_manifest(manifest):

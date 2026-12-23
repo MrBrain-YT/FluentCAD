@@ -13,7 +13,8 @@ from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.plane_along_path import NATIVE_PATH_TYPES, path_plane_references, solid_chain_references
 from UI.model.thin_tangent_chain import resolve_tangent_plan
 from UI.model.parametric_sketch import ParametricSketch
-from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE
+from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE, SPATIAL_RAIL_ROTATION
+from UI.model.sweep_planar_normal_rail import PLANAR_NORMAL_RAIL
 from UI.model.sweep_interior_guide import INTERIOR_GUIDE
 from UI.model.sweep_surface_guide import guide_choices, is_independent_guide, resolve_independent_guide
 from UI.model.sweep_surface_isopath import ISO_GUIDE_PATH, ISO_PATH_FIELDS, isopath_available, native_isopath
@@ -23,7 +24,7 @@ from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_
 from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sweep_model_rail import (
-    CIRCULAR_RAIL, MAX_RAIL_EDGES, MODEL_GUIDE_RAIL, native_guide_references, rebuild_model_guide,
+    CIRCULAR_RAIL, CLOSED_CIRCULAR_RAIL, MAX_RAIL_EDGES, MODEL_GUIDE_RAIL, native_guide_references, rebuild_model_guide,
 )
 
 
@@ -243,9 +244,16 @@ class SweepDialog(QtWidgets.QDialog):
         self.exact_round_rail = QtWidgets.QCheckBox(self.translate('Exact Concentric Arcs'), self)
         self.exact_round_rail.setObjectName('sweep-exact-concentric-rail')
         self.exact_round_rail.setToolTip(self.translate(
-            'Use one path arc and one coaxial guide arc with matching end angles. Distance trims both.'))
+            'Use concentric arc chains with matching end angles. Their internal joints may differ. Distance trims both.'))
         self.exact_round_rail.setChecked(settings.get(CIRCULAR_RAIL, False))
         form.addRow(self.exact_round_rail)
+        self.closed_round_rail = QtWidgets.QCheckBox(self.translate('Use two full sketch circles'), self)
+        self.closed_round_rail.setObjectName('sweep-closed-circular-rail')
+        self.closed_round_rail.setToolTip(self.translate(
+            'Use the selected profile as the starting meridian. Distance 100% makes a closed solid with no end caps.'))
+        self.closed_round_rail.setChecked(settings.get(CLOSED_CIRCULAR_RAIL, False))
+        self.closed_round_rail.toggled.connect(self._settings_changed)
+        form.addRow(self.closed_round_rail)
         self.exact_curved_rail = QtWidgets.QCheckBox(self.translate('Exact Curved Rail Scaling'), self)
         self.exact_curved_rail.setObjectName('sweep-exact-curved-rail')
         self.exact_curved_rail.setToolTip(self.translate(
@@ -254,6 +262,20 @@ class SweepDialog(QtWidgets.QDialog):
         self.exact_round_rail.toggled.connect(self._switch_rail_mode)
         self.exact_curved_rail.toggled.connect(self._switch_rail_mode)
         form.addRow(self.exact_curved_rail)
+        self.spatial_rail = QtWidgets.QCheckBox(self.translate('Rotate section with spatial rail'), self)
+        self.spatial_rail.setObjectName('sweep-spatial-rail-rotation')
+        self.spatial_rail.setToolTip(self.translate(
+            'Scale and rotate the section around a straight path by the native guide at each station.'))
+        self.spatial_rail.setChecked(settings.get(SPATIAL_RAIL_ROTATION, False))
+        self.spatial_rail.toggled.connect(self._switch_spatial_rail)
+        form.addRow(self.spatial_rail)
+        self.normal_rail = QtWidgets.QCheckBox(self.translate('Exact Normal Rail Stretch'), self)
+        self.normal_rail.setObjectName('sweep-planar-normal-rail')
+        self.normal_rail.setToolTip(self.translate(
+            'Stretch a section along a curved planar spine and normal guide with matching polynomial spans.'))
+        self.normal_rail.setChecked(settings.get(PLANAR_NORMAL_RAIL, False))
+        self.normal_rail.toggled.connect(self._switch_rail_mode)
+        form.addRow(self.normal_rail)
         self.certified_guide = QtWidgets.QCheckBox(self.translate('Verify Exact Guide Trim'), self)
         self.certified_guide.setObjectName('sweep-certified-guide-surface')
         self.certified_guide.setToolTip(self.translate(
@@ -561,9 +583,14 @@ class SweepDialog(QtWidgets.QDialog):
         with QtCore.QSignalBlocker(self.certified_guide), QtCore.QSignalBlocker(self.interior_guide):
             self.certified_guide.setChecked(True)
             self.interior_guide.setChecked(selection['reference']['geometry'] != 'PLANE')
-        with QtCore.QSignalBlocker(self.exact_round_rail), QtCore.QSignalBlocker(self.exact_curved_rail), QtCore.QSignalBlocker(self.scaling):
+        with (QtCore.QSignalBlocker(self.exact_round_rail), QtCore.QSignalBlocker(self.exact_curved_rail),
+              QtCore.QSignalBlocker(self.spatial_rail), QtCore.QSignalBlocker(self.normal_rail),
+              QtCore.QSignalBlocker(self.closed_round_rail), QtCore.QSignalBlocker(self.scaling)):
             self.exact_round_rail.setChecked(False)
+            self.closed_round_rail.setChecked(False)
             self.exact_curved_rail.setChecked(False)
+            self.spatial_rail.setChecked(False)
+            self.normal_rail.setChecked(False)
             self.scaling.setCurrentIndex(self.scaling.findData('none'))
         self._show_path()
         self._refresh_preview()
@@ -733,12 +760,27 @@ class SweepDialog(QtWidgets.QDialog):
     def _switch_rail_mode(self,checked):
         if checked:
             sender=self.sender()
-            other=self.exact_curved_rail if sender is self.exact_round_rail else self.exact_round_rail
-            with QtCore.QSignalBlocker(other):
-                other.setChecked(False)
-            if sender is self.exact_curved_rail and self.scaling.currentData()=='none':
+            for control in (self.exact_round_rail, self.exact_curved_rail, self.normal_rail):
+                if control is not sender:
+                    with QtCore.QSignalBlocker(control):
+                        control.setChecked(False)
+            required = ('stretch' if sender is self.normal_rail else 'scale' if sender is self.exact_curved_rail
+                        and self.scaling.currentData() == 'none' else None)
+            if required is not None:
                 with QtCore.QSignalBlocker(self.scaling):
-                    self.scaling.setCurrentIndex(self.scaling.findData('scale'))
+                    self.scaling.setCurrentIndex(self.scaling.findData(required))
+        if not self.exact_round_rail.isChecked():
+            with QtCore.QSignalBlocker(self.closed_round_rail):
+                self.closed_round_rail.setChecked(False)
+        if not self.exact_curved_rail.isChecked():
+            with QtCore.QSignalBlocker(self.spatial_rail):
+                self.spatial_rail.setChecked(False)
+        self._settings_changed()
+
+    def _switch_spatial_rail(self, checked):
+        if checked:
+            with QtCore.QSignalBlocker(self.scaling):
+                self.scaling.setCurrentIndex(self.scaling.findData('scale'))
         self._settings_changed()
 
     def remove_rail(self):
@@ -748,6 +790,7 @@ class SweepDialog(QtWidgets.QDialog):
         self.rail_pending.clear()
         self.exact_round_rail.setChecked(False)
         self.exact_curved_rail.setChecked(False)
+        self.normal_rail.setChecked(False)
         self.scaling.setCurrentIndex(self.scaling.findData('none'))
         if not (self.choosing_profile or self.choosing_face):
             self._show_path()
@@ -984,6 +1027,7 @@ class SweepDialog(QtWidgets.QDialog):
                 self.model_guide = None
                 self.exact_round_rail.setChecked(False)
                 self.exact_curved_rail.setChecked(False)
+                self.normal_rail.setChecked(False)
                 self.scaling.setCurrentIndex(self.scaling.findData('none'))
                 self.choosing_surface = False
                 self._show_path()
@@ -1144,7 +1188,14 @@ class SweepDialog(QtWidgets.QDialog):
         has_rail = bool(self.guide or self.model_guide)
         self.form.setRowVisible(self.scaling, has_rail or self.choosing_guide)
         self.form.setRowVisible(self.exact_round_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
+        self.form.setRowVisible(self.closed_round_rail, (has_rail or self.choosing_guide)
+                                and self.exact_round_rail.isChecked())
         self.form.setRowVisible(self.exact_curved_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
+        self.form.setRowVisible(self.spatial_rail, (has_rail or self.choosing_guide or self.choosing_model_guide)
+                                and self.exact_curved_rail.isChecked())
+        self.form.setRowVisible(self.normal_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
+        self.scaling.setEnabled(not (self.normal_rail.isChecked() or
+                                    self.exact_curved_rail.isChecked() and self.spatial_rail.isChecked()))
         # A zero twist or taper has no effect in a guided sweep. Keep a
         # nonzero value visible so an incompatible draft can be corrected.
         guided = has_rail or self.guide_surface is not None
@@ -1224,10 +1275,16 @@ class SweepDialog(QtWidgets.QDialog):
                     selection['guide'] = [list(ref) for ref in self.guide]
                 if self.model_guide:
                     selection[MODEL_GUIDE_RAIL] = self.model_guide
-                if has_rail and self.exact_round_rail.isChecked():
+                if has_rail and self.normal_rail.isChecked():
+                    selection[PLANAR_NORMAL_RAIL] = True
+                elif has_rail and self.exact_round_rail.isChecked():
                     selection[CIRCULAR_RAIL] = True
+                    if self.closed_round_rail.isChecked():
+                        selection[CLOSED_CIRCULAR_RAIL] = True
                 elif has_rail and self.exact_curved_rail.isChecked():
                     selection[CURVED_RAIL_SCALE] = True
+                    if self.spatial_rail.isChecked():
+                        selection[SPATIAL_RAIL_ROTATION] = True
                 elif has_rail and fraction != 1.:
                     selection[RAIL_PREFIX] = True
                 if self.guide_surface:
@@ -1267,7 +1324,10 @@ class SweepDialog(QtWidgets.QDialog):
                 self.edited_feature = feature
                 self.ok.setEnabled(True)
                 count = len(self.path) or len(self.solid_path or [None, None]) - 1
-                if selection.get(CIRCULAR_RAIL) and not self.choosing_guide:
+                if selection.get(CLOSED_CIRCULAR_RAIL) and not self.choosing_guide:
+                    message = self.translate('Exact circular sweep over {fraction:.1%} of the full circles.').format(
+                        fraction=self.fraction.value())
+                elif selection.get(CIRCULAR_RAIL) and not self.choosing_guide:
                     message = self.translate('Exact circular sweep over {fraction:.1%} of the matched arcs.').format(
                         fraction=self.fraction.value())
                 elif selection.get(CURVED_RAIL_SCALE) and not self.choosing_guide:

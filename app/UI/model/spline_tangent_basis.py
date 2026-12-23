@@ -127,9 +127,14 @@ def curve_with_interior_derivatives(base, targets, curvature_targets=(), *, norm
         edits.append((basis, correction))
     if not edits:
         return base
-    # Combine the open splines on a common knot partition. Each coefficient is
-    # the exact polynomial's derivative divided by the appropriate factorial.
-    knots = np.asarray(sorted(breaks))
+    return assemble_fit_corrections(base, sorted(breaks), edits)
+
+
+def assemble_fit_corrections(base, breaks, edits, *, periodic=False):
+    """Compose the exact piecewise cubic derivative contributions."""
+    knots = np.asarray(breaks, dtype=float)
+    if len(knots) < 2 or np.any(np.diff(knots) <= 1.e-12):
+        raise ValueError('Fit handle knots cannot be resolved uniquely.')
     starts = knots[:-1]
     mids = (starts + knots[1:]) / 2
     coeffs = []
@@ -141,6 +146,12 @@ def curve_with_interior_derivatives(base, targets, curvature_targets=(), *, norm
         coeffs.append(coefficient / scale)
     curve = PPoly(np.asarray(coeffs), knots, extrapolate=False)
     _validate_regular(curve)
+    if periodic:
+        for order in range(3):
+            first, last = curve(knots[0], order), curve(knots[-1], order)
+            if not np.allclose(first, last, rtol=1.e-10, atol=1.e-8):
+                raise ValueError('The periodic fit handle would break native seam continuity.')
+        curve.extrapolate = 'periodic'
     return curve
 
 

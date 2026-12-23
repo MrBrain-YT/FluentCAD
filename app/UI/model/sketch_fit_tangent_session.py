@@ -7,6 +7,10 @@ from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
 from UI.model.sketch_fit_interior import INTERIOR_TANGENTS, fitted_tangent_slots, interior_source, interior_tangent_graph
 from UI.model.sketch_fit_curvature import FIT_CURVATURES, fitted_curvature_slots
 from UI.model.spline_tangent_basis import curve_with_interior_derivatives
+from UI.model.sketch_fit_periodic_basis import curve_with_periodic_derivatives
+from UI.model.sketch_fit_periodic_curvature import PERIODIC_FIT_CURVATURES, periodic_curvature_slots
+from UI.model.sketch_fit_periodic_tangent import periodic_tangent_graph, periodic_tangent_source
+from UI.model.sketch_fit_handle_preview import FitHandleProfilePreview
 
 
 HANDLE_SCALE = 1. / 3.
@@ -15,11 +19,16 @@ HANDLE_SCALE = 1. / 3.
 class SketchFitTangentSession:
     command = 'fit_tangent'
 
-    def __init__(self, manager, index, end, *, interior=False):
+    def __init__(self, manager, index, end, *, interior=False, periodic=False):
+        if interior and periodic:
+            raise ValueError('Choose one fit tangent handle mode.')
         self.manager, self.index, self.end = manager, index, end
-        self.interior = interior
+        self.interior, self.periodic = interior, periodic
         self.graph, self.sketch_id = manager.history_edit_graph, manager.history_edit_id
-        if interior:
+        if periodic:
+            _, entity, base, targets = periodic_tangent_source(self.graph, self.sketch_id, index, end)
+            t = base.x[end]
+        elif interior:
             _, entity, base, targets = interior_source(self.graph, self.sketch_id, index, end)
             t = base.x[end]
         else:
@@ -29,15 +38,20 @@ class SketchFitTangentSession:
             t = base.x[0 if end == 0 else -1]
         self.targets = dict(targets)
         self.curvatures = fitted_curvature_slots(entity[FIT_CURVATURES], len(base.x)) if FIT_CURVATURES in entity else ()
-        current = curve_with_interior_derivatives(base, targets, self.curvatures)
+        if periodic and PERIODIC_FIT_CURVATURES in entity:
+            self.curvatures = periodic_curvature_slots(entity[PERIODIC_FIT_CURVATURES], len(base.x)-1)
+        current = (curve_with_periodic_derivatives(base, targets, self.curvatures) if periodic
+                   else curve_with_interior_derivatives(base, targets, self.curvatures))
         self.fit_curve = base
         self.fit_points = base(base.x)
+        self.profile_preview = FitHandleProfilePreview.prepare(self.graph.results[self.sketch_id], index,
+                                                               base.x, periodic=periodic)
         # Native compact-basis corrections can introduce quarter-interval
         # knots. Use a constant sampling partition that includes all of them,
         # even when an edited handle is initially shape-neutral.
         self.samples = np.concatenate([np.linspace(start, stop, 48, endpoint=False)
                                        for start, stop in zip(base.x, base.x[1:])] + [base.x[-1:]])
-        self.sign = 1. if interior or end == 0 else -1.
+        self.sign = 1. if interior or periodic or end == 0 else -1.
         self.base = current(t)
         self.initial = current(t, 1)
         self.boundary = entity.get('fit_end_tangents', [None, None])
@@ -82,7 +96,10 @@ class SketchFitTangentSession:
             return
         endpoint, tip = self._world(self.base), self._at(derivative)
         if changed:
-            if self.interior:
+            if self.periodic:
+                targets = self.targets | {self.end: derivative}
+                curve = curve_with_periodic_derivatives(self.fit_curve, targets.items(), self.curvatures)
+            elif self.interior:
                 targets = self.targets | {self.end: derivative}
                 curve = curve_with_interior_derivatives(self.fit_curve, targets.items(), self.curvatures)
             else:
@@ -90,6 +107,8 @@ class SketchFitTangentSession:
                 boundary[self.end] = derivative
                 base = fit_spline(self.fit_points, self.fit_curve.x, boundary)
                 curve = curve_with_interior_derivatives(base, self.targets.items(), self.curvatures)
+            if self.profile_preview is not None:
+                self.profile_preview.check(curve)
             local = curve(self.samples)
             world = (manager.active_center + local[:, :1] * manager.u_axis + local[:, 1:] * manager.v_axis)
             if self.curve_actor is None:
@@ -156,14 +175,14 @@ class SketchFitTangentSession:
             self._draw(self.initial, changed=False)
             return False
         try:
-            edit = interior_tangent_graph if self.interior else tangent_graph
+            edit = periodic_tangent_graph if self.periodic else interior_tangent_graph if self.interior else tangent_graph
             candidate = edit(self.graph, self.sketch_id, self.index, self.end, self._pointer_derivative())
         except (ValueError, RuntimeError) as exc:
             self._draw(self.initial, changed=False)
             manager.status_callback(str(exc))
             return False
         manager.stop_sketch_modifier()
-        commit_tangent(manager, self.graph, candidate, interior=self.interior)
+        commit_tangent(manager, self.graph, candidate, interior=self.interior, periodic=self.periodic)
         return True
 
     def close(self):
@@ -177,11 +196,12 @@ class SketchFitTangentSession:
         plotter.render()
 
 
-def commit_tangent(manager, graph, candidate, *, interior=False):
+def commit_tangent(manager, graph, candidate, *, interior=False, periodic=False):
     if candidate is graph:
         return
     manager.record_sketch_constraint_change(candidate)
     manager.history_edit_graph = candidate
     manager.render_history_sketch()
     manager.sketch_activity_callback()
-    manager.status_callback('Interior spline tangent updated.' if interior else 'Spline endpoint tangent updated.')
+    manager.status_callback('Periodic spline tangent updated.' if periodic else
+                            'Interior spline tangent updated.' if interior else 'Spline endpoint tangent updated.')

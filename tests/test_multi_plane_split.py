@@ -215,6 +215,67 @@ class PlaneSplitReviewTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(manager.parametric_graph.body_names[step.id],before)
 
+    def test_pinned_plane_recipe_survives_its_preview_toggle_and_field_clears(self):
+        graph = FeatureGraph([_base()])
+        owner, manager = self.fixture(graph)
+
+        def confirm(_owner, dialog):
+            self._planes(dialog)
+            base_actor = manager.plotter.actors['main_part']
+            self.assertFalse(base_actor.GetVisibility())
+            recipe = dialog.value.parameters[MULTI_PLANE_SPLIT]
+            partition = dialog.partition
+            dialog.show_preview.setChecked(False)
+            self.assertFalse(dialog.preview_actors)
+            self.assertTrue(base_actor.GetVisibility())
+            self.assertIs(dialog.partition, partition)
+            self.assertIs(dialog.value.parameters[MULTI_PLANE_SPLIT], recipe)
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.catalog_input.clear_button.click()
+            self.assertIsNone(dialog.catalog.currentData())
+            self.assertFalse(dialog.add.isEnabled())
+            self.assertFalse(dialog.replace.isEnabled())
+            self.assertEqual(dialog.tools, recipe['tools'])
+            self.assertIs(dialog.partition, partition)
+
+            dialog.target_input.clear_button.click()
+            self.assertIsNone(dialog.target.currentData())
+            self.assertIsNone(dialog.partition)
+            self.assertFalse(dialog.ok.isEnabled())
+            self.assertEqual(dialog.tools, recipe['tools'])
+            dialog.target.setCurrentIndex(dialog.target.findData(0))
+            self.assertIsNotNone(dialog.partition)
+            self.assertFalse(dialog.preview_actors)
+            self.assertEqual(dialog.value.parameters[MULTI_PLANE_SPLIT], recipe)
+
+            dialog.catalog.setCurrentIndex(dialog.catalog.findText('XY'))
+            dialog.offset.setValue(.5)
+            dialog.clear_planes.click()
+            self.assertEqual(dialog.target.currentData(), 0)
+            self.assertEqual(dialog.catalog.currentText(), 'XY')
+            self.assertAlmostEqual(dialog.offset.value(), .5)
+            self.assertEqual(dialog.rows.count(), 0)
+            self.assertFalse(dialog.clear_planes.isEnabled())
+            self.assertFalse(dialog.ok.isEnabled())
+            self.assertIs(manager.parametric_graph, graph)
+
+            self.assertTrue(dialog._save_plane(False))
+            dialog.catalog.setCurrentIndex(dialog.catalog.findText('YZ'))
+            dialog.offset.setValue(0.)
+            self.assertTrue(dialog._save_plane(False))
+            self.assertFalse(dialog.preview_actors)
+            dialog.ok.click()
+            return dialog.result()
+
+        with patch('UI.main.split_body_planes_dialog.run_viewport_tool', confirm):
+            self.assertTrue(open_multi_plane_split(owner))
+        step = manager.parametric_graph.features[-1]
+        self.assertEqual(step.parameters[MULTI_PLANE_SPLIT]['tools'][0]['offset'], .5)
+        self.assertEqual(len(manager.current_part.solids()), 5)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
     def test_preview_cancel_document_switch_restores_original_actor(self):
         graph=FeatureGraph([_base()])
         owner,manager=self.fixture(graph)

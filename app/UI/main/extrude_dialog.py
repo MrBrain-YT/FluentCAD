@@ -1376,9 +1376,10 @@ class RevolveDialog(ExtrudeDialog):
     parameter_fields = ('angle', 'second_angle')
 
     def __init__(self, manager, index, parent=None, *, axis=None, allow_active_component=False,
-                 saved_component_scope=None, hidden_body_ids=None):
+                 saved_component_scope=None, hidden_body_ids=None, translate=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager = manager
+        self.text = translate or str
         self.component_context=self.component_review=None
         self.component_owner=None
         self._hidden_revolve_ids=frozenset(hidden_body_ids or ())
@@ -1408,6 +1409,7 @@ class RevolveDialog(ExtrudeDialog):
         self.picking_geometry = False
         self.picking_limit = False
         self.limit_selection = None
+        self._revolve_limit_pick_label = None
         self.axis_selection = None
         self.axis_label = None
         self.setWindowTitle('Revolve')
@@ -1583,7 +1585,8 @@ class RevolveDialog(ExtrudeDialog):
         direction = self.direction.currentData()
         if direction in self.SCENE_LIMITS and self.limit_selection and self.limit_selection['kind'] != self.SCENE_LIMITS[direction]:
             self.limit_selection = None
-            self.pick_limit.setText('Select in scene')
+            self._revolve_limit_pick_label = None
+            self.pick_limit.setText(self.text('Select in scene'))
         if direction == 'to_plane' and not self.limit_plane.count():
             self.limit_plane.addItem('Select a plane', None)
             for label, selection in self.manager.extrusion_planes():
@@ -1595,6 +1598,9 @@ class RevolveDialog(ExtrudeDialog):
         self.request_preview()
 
     def _toggle_limit_picker(self):
+        direction = self.direction.currentData()
+        if direction != 'to_surface' and direction not in self.SCENE_LIMITS:
+            return
         self.picking_limit = not self.picking_limit
         self.picking_geometry = self.picking_limit
         self._show_sketch_lines()
@@ -1627,7 +1633,10 @@ class RevolveDialog(ExtrudeDialog):
 
     def pick_instruction(self):
         if self.picking_limit:
-            kind = self.SCENE_LIMITS[self.direction.currentData()]
+            direction = self.direction.currentData()
+            if direction == 'to_surface':
+                return self.text('Click a visible named stopping surface or choose it from the list.')
+            kind = self.SCENE_LIMITS[direction]
             if kind == 'body':
                 return 'Click a face of the body that stops the revolution.'
             return f'Click a limit {kind} in the scene.'
@@ -1643,7 +1652,18 @@ class RevolveDialog(ExtrudeDialog):
                 self.request_preview()
             return
         if self.picking_limit:
-            kind = self.SCENE_LIMITS[self.direction.currentData()]
+            direction = self.direction.currentData()
+            if direction == 'to_surface':
+                matches = {i: self.limit_surface.itemData(i) for i in range(1, self.limit_surface.count())}
+                index = self.manager.pick_revolution_surface(matches)
+                if index is None:
+                    self.message.setText(self.pick_instruction())
+                    return
+                self.picking_limit = self.picking_geometry = False
+                self.limit_surface.setCurrentIndex(index)
+                self.request_preview()
+                return
+            kind = self.SCENE_LIMITS[direction]
             try:
                 if kind == 'vertex':
                     self.limit_selection, index = self.manager.pick_revolution_vertex()
@@ -1654,7 +1674,8 @@ class RevolveDialog(ExtrudeDialog):
                 return
             self.picking_limit = self.picking_geometry = False
             label = f'Body at face {index + 1}' if kind == 'body' else f'{kind.title()} {index + 1}'
-            self.pick_limit.setText(f'{label} · Change')
+            self._revolve_limit_pick_label = f'{label} · Change'
+            self.pick_limit.setText(self._revolve_limit_pick_label)
             self.request_preview()
             return
         try:
@@ -1679,7 +1700,16 @@ class RevolveDialog(ExtrudeDialog):
         self.form.setRowVisible(self.pick_axis, custom)
         self.form.setRowVisible(self.angle, not limited and direction != 'full')
         self.form.setRowVisible(self.second_angle, direction == 'two')
-        self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS)
+        self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS or direction == 'to_surface')
+        if self.picking_limit:
+            self.pick_limit.setText(self.text('Cancel selection'))
+        elif direction == 'to_surface':
+            self.pick_limit.setText(self.text('Select in scene'))
+        elif self.limit_selection is not None and direction in self.SCENE_LIMITS:
+            index_label = self._revolve_limit_pick_label
+            self.pick_limit.setText(index_label or 'Saved limit · Change')
+        else:
+            self.pick_limit.setText(self.text('Select in scene'))
         self.form.setRowVisible(self.limit_plane, direction == 'to_plane')
         self.form.setRowVisible(self.limit_surface,direction=='to_surface')
         self.form.setRowVisible(self.flip_limit, limited)

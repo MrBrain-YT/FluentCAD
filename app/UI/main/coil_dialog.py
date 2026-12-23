@@ -5,7 +5,7 @@ from math import isclose
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.operation_fields import preview_checkbox
+from UI.main.operation_fields import CheckedSelectionInput, preview_checkbox
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.operation_fields import SelectionInput, compact_form, operation_heading
 from UI.main.timeline_preview import TimelinePreview
@@ -190,7 +190,8 @@ class CoilDialog(QtWidgets.QDialog):
             row.setCheckState(QtCore.Qt.CheckState.Checked if name in selected else QtCore.Qt.CheckState.Unchecked)
             self.bodies.addItem(row)
             row.setHidden(name in self.hidden and name not in selected)
-        form.addRow(tr('Affected Bodies'), self.bodies)
+        self.body_input = CheckedSelectionInput(self, tr, 'Affected bodies', self.bodies, self.refresh)
+        form.addRow(tr('Affected bodies'), self.body_input)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -312,7 +313,7 @@ class CoilDialog(QtWidgets.QDialog):
 
     def sync_rows(self):
         operation = self.operation.currentData()
-        self.form.setRowVisible(self.bodies,operation in ('join','cut','intersect') and not self.component_boolean)
+        self.form.setRowVisible(self.body_input,operation in ('join','cut','intersect') and not self.component_boolean)
         self.form.setRowVisible(self.component_target,operation in ('join','cut','intersect') and self.component_boolean)
         self.form.setRowVisible(self.component_name, operation == 'new_component')
         on_model = self.model_axis_selected()

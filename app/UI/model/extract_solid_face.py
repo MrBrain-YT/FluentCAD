@@ -27,6 +27,10 @@ def extract_solid_face(source, source_id, parameters, names):
             or ref.get('track_survivors') is not False):
         raise ValueError('An extracted face needs a unique stable body identity.')
     native = source.faces()[resolve_reference(ref, source, source_id, body_names=names)]
+    return SurfaceBody(independent_exact_face(native), EXTRACT_SOLID_FACE_KIND)
+
+
+def independent_exact_face(native):
     copier = BRepBuilderAPI_Copy(native.wrapped, True, False)
     if not copier.IsDone():
         raise ValueError('Could not extract an independent exact face.')
@@ -37,4 +41,4 @@ def extract_solid_face(source, source_id, parameters, names):
             or len(copied.wires()) != len(native.wires()) or len(copied.edges()) != len(native.edges())
             or not math.isclose(copied.area, native.area, rel_tol=1.e-9, abs_tol=1.e-9)):
         raise ValueError('Could not extract an independent exact face.')
-    return SurfaceBody(copied, EXTRACT_SOLID_FACE_KIND)
+    return copied

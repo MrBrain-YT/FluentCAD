@@ -18,6 +18,10 @@ def toggle_fit_spline_closed(graph, sketch_id, index):
             or not all(isinstance(point, str) and point in params.get('points', {}) for point in names)
             or len(set(names)) != len(names)):
         raise ValueError('Choose a spline with at least three distinct named fit points.')
+    if entity.get('fit_periodic_curvatures') is not None:
+        raise ValueError('Remove periodic curvature targets before opening this fit spline.')
+    if entity.get('fit_periodic_tangents') is not None:
+        raise ValueError('Deactivate periodic tangent handles before opening this fit spline.')
     if entity.get('fit_end_tangents') is not None:
         raise ValueError('Deactivate endpoint tangent handles before closing this fit spline.')
     if entity.get('fit_interior_tangents') is not None:

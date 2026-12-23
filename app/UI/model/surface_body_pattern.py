@@ -136,7 +136,9 @@ def _copy_sewn_shell(source, placement):
 
     faces = locate(source.source_faces, shell.faces())
     free = locate(source.free_edges, shell.edges())
-    return replace(source, shell=shell, source_faces=faces, free_edges=free, operation=SURFACE_PATTERN_KIND)
+    polygon = source.axial_polygon.moved(placement) if source.axial_polygon is not None else None
+    return replace(source, shell=shell, source_faces=faces, free_edges=free, operation=SURFACE_PATTERN_KIND,
+                   axial_polygon=polygon)
 
 
 def surface_pattern_copy(source, parameters, results=None, published_names=None):

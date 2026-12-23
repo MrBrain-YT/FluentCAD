@@ -592,8 +592,36 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 else:
                     entries.insert(0, ('Extend Hinged Surface…', 'extend'))
                 if surface.region_face_ids:
-                    entries.insert(0, ('Select Shell Region…', 'select_region'))
-                elif (len(surface.source_ids) == 2
+                    entries[:0] = [('Select Shell Region…', 'select_region'),
+                                   ('Extract Shell Spans as Copies…', 'extract_spans')]
+                if surface.axial_polygon is not None:
+                    from UI.model.axial_surface_range import native_axial_range_source
+                    from UI.model.axial_surface_offset import axial_offset_source
+                    from UI.model.axial_surface_wall import axial_wall_family
+
+                    try:
+                        native_axial_range_source(surface)
+                    except (ValueError, RuntimeError):
+                        pass
+                    else:
+                        entries.insert(0, ('Adjust Extruded Shell Rims…', 'axial_range'))
+                        if surface.operation == 'extend_axial_surface_shell':
+                            entries.insert(0, ('Edit Shell Rim Adjustment…', 'edit_axial_range'))
+                    try:
+                        axial_offset_source(surface)
+                    except (ValueError, RuntimeError):
+                        pass
+                    else:
+                        entries.insert(0, ('Offset Extruded Shell…', 'axial_offset'))
+                        if surface.operation == 'offset_axial_surface_shell':
+                            entries.insert(0, ('Edit Shell Offset…', 'edit_axial_offset'))
+                    try:
+                        axial_wall_family(surface)
+                    except (ValueError, RuntimeError):
+                        pass
+                    else:
+                        entries.insert(0, ('Thicken Extruded Shell…', 'axial_wall'))
+                if (not surface.region_face_ids and len(surface.source_ids) == 2
                       and surface.operation in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, EXTEND_HINGED_SURFACE_KIND, 'surface_body_pattern')):
                     entries[:0] = [('Select Shell Region…', 'select_region'),
                                    ('Unstitch Faces as Copies…', 'unstitch')]

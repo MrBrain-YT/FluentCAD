@@ -75,6 +75,68 @@ class SelectionInput(QtWidgets.QWidget):
             style.polish(self.button)
 
 
+class ClearableChoiceInput(QtWidgets.QWidget):
+    """Pair a single choice with its explicit no-selection sentinel."""
+
+    def __init__(self, parent, translate, field, choice, *, empty_index=0):
+        super().__init__(parent)
+        self.choice = choice
+        self.empty_index = empty_index
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        layout.addWidget(choice, 1)
+        self.clear_button = clear_selection_button(self, translate, field, self.clear)
+        layout.addWidget(self.clear_button)
+        self.setFocusProxy(choice)
+        choice.currentIndexChanged.connect(self.sync)
+        self.sync()
+
+    def sync(self, *_):
+        index = self.choice.currentIndex()
+        self.clear_button.setEnabled(index >= 0 and index != self.empty_index)
+
+    def clear(self):
+        self.choice.setCurrentIndex(self.empty_index)
+
+
+class CheckedSelectionInput(QtWidgets.QWidget):
+    """Keep checked model references separate from the list's current row."""
+
+    def __init__(self, parent, translate, field, choices, changed):
+        super().__init__(parent)
+        self.choices = choices
+        self.changed = changed
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        layout.addWidget(choices, 1)
+        self.clear_button = clear_selection_button(self, translate, field, self.clear)
+        layout.addWidget(self.clear_button, 0, QtCore.Qt.AlignTop)
+        self.setFocusProxy(choices)
+        choices.itemChanged.connect(self.sync)
+        self.sync()
+
+    def checked_items(self):
+        for index in range(self.choices.count()):
+            item = self.choices.item(index)
+            if item.checkState() != QtCore.Qt.Unchecked:
+                yield item
+
+    def sync(self, *_):
+        self.clear_button.setEnabled(next(self.checked_items(), None) is not None)
+
+    def clear(self):
+        checked = tuple(self.checked_items())
+        if not checked:
+            return
+        with QtCore.QSignalBlocker(self.choices):
+            for item in checked:
+                item.setCheckState(QtCore.Qt.Unchecked)
+        self.sync()
+        self.changed()
+
+
 class OperationType(QtWidgets.QWidget):
     """Two exclusive tool buttons, with one value synchronized by the owner."""
 

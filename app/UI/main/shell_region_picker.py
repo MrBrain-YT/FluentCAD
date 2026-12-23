@@ -1,41 +1,43 @@
-"""Isolated viewport picking for a normally non-pickable native shell."""
+"""Clipping- and depth-aware picks for normally non-pickable native surfaces."""
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 
-class ShellRegionPicker:
-    def __init__(self, manager, source):
-        self.manager, self.source = manager, source
+class SurfaceActorPicker:
+    def __init__(self, manager):
+        self.manager = manager
         self.picker = vtkCellPicker()
         self.picker.SetTolerance(.0005)
         self.picker.PickFromListOn()
 
-    def _opaque_model(self):
-        # The native solid is drawn in the same scene as the shell. Do not
-        # tunnel through an opaque model simply because it is not our target.
-        actor = self.manager.plotter.actors.get('main_part')
-        if (actor is None or actor is self.source.actor or not actor.GetVisibility()
-                or actor.GetProperty().GetOpacity() < .999
-                or actor.GetForceTranslucent() or actor.HasTranslucentPolygonalGeometry()):
-            return None
-        return actor
+    @staticmethod
+    def _opaque(actor):
+        return (actor is not None and actor.GetVisibility()
+                and actor.GetProperty().GetOpacity() >= .999
+                and not actor.GetForceTranslucent() and not actor.HasTranslucentPolygonalGeometry())
 
-    def _pick_actor(self, actor, x, y):
+    def _pick(self, actors, x, y):
         self.picker.InitializePickList()
-        self.picker.AddPickList(actor)
-        original = bool(actor.GetPickable())
-        actor.SetPickable(True)
+        state = [(actor, bool(actor.GetPickable())) for actor in actors if actor is not None and actor.GetVisibility()]
         try:
-            if not self.picker.Pick(x, y, 0., self.manager.plotter.renderer):
+            for actor, _ in state:
+                self.picker.AddPickList(actor)
+                actor.SetPickable(True)
+            if not state or not self.picker.Pick(x, y, 0., self.manager.plotter.renderer):
                 return None
-            if self.picker.GetActor() != actor or self.picker.GetCellId() < 0:
+            cell = self.picker.GetCellId()
+            if cell < 0:
+                return None
+            actor = self.picker.GetActor()
+            if actor not in actors:
                 return None
             point = tuple(self.picker.GetPickPosition())
             obscured = self.manager.section_obscures_pick
             if obscured is not None and obscured(self.manager.plotter.renderer, (x, y), point):
                 return None
-            return self.picker.GetCellId(), point
+            return actor, cell, point
         finally:
-            actor.SetPickable(original)
+            for actor, pickable in state:
+                actor.SetPickable(pickable)
 
     def _depth(self, point):
         renderer = self.manager.plotter.renderer
@@ -43,15 +45,31 @@ class ShellRegionPicker:
         renderer.WorldToDisplay()
         return renderer.GetDisplayPoint()[2]
 
-    def face_at_pointer(self):
+    def at_pointer(self, surfaces, stock, *, same_frontier=None):
+        if not surfaces:
+            return None
         x, y = self.manager.plotter.iren.get_event_position()
-        hit = self._pick_actor(self.source.actor, x, y)
+        hit = self._pick(surfaces, x, y)
         if hit is None:
             return None
-        cell, point = hit
-        if (solid := self._opaque_model()) is not None:
-            blocker = self._pick_actor(solid, x, y)
-            if blocker is not None and self._depth(blocker[1]) < self._depth(point) - 1.e-6:
-                return None
+        if stock != hit[0] and self._opaque(stock):
+            blocker = self._pick((stock,), x, y)
+            if blocker is not None and self._depth(blocker[2]) < self._depth(hit[2]) - 1.e-6:
+                if same_frontier is None or not same_frontier(hit[0], blocker[2], hit[2]):
+                    return None
+        return hit
+
+
+class ShellRegionPicker:
+    def __init__(self, manager, source):
+        self.manager, self.source = manager, source
+        self.picker = SurfaceActorPicker(manager)
+
+    def face_at_pointer(self):
+        stock = self.manager.plotter.actors.get('main_part')
+        hit = self.picker.at_pointer((self.source.actor,), stock)
+        if hit is None:
+            return None
+        _, cell, _ = hit
         ids = self.source.mesh.GetCellData().GetArray('face_id')
         return int(ids.GetValue(cell)) if ids is not None and 0 <= cell < ids.GetNumberOfTuples() else None

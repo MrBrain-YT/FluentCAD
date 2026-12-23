@@ -577,6 +577,7 @@ _RU = {
     'Add Tool': 'Добавить инструмент',
     'Replace Tool': 'Заменить инструмент',
     'Remove Tool': 'Убрать инструмент',
+    'Select at least one piece to keep.': 'Выберите хотя бы одну сохраняемую часть.',
     'Pieces to keep': 'Сохраняемые части',
     'Split pieces to keep': 'Сохраняемые части разделённого тела',
     'Show excluded pieces': 'Показать исключённые части',
@@ -1427,6 +1428,8 @@ _RU = {
     'Corner Relief': 'Угловая разгрузка',
     'To surface': 'До поверхности',
     'Limit surface': 'Ограничивающая поверхность',
+    'Click a visible named stopping surface or choose it from the list.':
+        'Щёлкните по видимой ограничивающей поверхности или выберите её из списка.',
     'Select a stopping surface': 'Выберите ограничивающую поверхность',
     'Choose a nondegenerate named circular or elliptical sketch curve.': 'Выберите невырожденную круговую или эллиптическую кривую эскиза.',
     'The nearest conic path must have between one and sixteen native curve pieces.': 'Проекция конической кривой должна содержать от одного до шестнадцати нативных участков.',
@@ -2109,6 +2112,93 @@ _RU = {
     'Closed native section seams cannot be distinguished on the source plane.': 'Не удалось однозначно определить стыки замкнутого сечения в исходной плоскости.',
     'Invalid native conic nesting order.': 'Недопустимый порядок вложенности конических кривых.',
     'The saved nested intersection no longer matches its outer-to-inner curve identities.': 'Сохранённые вложенные кривые больше не соответствуют порядку от внешней к внутренней.',
+    'Offset Extruded Shell': 'Сместить выдавленную оболочку',
+    'Offset Extruded Shell…': 'Сместить выдавленную оболочку…',
+    'Edit Shell Offset…': 'Редактировать смещение оболочки…',
+    'Positive offsets go outward on a closed shell or to the right of an open chain. '
+    'Zero copies the shell without moving it.':
+        'Положительное значение смещает замкнутую оболочку наружу, открытую — вправо по цепочке. '
+        'При нуле создаётся копия без смещения.',
+    'Enter one signed offset for the exact shell.': 'Введите смещение оболочки со знаком.',
+    'The open offset shell would cross itself.': 'Открытая смещённая оболочка пересекла бы себя.',
+    'The closed offset shell would cross the original rim.': 'Замкнутая смещённая оболочка пересекла бы исходный край.',
+    'A shell offset changed an original native face support.': 'Смещение нарушило исходную плоскость грани.',
+    'This offset would consume an authored shell span.': 'При этом смещении исчез бы исходный участок оболочки.',
+    'The offset shell failed native area verification.': 'Не удалось подтвердить площадь смещённой оболочки.',
+    'Created a separate offset shell and kept the original surface.':
+        'Создана отдельная смещённая оболочка. Исходная поверхность сохранена.',
+    'Adjust Extruded Shell Rims': 'Изменить края выдавленной оболочки',
+    'Adjust Extruded Shell Rims…': 'Изменить края выдавленной оболочки…',
+    'Edit Shell Rim Adjustment…': 'Редактировать изменение краёв…',
+    'Start rim': 'Начальный край',
+    'End rim': 'Конечный край',
+    'Positive distances extend a rim outward; negative distances trim it inward.':
+        'Положительные значения удлиняют оболочку, отрицательные обрезают её.',
+    'Enter two signed shell rim distances.': 'Введите два расстояния для краёв оболочки.',
+    'Choose a straight-sided shell with constant axial extrusion travel.':
+        'Выберите прямолинейную оболочку с постоянным расстоянием выдавливания.',
+    'The original ruled extrusion shell is no longer available.': 'Исходная выдавленная оболочка больше не доступна.',
+    'The two shell rims must remain in order and at a finite non-zero distance.':
+        'Сохраните порядок краёв и конечное ненулевое расстояние между ними.',
+    'Enter a non-zero adjustment for at least one shell rim.': 'Задайте ненулевое смещение хотя бы одного края.',
+    'Adjusted the shell rims and kept the original surface.': 'Края изменены. Исходная поверхность сохранена.',
+    'A mitered hollow wall needs a closed polygonal shell.': 'Для полой стенки нужна замкнутая многоугольная оболочка.',
+    'A shell miter needs two finite non-zero edges.': 'Для углового стыка нужны два конечных ненулевых ребра.',
+    'A concave miter overlaps another wall or closes the cavity.': 'Вогнутый стык пересекает другую стенку или закрывает полость.',
+    'The inner rim crosses the outer rim or no longer bounds a cavity.': 'Внутренняя граница пересекает наружную или больше не образует полость.',
+    'The concave shell wall failed its independent section-area check.': 'Не удалось подтвердить площадь сечения вогнутой оболочки.',
+    'Thicken Extruded Shell': 'Утолщить выдавленную оболочку',
+    'Thicken Extruded Shell…': 'Утолщить выдавленную оболочку…',
+    'Build an exact mitered wall. The original surface shell is kept.':
+        'Постройте точную стенку со стыками по углам. Исходная оболочка сохранится.',
+    'Thicken Extruded Shell needs a strictly convex straight-sided rim.':
+        'Для утолщения нужна строго выпуклая граница из прямых отрезков.',
+    'Thicken Extruded Shell needs a straight closed polygon extruded with constant travel.':
+        'Нужна оболочка из замкнутого многоугольника, выдавленного на постоянное расстояние.',
+    'The shell wall consumes an edge or closes the hollow interior.':
+        'При этой толщине исчезает край или закрывается полость.',
+    'Enter a positive finite shell wall thickness.': 'Введите положительную конечную толщину стенки.',
+    'Could not build a single exact hollow surface wall.': 'Не удалось построить одно точное полое тело.',
+    'Right of chain': 'Справа от цепочки',
+    'Left of chain': 'Слева от цепочки',
+    'Created one capped wall and kept the source shell.': 'Создана стенка с торцами. Исходная оболочка сохранена.',
+    'Thicken Extruded Shell needs a straight open chain extruded with constant travel.':
+        'Нужна оболочка из разомкнутой цепочки прямых, выдавленной на постоянное расстояние.',
+    'Open shell miters require distinct, nonparallel adjacent directions.':
+        'Соседние участки открытой оболочки должны стыковаться под углом.',
+    'The open shell wall crosses itself or closes a narrow gap.': 'Стенка пересекает себя или закрывает малый зазор.',
+    'The open shell wall consumes an edge at a miter.': 'На угловом стыке исчезает ребро стенки.',
+    'Could not build one exact open-chain wall with flat end caps.':
+        'Не удалось построить одну точную стенку с плоскими торцами.',
+    'Choose target body…': 'Выберите целевое тело…',
+    'Choose one named solid for this shell wall operation.': 'Выберите одно именованное тело для операции со стенкой.',
+    'The wall must overlap the chosen solid with positive volume.': 'Стенка должна пересекать выбранное тело по объёму.',
+    'The wall adds no material to the chosen solid.': 'Стенка не добавляет материал к выбранному телу.',
+    'The wall would remove the entire chosen solid.': 'Стенка удалила бы выбранное тело целиком.',
+    'The wall operation must leave exactly one valid solid in the selected slot.':
+        'Операция со стенкой должна оставить ровно одно корректное целевое тело.',
+    'Could not review the changed volume of the shell wall.': 'Не удалось показать изменённый объём стенки.',
+    'Cut the selected solid with the wall and kept the source shell.':
+        'Из выбранного тела вырезан объём стенки. Исходная оболочка сохранена.',
+    'Joined the wall to the selected solid and kept the source shell.':
+        'Стенка объединена с выбранным телом. Исходная оболочка сохранена.',
+    'Created one hollow solid and kept the source shell.': 'Создано одно полое тело. Исходная оболочка сохранена.',
+    'Extract Shell Spans as Copies': 'Извлечь участки оболочки как копии',
+    'Extract Shell Spans as Copies…': 'Извлечь участки оболочки как копии…',
+    'Extracted Shell Span {index}': 'Извлечённый участок оболочки {index}',
+    'Choose shell spans to copy as separate exact surfaces. The source shell is kept.':
+        'Выберите участки для копирования как отдельных точных поверхностей. Исходная оболочка сохранится.',
+    'Select at least one authored span.': 'Выберите хотя бы один исходный участок.',
+    'Choose one authored shell span.': 'Выберите один исходный участок оболочки.',
+    'This command needs an open shell with exact authored spans.': 'Нужна открытая оболочка с точными исходными участками.',
+    'Could not identify the exact authored shell span.': 'Не удалось точно определить исходный участок оболочки.',
+    'The selected authored shell span is no longer available.': 'Выбранный исходный участок оболочки больше не доступен.',
+    'Extracted {count} exact shell span(s). The source shell was kept.':
+        'Извлечено точных участков: {count}. Исходная оболочка сохранена.',
+    'Extrusion span {index}': 'Участок выдавливания {index}',
+    'Selected {count} extruded shell face(s).': 'Выбрано граней выдавленной оболочки: {count}.',
+    'This shell has no unambiguous authored face span identities.':
+        'Не удалось однозначно связать грани этой оболочки с исходными участками.',
     'Loft span {index}': 'Участок лофта {index}',
     'Selected {count} ruled loft face(s).': 'Выбрано граней линейчатого лофта: {count}.',
     'The ruled loft has no unambiguous face span identities.': 'Не удалось однозначно определить участки линейчатого лофта.',
@@ -2154,6 +2244,205 @@ _RU = {
     'The curved guide must advance strictly through the path stations.': 'Кривая направляющая должна строго продвигаться вдоль траектории.',
     'The curved guide must stay in one axial plane without rotating around the path.': 'Кривая направляющая должна оставаться в одной осевой плоскости без поворота вокруг траектории.',
     'Exact Concentric Arcs': 'Точные соосные дуги',
+    'Polygon Direction': 'Направление для многоугольника',
+    'Offset Start': 'Начало со смещением',
+    'Start offset': 'Смещение начала',
+    'Offset Surface Extrude needs bounded, distinct start and end stations.':
+        'Выберите разные начальную и конечную позиции в допустимом диапазоне.',
+    'Two Sides': 'Две стороны',
+    'Opposite distance': 'Расстояние в обратную сторону',
+    'Forward distance': 'Расстояние по нормали',
+    'Total width': 'Общая ширина',
+    'Pick Solid Face': 'Выбрать грань тела',
+    'Click a planar face on the visible solid.': 'Щёлкните плоскую грань видимого тела.',
+    'Finish choosing the target face in the viewport.': 'Завершите выбор целевой грани в области модели.',
+    'The solid target needs a persistent, unique body-local planar face.': 'Целью должна быть однозначная плоская грань тела.',
+    'The original solid target body is missing.': 'Исходное целевое тело не найдено.',
+    'Solid face {index} on {name}': 'Грань {index} тела {name}',
+    'Saved solid face on {name}': 'Сохранённая грань тела {name}',
+    'Select a target…': 'Выберите цель…',
+    'Choose a saved target plane or one finite planar surface.':
+        'Выберите сохранённую плоскость или одну ограниченную плоскую поверхность.',
+    'Invalid Surface Extrude target settings.': 'Неверные параметры цели выдавливания.',
+    'The finite target face exceeds the native trim limits.': 'Границы целевой поверхности слишком сложные.',
+    'The Surface Extrude target must be parallel to the sketch plane.':
+        'Цель выдавливания должна быть параллельна плоскости эскиза.',
+    'The target must have a finite, non-zero separation from the sketch plane.':
+        'Цель должна находиться на конечном ненулевом расстоянии от плоскости эскиза.',
+    'The complete end curve must lie inside the trimmed target face, outside its holes.':
+        'Конечная кривая должна целиком лежать на целевой грани и не пересекать её отверстия.',
+    'The Surface Extrude target must be an earlier plane or planar surface.':
+        'Целью должна быть плоскость или плоская поверхность, созданная ранее.',
+    'The Surface Extrude target is suppressed or blocked.': 'Цель выдавливания подавлена или заблокирована.',
+    'The angled target supports open arcs and native splines.': 'Для наклонной цели поддерживаются открытые дуги и сплайны.',
+    'The angled target needs a bounded clamped rational generator.': 'Для наклонной цели нужна ограниченная рациональная кривая.',
+    'The angled target could not certify the native rational generator.': 'Не удалось проверить исходную рациональную кривую.',
+    'The angled target does not bound every spline generator on one side.':
+        'Наклонная цель должна ограничивать все образующие сплайна с одной стороны.',
+    'Could not build the native ruled target surface.': 'Не удалось построить точную линейчатую поверхность.',
+    'The native ruled target surface changed its four original boundaries.': 'Изменились исходные границы линейчатой поверхности.',
+    'The ruled target surface could not verify its swept area.': 'Не удалось проверить площадь линейчатой поверхности.',
+    'Could not identify the native target curve.': 'Не удалось определить конечную кривую на цели.',
+    'An angled Surface Extrude target requires straight sketch segments.':
+        'Для выдавливания до наклонной цели выберите прямые сегменты эскиза.',
+    'The sketch normal does not meet the target plane at a usable angle.':
+        'Нормаль эскиза не пересекает цель под подходящим углом.',
+    'Every generator must meet the angled target at finite, non-zero travel.':
+        'Каждая образующая должна достигать цели на конечном ненулевом расстоянии.',
+    'The angled target must lie on one side of the complete sketch chain.':
+        'Наклонная цель должна лежать с одной стороны всей цепочки эскиза.',
+    'Could not preserve the exact ends of the angled surface.':
+        'Не удалось точно сохранить края наклонной поверхности.',
+    '{name} (angled construction plane, {index})': '{name} (наклонная плоскость построения, {index})',
+    '{name} (angled planar surface, {index})': '{name} (наклонная плоская поверхность, {index})',
+    '{name} (construction plane, {index})': '{name} (плоскость построения, {index})',
+    '{name} (planar surface, {index})': '{name} (плоская поверхность, {index})',
+    'Invalid Surface Extrude extent settings.': 'Неверные параметры протяжённости выдавливания.',
+    'Enter a positive total width for a symmetric Surface Extrude.':
+        'Введите положительную общую ширину симметричного выдавливания.',
+    'Two-sided Surface Extrude needs positive distances and a bounded total width.':
+        'Для выдавливания в обе стороны нужны положительные расстояния и допустимая общая ширина.',
+    'Select one open sketch curve or a connected chain from the same saved sketch.':
+        'Выберите одну разомкнутую кривую или связанную цепочку из одного сохранённого эскиза.',
+    'Select a reviewed Surface Extrude chain of two to 24 named segments.':
+        'Выберите цепочку выдавливания из 2–24 именованных сегментов.',
+    'Surface Extrude needs one connected sketch chain without branches.':
+        'Для выдавливания нужна одна связанная цепочка без разветвлений.',
+    'The surface extrusion chain crosses, overlaps or has an unverified joint.':
+        'Цепочка пересекается, накладывается сама на себя или имеет непроверенный стык.',
+    'Could not verify the original sketch joints.': 'Не удалось проверить исходные стыки эскиза.',
+    'The selected extrusion chain has a gap at an original joint.': 'В выбранной цепочке есть зазор на исходном стыке.',
+    'An edited spline changed the reviewed Surface Extrude chain order or closure.':
+        'Изменение эскиза нарушило порядок или замкнутость подтверждённой цепочки выдавливания.',
+
+    'Select one saved open sketch line, arc or spline, then Shift-click a visible construction axis.':
+        'Выберите разомкнутую линию, дугу или сплайн, затем ось построения с зажатой Shift.',
+    'The spline and construction axis must lie in the same plane.': 'Сплайн и ось построения должны лежать в одной плоскости.',
+    'The whole spline must stay on one side of the axis without touching it.':
+        'Сплайн должен целиком лежать с одной стороны оси и не касаться её.',
+
+    'Select exactly one open line, circular arc or native spline from a saved planar sketch.':
+        'Выберите одну разомкнутую линию, дугу или сплайн из сохранённого плоского эскиза.',
+    'Select one open non-construction fit spline or control spline from a saved planar sketch.':
+        'Выберите один разомкнутый невспомогательный сплайн из сохранённого плоского эскиза.',
+    'The spline must advance without folding along its extrusion generator chord.':
+        'Сплайн должен продвигаться вдоль своей хорды без разворотов.',
+
+    'Exact shared-station sketch intersection': 'Точное пересечение кривых эскизов по общей оси',
+    'Exact intersection of two spline extrusions': 'Точное пересечение двух выдавленных сплайновых поверхностей',
+    'Keep every native crossing segment clipped to both finite extrusion faces.':
+        'Сохраняются все точные участки пересечения в пределах обеих обрезанных поверхностей.',
+    'Choose two finite native spline extrusion faces.':
+        'Выберите две ограниченные сплайновые поверхности выдавливания.',
+    'Exact Extruded Face Intersection requires straight-sided polygon or full conic UV openings.':
+        'Точное пересечение поддерживает многоугольные отверстия с прямыми сторонами и полные коники в параметрах поверхности.',
+    'Exact Extruded Face Intersection supports up to eight openings per face.':
+        'Точное пересечение поддерживает до восьми отверстий на каждой поверхности.',
+
+    'The finite extrusions share no nondegenerate crossing curve.': 'В пределах обеих поверхностей нет невырожденной кривой пересечения.',
+
+    'Use two curves with matching monotone stations, or independent ranges with linear station progression.':
+        'Используйте кривые с совпадающими монотонными станциями либо разные интервалы с линейным продвижением.',
+    'Choose two open native spline or line curves in nonparallel sketches.':
+        'Выберите два открытых сплайна или отрезка в непараллельных эскизах.',
+    'Each curve must advance along the common sketch station axis.':
+        'Каждая кривая должна продвигаться вдоль общей оси плоскостей эскизов.',
+    'A shared sketch station law must advance strictly without turning back.':
+        'Общие станции должны строго продвигаться вдоль оси, не разворачиваясь.',
+    'Non-affine curves must share the same native station law and span limits.':
+        'Для нелинейных кривых должны совпадать закон станций и границы участков.',
+    'The curves do not share the same native station law.':
+        'Законы продвижения кривых вдоль общей оси не совпадают.',
+    'The two curves do not overlap over a finite common station interval.':
+        'У двух кривых нет общего конечного интервала вдоль оси.',
+
+    'Start polygon wall': 'Начальные опорные стенки',
+    'End polygon wall': 'Конечные опорные стенки',
+    'Select polygon wall body': 'Выбрать тело с опорными стенками',
+    'No wall support': 'Без опорных стенок',
+    'Tangent G1': 'Касание G1',
+    'Smooth G2': 'Плавность G2',
+    'Polygon wall supports require the Polygon Direction mode.':
+        'Чтобы выбрать опорные стенки, включите направление для многоугольника.',
+    'Choose either Direction or polygon wall continuity per end.':
+        'На каждом конце выберите либо угол выхода, либо сопряжение с опорными стенками.',
+    'Select a named support body and a valid Polygon Loft end weight.':
+        'Выберите именованное опорное тело и допустимый вес сопряжения.',
+    'The polygon support needs one exact outgoing planar wall for every rim edge.':
+        'Каждому ребру профиля должна соответствовать одна точная прилегающая плоская стенка.',
+
+    'Use weighted Direction on convex sections with matching side directions. Match multiple bores explicitly.':
+        'Задайте угол и вес для выпуклых сечений с совпадающими направлениями сторон. Несколько отверстий сопоставьте вручную.',
+    'Polygon Direction needs an open Loft with Takeoff Angle or wall supports, without guides or individual face supports.':
+        'Используйте открытый переход с углом выхода или опорными стенками, без направляющих и отдельных опорных граней.',
+    'Polygon Direction needs matching outward side directions at every section.':
+        'Направления внешних сторон должны совпадать во всех сечениях.',
+    'A polygon Direction edge would collapse or reverse.': 'Сторона многоугольника вырождается или меняет направление.',
+    'Polygon Direction needs the same number of polygon bores in every section, up to eight.':
+        'Все сечения должны иметь одинаковое число многоугольных отверстий, не более восьми.',
+    'Match every polygon bore one-to-one at each pair of sections.':
+        'Сопоставьте каждое отверстие с одним отверстием в соседнем сечении.',
+    'Polygon Direction bores touch or overlap between sections.':
+        'Отверстия касаются или перекрываются между сечениями.',
+    'Could not certify separation of the polygon bores throughout the Loft.':
+        'Не удалось подтвердить, что отверстия разделены по всей длине перехода.',
+
+    'The polygon Direction bore would collapse or lose convexity.':
+        'Многоугольное отверстие вырождается или теряет выпуклость.',
+    'The polygon Direction bore would cross or touch the outer wall.':
+        'Многоугольное отверстие пересекает внешнюю стенку или касается её.',
+
+
+    'Use two full sketch circles': 'Использовать две полные окружности эскизов',
+    'Use the selected profile as the starting meridian. Distance 100% makes a closed solid with no end caps.':
+        'Сечение определяет начало прохода. При дистанции 100% получается замкнутое тело без торцевых граней.',
+    'Choose two exact full circles for Closed Circular Rail.': 'Выберите две точные полные окружности.',
+    'Closed Circular Rail needs one full sketch circle in each selection field.':
+        'Для замкнутой направляющей выберите по одной полной окружности эскиза в каждом поле.',
+    'Closed Circular Rail requires both circles on the same rotation axis.':
+        'Обе полные окружности должны иметь общую ось вращения.',
+    'Closed Circular Rail needs a profile in a meridian plane through the circle axis.':
+        'Профиль должен лежать в плоскости, проходящей через ось окружностей.',
+    'Closed Circular Rail needs a profile perpendicular to its starting station.':
+        'Профиль должен быть перпендикулярен пути в начальной точке.',
+    'Exact circular sweep over {fraction:.1%} of the full circles.':
+        'Точный проход по {fraction:.1%} длины полных окружностей.',
+
+    'Exact Normal Rail Stretch': 'Точное растяжение по нормальной направляющей',
+    'Stretch a section along a curved planar spine and normal guide with matching polynomial spans.':
+        'Растянуть сечение вдоль плоской кривой и нормальной направляющей с совпадающими полиномиальными участками.',
+    'Exact Normal Rail needs one guide and Stretch without other rail modes.':
+        'Нормальной направляющей требуется режим «Растяжение» без других режимов направляющих.',
+    'The Normal Rail spine and guide must have matching span stations.':
+        'Участки пути и нормальной направляющей должны совпадать по станциям.',
+    'The Normal Rail section is not continuous at a span joint.':
+        'Сечение теряет непрерывность на стыке участков направляющей.',
+    'The guide is not normal to the spine throughout matching parameters.':
+        'Направляющая не нормальна к пути во всех соответствующих точках.',
+    'Normal Rail section stations fold back across the spine.': 'Сечения разворачиваются назад вдоль пути.',
+    'Normal Rail section stations touch or cross within the profile width.':
+        'В пределах ширины профиля соседние сечения касаются или пересекаются.',
+
+    'Rotate section with spatial rail': 'Поворачивать сечение по пространственной направляющей',
+    'Scale and rotate the section around a straight path by the native guide at each station.':
+        'Масштабировать и поворачивать сечение вокруг прямого пути по точной направляющей на каждом участке.',
+    'Exact Spatial Rail rotation requires Exact Curved Rail with Scale.':
+        'Поворот по пространственной направляющей требует точной криволинейной направляющей и масштабирования.',
+    'The spatial guide scaling must stay within 0.001 to 1000 without touching the path.':
+        'Масштаб вдоль пространственной направляющей должен оставаться в пределах 0,001–1000 без касания пути.',
+    'Could not certify that the entire spatial guide stays away from the path.':
+        'Не удалось подтвердить отсутствие касания между путём и всей направляющей.',
+
+    'Use concentric arc chains with matching end angles. Their internal joints may differ. Distance trims both.':
+        'Используйте соосные цепочки дуг с одинаковыми углами начала и конца. Стыки могут различаться. Дистанция обрезает обе цепочки.',
+    'Choose one to sixteen consecutive circular arcs for each guide chain.':
+        'Выберите от одной до шестнадцати последовательных дуг для каждой цепочки.',
+    'Each chain must stay on one circular support.': 'Каждая цепочка должна лежать на одной окружности.',
+    'A circular guide chain cannot reverse or overlap.': 'Цепочка дуг не должна разворачиваться или перекрываться.',
+    'Connect consecutive circular arcs without any gap.': 'Соедините последовательные дуги без зазоров.',
+    'A circular guide chain must cover less than one full turn.': 'Цепочка должна охватывать меньше полного оборота.',
+    'The circular guide chain has inconsistent angular stations.': 'Угловые станции цепочки дуг не согласованы.',
+
     'Use one path arc and one coaxial guide arc with matching end angles. Distance trims both.':
         'Траектория и направляющая должны иметь общую ось и одинаковые угловые границы. Доля хода сокращает обе дуги.',
     'Verify Exact Guide Trim': 'Проверять точные границы грани',
@@ -3102,6 +3391,7 @@ _RU = {
     'Select a sketch': 'Выберите эскиз', 'Solid edge': 'Ребро тела',
     'Use whole sketch': 'Весь эскиз', 'Extend tangents': 'Продлить по касательной',
     'Hollow': 'Полая', 'Section size': 'Размер сечения', 'Section thickness': 'Толщина стенки',
+    'Select affected bodies.': 'Выберите затрагиваемые тела.',
     'Affected bodies': 'Затрагиваемые тела', 'Pipe Component': 'Компонент трубы',
     'Circular section': 'Круглое', 'Square section': 'Квадратное', 'Triangular section': 'Треугольное',
     'Reverse pipe direction': 'Обратить направление',
@@ -4049,6 +4339,12 @@ _RU = {
     'Keep the spline without this curvature target?': 'Оставить сплайн без заданной кривизны в этой точке?',
     'Spline curvature target removed.': 'Заданная кривизна удалена.',
     'Spline curvature updated.': 'Кривизна сплайна обновлена.',
+    'Periodic spline tangent updated.': 'Касательная замкнутого сплайна обновлена.',
+    'Choose one authored point on a closed fit spline.': 'Выберите точку построения замкнутого сплайна.',
+    'Remove periodic curvature targets before opening this fit spline.': 'Удалите заданную кривизну перед размыканием сплайна.',
+    'Remove periodic curvature targets before changing the authored fit points.': 'Удалите заданную кривизну перед изменением точек построения.',
+    'Deactivate periodic tangent handles before opening this fit spline.': 'Отключите касательные перед размыканием сплайна.',
+    'Deactivate periodic tangent handles before changing the authored fit points.': 'Отключите касательные перед изменением точек построения.',
     'Interior spline tangent updated.': 'Касательная во внутренней точке сплайна изменена.',
     'Close Fit Spline…': 'Замкнуть сплайн…', 'Open Fit Spline…': 'Разомкнуть сплайн…',
     'Keep the previewed spline?': 'Оставить показанную форму сплайна?',
@@ -4874,9 +5170,9 @@ _RU = {
     'The source sketch segment is missing or ambiguous after rebuild.':
         'Исходный сегмент не найден или неоднозначен после перестроения.',
     'Positive distance follows the sketch normal; use a negative distance for the opposite side. '
-    'This creates a surface from one line segment or circular arc, not a solid.':
+    'An open curve or connected chain creates a surface, not a solid.':
         'Положительное расстояние откладывается по нормали эскиза, отрицательное — в обратную сторону. '
-        'Из одного отрезка или дуги создаётся поверхность, а не твёрдое тело.',
+        'Из разомкнутой кривой или связанной цепочки создаётся поверхность, а не твёрдое тело.',
     'Surface Extrude distance must be finite and non-zero.':
         'Расстояние выдавливания должно быть конечным и ненулевым.',
     'Exact surface updated. The sketch was not changed.':

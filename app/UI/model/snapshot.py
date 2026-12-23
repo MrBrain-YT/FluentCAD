@@ -17,6 +17,8 @@ from UI.model.derive_solid import DERIVED_KINDS
 from UI.model.sheet_edge_flange import TEARDROP_HEM_ARCHIVE,CLOSED_HEM_ARCHIVE
 from UI.model.polygon_point_loft import POLYGON_POINT_ARCHIVE, POLYGON_POINT_TIPS
 from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION_ARCHIVE, ELLIPTICAL_DIRECTION
+from UI.model.polygon_direction_loft import POLYGON_DIRECTION_ARCHIVE, validate_polygon_direction
+from UI.model.polygon_loft_wall_support import POLYGON_WALL_ARCHIVE, polygon_wall_records
 from UI.model.elliptical_direction_bore import ELLIPTICAL_BORE_ARCHIVE, ELLIPTICAL_DIRECTION_BORE
 from UI.model.profile_identity import ELLIPSE_PROFILE_ARCHIVE
 from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER_ARCHIVE, POLYGON_PARALLEL_TAPER
@@ -70,8 +72,10 @@ from UI.model.sketch_text_frame import (
 )
 from UI.model.appearance_palette import has_appearance_asset_manifest, has_appearance_finish_manifest
 from UI.model.document_view import validate_document_view
-from UI.model.shell_region_bookmark import (LOFT_SHELL_REGION_ARCHIVE, SHELL_REGION_SET_ARCHIVE_VERSION,
-                                            has_loft_shell_region_bookmarks, has_shell_region_bookmarks)
+from UI.model.shell_region_bookmark import (
+    EXTRUSION_SHELL_REGION_ARCHIVE, LOFT_SHELL_REGION_ARCHIVE, SHELL_REGION_SET_ARCHIVE_VERSION,
+    has_extrusion_shell_region_bookmarks, has_loft_shell_region_bookmarks, has_shell_region_bookmarks,
+)
 from UI.model.component_opacity import COMPONENT_OPACITY_ARCHIVE_VERSION, validate_component_opacities
 from UI.model.component_origin_frame import COMPONENT_ORIGIN_ARCHIVE_VERSION, validate_component_origins
 from UI.model.sketch_component_origin import ORIGIN_WITNESS, ORIGIN_WITNESS_ARCHIVE
@@ -115,6 +119,8 @@ from UI.model.section_analysis import SECTION_SUPPORT_ARCHIVE_VERSION, has_secti
 from UI.model.round_appearance_pattern import ROUND_PATTERN_ARCHIVE_VERSION, has_new_round_pattern_manifest
 from UI.model.toroidal_surface_tools import TOROIDAL_SPLIT_TOOL, TORUS_SURFACE_ARCHIVE_VERSION
 from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
+from UI.model.sketch_fit_periodic_tangent import PERIODIC_FIT_TANGENTS_ARCHIVE, has_periodic_fit_tangents_manifest
+from UI.model.sketch_fit_periodic_curvature import PERIODIC_FIT_CURVATURES_ARCHIVE, has_periodic_fit_curvatures_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
 from UI.model.body_pattern import BODY_PATTERN_KINDS, BODY_PATTERN_OPTIONS
 from UI.model.canvas_image import CanvasImage, has_canvas_placement_manifest
@@ -178,8 +184,15 @@ from UI.model.thread_face_sets import THREAD_SET_ARCHIVE, thread_face_set_used
 from UI.model.hole_rims import HOLE_RIMS_ARCHIVE, hole_rim_record_present
 from UI.model.hole_round_limit import ROUND_HOLE_LIMIT_ARCHIVE, uses_round_hole_limit
 from UI.model.hole_position_refs import HOLE_REFERENCE_ARCHIVE, circular_hole_archive_used
-from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_GUIDE_RAIL, validate_model_guide
-from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE,CURVED_RAIL_SCALE_ARCHIVE
+from UI.model.sweep_model_rail import (
+    CIRCULAR_CHAIN_ARCHIVE, CIRCULAR_RAIL, MODEL_GUIDE_ARCHIVE, MODEL_GUIDE_RAIL,
+    CLOSED_CIRCULAR_RAIL_ARCHIVE, circular_chain_archive_used, validate_model_guide,
+    validate_closed_circular_rail,
+)
+from UI.model.sweep_planar_normal_rail import PLANAR_NORMAL_RAIL_ARCHIVE, validate_planar_normal_rail
+from UI.model.sweep_curved_rail import (
+    CURVED_RAIL_SCALE, CURVED_RAIL_SCALE_ARCHIVE, SPATIAL_RAIL_ROTATION_ARCHIVE, validate_spatial_rail_rotation,
+)
 from UI.model.direct_document_mode import DIRECT_DOCUMENT_ARCHIVE,validate_direct_document_archive
 from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_ARCHIVE,component_extrude_archive_used
 from UI.model.component_coil_scope import COMPONENT_COIL_ARCHIVE,component_coil_archive_used
@@ -722,6 +735,20 @@ def _feature_records(manifest, kind):
 
 
 
+def _uses_polygon_wall_support(manifest):
+    used = False
+    for args in _feature_records(manifest, 'loft'):
+        used |= bool(polygon_wall_records(args))
+    return used
+
+
+def _uses_polygon_direction(manifest):
+    used = False
+    for args in _feature_records(manifest, 'loft'):
+        used |= validate_polygon_direction(args)
+    return used
+
+
 def _uses_concentric_profile_identity(manifest, *, ellipse=False):
     from UI.model.profile_identity import has_radius_source_boundary, has_ellipse_source_boundary
 
@@ -847,6 +874,31 @@ def _uses_curved_rail_scale(manifest):
     return used
 
 
+def _uses_closed_circular_rail(manifest):
+    used = False
+    for args in _feature_records(manifest, 'sweep'):
+        used |= validate_closed_circular_rail(args)
+    return used
+
+
+def _uses_planar_normal_rail(manifest):
+    used = False
+    for args in _feature_records(manifest, 'sweep'):
+        used |= validate_planar_normal_rail(args)
+    return used
+
+
+def _uses_spatial_rail_rotation(manifest):
+    used = False
+    for args in _feature_records(manifest, 'sweep'):
+        used |= validate_spatial_rail_rotation(args)
+    return used
+
+
+def _uses_circular_guide_chain(manifest):
+    return any(circular_chain_archive_used(args) for args in _feature_records(manifest, 'sweep'))
+
+
 def _uses_native_sweep_guide(manifest):
     used = False
     for args in _feature_records(manifest, 'sweep'):
@@ -873,6 +925,10 @@ def _uses_placed_primitive(manifest):
 
 
 from UI.model.exact_spline_section import EXACT_SPLINE_CURTAIN_ARCHIVE, EXACT_SPLINE_CURTAIN_MODES
+from UI.model.exact_affine_sketch_section import (
+    EXACT_AFFINE_SKETCH_SECTION, EXACT_AFFINE_SKETCH_SECTION_ARCHIVE,
+    EXACT_EXTRUDED_FACE_SECTION, EXACT_EXTRUDED_FACE_SECTION_ARCHIVE,
+)
 from UI.model.exact_spline_plane_section import (
     EXACT_SPLINE_CONVEX_PAIR_MODES, EXACT_SPLINE_FACE_PAIR_ARCHIVE, EXACT_SPLINE_REGION_PAIR_ARCHIVE,
     EXACT_SPLINE_REGION_PAIR_MODES,
@@ -922,6 +978,8 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_OPENED_CURTAIN_ARCHIVE, EXACT_OPENED_CURTAIN_MODES),
     (EXACT_SPLINE_FACE_PAIR_ARCHIVE, EXACT_SPLINE_CONVEX_PAIR_MODES),
     (EXACT_SPLINE_REGION_PAIR_ARCHIVE, EXACT_SPLINE_REGION_PAIR_MODES),
+    (EXACT_AFFINE_SKETCH_SECTION_ARCHIVE, (EXACT_AFFINE_SKETCH_SECTION,)),
+    (EXACT_EXTRUDED_FACE_SECTION_ARCHIVE, (EXACT_EXTRUDED_FACE_SECTION,)),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
                                           *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
@@ -1181,6 +1239,66 @@ _LEGACY_NESTED_ASSEMBLY_ARCHIVES = (126, 149)
 
 def _uses_tangent_relationship(manifest):
     return has_component_manifest(manifest, ('tangent_slider_relationship',))
+
+
+from UI.model.surface_body import EXTRUDE_SURFACE_KIND, SPLINE_SURFACE_EXTRUDE_ARCHIVE, spline_surface_extrude_used
+
+
+from UI.model.surface_extrude_chain import SURFACE_EXTRUDE_CHAIN_ARCHIVE, surface_extrude_chain_record
+from UI.model.surface_extrude_extent import (
+    SURFACE_EXTRUDE_EXTENT_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
+    get_surface_extrude_target, surface_extrude_extent_record,
+)
+from UI.model.surface_extrude_target import (
+    EXTRUDE_ANGLED_KINDS, EXTRUDE_RULED_KINDS, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE,
+    EXTRUDE_SOLID_KINDS, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE,
+)
+
+
+def _uses_offset_surface_extrude(manifest):
+    return any((extent := surface_extrude_extent_record(args)) is not None and extent['mode'] == 'offset_start'
+               for args in _feature_records(manifest, EXTRUDE_SURFACE_KIND))
+
+
+def _uses_solid_face_surface_extrude(manifest):
+    return any((target := get_surface_extrude_target(args)) is not None and target['kind'] in EXTRUDE_SOLID_KINDS
+               for args in _feature_records(manifest, EXTRUDE_SURFACE_KIND))
+
+
+def _uses_ruled_surface_extrude(manifest):
+    return any((target := get_surface_extrude_target(args)) is not None and target['kind'] in EXTRUDE_RULED_KINDS
+               for args in _feature_records(manifest, EXTRUDE_SURFACE_KIND))
+
+
+def _uses_angled_surface_extrude(manifest):
+    return any((target := get_surface_extrude_target(args)) is not None and target['kind'] in EXTRUDE_ANGLED_KINDS
+               for args in _feature_records(manifest, EXTRUDE_SURFACE_KIND))
+
+
+def _uses_object_surface_extrude(manifest):
+    return any(get_surface_extrude_target(args) is not None
+               for args in _feature_records(manifest, EXTRUDE_SURFACE_KIND))
+
+
+def _uses_surface_extrude_extent(manifest):
+    used = False
+    for args in _feature_records(manifest, EXTRUDE_SURFACE_KIND):
+        used |= bool(surface_extrude_extent_record(args))
+    return used
+
+
+def _uses_surface_extrude_chain(manifest):
+    used = False
+    for args in _feature_records(manifest,EXTRUDE_SURFACE_KIND):
+        used |= bool(surface_extrude_chain_record(args))
+    return used
+
+
+def _uses_spline_surface_extrude(manifest):
+    used = False
+    for args in _feature_records(manifest,EXTRUDE_SURFACE_KIND):
+        used |= spline_surface_extrude_used(args)
+    return used
 
 
 def _uses_round_surface(manifest):
@@ -1686,6 +1804,16 @@ def _legacy_solid_sweep_version(manifest):
     return max(versions, default=0)
 
 
+from UI.model.surface_revolution import SPLINE_SURFACE_REVOLVE_ARCHIVE, spline_surface_revolve_used
+
+
+def _uses_spline_surface_revolve(manifest):
+    used=False
+    for args in _feature_records(manifest,'revolve_surface'):
+        used |= spline_surface_revolve_used(args)
+    return used
+
+
 def _uses_full_revolution(manifest):
     authored = [args['full_revolution'] for args in _feature_records(manifest, 'revolve') if 'full_revolution' in args]
     from UI.model.surface_revolution import REVOLUTION_MODE
@@ -1794,6 +1922,13 @@ from UI.model.parametric_surface_extension import (
 from UI.model.native_untrim import NATIVE_MULTI_UNTRIM,NATIVE_MULTI_UNTRIM_ARCHIVE
 from UI.model.restore_spline_domain import RESTORE_NATIVE_SPLINE_DOMAIN,RESTORE_NATIVE_SPLINE_ARCHIVE
 from UI.model.hinged_surface_extension import HINGED_SURFACE_ARCHIVE
+from UI.model.extract_generated_span import EXTRACT_GENERATED_SPAN_ARCHIVE, extract_span_id
+from UI.model.axial_surface_wall import AXIAL_WALL_ARCHIVE, AXIAL_WALL_KIND, axial_wall_settings
+from UI.model.axial_open_wall import OPEN_AXIAL_WALL_ARCHIVE, OPEN_AXIAL_WALL_MODE
+from UI.model.axial_concave_wall import CONCAVE_AXIAL_WALL_ARCHIVE, CONCAVE_AXIAL_WALL_MODE
+from UI.model.axial_wall_boolean import AXIAL_WALL_BOOLEAN_ARCHIVE, axial_wall_operation
+from UI.model.axial_surface_range import AXIAL_SURFACE_RANGE_ARCHIVE, AXIAL_SURFACE_RANGE_KIND, axial_range_record
+from UI.model.axial_surface_offset import AXIAL_SURFACE_OFFSET_ARCHIVE, AXIAL_SURFACE_OFFSET_KIND, axial_offset_record
 from UI.model.heal_native_through import (
     HEAL_NATIVE_THROUGH, HEAL_NATIVE_THROUGH_ARCHIVE, HEAL_CURVED_THROUGH, HEAL_CURVED_THROUGH_ARCHIVE,
 )
@@ -1808,7 +1943,7 @@ from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP_ARCHIVE,round_rib
 
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
                              202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
-                             PARAMETRIC_SURFACE_EXTEND_VERSION, MULTI_SURFACE_EXTENSION_ARCHIVE, HINGED_SURFACE_ARCHIVE, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, REVOLVE_SHELL_LIMIT_ARCHIVE, RESTORE_NATIVE_SPLINE_ARCHIVE, PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE, NATIVE_MULTI_UNTRIM_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE,DIRECTIONAL_PRISM_STOP_ARCHIVE)
+                             PARAMETRIC_SURFACE_EXTEND_VERSION, MULTI_SURFACE_EXTENSION_ARCHIVE, HINGED_SURFACE_ARCHIVE, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, REVOLVE_SHELL_LIMIT_ARCHIVE, RESTORE_NATIVE_SPLINE_ARCHIVE, PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE, NATIVE_MULTI_UNTRIM_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE,DIRECTIONAL_PRISM_STOP_ARCHIVE, EXTRACT_GENERATED_SPAN_ARCHIVE, AXIAL_WALL_ARCHIVE, OPEN_AXIAL_WALL_ARCHIVE, AXIAL_SURFACE_RANGE_ARCHIVE, CONCAVE_AXIAL_WALL_ARCHIVE, AXIAL_WALL_BOOLEAN_ARCHIVE, AXIAL_SURFACE_OFFSET_ARCHIVE)
 
 
 def _surface_archive_version(manifest):
@@ -1817,7 +1952,7 @@ def _surface_archive_version(manifest):
     from UI.model.native_untrim import NATIVE_UNTRIM
     from UI.model.selective_untrim import SELECTIVE_UNTRIM
     from UI.model.surface_body import (ANALYTIC_PATCH_BOUNDARY, BOUNDARY_PATCH_KIND, CONE_EXTEND_KIND,
-                                       CYLINDER_EXTEND_KIND, EXTEND_HINGED_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, SOLID_TRIM_SURFACE_KIND,
+                                       CYLINDER_EXTEND_KIND, EXTEND_HINGED_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, EXTRACT_GENERATED_SPAN_KIND, SOLID_TRIM_SURFACE_KIND,
                                        SPATIAL_PATCH_BOUNDARY, SPHERE_EXTEND_KIND, UNSTITCH_SURFACE_KIND, UNTRIM_KIND)
 
     introduced = (
@@ -1846,6 +1981,13 @@ def _surface_archive_version(manifest):
         (203, (CONE_EXTEND_KIND,), None),
         (208, (UNSTITCH_SURFACE_KIND,), lambda args: 'shell_mode' in args),
         (209, (EXTRACT_SOLID_FACE_KIND,), None),
+        (EXTRACT_GENERATED_SPAN_ARCHIVE, (EXTRACT_GENERATED_SPAN_KIND,), extract_span_id),
+        (AXIAL_SURFACE_RANGE_ARCHIVE, (AXIAL_SURFACE_RANGE_KIND,), axial_range_record),
+        (AXIAL_SURFACE_OFFSET_ARCHIVE, (AXIAL_SURFACE_OFFSET_KIND,), lambda args: axial_offset_record(args) is not None),
+        (AXIAL_WALL_ARCHIVE, (AXIAL_WALL_KIND,), axial_wall_settings),
+        (OPEN_AXIAL_WALL_ARCHIVE, (AXIAL_WALL_KIND,), lambda args: args.get('section') == OPEN_AXIAL_WALL_MODE),
+        (CONCAVE_AXIAL_WALL_ARCHIVE, (AXIAL_WALL_KIND,), lambda args: args.get('section') == CONCAVE_AXIAL_WALL_MODE),
+        (AXIAL_WALL_BOOLEAN_ARCHIVE, (AXIAL_WALL_KIND,), lambda args: axial_wall_operation(args)[1] is not None),
         (210, (SPHERE_EXTEND_KIND,), None),
         (212, (SOLID_TRIM_SURFACE_KIND,), None),
         (213, (UNTRIM_KIND,), lambda args: args.get('remove') == NATIVE_UNTRIM),
@@ -2104,9 +2246,12 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               COMPONENT_SKETCH_ARCHIVE_VERSION if _uses_component_sketches(manifest) else 0,
                               ORIENTED_VIEWCUBE_ARCHIVE_VERSION if _uses_oriented_viewcube(manifest) else 0,
                               SHELL_REGION_SET_ARCHIVE_VERSION if has_shell_region_bookmarks(manifest.get('view')) else 0,
+                              EXTRUSION_SHELL_REGION_ARCHIVE if has_extrusion_shell_region_bookmarks(manifest.get('view')) else 0,
                               LOFT_SHELL_REGION_ARCHIVE if has_loft_shell_region_bookmarks(manifest.get('view')) else 0,
                               MESH_ATTACHMENT_ARCHIVE_VERSION if has_mesh_attachments(manifest.get('meshes')) else 0,
                               MIXED_FIT_HANDLES_ARCHIVE if has_mixed_fit_handles(_snapshot_graph_records(manifest)) else 0,
+                              PERIODIC_FIT_TANGENTS_ARCHIVE if has_periodic_fit_tangents_manifest(manifest) else 0,
+                              PERIODIC_FIT_CURVATURES_ARCHIVE if has_periodic_fit_curvatures_manifest(manifest) else 0,
                               MESH_COMPONENT_POSE_ARCHIVE if has_component_manifest(manifest, (MESH_COMPONENT_POSE,)) else 0,
                               PLACED_PRIMITIVE_ARCHIVE if _uses_placed_primitive(manifest) else 0,
                               HEAL_ADVANCED_PARTITIONS_VERSION if _uses_advanced_seam_heal(manifest) else 0,
@@ -2119,6 +2264,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               MODELED_TAPER_TAP_ARCHIVE if _uses_modeled_taper_tap(manifest) else 0,
                               MODELED_TAPER_SINK_ARCHIVE if _uses_modeled_taper_sink(manifest) else 0,
                               CURVED_RAIL_SCALE_ARCHIVE if _uses_curved_rail_scale(manifest) else 0,
+                              CIRCULAR_CHAIN_ARCHIVE if _uses_circular_guide_chain(manifest) else 0,
+                              SPATIAL_RAIL_ROTATION_ARCHIVE if _uses_spatial_rail_rotation(manifest) else 0,
+                              PLANAR_NORMAL_RAIL_ARCHIVE if _uses_planar_normal_rail(manifest) else 0,
+                              CLOSED_CIRCULAR_RAIL_ARCHIVE if _uses_closed_circular_rail(manifest) else 0,
                               INTERIOR_GUIDE_ARCHIVE if interior_guide_archive_used(manifest) else 0,
                               INDEPENDENT_GUIDE_ARCHIVE if independent_guide_archive_used(manifest) else 0,
                               ISO_GUIDE_PATH_ARCHIVE if iso_guide_path_archive_used(manifest) else 0,
@@ -2217,6 +2366,15 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _sheet_archive_version(manifest),
                               _drawing_archive_version(manifest),
                               _ROUND_SURFACE_ARCHIVE_VERSION if _uses_round_surface(manifest) else 0,
+                              SPLINE_SURFACE_EXTRUDE_ARCHIVE if _uses_spline_surface_extrude(manifest) else 0,
+                              SPLINE_SURFACE_REVOLVE_ARCHIVE if _uses_spline_surface_revolve(manifest) else 0,
+                              SURFACE_EXTRUDE_OFFSET_ARCHIVE if _uses_offset_surface_extrude(manifest) else 0,
+                              EXTRUDE_TO_SOLID_TARGET_ARCHIVE if _uses_solid_face_surface_extrude(manifest) else 0,
+                              EXTRUDE_TO_RULED_TARGET_ARCHIVE if _uses_ruled_surface_extrude(manifest) else 0,
+                              EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE if _uses_angled_surface_extrude(manifest) else 0,
+                              EXTRUDE_TO_OBJECT_ARCHIVE if _uses_object_surface_extrude(manifest) else 0,
+                              SURFACE_EXTRUDE_EXTENT_ARCHIVE if _uses_surface_extrude_extent(manifest) else 0,
+                              SURFACE_EXTRUDE_CHAIN_ARCHIVE if _uses_surface_extrude_chain(manifest) else 0,
                               _TANGENT_RELATIONSHIP_ARCHIVE_VERSION if _uses_tangent_relationship(manifest) else 0,
                               _surface_archive_version(manifest),
                               _GROUND_ARCHIVE_VERSION if _uses_ground_display(manifest) else 0,
@@ -2262,6 +2420,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               ROTATED_AXIAL_ARCHIVE if any(ROTATED_AXIAL_SECTIONS in args for args in _feature_records(manifest, 'loft')) else 0,
                               POLYGON_POINT_ARCHIVE if any(POLYGON_POINT_TIPS in args for args in _feature_records(manifest, 'loft')) else 0,
                               ELLIPTICAL_DIRECTION_ARCHIVE if any(ELLIPTICAL_DIRECTION in args for args in _feature_records(manifest, 'loft')) else 0,
+                              POLYGON_DIRECTION_ARCHIVE if _uses_polygon_direction(manifest) else 0,
+                              POLYGON_WALL_ARCHIVE if _uses_polygon_wall_support(manifest) else 0,
                               ELLIPTICAL_BORE_ARCHIVE if any(ELLIPTICAL_DIRECTION_BORE in args for args in _feature_records(manifest, 'loft')) else 0,
                               ELLIPSE_PROFILE_ARCHIVE if _uses_concentric_profile_identity(manifest, ellipse=True) else 0,
                               _SPATIAL_PATTERN_ARCHIVE_VERSION if _uses_spatial_component_pattern(manifest) else 0,
@@ -2604,7 +2764,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
-                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS,
+                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
                                                                          _GROUND_ARCHIVE_VERSION,
@@ -2638,9 +2798,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          COMPONENT_ORIGIN_ARCHIVE_VERSION,
                                                                          COMPONENT_SKETCH_ARCHIVE_VERSION,
                                                                          ORIENTED_VIEWCUBE_ARCHIVE_VERSION,
-                                                                         SHELL_REGION_SET_ARCHIVE_VERSION, LOFT_SHELL_REGION_ARCHIVE,
+                                                                         SHELL_REGION_SET_ARCHIVE_VERSION, LOFT_SHELL_REGION_ARCHIVE, EXTRUSION_SHELL_REGION_ARCHIVE,
                                                                          MESH_ATTACHMENT_ARCHIVE_VERSION,
-                                                                         MIXED_FIT_HANDLES_ARCHIVE,
+                                                                         MIXED_FIT_HANDLES_ARCHIVE, PERIODIC_FIT_TANGENTS_ARCHIVE, PERIODIC_FIT_CURVATURES_ARCHIVE,
                                                                          MESH_COMPONENT_POSE_ARCHIVE,
                                                                          ORIGIN_WITNESS_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
@@ -2653,7 +2813,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          HOLE_RIMS_ARCHIVE,
                                                                          ROUND_HOLE_LIMIT_ARCHIVE,
                                                                          HOLE_REFERENCE_ARCHIVE,
-                                                                         MODEL_GUIDE_ARCHIVE,
+                                                                         MODEL_GUIDE_ARCHIVE, CIRCULAR_CHAIN_ARCHIVE, SPATIAL_RAIL_ROTATION_ARCHIVE, PLANAR_NORMAL_RAIL_ARCHIVE, CLOSED_CIRCULAR_RAIL_ARCHIVE,
                                                                          EXACT_PARALLEL_ARCHIVE,
                                                                          EXACT_PARALLEL_TAPER_ARCHIVE,
                                                                          POLYGON_PARALLEL_TAPER_ARCHIVE,
@@ -2678,7 +2838,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          OFFSET_AXIAL_ARCHIVE,
                                                                          ROTATED_AXIAL_ARCHIVE,
                                                                          POLYGON_POINT_ARCHIVE,
-                                                                         ELLIPTICAL_DIRECTION_ARCHIVE,
+                                                                         ELLIPTICAL_DIRECTION_ARCHIVE, POLYGON_DIRECTION_ARCHIVE, POLYGON_WALL_ARCHIVE,
                                                                          ELLIPTICAL_BORE_ARCHIVE,
                                                                          ELLIPSE_PROFILE_ARCHIVE,
                                                                          _SPATIAL_PATTERN_ARCHIVE_VERSION,
@@ -2715,6 +2875,65 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= MESH_COMPONENT_POSE_ARCHIVE
                     and has_component_manifest(manifest, (MESH_COMPONENT_POSE,)) != (version == MESH_COMPONENT_POSE_ARCHIVE)):
                 raise ValueError('Invalid native mesh component position archive version.')
+            if (version <= SURFACE_EXTRUDE_OFFSET_ARCHIVE
+                    and _uses_offset_surface_extrude(manifest) != (version == SURFACE_EXTRUDE_OFFSET_ARCHIVE)):
+                raise ValueError('Unsupported offset-start Surface Extrude archive.')
+            if (version <= EXTRUDE_TO_SOLID_TARGET_ARCHIVE
+                    and _uses_solid_face_surface_extrude(manifest) != (version == EXTRUDE_TO_SOLID_TARGET_ARCHIVE)):
+                raise ValueError('Unsupported solid-face Surface Extrude target archive.')
+            if (version <= EXTRUDE_TO_RULED_TARGET_ARCHIVE
+                    and _uses_ruled_surface_extrude(manifest) != (version == EXTRUDE_TO_RULED_TARGET_ARCHIVE)):
+                raise ValueError('Unsupported ruled Surface Extrude target archive.')
+            if (version <= EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE
+                    and _uses_angled_surface_extrude(manifest) != (version == EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE)):
+                raise ValueError('Unsupported angled Surface Extrude target archive.')
+            if (version <= EXTRUDE_TO_OBJECT_ARCHIVE
+                    and _uses_object_surface_extrude(manifest) != (version == EXTRUDE_TO_OBJECT_ARCHIVE)):
+                raise ValueError('Unsupported Surface Extrude target archive.')
+            if (version <= SURFACE_EXTRUDE_EXTENT_ARCHIVE
+                    and _uses_surface_extrude_extent(manifest) != (version == SURFACE_EXTRUDE_EXTENT_ARCHIVE)):
+                raise ValueError('Unsupported Surface Extrude extent archive.')
+            if (version <= SURFACE_EXTRUDE_CHAIN_ARCHIVE
+                    and _uses_surface_extrude_chain(manifest) != (version == SURFACE_EXTRUDE_CHAIN_ARCHIVE)):
+                raise ValueError('Unsupported Surface Extrude chain archive.')
+            if (version <= SPLINE_SURFACE_REVOLVE_ARCHIVE
+                    and _uses_spline_surface_revolve(manifest) != (version == SPLINE_SURFACE_REVOLVE_ARCHIVE)):
+                raise ValueError('Unsupported spline Surface Revolve archive.')
+            if (version <= SPLINE_SURFACE_EXTRUDE_ARCHIVE
+                    and _uses_spline_surface_extrude(manifest) != (version == SPLINE_SURFACE_EXTRUDE_ARCHIVE)):
+                raise ValueError('Unsupported spline Surface Extrude archive.')
+            if (version <= EXACT_EXTRUDED_FACE_SECTION_ARCHIVE
+                    and (_advanced_projection_archive_version(manifest) == EXACT_EXTRUDED_FACE_SECTION_ARCHIVE)
+                    != (version == EXACT_EXTRUDED_FACE_SECTION_ARCHIVE)):
+                raise ValueError('Unsupported Exact Extruded Face Intersection archive.')
+            if (version <= EXACT_AFFINE_SKETCH_SECTION_ARCHIVE
+                    and (_advanced_projection_archive_version(manifest) == EXACT_AFFINE_SKETCH_SECTION_ARCHIVE)
+                    != (version == EXACT_AFFINE_SKETCH_SECTION_ARCHIVE)):
+                raise ValueError('Unsupported Exact Sketch Intersection archive.')
+            if (version <= POLYGON_WALL_ARCHIVE
+                    and _uses_polygon_wall_support(manifest) != (version == POLYGON_WALL_ARCHIVE)):
+                raise ValueError('This file uses an unsupported Polygon Loft wall archive.')
+            if (version <= POLYGON_DIRECTION_ARCHIVE
+                    and _uses_polygon_direction(manifest) != (version == POLYGON_DIRECTION_ARCHIVE)):
+                raise ValueError('This file uses an unsupported Polygon Direction archive.')
+            if (version <= CLOSED_CIRCULAR_RAIL_ARCHIVE
+                    and _uses_closed_circular_rail(manifest) != (version == CLOSED_CIRCULAR_RAIL_ARCHIVE)):
+                raise ValueError('This file uses an unsupported Closed Circular Rail archive.')
+            if (version <= PLANAR_NORMAL_RAIL_ARCHIVE
+                    and _uses_planar_normal_rail(manifest) != (version == PLANAR_NORMAL_RAIL_ARCHIVE)):
+                raise ValueError('This file uses an unsupported exact Normal Rail archive.')
+            if (version <= SPATIAL_RAIL_ROTATION_ARCHIVE
+                    and _uses_spatial_rail_rotation(manifest) != (version == SPATIAL_RAIL_ROTATION_ARCHIVE)):
+                raise ValueError('This file uses an unsupported spatial rail rotation archive.')
+            if (version <= CIRCULAR_CHAIN_ARCHIVE
+                    and _uses_circular_guide_chain(manifest) != (version == CIRCULAR_CHAIN_ARCHIVE)):
+                raise ValueError('This file uses an unsupported circular Sweep chain archive.')
+            if (version <= PERIODIC_FIT_CURVATURES_ARCHIVE and
+                    has_periodic_fit_curvatures_manifest(manifest) != (version == PERIODIC_FIT_CURVATURES_ARCHIVE)):
+                raise ValueError('Invalid periodic fit curvature archive version.')
+            if (version <= PERIODIC_FIT_TANGENTS_ARCHIVE and
+                    has_periodic_fit_tangents_manifest(manifest) != (version == PERIODIC_FIT_TANGENTS_ARCHIVE)):
+                raise ValueError('Invalid periodic fit tangent archive version.')
             if (version <= MIXED_FIT_HANDLES_ARCHIVE and
                     has_mixed_fit_handles(_snapshot_graph_records(manifest)) != (version == MIXED_FIT_HANDLES_ARCHIVE)):
                 raise ValueError('Invalid mixed endpoint/interior fit spline handle data version in snapshot.')
@@ -2724,6 +2943,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SHELL_REGION_SET_ARCHIVE_VERSION
                     and has_shell_region_bookmarks(manifest.get('view')) != (version == SHELL_REGION_SET_ARCHIVE_VERSION)):
                 raise ValueError('Invalid shell region selection set archive version.')
+            if (version <= EXTRUSION_SHELL_REGION_ARCHIVE and
+                    has_extrusion_shell_region_bookmarks(manifest.get('view')) != (version == EXTRUSION_SHELL_REGION_ARCHIVE)):
+                raise ValueError('Invalid extrusion shell selection archive version.')
             if (version <= LOFT_SHELL_REGION_ARCHIVE and
                     has_loft_shell_region_bookmarks(manifest.get('view')) != (version == LOFT_SHELL_REGION_ARCHIVE)):
                 raise ValueError('Invalid ruled loft shell selection archive version.')

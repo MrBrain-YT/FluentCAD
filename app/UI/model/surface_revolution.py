@@ -8,6 +8,8 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve
 
 REVOLUTION_MODE = 'revolution_mode'
 REVOLUTION_MODES = ('arc', 'full')
+SPLINE_SURFACE_REVOLVE = 'native_spline_revolution'
+SPLINE_SURFACE_REVOLVE_ARCHIVE = 461
 _TOL = 1.e-7
 
 
@@ -55,3 +57,35 @@ def arc_meridian_mean_radius(edge, sketch_plane, axis):
     if not math.isfinite(radial_mean) or radial_mean <= _TOL:
         raise ValueError('The arc has no valid mean radius about the selected axis.')
     return radial_mean
+
+
+
+def spline_surface_revolve_used(selection):
+    if SPLINE_SURFACE_REVOLVE not in selection:
+        return False
+    if selection[SPLINE_SURFACE_REVOLVE] is not True or selection.get(REVOLUTION_MODE) not in (None,'full'):
+        raise ValueError('Invalid spline Surface Revolve archive settings.')
+    return True
+
+
+def spline_meridian_mean_radius(edge, sketch_plane, axis):
+    """Certify a positive native meridian and independently integrate r ds."""
+    from UI.model.parallel_sweep_native import _spans
+    from UI.model.native_spline_integrals import native_spline_moments
+
+    direction=axis.direction.normalized()
+    if (abs(sketch_plane.z_dir.dot(direction))>1.e-9
+            or abs((axis.position-sketch_plane.origin).dot(sketch_plane.z_dir))>_TOL):
+        raise ValueError('The spline and construction axis must lie in the same plane.')
+    radial=direction.cross(sketch_plane.z_dir).normalized()
+    if (edge.position_at(0.)-axis.position).dot(radial)<0.:
+        radial=-radial
+    origin = axis.position
+    for span in _spans((edge,)):
+        if any((pole-origin).dot(radial)<=_TOL for pole in span.poles):
+            raise ValueError('The whole spline must stay on one side of the axis without touching it.')
+    length, moment = native_spline_moments(edge,lambda point:(point-origin).dot(radial))
+    if length <= _TOL:
+        raise ValueError('The spline meridian length could not be verified.')
+    # The caller multiplies by the edge length in the established API.
+    return moment/edge.length

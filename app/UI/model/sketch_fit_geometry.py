@@ -8,7 +8,7 @@ def has_edited_fit_geometry(entity):
     """The basic constraint/slot evaluator cannot reconstruct these variants."""
     return entity.get('type') == 'fit_spline' and any(
         field in entity for field in ('fit_parameters', 'fit_end_tangents', 'fit_closed',
-                                     'fit_interior_tangents', 'fit_curvatures', 'fit_period'))
+                                     'fit_interior_tangents', 'fit_curvatures', 'fit_period', 'fit_periodic_tangents', 'fit_periodic_curvatures'))
 
 
 def local_fit_curve(points, entity):
@@ -19,6 +19,16 @@ def local_fit_curve(points, entity):
 
     base = fit_spline(points, entity.get('fit_parameters'), entity.get('fit_end_tangents'),
                       closed=entity.get('fit_closed', False), period=entity.get('fit_period'))
+    if 'fit_periodic_tangents' in entity or 'fit_periodic_curvatures' in entity:
+        from UI.model.sketch_fit_periodic_basis import curve_with_periodic_derivatives
+        from UI.model.sketch_fit_periodic_curvature import periodic_curvature_slots
+        from UI.model.sketch_fit_periodic_tangent import periodic_tangent_slots
+
+        periodic = (periodic_tangent_slots(entity['fit_periodic_tangents'], len(points), 2)
+                    if 'fit_periodic_tangents' in entity else ())
+        periodic_curvature = (periodic_curvature_slots(entity['fit_periodic_curvatures'], len(points))
+                              if 'fit_periodic_curvatures' in entity else ())
+        return curve_with_periodic_derivatives(base, periodic, periodic_curvature)
     tangents = fitted_tangent_slots(entity['fit_interior_tangents'], len(points), 2) if 'fit_interior_tangents' in entity else ()
     curvatures = fitted_curvature_slots(entity['fit_curvatures'], len(points)) if 'fit_curvatures' in entity else ()
     return curve_with_interior_derivatives(base, tangents, curvatures)
@@ -32,12 +42,14 @@ def transform_fit_geometry(entity, names, *, angle=0., factor=1.):
         theta = np.radians(angle)
         cosine, sine = np.cos(theta), np.sin(theta)
         rotation = np.asarray([[cosine, -sine], [sine, cosine]])
-        for key in ('fit_end_tangents', 'fit_interior_tangents'):
+        for key in ('fit_end_tangents', 'fit_interior_tangents', 'fit_periodic_tangents'):
             if key in entity:
                 entity[key] = [None if value is None else (factor * (rotation @ value)).tolist()
                                for value in entity[key]]
-    if factor != 1. and 'fit_curvatures' in entity:
-        entity['fit_curvatures'] = [None if value is None else value / factor for value in entity['fit_curvatures']]
+    if factor != 1.:
+        for key in ('fit_curvatures', 'fit_periodic_curvatures'):
+            if key in entity:
+                entity[key] = [None if value is None else value / factor for value in entity[key]]
 
 
 MIXED_FIT_HANDLES_ARCHIVE = 326

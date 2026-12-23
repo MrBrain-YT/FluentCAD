@@ -4,7 +4,7 @@ from dataclasses import replace
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.operation_fields import clear_selection_button, preview_checkbox
+from UI.main.operation_fields import CheckedSelectionInput, clear_selection_button, preview_checkbox
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.pipe_distance_handle import PipeDistanceHandle
 from UI.main.timeline_preview import TimelinePreview
@@ -185,7 +185,8 @@ class PipeDialog(QtWidgets.QDialog):
             item = QtWidgets.QListWidgetItem(f'Body {i + 1}', self.bodies)
             item.setData(QtCore.Qt.ItemDataRole.UserRole, body_id)
             item.setCheckState(QtCore.Qt.CheckState.Checked if body_id in saved else QtCore.Qt.CheckState.Unchecked)
-        form.addRow(tr('Affected bodies'), self.bodies)
+        self.body_input = CheckedSelectionInput(self, tr, 'Affected bodies', self.bodies, self._schedule)
+        form.addRow(tr('Affected bodies'), self.body_input)
         self.message = QtWidgets.QLabel(self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -421,6 +422,8 @@ class PipeDialog(QtWidgets.QDialog):
                 params['body_ids'] = [
                     self.bodies.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(self.bodies.count())
                     if self.bodies.item(i).checkState() == QtCore.Qt.CheckState.Checked]
+                if not params['body_ids']:
+                    raise ValueError('Select affected bodies.')
         return params
 
     def _station_plane(self, params, edges, source_id):
@@ -458,7 +461,7 @@ class PipeDialog(QtWidgets.QDialog):
         self._clear_preview()
         self.distance_handle.hide()
         self.form.setRowVisible(self.thickness, self.hollow.isChecked())
-        self.form.setRowVisible(self.bodies,self._model_operation()!='new_body' and not self.component_boolean)
+        self.form.setRowVisible(self.body_input,self._model_operation()!='new_body' and not self.component_boolean)
         self.form.setRowVisible(self.component_target,self._model_operation()!='new_body' and self.component_boolean)
         creating_component = self.operation.currentData() == 'new_component'
         self.form.setRowVisible(self.component_name, creating_component)

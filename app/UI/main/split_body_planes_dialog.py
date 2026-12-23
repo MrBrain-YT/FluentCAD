@@ -7,6 +7,7 @@ import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.operation_fields import ClearableChoiceInput, clear_selection_button, preview_checkbox
 from UI.main.timeline_preview import TimelinePreview
 from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -58,7 +59,7 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
                 raise ValueError('Component Split Body requires a body owned by this occurrence.')
         self.start=editing or Feature.create(translate('Split Body by Planes'),'split_body',{},self.source_id)
         self.setWindowTitle(translate('Edit Split Body by Planes' if editing else 'Split Body by Planes'))
-        self.value=None
+        self.value=self.partition=None
         self.preview_actors=[]
         self.original_actor=self.manager.plotter.actors.get('main_part')
         self.original_visible=self.original_actor.GetVisibility() if self.original_actor is not None else None
@@ -87,8 +88,9 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             if authored not in visible:
                 authored=visible[0] if len(visible)==1 else None
         self.target.setCurrentIndex(max(0,self.target.findData(authored)))
-        self.target.setEnabled(saved is None)
-        form.addRow(translate('Body to split'),self.target)
+        self.target_input = ClearableChoiceInput(self, translate, 'Body to split', self.target)
+        self.target_input.setEnabled(saved is None)
+        form.addRow(translate('Body to split'), self.target_input)
 
         self.catalog=QtWidgets.QComboBox()
         self.catalog.setObjectName('splitPlanesCatalog')
@@ -107,7 +109,8 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             if local not in visible:
                 continue
             self.catalog.addItem(f'{translate("Body")} {local+1} · {translate("Face")} {i+1}',i)
-        form.addRow(translate('Splitting plane'),self.catalog)
+        self.catalog_input = ClearableChoiceInput(self, translate, 'Splitting plane', self.catalog)
+        form.addRow(translate('Splitting plane'), self.catalog_input)
         self.offset=ExpressionSpinBox()
         self.offset.setObjectName('splitPlanesOffset')
         self.offset.setRange(-1.e6,1.e6)
@@ -128,7 +131,11 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
         self.rows=QtWidgets.QListWidget()
         self.rows.setAccessibleName(translate('Reviewed splitting planes'))
         self.rows.setMaximumHeight(112)
-        main.addWidget(self.rows)
+        review = QtWidgets.QHBoxLayout()
+        review.addWidget(self.rows, 1)
+        self.clear_planes = clear_selection_button(self, translate, 'Reviewed splitting planes', self._clear_planes)
+        review.addWidget(self.clear_planes, 0, QtCore.Qt.AlignTop)
+        main.addLayout(review)
         self.tools=[]
         for record in editing.parameters[MULTI_PLANE_SPLIT]['tools'] if editing else ():
             self.tools.append(record)
@@ -140,6 +147,8 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
         self.error.setTextFormat(QtCore.Qt.PlainText)
         self.error.setWordWrap(True)
         main.addWidget(self.error)
+        self.show_preview = preview_checkbox(self, translate, self._toggle_preview)
+        main.addWidget(self.show_preview)
         self.buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok|QtWidgets.QDialogButtonBox.Cancel)
         self.ok=self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         main.addWidget(self.buttons)
@@ -190,6 +199,15 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
         same_reference = row and current == self.tools[self.rows.currentRow()]['plane']
         self.replace.setEnabled(choice and row and (not editing_owned or same_reference))
         self.remove.setEnabled(row and not editing_owned)
+        self.clear_planes.setEnabled(bool(self.tools) and not editing_owned)
+
+    def _clear_planes(self):
+        if not self.clear_planes.isEnabled():
+            return
+        self.tools.clear()
+        with QtCore.QSignalBlocker(self.rows):
+            self.rows.clear()
+        self.refresh()
 
     def _save_plane(self, replacing, _checked=False):
         selection=self.catalog.currentData()
@@ -263,10 +281,19 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
         hidden=getattr(self.owner,'hidden_extrude_body_ids',lambda: ())() or ()
         return self.names[i] in hidden
 
+    def _toggle_preview(self):
+        if not self._active():
+            self.refresh()
+            return
+        self.clear(render=False)
+        if self.show_preview.isChecked() and self.partition is not None:
+            self._show(self.partition)
+        self.manager.plotter.render()
+
     def refresh(self):
         self._sync_controls()
         self.ok.setEnabled(False)
-        self.value=None
+        self.value=self.partition=None
         self.clear(render=False)
         self.error.clear()
         if not self._active():
@@ -295,11 +322,13 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
                                for plane, normal in zip(partition.planes, normals, strict=True)):
                             raise ValueError('The splitting plane reversed its reviewed side. Review the split again.')
                 self.value=replace(self.start,parameters=args)
-                self._show(partition)
+                self.partition = partition
+                if self.show_preview.isChecked():
+                    self._show(partition)
                 self.error.setText(self.text('{count} closed solids in this split.').format(count=len(partition.signatures)))
                 self.ok.setEnabled(True)
             except (ValueError,RuntimeError) as error:
-                self.value=None
+                self.value=self.partition=None
                 self.clear(render=False)
                 self.error.setText(self.text(str(error)))
         self.manager.plotter.render()

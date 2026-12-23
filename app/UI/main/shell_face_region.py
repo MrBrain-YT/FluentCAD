@@ -113,6 +113,8 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
     def _face_caption(self, face, identity):
         if identity in self.topology.loft_spans:
             return self.t('Loft span {index}').format(index=self.topology.loft_spans[identity])
+        if identity in self.topology.extrusion_spans:
+            return self.t('Extrusion span {index}').format(index=self.topology.extrusion_spans[identity])
         return self.t('Face {index}: {source}').format(index=face + 1, source=self.graph.feature_name(identity))
 
     def current(self):
@@ -324,7 +326,11 @@ def select_shell_region(owner, identity):
     if selected is None or not manager.project_selection.select_shell_region(selected, topology):
         return False
     owner.model_browser.sync_scene_selection()
-    summary = ('Selected {count} shell face(s). Unstitch Faces as Copies uses this selection.'
-               if topology.can_unstitch else 'Selected {count} ruled loft face(s).')
+    if topology.can_unstitch:
+        summary = 'Selected {count} shell face(s). Unstitch Faces as Copies uses this selection.'
+    elif topology.extrusion_spans:
+        summary = 'Selected {count} extruded shell face(s).'
+    else:
+        summary = 'Selected {count} ruled loft face(s).'
     owner.report_status(tr(summary).format(count=len(selected.faces)))
     return True

@@ -17,7 +17,8 @@ def fit_curve_dependency(ref, index, names):
     return any(fit_curve_dependency(child, index, names) for child in ref)
 
 
-def insertion_source(graph, sketch_id, index, *, inserting=True, allow_interior=False, allow_closed=False, allow_profile_tangent=False):
+def insertion_source(graph, sketch_id, index, *, inserting=True, allow_interior=False, allow_closed=False,
+                     allow_profile_tangent=False, allow_periodic_tangent=False):
     feature = next((item for item in graph.features if item.id == sketch_id), None)
     if feature is None or feature.kind != 'planar_sketch' or sketch_id not in graph.results:
         raise ValueError('Edit a native planar fit-point spline first.')
@@ -33,24 +34,36 @@ def insertion_source(graph, sketch_id, index, *, inserting=True, allow_interior=
         raise ValueError('Select an open named fit-point spline with room for this edit.')
     if entity.get('fit_interior_tangents') is not None and not allow_interior:
         raise ValueError('Deactivate interior tangent handles before editing the fit points or endpoints.')
+    if 'fit_periodic_curvatures' in entity and not allow_periodic_tangent:
+        raise ValueError('Remove periodic curvature targets before changing the authored fit points.')
+    if 'fit_periodic_tangents' in entity and not allow_periodic_tangent:
+        raise ValueError('Deactivate periodic tangent handles before changing the authored fit points.')
     if 'fit_curvatures' in entity and not allow_interior:
         raise ValueError('Remove interior curvature targets before editing the fit points or endpoints.')
     from UI.model.sketch_curve_blend import blend_source_dependency
     if inserting and any(blend_source_dependency(entity, other) for other in params['entities']):
         raise ValueError('Remove the associative Blend before changing its source fit points.')
     sketch = graph.results[sketch_id]
-    has_other_boundaries = any(not other.get('construction') for i, other in enumerate(params['entities']) if i != index)
+    from UI.model.fit_profile_apertures import is_fit_aperture
+
+    has_other_boundaries = any(not other.get('construction')
+                               and not (allow_periodic_tangent and is_fit_aperture(other))
+                               for i, other in enumerate(params['entities']) if i != index)
     linked_boundaries = sketch.linked_edges or sketch.detached_edges
-    profile_tangent=bool(allow_profile_tangent and not closed and sketch.profiles
-                         and not entity.get('fit_interior_tangents') and not entity.get('fit_curvatures'))
-    if profile_tangent:
-        from UI.model.sketch_fit_profile_tangent import certify_profile_tangent,validate_profile_consumers
-        key=certify_profile_tangent(sketch,params['entities'],index)
-        validate_profile_consumers(graph,sketch_id,key)
+    profile_tangent = bool(allow_profile_tangent and not inserting and not closed and sketch.profiles)
+    periodic_tangent = bool(allow_periodic_tangent and not inserting and closed and sketch.profiles)
+    if profile_tangent or periodic_tangent:
+        from UI.model.sketch_fit_profile_tangent import certify_profile_tangent, validate_profile_consumers
+        from UI.model.sketch_fit_periodic_tangent import certify_periodic_fit_profile
+
+        certify = certify_periodic_fit_profile if periodic_tangent else certify_profile_tangent
+        key = certify(sketch, params['entities'], index)
+        validate_profile_consumers(graph, sketch_id, key)
     if (entity.get('curve_spans') or getattr(sketch.tools[index], 'corner_limits', {})
-            or (closed and (has_other_boundaries or linked_boundaries or len(sketch.profiles) > 1))
+            or (closed and (has_other_boundaries or linked_boundaries
+                               or len(sketch.profiles) > 1 and not periodic_tangent))
             or (not closed and sketch.profiles and not profile_tangent)
-            or (not profile_tangent and any(item.id != sketch_id and sketch_id in feature_dependencies(item)
+            or (not (profile_tangent or periodic_tangent) and any(item.id != sketch_id and sketch_id in feature_dependencies(item)
                                       for item in graph.features))
             or any(params.get(key) for key in ('offsets', 'patterns', 'mirrors', 'corners'))
             or any(other.get('curve') == index or index in other.get('curves', ())

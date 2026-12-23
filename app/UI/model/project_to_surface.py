@@ -80,11 +80,16 @@ PARALLEL_CURVE_MODES = ('normal_curve', 'vector_curve')
 ANALYTIC_INTERSECTION_MODES = ('intersection', 'intersection_cylinder', 'intersection_sphere', 'intersection_cone')
 _CURTAIN_TARGET_MODES = {kind: 'curtain_' + kind.name.lower() for kind in CURTAIN_KINDS}
 CURTAIN_MODES = tuple(_CURTAIN_TARGET_MODES.values())
+from UI.model.exact_affine_sketch_section import (
+    EXACT_AFFINE_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION, exact_affine_sketch_intersection,
+    exact_extruded_face_intersection,
+)
+
 SKETCH_PAIR = 'curtain_sketch'
 SKETCH_PAIR_GROUP = 'curtain_sketch_group'
 FACE_PAIR_GROUP = 'section_face_pair'
-FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_SPLINE_FACE_PAIR_MODES)
-SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP)
+FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_SPLINE_FACE_PAIR_MODES, EXACT_EXTRUDED_FACE_SECTION)
+SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION)
 _CURTAIN_GROUP_TARGET_MODES = {kind: mode + '_group' for kind, mode in _CURTAIN_TARGET_MODES.items()}
 CURTAIN_GROUP_MODES = tuple(_CURTAIN_GROUP_TARGET_MODES.values())
 FREEFORM_SECTION_MODES = tuple(_CURTAIN_TARGET_MODES[kind] for kind in FREEFORM_SECTION_KINDS) + tuple(
@@ -93,7 +98,7 @@ GENERATED_SECTION_MODES=tuple(_CURTAIN_TARGET_MODES[kind] for kind in GENERATED_
     _CURTAIN_GROUP_TARGET_MODES[kind] for kind in GENERATED_SECTION_KINDS)
 
 EXACT_SPLINE_SECTION_MODES = (*EXACT_SPLINE_CURTAIN_MODES, *EXACT_OPENED_CURTAIN_MODES)
-SECTION_GROUP_MODES = (*EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
+SECTION_GROUP_MODES = (*EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES,
                       *EXACT_SPLINE_SECTION_MODES, *SKETCH_PAIR_MODES, *FACE_PAIR_MODES)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
@@ -757,6 +762,12 @@ def validate_surface_projection(link):
                 branch['closed'] or any(kind not in ('BEZIER', 'BSPLINE') for kind in branch['types'])
                 for branch in topology):
             raise ValueError('The exact spline section must keep open native spline branches.')
+        if mode == EXACT_AFFINE_SKETCH_SECTION and len(topology) != 1:
+            raise ValueError('Exact Sketch Intersection needs one connected open native section.')
+        if mode in (EXACT_AFFINE_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION) and any(
+                branch['closed'] or any(kind not in ('LINE', 'BEZIER', 'BSPLINE') for kind in branch['types'])
+                for branch in topology):
+            raise ValueError('Exact Sketch Intersection needs open native sections.')
         if mode in ROUND_SPLINE_MODES:
             expected = 'CIRCLE' if mode.endswith(('_sphere', '_torus')) else 'LINE'
             if (len(topology) != 1 or topology[0]['types'] != [expected]
@@ -872,8 +883,11 @@ def _require_named_section_curves(link, sketch, other_sketch):
 def _pair_group(link, sketch, other_sketch, *, creating=False):
     source, other = _require_named_section_curves(link, sketch, other_sketch)
     try:
-        pieces = intersect_two_sketch_curves(source, tuple(sketch.plane.z_dir), other,
-                                            tuple(other_sketch.plane.z_dir), all_pieces=True)
+        if link['direction_mode'] == EXACT_AFFINE_SKETCH_SECTION:
+            pieces = exact_affine_sketch_intersection(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir)
+        else:
+            pieces = intersect_two_sketch_curves(source, tuple(sketch.plane.z_dir), other,
+                                                tuple(other_sketch.plane.z_dir), all_pieces=True)
         return _section_geometry(link, pieces, sketch.plane, creating=creating)
     except SurfaceProjectionReferenceLost:
         raise
@@ -932,11 +946,12 @@ def _planar_closest_group(link, source, plane, face, *, creating=False):
 
 
 def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sketch, other_key, *, link_id=None,
-                                   all_pieces=False):
+                                   all_pieces=False, exact_affine=False):
+    mode = EXACT_AFFINE_SKETCH_SECTION if exact_affine else SKETCH_PAIR_GROUP if all_pieces else SKETCH_PAIR
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'sketch_curve',
             'source_id': source_id, 'curve': key, 'target_sketch': {'feature_id': target_id, 'curve': other_key},
-            'direction_mode': SKETCH_PAIR_GROUP if all_pieces else SKETCH_PAIR}
-    if all_pieces:
+            'direction_mode': mode}
+    if mode in (SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION):
         geometry = _pair_group(link, sketch, other_sketch, creating=True)
         validate_surface_projection(link)
         return link, geometry
@@ -994,7 +1009,9 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
         mode = link['direction_mode']
-        if mode in EXACT_SPLINE_FACE_PAIR_MODES:
+        if mode == EXACT_EXTRUDED_FACE_SECTION:
+            pieces = exact_extruded_face_intersection(first, second)
+        elif mode in EXACT_SPLINE_FACE_PAIR_MODES:
             pieces = exact_plane_spline_face_pair(first, second, weighted=mode in EXACT_WEIGHTED_PAIR_MODES,
                                                    planar_region=mode in EXACT_SPLINE_REGION_PAIR_MODES)
         else:
@@ -1010,15 +1027,17 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
 
 def make_face_pair_intersection(source_id, source_shape, source_names, face_index,
                                 target_id, target_shape, target_names, target_index, *, link_id=None,
-                                exact_spline=False, preserve_exact_pair=None):
+                                exact_spline=False, preserve_exact_pair=None, exact_extruded=False):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
+    if (type(exact_extruded) is not bool or exact_extruded and (exact_spline or preserve_exact_pair is not None)):
+        raise ValueError('Choose one exact face section mode.')
     if (type(exact_spline) is not bool or preserve_exact_pair is not None
             and (not exact_spline or preserve_exact_pair not in EXACT_SPLINE_FACE_PAIR_MODES)):
         raise ValueError('Relink must keep the original exact face section mode.')
     source_ref = _pin_section_face(source_id, source_shape, source_names, face_index)
     target_ref = _pin_section_face(target_id, target_shape, target_names, target_index)
-    mode = FACE_PAIR_GROUP
+    mode = EXACT_EXTRUDED_FACE_SECTION if exact_extruded else FACE_PAIR_GROUP
     if exact_spline:
         first = projection_support_faces(source_shape)[face_index]
         second = projection_support_faces(target_shape)[target_index]
@@ -1043,7 +1062,7 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
     source = dict(named(sketch)).get(link['curve'])
     if source is None:
         raise SurfaceProjectionReferenceLost('The selected named sketch curve is missing or ambiguous.')
-    if mode == SKETCH_PAIR_GROUP:
+    if mode in (SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION):
         return _pair_group(link, sketch, target_shape)
     if mode == SKETCH_PAIR:
         other = dict(named_surface_projection_curves(target_shape)).get(link['target_sketch']['curve'])

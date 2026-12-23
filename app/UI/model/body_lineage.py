@@ -39,7 +39,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         return ()
     output = list(result.solids())
     parent_id = feature.input_id
-    if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_axial_surface_shell', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         parent_id = feature.parameters.get('base_id')
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
@@ -114,7 +114,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
             raise ValueError(f'{feature.kind.title()} New Body did not preserve the existing bodies.')
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, f'body:{feature.id}')
-    if feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_freeform_surface', 'thicken_axial_surface_shell', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         from UI.model.surface_body import thicken_cut_target
         if feature.kind in ('thicken_round_surface', 'thicken_toroidal_surface'):
             from UI.model.round_surface_thicken import round_thicken_cut_target
@@ -123,6 +123,10 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         else:
             target = (cylindrical_thicken_cut_target(feature.parameters) if feature.kind == CYLINDRICAL_THICKEN_CUT_KIND
                       else thicken_cut_target(feature.parameters) if feature.kind == 'thicken_surface' else None)
+        if feature.kind == 'thicken_axial_surface_shell':
+            from UI.model.axial_wall_boolean import axial_wall_operation
+
+            _op, target = axial_wall_operation(feature.parameters)
         if target is not None:
             index = resolve_solid_body_reference(target, inputs, input_names)
             if (len(output) != len(inputs) or len(input_names) != len(inputs)

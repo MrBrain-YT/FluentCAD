@@ -137,7 +137,7 @@ from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_E
                                    boundary_patch_references, interior_patch_point_id, interior_patch_two_ids, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
                                    planar_stitch_second_id,
-                                   resolve_planar_extend_edge, resolve_surface_segment,
+                                   resolve_planar_extend_edge, resolve_surface_extrusion_segment, SPLINE_SURFACE_EXTRUDE,
                                    surface_loft_orientation, surface_loft_section, surface_revolution_segment,
                                    surface_sweep_path, trim_surface_profile, unstitch_surface_face)
 from UI.model.geometry_references import make_reference
@@ -1439,6 +1439,18 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == 'offset_axial_surface_shell':
+            from UI.main.axial_surface_range import open_axial_surface_offset
+
+            return None if from_preview else lambda: open_axial_surface_offset(self, edit_id=feature.id)
+        if feature.kind == 'extend_axial_surface_shell':
+            from UI.main.axial_surface_range import open_axial_surface_range
+
+            return None if from_preview else lambda: open_axial_surface_range(self, edit_id=feature.id)
+        if feature.kind == 'thicken_axial_surface_shell':
+            from UI.main.axial_surface_wall import open_axial_surface_wall
+
+            return None if from_preview else lambda: open_axial_surface_wall(self, edit_id=feature.id)
         if feature.kind == SPHERE_OFFSET_KIND:
             return None if from_preview else lambda: self.open_spherical_offset(edit_id=feature.id)
         if feature.kind == TORUS_OFFSET_KIND:
@@ -2516,7 +2528,8 @@ class LayoutManager:
                                  hidden_surface_ids=getattr(getattr(self,'surface_body_scene',None),'hidden',()), translate=translate)
         else:
             from UI.main.profile_operation_history import ProfileOperationHistory
-            history = ProfileOperationHistory(manager, feature, hidden_body_ids=self.hidden_extrude_body_ids())
+            history = ProfileOperationHistory(manager, feature, hidden_body_ids=self.hidden_extrude_body_ids(),
+                                              translate=getattr(getattr(self, 'shell_language', None), 'text', None))
             try:
                 dialog = history.dialog(self.window)
             except Exception:
@@ -2719,6 +2732,18 @@ class LayoutManager:
             return self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == 'offset_axial_surface_shell':
+            from UI.main.axial_surface_range import open_axial_surface_offset
+
+            return open_axial_surface_offset(self, edit_id=feature.id)
+        if feature.kind == 'extend_axial_surface_shell':
+            from UI.main.axial_surface_range import open_axial_surface_range
+
+            return open_axial_surface_range(self, edit_id=feature.id)
+        if feature.kind == 'thicken_axial_surface_shell':
+            from UI.main.axial_surface_wall import open_axial_surface_wall
+
+            return open_axial_surface_wall(self, edit_id=feature.id)
         if feature.kind == SPHERE_OFFSET_KIND:
             return self.open_spherical_offset(edit_id=feature.id)
         if feature.kind == TORUS_OFFSET_KIND:
@@ -3578,29 +3603,42 @@ class LayoutManager:
         return True
 
     def open_extrude_surface(self, *, edit_id=None):
+        from UI.model.surface_extrude_chain import SURFACE_EXTRUDE_CHAIN, prepare_surface_extrusion_chain
+        from UI.model.surface_extrude_extent import SURFACE_EXTRUDE_EXTENT
+        from UI.main.surface_extrude_targets import SurfaceExtrudeSolidPicker, available_extrusion_targets
+
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose = 'Select exactly one visible line segment or circular arc from a saved planar sketch.'
+        choose = 'Select one open sketch curve or a connected chain from the same saved sketch.'
         if graph is None:
             self.report_status(translate(choose))
             return False
         editing = None
+        chain = None
+        extent = None
+        segment_key = None
+        spline = False
         if edit_id is None:
             profiles, curves = manager.selected_sketch_operation_inputs()
-            if profiles or len(curves) != 1:
+            if profiles or not curves or len({source for source, _ in curves}) != 1:
                 self.report_status(translate(choose))
                 return False
-            source_id, segment_key = curves[0]
+            source_id = curves[0][0]
             # A preselection may refer to a constant closed circle, auxiliary
             # curve, or an inline/derived edge. Validate before opening the dialog.
             if not any(item.id == source_id and item.kind == 'planar_sketch' for item in graph.features):
                 self.report_status(translate(choose))
                 return False
             try:
-                resolve_surface_segment(graph.results.get(source_id), segment_key)
+                sketch = graph.results.get(source_id)
+                if len(curves) == 1:
+                    segment_key = curves[0][1]
+                    _, spline = resolve_surface_extrusion_segment(sketch,segment_key)
+                else:
+                    chain = prepare_surface_extrusion_chain(sketch,tuple(key for _,key in curves))
             except (ValueError, RuntimeError) as exc:
                 self.report_status(translate(str(exc)))
                 return False
@@ -3611,7 +3649,11 @@ class LayoutManager:
             if editing is None or editing.id not in graph.results:
                 return False
             source_id = editing.input_id
-            segment_key, initial = (editing.parameters[key] for key in ('segment_key', 'distance'))
+            initial = editing.parameters.get('distance', 10.)
+            chain = editing.parameters.get(SURFACE_EXTRUDE_CHAIN)
+            extent = editing.parameters.get(SURFACE_EXTRUDE_EXTENT)
+            segment_key = editing.parameters.get('segment_key')
+            spline = editing.parameters.get(SPLINE_SURFACE_EXTRUDE,False)
         source = next(item for item in graph.features if item.id == source_id)
 
         from dataclasses import replace
@@ -3620,24 +3662,41 @@ class LayoutManager:
         authored = editing or Feature.create(translate('Extrude Surface'), EXTRUDE_SURFACE_KIND, {}, source_id)
         baseline = self._model_edit_baseline(manager, graph)
         plotter = manager.plotter
+        targets = available_extrusion_targets(self, graph, source_id, editing, extent, chain, segment_key, translate)
 
         def current():
             return baseline() and manager.plotter is plotter
 
-        def candidate(distance):
+        def candidate(values):
             if not current():
                 raise ValueError('The model changed while editing the surface.')
-            step = replace(authored, parameters={'segment_key': segment_key, 'distance': distance})
+            distance, sides = values
+            params = {'distance': distance} if distance is not None else {}
+            if sides is not None:
+                params[SURFACE_EXTRUDE_EXTENT] = sides
+            if chain is None:
+                params['segment_key'] = segment_key
+            else:
+                params[SURFACE_EXTRUDE_CHAIN] = chain
+            if spline:
+                params[SPLINE_SURFACE_EXTRUDE] = True
+            step = replace(authored, parameters=params)
             draft = graph.replacing(step) if editing else graph.inserting(len(graph.features), [step])
-            if not isinstance(draft.results.get(step.id), SurfaceBody):
+            if not isinstance(draft.results.get(step.id), (SurfaceBody,SewnSurfaceBody)):
                 raise ValueError(draft.blocked.get(step.id) or 'The surface could not be rebuilt.')
             return draft
 
         review = SignedSurfaceReview(plotter, authored.id, current)
-        dialog = ExtrudeSurfaceDialog(candidate, manager.document_units, source.name, initial,
-                                      self.window, preview=review, current=current, translate=translate)
+        picker = SurfaceExtrudeSolidPicker(self, graph, source_id, editing, chain, segment_key, current, translate)
+        dialog = ExtrudeSurfaceDialog(candidate, manager.document_units, source.name, initial, self.window,
+                                      extent=extent, targets=targets, pick_solid=picker.available,
+                                      preview=review, current=current, translate=translate)
+        if picker.available:
+            picker.attach(dialog)
         try:
-            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            outcome = self.exec_viewport_tool(dialog)
+            picker.release()
+            if outcome != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
             if not current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
@@ -3647,6 +3706,7 @@ class LayoutManager:
             if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
                 return False
         finally:
+            picker.release()
             dialog.clear_review()
             dialog.deleteLater()
         self.report_status(translate('Exact surface updated. The sketch was not changed.'))
@@ -3658,14 +3718,14 @@ class LayoutManager:
 
         from UI.main.panel_inputs import run_viewport_tool
         from UI.model.ModelConverter import b123d_to_pro_mesh
-        from UI.model.surface_revolution import REVOLUTION_MODE
+        from UI.model.surface_revolution import REVOLUTION_MODE, SPLINE_SURFACE_REVOLVE
 
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose = 'Select one saved open sketch line or arc, then Shift-click a visible construction axis.'
+        choose = 'Select one saved open sketch line, arc or spline, then Shift-click a visible construction axis.'
         if graph is None:
             self.report_status(translate(choose))
             return False
@@ -3706,12 +3766,15 @@ class LayoutManager:
                 self.report_status(translate(choose))
                 return False
             try:
+                _, spline = resolve_surface_extrusion_segment(graph.results.get(source_id),segment_key)
                 edge, _ = surface_revolution_segment(
-                    graph.results.get(source_id), segment_key, graph.results.get(axis_id), extended=True)
+                    graph.results.get(source_id), segment_key, graph.results.get(axis_id), extended=True,spline=spline)
             except (ValueError, RuntimeError) as exc:
                 self.report_status(translate(str(exc)))
                 return False
             params = {'segment_key': segment_key, 'axis_selection': {'kind': 'datum_axis', 'feature_id': axis_id}}
+            if spline:
+                params[SPLINE_SURFACE_REVOLVE] = True
             default_arc = edge.geom_type == GeomType.CIRCLE
             initial = 90.
             start_full = False
@@ -3726,7 +3789,8 @@ class LayoutManager:
             start_full = params.pop(REVOLUTION_MODE, None) == 'full'
             try:
                 edge, _ = surface_revolution_segment(
-                    graph.results.get(source.id), params['segment_key'], graph.results.get(axis_id), extended=True)
+                    graph.results.get(source.id), params['segment_key'], graph.results.get(axis_id), extended=True,
+                    spline=params.get(SPLINE_SURFACE_REVOLVE,False))
             except (ValueError, RuntimeError) as error:
                 self.report_status(translate(str(error)))
                 return False
@@ -8680,6 +8744,30 @@ class LayoutManager:
         if command.startswith('surface_body_select_region:'):
             from UI.main.shell_face_region import select_shell_region
             return select_shell_region(self, command.removeprefix('surface_body_select_region:'))
+        if command.startswith('surface_body_axial_offset:'):
+            from UI.main.axial_surface_range import open_axial_surface_offset
+
+            return open_axial_surface_offset(self, source_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_axial_offset:'):
+            from UI.main.axial_surface_range import open_axial_surface_offset
+
+            return open_axial_surface_offset(self, edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_axial_range:'):
+            from UI.main.axial_surface_range import open_axial_surface_range
+
+            return open_axial_surface_range(self, source_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_axial_range:'):
+            from UI.main.axial_surface_range import open_axial_surface_range
+
+            return open_axial_surface_range(self, edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_axial_wall:'):
+            from UI.main.axial_surface_wall import open_axial_surface_wall
+
+            return open_axial_surface_wall(self, shell_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_extract_spans:'):
+            from UI.main.extract_generated_span import open_extract_generated_span
+
+            return open_extract_generated_span(self, command.split(':', 1)[1])
         if command.startswith('surface_body_unstitch:'):
             return self.open_unstitch_surface(command.split(':', 1)[1])
         if verb in ('surface_body_trim_parametric_range','surface_body_extend_parametric_range') and separator:
@@ -9739,27 +9827,34 @@ class LayoutManager:
         panel.distance.selectAll()
         return True
 
-    def edit_fit_tangent(self, index, end, *, precise=False, interior=False):
+    def edit_fit_tangent(self, index, end, *, precise=False, interior=False, periodic=False):
         from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
         from UI.model.sketch_fit_tangent_session import HANDLE_SCALE, commit_tangent
         from UI.model.sketch_fit_interior import interior_tangent_graph, interior_source
+        from UI.model.sketch_fit_periodic_tangent import periodic_tangent_graph, periodic_tangent_source
         from UI.model.sketch_fit_geometry import local_fit_curve
         from UI.model.document_units import LENGTH_UNITS
 
         manager = self.action_manager
         try:
             if not precise:
-                manager.start_sketch_fit_tangent(index, end, interior=interior)
+                if periodic:
+                    manager.start_sketch_fit_tangent(index, end, periodic=True)
+                else:
+                    manager.start_sketch_fit_tangent(index, end, interior=interior)
                 return True
             manager._prepare_named_sketch()
             graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
-            if interior:
+            if periodic:
+                _, entity, base, _ = periodic_tangent_source(graph, sketch_id, index, end)
+                station, sign = base.x[end], 1.
+            elif interior:
                 _, entity, base, _ = interior_source(graph, sketch_id, index, end)
                 station, sign = base.x[end], 1.
             else:
                 _, entity, base = tangent_source(graph, sketch_id, index, end)
                 station, sign = base.x[0 if end == 0 else -1], 1. if end == 0 else -1.
-            curve = local_fit_curve(base(base.x), entity)
+            curve = local_fit_curve(base(base.x[:-1] if periodic else base.x), entity)
             dx, dy = sign * curve(station, 1)
             angle = float(np.degrees(np.arctan2(dy, dx)))
             unit = manager.document_units
@@ -9794,8 +9889,9 @@ class LayoutManager:
                 raise ValueError('The sketch changed. Select the fit point again.')
             radians = np.radians(angle)
             derivative = sign * scale * length / HANDLE_SCALE * np.array([np.cos(radians), np.sin(radians)])
-            edit = interior_tangent_graph if interior else tangent_graph
-            commit_tangent(manager, graph, edit(graph, sketch_id, index, end, derivative), interior=interior)
+            edit = periodic_tangent_graph if periodic else interior_tangent_graph if interior else tangent_graph
+            commit_tangent(manager, graph, edit(graph, sketch_id, index, end, derivative),
+                           interior=interior, periodic=periodic)
             return True
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
@@ -9818,9 +9914,10 @@ class LayoutManager:
             manager.status_callback(str(error))
             return False
 
-    def deactivate_spline_tangent(self, index, end, point, *, interior=False):
+    def deactivate_spline_tangent(self, index, end, point, *, interior=False, periodic=False):
         from UI.model.sketch_fit_tangent import remove_tangent_handle
         from UI.model.sketch_fit_interior import interior_tangent_graph
+        from UI.model.sketch_fit_periodic_tangent import periodic_tangent_graph
 
         manager = self.action_manager
         if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
@@ -9829,8 +9926,12 @@ class LayoutManager:
         if graph is None:
             return False
         try:
-            candidate = (interior_tangent_graph(graph, sketch_id, index, end, remove=True) if interior
-                         else remove_tangent_handle(graph, sketch_id, index, end))
+            if periodic:
+                candidate = periodic_tangent_graph(graph, sketch_id, index, end, remove=True)
+            elif interior:
+                candidate = interior_tangent_graph(graph, sketch_id, index, end, remove=True)
+            else:
+                candidate = remove_tangent_handle(graph, sketch_id, index, end)
             return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('point', point),
                 'Deactivate Tangent Handle', 'Remove this tangent handle and keep the previewed spline?',
                 'Tangent handle deactivated.')
@@ -9838,10 +9939,13 @@ class LayoutManager:
             manager.status_callback(str(error))
             return False
 
-    def edit_fit_curvature(self, index, station, point, *, remove=False, drag=False):
+    def edit_fit_curvature(self, index, station, point, *, remove=False, drag=False, periodic=False):
         from UI.model.document_units import LENGTH_UNITS
         from UI.model.sketch_fit_curvature import current_fit_curvature, fit_curvature_graph
+        from UI.model.sketch_fit_periodic_curvature import current_periodic_curvature, periodic_curvature_graph
 
+        curve_edit = periodic_curvature_graph if periodic else fit_curvature_graph
+        read_curvature = current_periodic_curvature if periodic else current_fit_curvature
         manager = self.action_manager
         graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
         if (not manager.sketch_editing or manager.active_tool is not None
@@ -9850,14 +9954,17 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
         try:
             if drag:
-                manager.start_sketch_fit_curvature(index, station)
+                if periodic:
+                    manager.start_sketch_fit_curvature(index, station, periodic=True)
+                else:
+                    manager.start_sketch_fit_curvature(index, station)
                 return True
             if remove:
-                candidate = fit_curvature_graph(graph, sketch_id, index, station, remove=True)
+                candidate = curve_edit(graph, sketch_id, index, station, remove=True)
                 return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('point', point),
                     'Remove Curvature Target…', 'Keep the spline without this curvature target?',
                     'Spline curvature target removed.')
-            current = current_fit_curvature(graph, sketch_id, index, station)
+            current = read_curvature(graph, sketch_id, index, station)
             unit = manager.document_units
             scale = LENGTH_UNITS[unit]
             title = 'Set Fit-Point Curvature…'
@@ -9870,7 +9977,7 @@ class LayoutManager:
                 curvature = float(text.strip().replace(',', '.')) / scale
             except ValueError:
                 raise ValueError('Enter a numeric curvature value.') from None
-            candidate = fit_curvature_graph(graph, sketch_id, index, station, curvature)
+            candidate = curve_edit(graph, sketch_id, index, station, curvature)
             return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('point', point),
                 title, 'Keep the previewed curvature? Fit points and tangent directions stay fixed.',
                 'Spline curvature updated.')
@@ -10140,13 +10247,16 @@ class LayoutManager:
             from UI.model.sketch_fit_tangent import tangent_endpoints
             from UI.model.sketch_fit_interior import INTERIOR_TANGENTS, interior_point_candidates
             from UI.model.sketch_fit_curvature import FIT_CURVATURES
+            from UI.model.sketch_fit_periodic_tangent import PERIODIC_FIT_TANGENTS, periodic_point_candidates
+            from UI.model.sketch_fit_periodic_curvature import PERIODIC_FIT_CURVATURES
             fit_points = removable_fit_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
             if len(fit_points) == 1:
                 menu.addAction('Remove Spline Fit Point…',
                                lambda index=fit_points[0], name=selection[1]: self.remove_spline_fit_point(index, name))
             endpoints = tangent_endpoints(manager.history_edit_graph, manager.history_edit_id, selection[1])
             inner = interior_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
-            if len(endpoints) == 1 and not inner:
+            periodic = periodic_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
+            if len(endpoints) == 1 and not inner and not periodic:
                 index, end = endpoints[0]
                 active = (feature.parameters['entities'][index].get('fit_end_tangents') or [None, None])[end] is not None
                 label = 'Edit Tangent Handle' if active else 'Activate Tangent Handle'
@@ -10156,7 +10266,7 @@ class LayoutManager:
                                    lambda: self.deactivate_spline_tangent(index, end, selection[1]))
                 menu.addAction('Set Tangent Direction and Length…',
                                lambda: self.edit_fit_tangent(index, end, precise=True))
-            if not endpoints and len(inner) == 1:
+            if not endpoints and len(inner) == 1 and not periodic:
                 index, station = inner[0]
                 authored = feature.parameters['entities'][index]
                 slots = authored.get(INTERIOR_TANGENTS)
@@ -10177,6 +10287,27 @@ class LayoutManager:
                 if has_curvature:
                     menu.addAction('Remove Curvature Target…',
                                    lambda: self.edit_fit_curvature(index, station, selection[1], remove=True))
+            if not endpoints and not inner and len(periodic) == 1:
+                index, station = periodic[0]
+                authored = feature.parameters['entities'][index]
+                slots = authored.get(PERIODIC_FIT_TANGENTS)
+                active = slots is not None and slots[station] is not None
+                menu.addAction('Edit Tangent Handle' if active else 'Activate Tangent Handle',
+                               lambda: self.edit_fit_tangent(index, station, periodic=True))
+                menu.addAction('Set Tangent Direction and Length…',
+                               lambda: self.edit_fit_tangent(index, station, precise=True, periodic=True))
+                if active:
+                    menu.addAction('Deactivate Tangent Handle',
+                                   lambda: self.deactivate_spline_tangent(index, station, selection[1], periodic=True))
+                curvatures = authored.get(PERIODIC_FIT_CURVATURES)
+                has_curvature = curvatures is not None and curvatures[station] is not None
+                menu.addAction('Set Fit-Point Curvature…',
+                               lambda: self.edit_fit_curvature(index, station, selection[1], periodic=True))
+                menu.addAction('Edit Curvature Handle' if has_curvature else 'Activate Curvature Handle',
+                               lambda: self.edit_fit_curvature(index, station, selection[1], drag=True, periodic=True))
+                if has_curvature:
+                    menu.addAction('Remove Curvature Target…',
+                                   lambda: self.edit_fit_curvature(index, station, selection[1], remove=True, periodic=True))
             fixed = any(c.get('kind') == 'fixed' and c.get('entities') == [selection[1]]
                         for c in feature.parameters.get('constraints', []))
             menu.addAction('Unfix point' if fixed else 'Fix point', lambda: self.edit_sketch_selection('unfix' if fixed else 'fix'))
@@ -10966,7 +11097,8 @@ class LayoutManager:
             def revolve_selected(index):
                 axis = manager.selected_revolution_axis(index)
                 dialog = RevolveDialog(manager, manager.extrusion_profile_indices() or (index,), self.window, axis=axis,
-                                       allow_active_component=True,hidden_body_ids=self.hidden_extrude_body_ids())
+                                       allow_active_component=True, hidden_body_ids=self.hidden_extrude_body_ids(),
+                                       translate=getattr(getattr(self, 'shell_language', None), 'text', None))
                 self.show_scene_operation(dialog, "Revolve")
             if manager.selected_profile_index is not None:
                 revolve_selected(manager.selected_profile_index)
@@ -12147,6 +12279,7 @@ class LayoutManager:
 
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
+        from UI.model.exact_affine_sketch_section import EXACT_AFFINE_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         title = tr('Intersection Curve from Sketches' if sketch_pair else
@@ -12270,7 +12403,7 @@ class LayoutManager:
                     for key in (source_id, target_id))
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
-                exact = None
+                exact = exact_extruded = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -12278,7 +12411,18 @@ class LayoutManager:
                     panel.form.addRow(exact)
                     exact.toggled.connect(panel.refresh)
 
+                if original is None and 'EXTRUSION' in first_types and 'EXTRUSION' in second_types:
+                    exact_extruded = QtWidgets.QCheckBox(tr('Exact intersection of two spline extrusions'))
+                    exact_extruded.setObjectName('sketchFacePairExactExtrusions')
+                    exact_extruded.setToolTip(tr('Keep every native crossing segment clipped to both finite extrusion faces.'))
+                    panel.form.addRow(exact_extruded)
+                    if exact is not None:
+                        exact_extruded.toggled.connect(lambda active: exact.setEnabled(not active))
+                    exact_extruded.toggled.connect(panel.refresh)
+
                 def settings():
+                    if original_mode == EXACT_EXTRUDED_FACE_SECTION or exact_extruded is not None and exact_extruded.isChecked():
+                        return 'intersection_exact_extruded_pair', None
                     enabled = original_mode in EXACT_SPLINE_FACE_PAIR_MODES or exact is not None and exact.isChecked()
                     return ('intersection_exact_spline_pair' if enabled else 'intersection_group'), None
             elif sketch_pair:
@@ -12292,10 +12436,20 @@ class LayoutManager:
                     all_segments.setToolTip(tr('Keep disconnected curves and pieces separated by a seam as one linked group.'))
                     panel.form.addRow(all_segments)
                     all_segments.toggled.connect(panel.refresh)
+                    exact = QtWidgets.QCheckBox(tr('Exact shared-station sketch intersection'))
+                    exact.setObjectName('sketchIntersectionExactAffine')
+                    exact.setToolTip(tr('Use two curves with matching monotone stations, or independent ranges with linear station progression.'))
+                    panel.form.addRow(exact)
+                    exact.toggled.connect(lambda active: all_segments.setEnabled(not active))
+                    exact.toggled.connect(panel.refresh)
 
                 def settings():
-                    keep_group = (original_mode in SECTION_GROUP_MODES if original else all_segments.isChecked())
-                    return 'intersection_group' if keep_group else 'intersection_sketches', None
+                    if original is None:
+                        return ('intersection_exact_affine_sketch' if exact.isChecked() else
+                                'intersection_group' if all_segments.isChecked() else 'intersection_sketches'), None
+                    if original_mode == EXACT_AFFINE_SKETCH_SECTION:
+                        return 'intersection_exact_affine_sketch', None
+                    return 'intersection_group' if original_mode in SECTION_GROUP_MODES else 'intersection_sketches', None
             elif original:
                 fixed_mode = ('intersection_exact_spline' if original_mode in EXACT_SPLINE_SECTION_MODES
                               else 'intersection_group' if original_mode in CURTAIN_GROUP_MODES

@@ -26,7 +26,7 @@ from UI.model.sweep_guide_certificate import (
     CERTIFIED_GUIDE_SURFACE, certify_native_curved_edges, certify_planar_guide,
 )
 from UI.model.sweep_model_rail import (
-    CIRCULAR_RAIL, MODEL_GUIDE_RAIL, matched_circular_transport, native_guide_references,
+    CIRCULAR_CHAIN_ARCHIVE, CIRCULAR_RAIL, MODEL_GUIDE_RAIL, matched_circular_transport, native_guide_references,
     oriented_native_wire, rebuild_model_guide, validate_model_guide,
 )
 from test_sheet_base_flange import archive_version
@@ -66,6 +66,35 @@ def circle_pair_graph():
     return graph, stock, profile, at(16.), at(9.)
 
 
+def segmented_circle_graph():
+    plane = Feature.create('XY bearing plane', 'datum_plane', {})
+    guide_plane = Feature.create('Parallel rail plane', 'datum_plane', {'origin': [0., 0., 3.]})
+    station = Feature.create('Start meridian', 'datum_plane',
+                             {'origin': [12., 0., 0.], 'normal': [0., -1., 0.], 'x_dir': [1., 0., 0.]})
+    profile = Feature.create('Annular section', 'planar_sketch', {
+        'points': {'C': [0., 0.]},
+        'entities': [{'type': 'circle', 'center': 'C', 'radius': 'outer'},
+                     {'type': 'circle', 'center': 'C', 'radius': .6}],
+    }, station.id)
+
+    def run(name, support, radius, breaks):
+        points, entities = {}, []
+        for i, (start, stop) in enumerate(zip(breaks, breaks[1:])):
+            for key, angle in ((f'p{i}', start), (f'p{i+1}', stop), (f'm{i}', (start + stop) / 2.)):
+                points[key] = [radius * math.cos(math.radians(angle)), radius * math.sin(math.radians(angle))]
+            entities.append({'type': 'arc', 'points': [f'p{i}', f'p{i+1}', f'm{i}']})
+        return Feature.create(name, 'planar_sketch', {'points': points, 'entities': entities}, support.id)
+
+    path = run('Two path arcs', plane, 12., (0., 96., 225.))
+    rail = run('Three guide arcs', guide_plane, 14., (0., 63., 151., 225.))
+    graph = FeatureGraph([plane, guide_plane, station, profile, path, rail], {'travel': '.7', 'outer': 1.8})
+    path_keys = tuple(key for key, _ in sweep_curves({path.id: graph.results[path.id]}))
+    rail_keys = tuple(key for key, _ in sweep_curves({rail.id: graph.results[rail.id]}))
+    section = graph.results[profile.id]
+    annulus = next(i for i, face in enumerate(section.profiles) if face.inner_wires())
+    return graph, profile, annulus, path_keys, rail_keys
+
+
 def model_straight_graph():
     solid = cad.Solid.make_box(4., 3., 10., cad.Plane((8.,0.,0.)))
     stock = frozen('Rail support', solid)
@@ -95,6 +124,40 @@ class CircularGuideGeometryTest(unittest.TestCase):
             caps = [face for face in result.faces() if face.geom_type == cad.GeomType.PLANE and face.inner_wires()]
             self.assertEqual(len(caps),2)
             self.assertTrue(all(abs(cap.area-section.area) < 1.e-7 for cap in caps))
+
+    def test_axially_offset_chains_transport_across_different_internal_stations(self):
+        section = round_section()
+        path = [arc(12., 0., 60.), arc(12., 60., 170.), arc(12., 170., 240.)]
+        rail = [arc(9., 0., 120., height=4.), arc(9., 120., 240., height=4.)]
+        for reverse in (False, True):
+            for fraction in (.2, .5, .91, 1.):
+                with self.subTest(reverse=reverse, fraction=fraction):
+                    ordered = [edge.reversed() for edge in reversed(rail)] if reverse else rail
+                    proof = matched_circular_transport(section, path, ordered)
+                    solid = proof.result(section, fraction)
+                    self.assertAlmostEqual(solid.volume, section.area * 12. * math.radians(240. * fraction), places=6)
+                    caps = [face for face in solid.faces() if face.geom_type == cad.GeomType.PLANE and face.inner_wires()]
+                    end = section.rotate(cad.Axis.Z, 240. * fraction)
+                    self.assertTrue(any(abs(face.intersect(end).area - section.area) < 1.e-6
+                                        for face in caps if face.intersect(end) is not None))
+                    self.assertEqual(len(caps), 2)
+
+    def test_segmented_guides_reject_gaps_kinks_backtracking_and_full_turns(self):
+        section = round_section()
+        path = [arc(12., 0., 80.), arc(12., 80., 240.)]
+        first = arc(16., 0., 120.)
+        cases = [
+            ([first, arc(16., 121., 240.)], 'without any gap'),
+            ([first, arc(16., 120., 240., height=.01)], 'one circular support'),
+            ([first, arc(16., 10., 120.).reversed()], 'reverse or overlap'),
+            ([first, arc(16., 120., 240.), arc(16., 240., 360.)], 'full turn'),
+            ([first, cad.Edge.make_line(first.position_at(1.), (4., 4., 0.))], 'open circular'),
+        ]
+        for rail, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                matched_circular_transport(section, path, rail)
+        with self.assertRaisesRegex(ValueError, 'sixteen'):
+            matched_circular_transport(section, path, [arc(16., a, a + 1.) for a in range(17)])
 
     def test_major_arc_and_backward_spine_recover_the_correct_start(self):
         main = arc(12.,0,236).reversed()
@@ -174,6 +237,39 @@ class NativeSweepGuidePersistenceTest(unittest.TestCase):
                     downgraded.writestr(name,data)
             with self.assertRaisesRegex(ValueError,'Sweep guide archive'):
                 load_snapshot(forged,include_feature_graph=True)
+
+    def test_sketch_arc_chains_keep_archive_links_parameters_and_downgrade_guard(self):
+        graph, profile, index, path, rail = segmented_circle_graph()
+        self.assertEqual((len(path), len(rail)), (2, 3))
+        selection = ActionManager.profile_selection_parameters(graph.results[profile.id], index)
+        step = Feature.create('Segmented guide', 'sweep', {
+            **selection, 'path': list(map(list, path)), 'guide': list(map(list, rail)),
+            CIRCULAR_RAIL: True, 'rail_scaling': 'scale', 'fraction': 'travel',
+        }, profile.id)
+        result = graph.inserting(len(graph.features), [step])
+        self.assertEqual(feature_dependencies(step), {profile.id, path[0][0], rail[0][0]})
+        area = math.pi * (1.8**2 - .6**2)
+        self.assertAlmostEqual(result.latest_solid.volume, area * 12. * math.radians(225. * .7), places=6)
+        with TemporaryDirectory() as loc:
+            saved = Path(loc, 'segmented-sweep.fcad')
+            save_snapshot(saved, result.latest_solid, [], [], feature_graph=result)
+            self.assertEqual(archive_version(saved), CIRCULAR_CHAIN_ARCHIVE)
+            loaded = load_snapshot(saved, include_feature_graph=True)[-1]
+            self.assertEqual(loaded.to_data(), result.to_data())
+            loaded.set_parameters({'travel': '.4', 'outer': 2.1})
+            self.assertAlmostEqual(loaded.latest_solid.volume, math.pi * (2.1**2 - .6**2) * 12.
+                                   * math.radians(225. * .4), places=6)
+            downgraded = Path(loc, 'not-supported.fcad')
+            with ZipFile(saved) as original, ZipFile(downgraded, 'w') as old:
+                for file in original.namelist():
+                    data = original.read(file)
+                    if file == 'manifest.json':
+                        manifest = json.loads(data)
+                        manifest['version'] = CIRCULAR_CHAIN_ARCHIVE - 1
+                        data = json.dumps(manifest).encode()
+                    old.writestr(file, data)
+            with self.assertRaisesRegex(ValueError, 'circular Sweep chain archive'):
+                load_snapshot(downgraded, include_feature_graph=True)
 
     def test_native_line_rail_and_linked_sketch_path_keep_section_dimensions(self):
         graph, stock, section, path_key, rail_index = model_straight_graph()
@@ -385,6 +481,38 @@ class NativeGuideViewportTest(unittest.TestCase):
         self.assertIs(manager.parametric_graph,candidate)
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.parametric_graph.to_data(),starting)
+
+    def test_segmented_sketch_guide_review_commit_and_edit_with_different_breaks(self):
+        graph, profile, index, path, rail = segmented_circle_graph()
+        manager = self.fixture(graph)
+        with patch.object(manager, 'selected_sketch_operation_inputs', return_value=([(profile.id, index)], list(path))):
+            dialog = SweepDialog(manager)
+        self.addCleanup(dispose_viewport_test_widget, dialog)
+        dialog.toggle_guide()
+        for key in rail:
+            self.pick(dialog, key)
+        dialog.exact_round_rail.setChecked(True)
+        dialog.scaling.setCurrentIndex(dialog.scaling.findData('stretch'))
+        dialog.fraction.setValue(.8)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertTrue(dialog.preview is not None and not dialog.preview.GetPickable())
+        candidate, step = dialog.candidate, dialog.edited_feature
+        self.assertEqual(step.parameters['path'], list(map(list, path)))
+        self.assertEqual(step.parameters['guide'], list(map(list, rail)))
+        self.assertTrue(step.parameters[CIRCULAR_RAIL])
+        self.assertIs(manager.parametric_graph, graph)
+        volume = candidate.latest_solid.volume
+        dialog.accept()
+        manager.install_parametric_graph(candidate, record=True)
+        editor = SweepDialog(manager, feature=step)
+        self.addCleanup(dispose_viewport_test_widget, editor)
+        self.assertTrue(editor.exact_round_rail.isChecked())
+        editor.fraction.setValue(.25)
+        self.assertTrue(editor.ok.isEnabled(), editor.message.text())
+        self.assertAlmostEqual(editor.result_shape.volume, volume * .25 / .8, places=6)
+        editor.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
 
     def test_enter_native_rail_mode_clears_preview_apply_and_preserves_hidden_scope(self):
         graph, stock, profile, path_key, rail_index = model_straight_graph()

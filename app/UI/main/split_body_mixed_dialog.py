@@ -6,7 +6,9 @@ import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
-from UI.main.operation_fields import compact_form
+from UI.main.operation_fields import (
+    CheckedSelectionInput, ClearableChoiceInput, clear_selection_button, compact_form, preview_checkbox,
+)
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import resolve_solid_body_reference
@@ -106,10 +108,13 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                   manager.selected_body_index() if len(self.bodies) != 1 else 0)
         self.target.setCurrentIndex(max(0, self.target.findData(chosen)))
         self.batch_mode.setEnabled(self.targets.count() > 1)
-        form.addRow(tr('Body to split'), self.target)
+        self.target_input = ClearableChoiceInput(self, tr, 'Body to split', self.target)
+        self.batch_target_input = CheckedSelectionInput(self, tr, 'Target bodies to split',
+                                                       self.targets, self.targets_changed)
+        form.addRow(tr('Body to split'), self.target_input)
         if self.targets.count() > 1:
             form.addRow('', self.batch_mode)
-        form.addRow(tr('Target bodies to split'), self.targets)
+        form.addRow(tr('Target bodies to split'), self.batch_target_input)
         self.target_form = form
         self.finite_mode = QtWidgets.QCheckBox(tr('Finite native sheets'))
         self.finite_mode.setToolTip(tr('Keep the original sheet trims, including exact curved and stitched sheets.'))
@@ -129,7 +134,8 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                 if isinstance(result,SewnSurfaceBody) or result.face.geom_type not in _SUPPORTED:
                     self.catalog.setItemData(self.catalog.count()-1, True, QtCore.Qt.UserRole+1)
         self.catalog.addItem(tr('Pick a Solid Face'), _PICK_FACE)
-        form.addRow(tr('Splitting tool'), self.catalog)
+        self.catalog_input = ClearableChoiceInput(self, tr, 'Splitting tool', self.catalog)
+        form.addRow(tr('Splitting tool'), self.catalog_input)
         self.pick_face = QtWidgets.QPushButton(tr('Pick face in scene'))
         form.addRow(tr('Face'), self.pick_face)
         self.pick_face.clicked.connect(self.toggle_pick)
@@ -155,12 +161,19 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         self.tool_list = QtWidgets.QListWidget()
         self.tool_list.setAccessibleName(tr('Selected tools'))
         self.tool_list.setMaximumHeight(94)
-        layout.addWidget(self.tool_list)
+        tool_review = QtWidgets.QHBoxLayout()
+        tool_review.addWidget(self.tool_list, 1)
+        self.clear_tools = clear_selection_button(self, tr, 'Selected tools', self.clear_reviewed_tools)
+        tool_review.addWidget(self.clear_tools, 0, QtCore.Qt.AlignTop)
+        layout.addLayout(tool_review)
         self.piece_list = QtWidgets.QListWidget()
         self.piece_list.setAccessibleName(tr('Split pieces to keep'))
         self.piece_list.setMaximumHeight(122)
         layout.addWidget(QtWidgets.QLabel(tr('Pieces to keep')))
-        layout.addWidget(self.piece_list)
+        self.piece_input = CheckedSelectionInput(self, tr, 'Pieces to keep', self.piece_list, self.keep_changed)
+        layout.addWidget(self.piece_input)
+        self.show_preview = preview_checkbox(self, tr, self.update_preview)
+        layout.addWidget(self.show_preview)
         self.show_excluded = QtWidgets.QCheckBox(tr('Show excluded pieces'))
         self.show_excluded.setChecked(True)
         layout.addWidget(self.show_excluded)
@@ -200,8 +213,8 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
 
     def sync_targets(self):
         batch = self.batch_mode.isChecked()
-        self.target_form.setRowVisible(self.target, not batch)
-        self.target_form.setRowVisible(self.targets, batch)
+        self.target_form.setRowVisible(self.target_input, not batch)
+        self.target_form.setRowVisible(self.batch_target_input, batch)
 
     def targets_changed(self, *_):
         self.kept = None
@@ -262,6 +275,13 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         self.remove.setEnabled(chosen)
 
     def tool_changed(self):
+        if self.catalog.currentData() is None:
+            self._picked_face = None
+            self._picking = False
+            self.offset.setEnabled(False)
+            self.extend.setChecked(False)
+            self.sync_controls()
+            return
         self._picking = self.catalog.currentData() == _PICK_FACE and self._picked_face is None
         self.offset.load_parameter(0., self.variables)
         self.extend.setChecked(self.catalog.currentData() == _PICK_FACE)
@@ -310,6 +330,7 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                 self.catalog.setCurrentIndex(self.catalog.findData(_PICK_FACE))
             else:
                 self.catalog.setCurrentIndex(max(0, self._catalog_index(tool)))
+        self.catalog_input.sync()
         self.extend.setChecked(row['extend'])
         self.offset.load_parameter(row['offset'], self.variables)
         self._picking = False
@@ -331,6 +352,7 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                     state = self.text('Extended hinged planar sheet')
                 self.tool_list.addItem(f'{name} · {state} · {row["offset"]}')
             self.tool_list.setCurrentRow(index)
+        self.clear_tools.setEnabled(bool(self.tools))
         self.sync_controls()
 
     def save_tool(self, replacing, _checked=False):
@@ -377,6 +399,13 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             self.refresh_tool_list(min(i, len(self.tools) - 1))
             self.review()
 
+    def clear_reviewed_tools(self):
+        if self.tools:
+            self.tools.clear()
+            self.kept = None
+            self.refresh_tool_list()
+            self.review()
+
     def _number(self, value, dimension):
         return evaluate_expression(str(value), self.variables, expected=dimension)
 
@@ -419,6 +448,7 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                 self.note.setText(self.text('Choose which reviewed pieces to keep.'))
             except (ValueError, RuntimeError) as exc:
                 self.note.setText(self.text(str(exc)))
+        self.piece_input.sync()
         self.update_preview()
 
     def keep_changed(self, *_):
@@ -453,8 +483,12 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                 self.note.setText(self.text(str(exc)))
             else:
                 self.note.setText(self.text('Choose which reviewed pieces to keep.'))
+        elif self.partition is not None:
+            self.note.setText(self.text('Choose which reviewed pieces to keep.' if ready
+                                        else 'Select at least one piece to keep.'))
         self.ok.setEnabled(ready)
-        if self.partition is not None:
+        self.show_excluded.setEnabled(self.show_preview.isChecked())
+        if self.partition is not None and self.show_preview.isChecked():
             if self.original_actor is not None:
                 self.original_actor.GetProperty().SetOpacity(min(.18, self.original_opacity))
             if isinstance(self.partition, MixedBatch):

@@ -11,6 +11,9 @@ from UI.model.plane_along_path import path_plane_references, solid_chain_referen
 
 MODEL_GUIDE_RAIL = 'sweep_model_guide'
 CIRCULAR_RAIL = 'sweep_circular_guide'
+CIRCULAR_CHAIN_ARCHIVE = 452
+CLOSED_CIRCULAR_RAIL = 'sweep_closed_circular_rail'
+CLOSED_CIRCULAR_RAIL_ARCHIVE = 455
 MODEL_GUIDE_ARCHIVE = 268
 MAX_RAIL_EDGES = 16
 
@@ -70,6 +73,7 @@ class CircularTransport:
     radial: cad.Vector
     angle: float
     tolerance: float
+    closed: bool = False
 
     def result(self, section, fraction):
         # OCC must not revolve a profile that crosses to the opposite
@@ -83,7 +87,7 @@ class CircularTransport:
         if max(abs(bounds.min.Y), abs(bounds.max.Y)) > self.tolerance:
             raise ValueError('The circular guide needs a section on the start meridian plane.')
         sweep = self.angle * fraction
-        if not 1.e-7 < sweep < math.tau - 1.e-8:
+        if not (self.closed and fraction == 1.) and not 1.e-7 < sweep < math.tau - 1.e-8:
             raise ValueError('Choose a finite nonzero circular guide sweep below a full turn.')
         result = cad.Solid.revolve(section, math.degrees(sweep), cad.Axis(self.center, self.axis))
         centroid_distance = (section.center(cad.CenterOf.MASS) - self.center).dot(self.radial)
@@ -94,9 +98,10 @@ class CircularTransport:
         return result
 
 
-def _circle(edge):
-    if edge.geom_type != cad.GeomType.CIRCLE or edge.is_closed:
-        raise ValueError('Synchronized circular guides require two open circular arcs.')
+def _circle(edge, *, closed=False):
+    if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.CIRCLE or edge.is_closed != closed:
+        raise ValueError('Choose two exact full circles for Closed Circular Rail.' if closed else
+                         'Synchronized circular guides require open circular arcs.')
     data = BRepAdaptor_Curve(edge.wrapped).Circle()
     center = cad.Vector(data.Location().Coord())
     start = edge.position_at(0.)
@@ -105,19 +110,108 @@ def _circle(edge):
     sign = (start - center).cross(edge.tangent_at(0.)).normalized()
     toll = max(1.e-7, radius * 2.e-9)
     angle = edge.length / radius
-    if not math.isfinite(angle) or not radius > toll or not 1.e-7 < angle < math.tau - 1.e-8:
+    valid_angle = abs(angle-math.tau) <= 1.e-8 if closed else 1.e-7 < angle < math.tau - 1.e-8
+    if not math.isfinite(angle) or not radius > toll or not valid_angle:
         raise ValueError('Choose finite circular arcs with nonzero radii and span.')
     return center, radius, start, stop, sign, angle
 
 
-def matched_circular_transport(section, path_edges, guide_edges):
-    """Resolve a constant-spacing guide pair at ALL stations, not just endpoints."""
+@dataclass(frozen=True, slots=True)
+class _ArcRun:
+    center: cad.Vector
+    radius: float
+    first: cad.Vector
+    last: cad.Vector
+    axis: cad.Vector
+    angle: float
+
+    @property
+    def tangent(self):
+        return self.axis.cross(self.first - self.center).normalized()
+
+
+def _circular_run(edges):
+    """Certify one open, forward traversal of one native circle."""
+    edges = tuple(edges)
+    if not 1 <= len(edges) <= MAX_RAIL_EDGES:
+        raise ValueError('Choose one to sixteen consecutive circular arcs for each guide chain.')
+    center, radius, first, last, axis, first_angle = _circle(edges[0])
+    tolerance = max(2.e-7, 2.e-9 * radius)
+    angles = [first_angle]
+    for edge in edges[1:]:
+        origin, size, entry, exit, direction, span = _circle(edge)
+        if ((origin - center).length > tolerance or abs(size - radius) > tolerance
+                or direction.cross(axis).length > 1.e-9):
+            raise ValueError('Each chain must stay on one circular support.')
+        if direction.dot(axis) <= 0.:
+            raise ValueError('A circular guide chain cannot reverse or overlap.')
+        if (last - entry).length > tolerance:
+            raise ValueError('Connect consecutive circular arcs without any gap.')
+        last = exit
+        angles.append(span)
+    angle = math.fsum(angles)
+    if not 1.e-7 < angle < math.tau - 1.e-8:
+        raise ValueError('A circular guide chain must cover less than one full turn.')
+    radial = (first - center).normalized()
+    tangent = axis.cross(radial)
+    expected = center + radius * (radial * math.cos(angle) + tangent * math.sin(angle))
+    if (last - expected).length > tolerance:
+        raise ValueError('The circular guide chain has inconsistent angular stations.')
+    return _ArcRun(center, radius, first, last, axis, angle)
+
+
+def circular_chain_archive_used(args):
+    """Old readers only accepted one arc on each side of this mode."""
+    return args.get(CIRCULAR_RAIL) is True and any(
+        isinstance(args.get(name), list) and len(args[name]) > single
+        for name, single in (('path', 1), ('solid_path', 2), ('guide', 1), (MODEL_GUIDE_RAIL, 2))
+    )
+
+
+def validate_closed_circular_rail(args):
+    if CLOSED_CIRCULAR_RAIL not in args:
+        return False
+    from UI.model.sketch_sweep import RAIL_PREFIX
+    from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE, SPATIAL_RAIL_ROTATION
+    from UI.model.sweep_planar_normal_rail import PLANAR_NORMAL_RAIL
+
+    if (args[CLOSED_CIRCULAR_RAIL] is not True or args.get(CIRCULAR_RAIL) is not True
+            or any(not isinstance(args.get(field), list) or len(args[field]) != 1 for field in ('path', 'guide'))
+            or any(field in args for field in ('solid_path', MODEL_GUIDE_RAIL, RAIL_PREFIX,
+                                               CURVED_RAIL_SCALE, SPATIAL_RAIL_ROTATION, PLANAR_NORMAL_RAIL))):
+        raise ValueError('Closed Circular Rail needs one full sketch circle in each selection field.')
+    return True
+
+
+def matched_closed_circular_transport(section, path_edges, guide_edges):
+    """Use the profile's positive meridian, not either circle's stored seam."""
     if len(path_edges) != 1 or len(guide_edges) != 1:
-        raise ValueError('Synchronized circular guides require two open circular arcs.')
-    path, = path_edges
-    guide, = guide_edges
-    pc, pr, start, end, axis, angle = _circle(path)
-    gc, gr, a, b, ga, sweep = _circle(guide)
+        raise ValueError('Choose two exact full circles for Closed Circular Rail.')
+    pc, pr, _, _, axis, _ = _circle(path_edges[0], closed=True)
+    gc, gr, _, _, ga, _ = _circle(guide_edges[0], closed=True)
+    shift = gc-pc
+    tolerance = max(2.e-7, 2.e-9*max(pr, gr, shift.length))
+    if (shift-axis*shift.dot(axis)).length > tolerance or ga.cross(axis).length > 1.e-9:
+        raise ValueError('Closed Circular Rail requires both circles on the same rotation axis.')
+    if abs(pr-gr) <= tolerance and shift.length <= tolerance:
+        raise ValueError('The circular guide must be separate from the path.')
+    normal = section.normal_at()
+    location = section.center(cad.CenterOf.MASS)-pc
+    radial = location-axis*location.dot(axis)
+    if (radial.length <= tolerance or abs(normal.dot(axis)) > 1.e-8
+            or abs(location.dot(normal)) > tolerance):
+        raise ValueError('Closed Circular Rail needs a profile in a meridian plane through the circle axis.')
+    radial = radial.normalized()
+    if abs(normal.dot(axis.cross(radial))) < 1.-1.e-8:
+        raise ValueError('Closed Circular Rail needs a profile perpendicular to its starting station.')
+    return CircularTransport(pc+radial*pr, pc, axis, radial, math.tau, tolerance, closed=True)
+
+
+def matched_circular_transport(section, path_edges, guide_edges):
+    """Resolve constant-spacing concentric arc chains even with different breaks."""
+    path, guide = _circular_run(path_edges), _circular_run(guide_edges)
+    pc, pr, start, end, axis, angle = path.center, path.radius, path.first, path.last, path.axis, path.angle
+    gc, gr, a, b, ga, sweep = guide.center, guide.radius, guide.first, guide.last, guide.axis, guide.angle
     radial = (start-pc).normalized()
     tolerance = max(2.e-7, 2.e-9 * max(pr, gr, (gc - pc).length))
     shift = gc - pc
@@ -133,7 +227,7 @@ def matched_circular_transport(section, path_edges, guide_edges):
                and ((last-gc).normalized()-expected_end).length <= 1.e-8
                for first, last, direction in start_options):
         raise ValueError('The guide arc must start and end at the same angular stations as the path.')
-    if (abs(section.normal_at().dot(path.tangent_at(0.))) < 1.-1.e-8
+    if (abs(section.normal_at().dot(path.tangent)) < 1.-1.e-8
             or abs((start-section.center()).dot(section.normal_at())) > tolerance):
         raise ValueError('The circular guide needs a section perpendicular to the path at the first station.')
     return CircularTransport(start, pc, axis, radial, angle, tolerance)

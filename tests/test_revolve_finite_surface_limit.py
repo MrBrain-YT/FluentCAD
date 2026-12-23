@@ -14,7 +14,7 @@ from scipy.integrate import quad
 from UI.model.feature_graph import Feature,FeatureGraph,feature_dependencies
 from UI.model.extract_solid_face import solid_face_extraction_reference
 from UI.model.revolve_surface_limit import (
-    REVOLVE_SURFACE_LIMIT_ARCHIVE,revolve_to_finite_surface,
+    REVOLVE_SURFACE_LIMIT_ARCHIVE,revolve_to_finite_surface,same_visible_revolve_frontier,
 )
 from UI.model.surface_body import SurfaceBody,EXTRACT_SOLID_FACE_KIND
 from UI.model.snapshot import load_snapshot,save_snapshot
@@ -66,6 +66,16 @@ class FiniteRevolveSurfaceTest(unittest.TestCase):
         target=cylinder_surface().face
         self.assertTrue(any(abs(sum(f.area for f in cap.intersect(target).faces())-cap.area)<1.e-5
                             for cap in caps if cap.intersect(target) is not None))
+
+    def test_coincident_boundary_resolves_display_depth_without_tunneling(self):
+        cylinder = cad.Solid.make_cylinder(4., 8., cad.Plane((0., 5., -4.)))
+        surface = cylinder_surface()
+        near, far = (0., 1., 0.), (0., 1.002, 0.)
+        self.assertTrue(same_visible_revolve_frontier(cylinder, surface, near, far))
+        self.assertFalse(same_visible_revolve_frontier(cylinder.translate((0., -.0005, 0.)), surface, near, far))
+        self.assertFalse(same_visible_revolve_frontier(cylinder, surface, near, (0., 1.08, 0.)))
+        # Orthogonal ray passing through the empty space beside both trims.
+        self.assertFalse(same_visible_revolve_frontier(cylinder, surface, (6., 1., 0.), (6., 1.002, 0.)))
 
     def test_exact_offset_cylinder_stop_both_directions_and_native_cap(self):
         p=profile()
@@ -176,3 +186,91 @@ class FiniteRevolveDialogTest(unittest.TestCase):
         dialog.update_preview()
         self.assertIsNone(dialog.result_shape)
         self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+
+    def test_viewport_pick_named_surface_respects_visibility_clip_and_opaque_stock(self):
+        from PySide6 import QtWidgets
+        import pyvista as pv
+        from UI.main.profile_operation_history import ProfileOperationHistory
+        from UI.main.surface_body_scene import SurfaceBodyScene
+        from UI.model.ActionManager import ActionManager
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        plotter = pv.Plotter(off_screen=True, window_size=(480, 380))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        graph, stock, surface, sketch, step = fixture()
+        built = graph.inserting(len(graph.features), [step])
+        manager.install_parametric_graph(built, reset_history=True)
+        scene = SurfaceBodyScene(plotter)
+        scene.sync(built)
+        manager.project_selection.surface_scene = scene
+        history = ProfileOperationHistory(manager, step)
+        self.addCleanup(history.close)
+        parent = QtWidgets.QWidget()
+        self.addCleanup(dispose_viewport_test_widget, parent)
+        dialog = history.dialog(parent)
+        self.addCleanup(dispose_viewport_test_widget, dialog)
+        self.addCleanup(dialog.clear_preview)
+
+        plotter.show(auto_close=False)
+        camera = plotter.camera
+        camera.SetPosition(0., -24., 0.)
+        camera.SetFocalPoint(0., 3., 0.)
+        camera.SetViewUp(0, 0, 1)
+        camera.SetParallelProjection(True)
+        camera.SetParallelScale(9.)
+        plotter.reset_camera_clipping_range()
+        plotter.render()
+        plotter.renderer.SetWorldPoint(0., 1., 0., 1.)
+        plotter.renderer.WorldToDisplay()
+        px, py, _ = plotter.renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(px), round(py))
+
+        target_actor = scene.actors[surface.id]
+        self.assertFalse(target_actor.GetPickable())
+        dialog.limit_surface.setCurrentIndex(0)
+        dialog.pick_limit.click()
+        self.assertTrue(dialog.picking_limit)
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+
+        scene.set_visible(surface.id, False)
+        dialog.scene_click()
+        self.assertTrue(dialog.picking_limit)
+        self.assertIsNone(dialog.limit_surface.currentData())
+        self.assertFalse(target_actor.GetPickable())
+        scene.set_visible(surface.id, True)
+
+        history.section_obscures_pick = lambda *_: True
+        dialog.scene_click()
+        self.assertTrue(dialog.picking_limit)
+        self.assertIsNone(dialog.limit_surface.currentData())
+        history.section_obscures_pick = None
+        original = history.operation_history_preview.actor
+        front = plotter.add_mesh(b123d_to_pro_mesh(cad.Box(2., 2., 3.).translate((0., -4., 0.))),
+                                 name='review-occluder', color='white', pickable=False, reset_camera=False, render=False)
+        try:
+            history.operation_history_preview.actor = front
+            dialog.scene_click()
+            self.assertTrue(dialog.picking_limit)
+            self.assertIsNone(dialog.limit_surface.currentData())
+            self.assertFalse(front.GetPickable())
+        finally:
+            history.operation_history_preview.actor = original
+            plotter.remove_actor(front, render=False)
+
+        dialog.scene_click()
+        self.assertFalse(dialog.picking_limit, dialog.message.text())
+        self.assertEqual(dialog.limit_surface.currentData(), step.parameters['target'])
+        self.assertFalse(target_actor.GetPickable())
+        dialog.update_preview()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, built.latest_solid.volume, places=5)
+        self.assertIs(manager.parametric_graph, built)
+
+        dialog.pick_limit.click()
+        self.assertTrue(dialog.picking_limit)
+        self.assertTrue(dialog.cancel_geometry_pick())
+        self.assertEqual(dialog.limit_surface.currentData(), step.parameters['target'])
+        self.assertFalse(dialog.picking_limit)

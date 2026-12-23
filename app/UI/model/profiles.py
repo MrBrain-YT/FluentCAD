@@ -51,7 +51,16 @@ def native_sketch_edges(tools, normal, tolerance=1e-6):
                                closed=getattr(tool, 'fit_closed', False), period=getattr(tool, 'fit_period', None))
             interior = getattr(tool, 'fit_interior_tangents', None)
             curvature = getattr(tool, 'fit_curvatures', None)
-            if interior or curvature:
+            periodic_tangents = getattr(tool, 'fit_periodic_tangents', None)
+            periodic_curvature = getattr(tool, 'fit_periodic_curvatures', None)
+            if periodic_tangents or periodic_curvature:
+                from UI.model.sketch_fit_periodic_basis import curve_with_periodic_derivatives
+                from UI.model.spline_tangent_basis import cubic_fit_edges
+
+                adjusted = curve_with_periodic_derivatives(curve, periodic_tangents or (), periodic_curvature or (),
+                                                            normal=np.asarray(normal, dtype=float))
+                edges.extend(cubic_fit_edges(adjusted, curve.x))
+            elif interior or curvature:
                 from UI.model.spline_tangent_basis import cubic_fit_edges, curve_with_interior_derivatives
                 adjusted = curve_with_interior_derivatives(curve, interior or (), curvature or (),
                                                            normal=np.asarray(normal, dtype=float))

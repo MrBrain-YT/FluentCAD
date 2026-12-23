@@ -19,6 +19,8 @@ from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION
 from UI.model.elliptical_direction_bore import ELLIPTICAL_DIRECTION_BORE
 from UI.model.variable_axial_point_loft import VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS
 from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
+from UI.model.polygon_direction_loft import POLYGON_DIRECTION
+from UI.model.polygon_loft_wall_support import POLYGON_WALL_ENDS
 from UI.model.closed_rectangular_loft import RECTANGULAR_RING
 from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
@@ -492,7 +494,7 @@ class LoftDialog(QtWidgets.QDialog):
         self.ellipse_end_conditions.setToolTip(self.translate(
             'Direction sets the angle in both principal-axis meridians. Tangent and Smooth use complete extrusion walls.'))
         self.ellipse_end_conditions.setChecked(bool(params.get(ELLIPTICAL_DIRECTION, False)))
-        self.ellipse_end_conditions.toggled.connect(self._refresh_preview)
+        self.ellipse_end_conditions.toggled.connect(self._switch_direction_shape)
         self.direction_form.addRow(self.ellipse_end_conditions)
         self.ellipse_bore = QtWidgets.QCheckBox(self.translate('Concentric elliptical bore'), self)
         self.ellipse_bore.setObjectName('loftEllipseDirectionBore')
@@ -501,6 +503,53 @@ class LoftDialog(QtWidgets.QDialog):
         self.ellipse_bore.setChecked(bool(params.get(ELLIPTICAL_DIRECTION_BORE, False)))
         self.ellipse_bore.toggled.connect(self._refresh_preview)
         self.direction_form.addRow(self.ellipse_bore)
+        self.polygon_direction = QtWidgets.QCheckBox(self.translate('Polygon Direction'), self)
+        self.polygon_direction.setObjectName('loftPolygonDirection')
+        self.polygon_direction.setToolTip(self.translate(
+            'Use weighted Direction on convex sections with matching side directions. Match multiple bores explicitly.'))
+        self.polygon_direction.setChecked(bool(params.get(POLYGON_DIRECTION, False)))
+        self.polygon_direction.toggled.connect(self._switch_direction_shape)
+        self.direction_form.addRow(self.polygon_direction)
+        self.polygon_wall_fields = {}
+        self.polygon_wall_rows = {}
+        wall_settings = params.get(POLYGON_WALL_ENDS, {})
+        self.polygon_wall_choices = self._polygon_support_options(wall_settings)
+        for side in ('start', 'end'):
+            existing = wall_settings.get(side, {})
+            mode = QtWidgets.QComboBox(self)
+            mode.setObjectName(f'loft-polygon-wall-{side}-mode')
+            for label, key in (('No wall support', None), ('Tangent G1', 'tangent'), ('Smooth G2', 'curvature')):
+                mode.addItem(self.translate(label), key)
+            mode.setCurrentIndex(max(0, mode.findData(existing.get('mode'))))
+            body = QtWidgets.QComboBox(self)
+            body.setObjectName(f'loft-polygon-wall-{side}-body')
+            body.addItem(self.translate('Select polygon wall body'), None)
+            for caption, record in self.polygon_wall_choices:
+                body.addItem(caption, record)
+            selected = ({key: existing[key] for key in ('source_id', 'body')} if existing else None)
+            body.setCurrentIndex(max(0, body.findData(selected)))
+            weight = ExpressionSpinBox(self)
+            weight.setObjectName(f'loft-polygon-wall-{side}-weight')
+            weight.setRange(.1, 5.)
+            weight.setDecimals(4)
+            weight.setToolTip(self.translate('Tangency Weight for the G1/G2 support.'))
+            weight.load_parameter(existing.get('weight', 1.), values)
+            row = QtWidgets.QWidget(self)
+            controls = QtWidgets.QVBoxLayout(row)
+            controls.setContentsMargins(0, 0, 0, 0)
+            controls.setSpacing(2)
+            controls.addWidget(mode)
+            support_fields = QtWidgets.QHBoxLayout()
+            support_fields.addWidget(body, 1)
+            support_fields.addWidget(weight)
+            controls.addLayout(support_fields)
+            self.direction_form.addRow(self.translate('Start polygon wall' if side == 'start' else 'End polygon wall'), row)
+            self.polygon_wall_rows[side] = row
+            self.polygon_wall_fields[side] = (mode, body, weight)
+            mode.currentIndexChanged.connect(self._refresh_preview)
+            body.currentIndexChanged.connect(self._refresh_preview)
+            weight.valueChanged.connect(self._refresh_preview)
+            weight.editingFinished.connect(self._refresh_preview)
         layout.addLayout(self.direction_form)
         self.preview_analysis = SolidPreviewAnalysisPanel(self.manager, self, translate=self.translate)
         self.show_preview = preview_checkbox(self, self.translate, self._refresh_preview)
@@ -767,6 +816,53 @@ class LoftDialog(QtWidgets.QDialog):
         self.tip_form.setRowVisible(self.rotated_axial, rounded and self.variable_axial.isChecked())
         return selections
 
+    def _polygon_support_options(self, saved):
+        if self.component_occurrence is not None:
+            return ()
+        saved_pairs = {(row['source_id'], row['body']) for row in saved.values()}
+        sources = {source for source, _ in saved_pairs} | {self.base_id}
+        options = []
+        for feature in reversed(self.source_features):
+            source = feature.id
+            shape = self.source_results.get(source)
+            if source not in sources or not hasattr(shape, 'solids'):
+                continue
+            names = self.source_graph.body_names.get(source, ())
+            for index, name in enumerate(names):
+                if not name or names.count(name) != 1:
+                    continue
+                if ((source, name) not in saved_pairs and
+                        (source != self.base_id or name in self.hidden_body_ids)):
+                    continue
+                caption = self.translate('Body {number}').format(number=index+1)
+                options.append((f'{caption} · {feature.name}', {'source_id': source, 'body': name}))
+        return tuple(options)
+
+    def _polygon_wall_parameters(self):
+        records = {}
+        if not self.polygon_direction.isChecked():
+            return records
+        for side, (mode, body, weight) in self.polygon_wall_fields.items():
+            key = mode.currentData()
+            if key is None:
+                continue
+            target = body.currentData()
+            if target is None:
+                raise ValueError('Select a named support body and a valid Polygon Loft end weight.')
+            records[side] = {**target, 'mode': key, 'weight': weight.stored_expression() or weight.value()}
+        return records
+
+    def _switch_direction_shape(self, checked):
+        if checked:
+            sender = self.sender()
+            companion = self.polygon_direction if sender is self.ellipse_end_conditions else self.ellipse_end_conditions
+            with QtCore.QSignalBlocker(companion):
+                companion.setChecked(False)
+            if sender is self.polygon_direction:
+                with QtCore.QSignalBlocker(self.ellipse_bore):
+                    self.ellipse_bore.setChecked(False)
+        self._refresh_preview()
+
     def _direction_parameters(self):
         takeoff, weights = {}, {}
         any_support = False
@@ -786,6 +882,13 @@ class LoftDialog(QtWidgets.QDialog):
                     weights[side] = value
         self.direction_form.setRowVisible(self.ellipse_end_conditions, bool(takeoff) or any_support)
         self.direction_form.setRowVisible(self.ellipse_bore, bool(takeoff) and self.ellipse_end_conditions.isChecked())
+        self.direction_form.setRowVisible(self.polygon_direction, bool(takeoff or self.polygon_wall_choices))
+        visible_walls = self.polygon_direction.isChecked() and bool(self.polygon_wall_choices)
+        for side, (mode, body, weight) in self.polygon_wall_fields.items():
+            self.direction_form.setRowVisible(self.polygon_wall_rows[side], visible_walls)
+            has_wall = visible_walls and mode.currentData() is not None
+            body.setVisible(has_wall)
+            weight.setVisible(has_wall)
         return takeoff, weights
 
     def _open_scene(self, profiles):
@@ -1680,7 +1783,7 @@ class LoftDialog(QtWidgets.QDialog):
                                     'rim_ends', 'closed', 'loft_tangent_edges', 'loft_point_tips',
                                     'loft_takeoff', 'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains',
                                     'loft_corner_refs', COMPONENT_LOFT_TARGET, MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING,
-                                    AXIAL_POINT_TIPS, VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS, POLYGON_POINT_TIPS, ELLIPTICAL_DIRECTION, ELLIPTICAL_DIRECTION_BORE, RECTANGLE_DIRECTION)}
+                                    AXIAL_POINT_TIPS, VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS, POLYGON_POINT_TIPS, ELLIPTICAL_DIRECTION, ELLIPTICAL_DIRECTION_BORE, RECTANGLE_DIRECTION, POLYGON_DIRECTION, POLYGON_WALL_ENDS)}
             feature = replace(self.edited_feature, parameters={**saved, **params})
         prefix = [*self.source_features, feature]
         preview = FeatureGraph(prefix, self.graph.parameters, previous=self.source_graph)
@@ -1776,10 +1879,16 @@ class LoftDialog(QtWidgets.QDialog):
                                 or self.edited_feature is not None
                                 and self.edited_feature.parameters.get(AXIAL_POINT_TIPS, False)):
                             params[AXIAL_POINT_TIPS] = True
+                polygon_supports = self._polygon_wall_parameters()
+                if polygon_supports:
+                    params[POLYGON_WALL_ENDS] = polygon_supports
+                if self.polygon_direction.isChecked() and (takeoff or polygon_supports):
+                    params[POLYGON_DIRECTION] = True
                 if takeoff:
                     params['loft_takeoff'] = takeoff
                     boundary = self._section_face(self.sections[0]).outer_wire().edges()
-                    if not self.ellipse_end_conditions.isChecked() and len(boundary) == 4 and all(edge.geom_type == cad.GeomType.LINE for edge in boundary):
+                    if (not self.polygon_direction.isChecked() and not self.ellipse_end_conditions.isChecked()
+                            and len(boundary) == 4 and all(edge.geom_type == cad.GeomType.LINE for edge in boundary)):
                         params[RECTANGLE_DIRECTION] = True
                 if weights:
                     params['loft_tangency_weights'] = weights

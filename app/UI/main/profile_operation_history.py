@@ -25,9 +25,10 @@ def _choose(combo, value):
 
 
 class ProfileOperationHistory(ActionManager):
-    def __init__(self, manager, feature, *, hidden_body_ids=None):
+    def __init__(self, manager, feature, *, hidden_body_ids=None, translate=None):
         super().__init__(manager.plotter)
         self.feature = feature
+        self.translate = translate
         self.hidden_body_ids = hidden_body_ids
         self.original_graph = manager.parametric_graph
         self.parametric_graph = self.original_graph.before(feature.id)
@@ -35,6 +36,8 @@ class ProfileOperationHistory(ActionManager):
         self.current_part = self.parametric_graph.results.get(self.base_id)
         self.document_units = manager.document_units
         self.construction_planes = manager.construction_planes
+        self.project_selection.surface_scene = manager.project_selection.surface_scene
+        self.section_obscures_pick = manager.section_obscures_pick
         self.status_callback = manager.status_callback
         self.operation_history_preview = TimelinePreview(manager)
         self.actors = []
@@ -122,7 +125,8 @@ class ProfileOperationHistory(ActionManager):
                 }
                 axis = self.coordinate_axis
             dialog = RevolveDialog(self, self.indices, parent, axis=(axis, 'Saved axis') if axis else None,
-                                   saved_component_scope=args.get('component_revolve_scope'),hidden_body_ids=self.hidden_body_ids)
+                                   saved_component_scope=args.get('component_revolve_scope'), hidden_body_ids=self.hidden_body_ids,
+                                   translate=self.translate)
             if not axis:
                 _choose(dialog.axis, args.get('sketch_axis', 'horizontal'))
             dialog.project_axis.setChecked(args.get('project_axis', False))

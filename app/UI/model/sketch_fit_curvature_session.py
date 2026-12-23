@@ -3,7 +3,10 @@ import numpy as np
 
 from UI.model.sketch_fit_curvature import FIT_CURVATURES, fit_curvature_graph, fitted_curvature_slots
 from UI.model.sketch_fit_interior import interior_source
+from UI.model.sketch_fit_periodic_basis import curve_with_periodic_derivatives
+from UI.model.sketch_fit_periodic_curvature import periodic_curvature_graph, periodic_curvature_source
 from UI.model.sketch_preview import SketchPreview
+from UI.model.sketch_fit_handle_preview import FitHandleProfilePreview
 from UI.model.spline_tangent_basis import curve_with_interior_derivatives, signed_curvature
 
 
@@ -15,17 +18,25 @@ def _arc_sag(curvature, distances):
 class SketchFitCurvatureSession:
     command = 'fit_curvature'
 
-    def __init__(self, manager, index, station):
+    def __init__(self, manager, index, station, *, periodic=False):
         self.manager, self.index, self.station = manager, index, station
+        self.periodic = periodic
         self.graph, self.sketch_id = manager.history_edit_graph, manager.history_edit_id
-        _, entity, self.base, self.tangents = interior_source(self.graph, self.sketch_id, index, station)
-        self.targets = dict(fitted_curvature_slots(entity[FIT_CURVATURES], len(self.base.x))) if FIT_CURVATURES in entity else {}
-        curve = curve_with_interior_derivatives(self.base, self.tangents, self.targets.items())
+        if periodic:
+            _, _, self.base, self.tangents, targets = periodic_curvature_source(self.graph, self.sketch_id, index, station)
+            self.targets = dict(targets)
+        else:
+            _, entity, self.base, self.tangents = interior_source(self.graph, self.sketch_id, index, station)
+            self.targets = dict(fitted_curvature_slots(entity[FIT_CURVATURES], len(self.base.x))) if FIT_CURVATURES in entity else {}
+        curve = self._fitted_curve(self.targets)
+        self.profile_preview = FitHandleProfilePreview.prepare(self.graph.results[self.sketch_id], index,
+                                                               self.base.x, periodic=periodic)
         parameter = self.base.x[station]
         self.point = curve(parameter)
         self.initial, self.normal, speed = signed_curvature(curve(parameter, 1), curve(parameter, 2))
         self.tangent = curve(parameter, 1) / speed
-        neighbors = curve(self.base.x[[station - 1, station + 1]])
+        previous = len(self.base.x)-2 if periodic and station == 0 else station-1
+        neighbors = curve(self.base.x[[previous, station+1]])
         self.width = min(.4 * min(np.linalg.norm(neighbors - self.point, axis=1)),
                          .7 / max(abs(self.initial), 1e-8))
         if self.width <= 1e-8:
@@ -39,6 +50,10 @@ class SketchFitCurvatureSession:
         self._draw(self.initial)
         manager.status_callback('Curvature Handle: drag either orange grip. Esc cancels.')
 
+    def _fitted_curve(self, targets):
+        evaluate = curve_with_periodic_derivatives if self.periodic else curve_with_interior_derivatives
+        return evaluate(self.base, self.tangents, targets.items())
+
     def _world(self, coords):
         manager = self.manager
         return manager.active_center + coords[..., :1] * manager.u_axis + coords[..., 1:] * manager.v_axis
@@ -48,7 +63,9 @@ class SketchFitCurvatureSession:
             return
         if changed:
             targets = self.targets | {self.station: value}
-            adjusted = curve_with_interior_derivatives(self.base, self.tangents, targets.items())
+            adjusted = self._fitted_curve(targets)
+            if self.profile_preview is not None:
+                self.profile_preview.check(adjusted)
             samples = np.r_[np.concatenate([np.linspace(a, b, 13, endpoint=False)
                                             for a, b in zip(adjusted.x, adjusted.x[1:])]), adjusted.x[-1]]
             if not self.hidden:
@@ -97,7 +114,8 @@ class SketchFitCurvatureSession:
         return False
 
     def hover(self):
-        if self.drag_origin is None or self.manager.history_edit_graph is not self.graph:
+        if (self.drag_origin is None or self.manager.history_edit_graph is not self.graph
+                or self.manager.history_edit_id != self.sketch_id):
             return
         try:
             self._draw(self._pointer_value(), changed=True)
@@ -120,7 +138,8 @@ class SketchFitCurvatureSession:
             if abs(value - self.initial) < 1e-9:
                 self.clear_preview()
                 return False
-            candidate = fit_curvature_graph(self.graph, self.sketch_id, self.index, self.station, value)
+            update = periodic_curvature_graph if self.periodic else fit_curvature_graph
+            candidate = update(self.graph, self.sketch_id, self.index, self.station, value)
         except (ValueError, RuntimeError) as error:
             self.clear_preview()
             manager.status_callback(str(error))

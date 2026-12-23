@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import math
+import json
 
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -15,6 +16,8 @@ from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, 
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
 
+from UI.model.axial_surface_range import AXIAL_SURFACE_RANGE_KIND
+from UI.model.axial_surface_offset import AXIAL_SURFACE_OFFSET_KIND
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.body_visibility import resolve_solid_body_reference
 
@@ -54,19 +57,22 @@ OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
 TOLERANT_OPEN_SHELL_KIND = 'stitch_open_shell_with_tolerance'
 UNSTITCH_SURFACE_KIND = 'unstitch_surface_face'
 EXTRACT_SOLID_FACE_KIND = 'extract_solid_face'
+EXTRACT_GENERATED_SPAN_KIND = 'extract_generated_surface_span'
 PATCH_KIND = 'patch_surface'
 POINT_PATCH_KIND = 'patch_interior_point'
 TWO_POINT_PATCH_KIND = 'patch_two_interior_points'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
+SPLINE_SURFACE_EXTRUDE = 'native_spline_extrusion'
+SPLINE_SURFACE_EXTRUDE_ARCHIVE = 460
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 SURFACE_PATH_FRACTION = 'path_fraction'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, FREEFORM_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND,
+SURFACE_KINDS = frozenset((AXIAL_SURFACE_OFFSET_KIND, AXIAL_SURFACE_RANGE_KIND, SURFACE_KIND, FREEFORM_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND,
                           EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, EXTRACT_GENERATED_SPAN_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND, RULED_LOFT_KIND, FORM_PLANE_KIND, FORM_BRIDGE_KIND, BEZIER_SURFACE_KIND, RAIL_PATCH_KIND, SURFACE_PATTERN_KIND, SURFACE_MIRROR_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -101,6 +107,7 @@ class SewnSurfaceBody:
     geometric_bound_mm: float | None = None
     kernel_tolerance_mm: float | None = None
     region_face_ids: tuple = ()
+    axial_polygon: object | None = None
 
 
 def planar_offset(face, distance):
@@ -172,34 +179,130 @@ def resolve_surface_segment(sketch, key):
     return edge
 
 
-def extrude_sketch_segment(sketch, selection, number):
-    """Sweep one exact open line/arc from a named, saved planar sketch."""
-    if set(selection) != {'segment_key', 'distance'}:
-        raise ValueError('Surface Extrude needs one named sketch segment and a distance.')
-    edge = resolve_surface_segment(sketch, selection['segment_key'])
-    normal = sketch.plane.z_dir
-    distance = number(selection['distance'])
-    if not math.isfinite(distance) or not 1.e-7 <= abs(distance) <= _MAX_OFFSET_MM:
-        raise ValueError('Surface Extrude distance must be finite and non-zero.')
+def _resolve_surface_extrusion_spline(sketch, key):
+    from UI.model.parallel_sweep_native import _spans, certify_monotone_projection
+    from UI.model.sketch_projection_curves import sketch_curve_name
 
+    error = 'Select one open non-construction fit spline or control spline from a saved planar sketch.'
+    if not isinstance(key,str):
+        raise ValueError(error)
+    try:
+        descriptor=json.loads(key)
+    except (ValueError,TypeError) as exc:
+        raise ValueError(error) from exc
+    kinds=('nurbs','fit_spline','control_spline')
+    if (not isinstance(descriptor,list) or len(descriptor)!=3 or descriptor[0] not in kinds
+            or type(descriptor[-1]) is not int or not 0 <= descriptor[-1] <= 255):
+        raise ValueError(error)
+    eligible = [entity for entity,tool in zip(getattr(sketch,'entities',()),getattr(sketch,'tools',()))
+                if entity['type'] in kinds and not getattr(tool,'is_construction',False)
+                and sketch_curve_name(entity,descriptor[-1]) == key]
+    matches = [edge for name,edge in getattr(sketch,'projectable_curves',()) if name == key]
+    if len(eligible)!=1 or len(matches)!=1:
+        raise ValueError('The source spline segment is missing or ambiguous after rebuild.')
+    edge, = matches
+    if (not edge.is_valid or edge.is_closed or edge.length<=1.e-7
+            or edge.geom_type not in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE)):
+        raise ValueError(error)
+    spans = _spans((edge,))
+    if len(spans)>16:
+        raise ValueError('The source spline exceeds the native extrusion span budget.')
+    first, last = spans[0].poles[0], spans[-1].poles[-1]
+    normal = sketch.plane.z_dir
+    if (last-first).length<=1.e-7 or any(
+            abs((pole-first).dot(normal))>1.e-7 for span in spans for pole in span.poles):
+        raise ValueError('The source spline is not an open planar extrusion generator.')
+    try:
+        certify_monotone_projection(spans,first,(last-first).normalized())
+    except ValueError as exc:
+        raise ValueError('The spline must advance without folding along its extrusion generator chord.') from exc
+    return edge
+
+
+def resolve_surface_extrusion_segment(sketch,key):
+    try:
+        marker = json.loads(key)[0]
+    except (ValueError,TypeError,KeyError,IndexError):
+        marker = None
+    if marker in ('nurbs','fit_spline','control_spline'):
+        return _resolve_surface_extrusion_spline(sketch,key), True
+    return resolve_surface_segment(sketch,key),False
+
+
+def spline_surface_extrude_used(selection):
+    from UI.model.surface_extrude_extent import surface_extrude_distance_key, without_surface_extrude_extent
+
+    distance_keys = surface_extrude_distance_key(selection)
+    selection = without_surface_extrude_extent(selection)
+    if SPLINE_SURFACE_EXTRUDE not in selection:
+        return False
+    if (selection[SPLINE_SURFACE_EXTRUDE] is not True
+            or set(selection) != {'segment_key', SPLINE_SURFACE_EXTRUDE} | distance_keys):
+        raise ValueError('Invalid spline Surface Extrude archive settings.')
+    return True
+
+
+def extrude_sketch_segment(sketch, selection, number, *, target=None):
+    """Sweep exact named curves from a saved planar sketch."""
+    from UI.model.surface_extrude_chain import SURFACE_EXTRUDE_CHAIN, extrude_reviewed_chain
+    from UI.model.surface_extrude_extent import (
+        surface_extrude_distance_key, surface_extrude_span, without_surface_extrude_extent,
+    )
+
+    if SURFACE_EXTRUDE_CHAIN in selection:
+        return extrude_reviewed_chain(sketch, selection, number, target=target)
+    spline = spline_surface_extrude_used(selection)
+    if not spline and set(without_surface_extrude_extent(selection)) != {'segment_key'} | surface_extrude_distance_key(selection):
+        raise ValueError('Surface Extrude needs one named sketch segment and a distance.')
+    resolve = _resolve_surface_extrusion_spline if spline else resolve_surface_segment
+    edge = resolve(sketch,selection['segment_key'])
+    from UI.model.surface_extrude_extent import get_surface_extrude_target
+    from UI.model.surface_extrude_target import EXTRUDE_ANGLED_KINDS, angled_surface_faces
+
+    reference = get_surface_extrude_target(selection)
+    if reference is not None and reference['kind'] in EXTRUDE_ANGLED_KINDS:
+        faces, _ = angled_surface_faces(sketch, (edge,), reference, target)
+        return SurfaceBody(faces[0], EXTRUDE_SURFACE_KIND)
+    normal = sketch.plane.z_dir
+    start, distance = surface_extrude_span(selection, number, sketch=sketch, edges=(edge,), target=target)
+    if start:
+        edge = edge.moved(cad.Location(normal * start))
+    return SurfaceBody(_extrude_native_segment(edge, normal, distance, spline), EXTRUDE_SURFACE_KIND)
+
+
+def _extrude_native_segment(edge,normal,distance,spline):
     # A copy keeps source topology/pcurves independent from the resulting face.
     copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
     if not copied.IsDone():
         raise ValueError('Could not copy the exact sketch segment.')
     face = cad.Face.extrude(cad.Edge(TopoDS.Edge_s(copied.Shape())), normal * distance)
-    expected = cad.GeomType.PLANE if edge.geom_type == cad.GeomType.LINE else cad.GeomType.CYLINDER
+    expected = (cad.GeomType.EXTRUSION if spline else cad.GeomType.PLANE
+                if edge.geom_type == cad.GeomType.LINE else cad.GeomType.CYLINDER)
+    if spline:
+        from UI.model.split_face_review import native_face_area
+        from UI.model.native_spline_integrals import native_spline_moments
+
+        # OCCT's fixed and adaptive area integrators can disagree for
+        # rational surfaces. The exact generator moments give the expected
+        # area; require at least one independent surface quadrature to agree.
+        areas, length = (face.area,native_face_area(face)), native_spline_moments(edge)[0]
+    else:
+        areas, length = (face.area,), edge.length
     if (face.geom_type != expected or not face.is_valid or face.inner_wires()
-            or not math.isclose(face.area, edge.length * abs(distance), rel_tol=1.e-8, abs_tol=1.e-9)):
+            or not any(math.isclose(area,length*abs(distance),rel_tol=2.e-6 if spline else 1.e-8,abs_tol=1.e-9)
+                       for area in areas)):
         raise ValueError('Could not build one exact extruded surface from the segment.')
-    return SurfaceBody(face, EXTRUDE_SURFACE_KIND)
+    return face
 
 
 def surface_revolution_axis_id(selection):
-    from UI.model.surface_revolution import REVOLUTION_MODE, REVOLUTION_MODES
+    from UI.model.surface_revolution import REVOLUTION_MODE, REVOLUTION_MODES, SPLINE_SURFACE_REVOLVE
+    from UI.model.surface_revolution import spline_surface_revolve_used
 
+    spline_surface_revolve_used(selection)
     axis = selection.get('axis_selection')
     required = {'segment_key', 'axis_selection', 'angle'}
-    if (not required <= set(selection) <= required | {REVOLUTION_MODE}
+    if (not required <= set(selection) <= required | {REVOLUTION_MODE, SPLINE_SURFACE_REVOLVE}
             or REVOLUTION_MODE in selection and selection[REVOLUTION_MODE] not in REVOLUTION_MODES
             or not isinstance(axis, dict) or set(axis) != {'kind', 'feature_id'}
             or axis['kind'] != 'datum_axis' or not isinstance(axis['feature_id'], str)
@@ -208,12 +311,15 @@ def surface_revolution_axis_id(selection):
     return axis['feature_id']
 
 
-def surface_revolution_segment(sketch, key, axis, *, extended=False):
-    from UI.model.surface_revolution import arc_meridian_mean_radius
+def surface_revolution_segment(sketch, key, axis, *, extended=False, spline=False):
+    from UI.model.surface_revolution import arc_meridian_mean_radius, spline_meridian_mean_radius
 
-    edge = resolve_surface_segment(sketch, key)
     if not isinstance(axis, cad.Axis):
         raise ValueError('Surface Revolve requires one referenced construction axis.')
+    if spline:
+        edge = _resolve_surface_extrusion_spline(sketch,key)
+        return edge,spline_meridian_mean_radius(edge,sketch.plane,axis)
+    edge = resolve_surface_segment(sketch, key)
     if extended and edge.geom_type == cad.GeomType.CIRCLE:
         return edge, arc_meridian_mean_radius(edge, sketch.plane, axis)
     if edge.geom_type != cad.GeomType.LINE:
@@ -229,10 +335,12 @@ def surface_revolution_segment(sketch, key, axis, *, extended=False):
 
 
 def revolve_sketch_segment(sketch, axis, selection, number):
-    from UI.model.surface_revolution import REVOLUTION_MODE
+    from UI.model.surface_revolution import REVOLUTION_MODE, spline_surface_revolve_used
 
     mode = selection.get(REVOLUTION_MODE)
-    edge, mean_radius = surface_revolution_segment(sketch, selection['segment_key'], axis, extended=mode is not None)
+    spline = spline_surface_revolve_used(selection)
+    edge, mean_radius = surface_revolution_segment(sketch, selection['segment_key'], axis,
+                                                    extended=mode is not None,spline=spline)
     if mode == 'arc' and edge.geom_type != cad.GeomType.CIRCLE:
         raise ValueError('The saved curved Surface Revolve profile is no longer an arc.')
     angle = number(selection['angle'])
@@ -246,11 +354,23 @@ def revolve_sketch_segment(sketch, axis, selection, number):
         raise ValueError('Could not copy the exact sketch segment.')
     direction = cad.Axis(axis.position, -axis.direction) if angle < 0. else axis
     face = cad.Face.revolve(cad.Edge(TopoDS.Edge_s(copied.Shape())), abs(angle), direction)
-    kinds = ((cad.GeomType.SPHERE, cad.GeomType.TORUS, cad.GeomType.REVOLUTION)
-             if edge.geom_type == cad.GeomType.CIRCLE else (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE))
+    if spline:
+        from OCP.BRep import BRep_Tool
+        from UI.model.split_face_review import native_face_area
+
+        kinds=(cad.GeomType.REVOLUTION,)
+        areas=(face.area,native_face_area(face))
+        seams=sum(BRep_Tool.IsClosed_s(e.wrapped,face.wrapped) for e in face.edges())
+        if seams != (1 if mode=='full' else 0):
+            raise ValueError('The revolved spline does not retain the expected native seam.')
+    else:
+        kinds = ((cad.GeomType.SPHERE, cad.GeomType.TORUS, cad.GeomType.REVOLUTION)
+                 if edge.geom_type == cad.GeomType.CIRCLE else (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE))
+        areas=(face.area,)
+    expected_area=math.radians(abs(angle))*edge.length*mean_radius
     if (face.geom_type not in kinds or not face.is_valid or face.inner_wires()
-            or not math.isclose(face.area, math.radians(abs(angle)) * edge.length * mean_radius,
-                                rel_tol=1.e-8, abs_tol=1.e-9)):
+            or not any(math.isclose(area,expected_area,rel_tol=2.e-6 if spline else 1.e-8,abs_tol=1.e-9)
+                       for area in areas)):
         raise ValueError('Could not build one exact revolved surface from the segment.')
     return SurfaceBody(face, REVOLVE_SURFACE_KIND)
 

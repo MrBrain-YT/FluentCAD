@@ -1,4 +1,4 @@
-"""Signed curvature controls for interior fit points in an independent planar spline."""
+"""Signed curvature controls for planar fit splines and reviewed simple profiles."""
 import numpy as np
 
 from UI.model.sketch_fit_insert import _has_sketch_fit_manifest
@@ -45,7 +45,7 @@ def fit_curvature_graph(graph, sketch_id, index, station, value=None, *, remove=
         entity[FIT_CURVATURES] = slots
     else:
         entity.pop(FIT_CURVATURES, None)
-    return _validate_tangent_edit(graph, sketch_id, params)
+    return _validate_tangent_edit(graph, sketch_id, params, profile_curve_index=index)
 
 
 def has_fit_curvature_manifest(manifest):

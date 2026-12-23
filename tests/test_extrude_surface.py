@@ -157,7 +157,7 @@ class SurfaceExtrudeRenderedTest(unittest.TestCase):
         owner.add_menu_commands(menu, [('extrude_surface', 'Extrude Surface', owner.open_extrude_surface)])
         command = owner.command_actions['extrude_surface']
         command.trigger()
-        self.assertIn('Select exactly one visible', owner.report_status.call_args.args[0])
+        self.assertIn('Select one open sketch curve or a connected chain', owner.report_status.call_args.args[0])
         self.assertIs(manager.parametric_graph, graph)
 
         renderer = plotter.renderer

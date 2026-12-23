@@ -240,8 +240,15 @@ def feature_dependencies(feature):
             dependencies.add(scope['component'])
     if feature.kind=='loft':
         from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET
+        from UI.model.polygon_loft_wall_support import polygon_wall_dependencies
+        dependencies.update(polygon_wall_dependencies(args))
         if isinstance(scope:=args.get(COMPONENT_LOFT_TARGET),dict) and isinstance(scope.get('component'),str):
             dependencies.add(scope['component'])
+    if feature.kind == 'extrude_surface':
+        from UI.model.surface_extrude_extent import get_surface_extrude_target
+
+        if (target := get_surface_extrude_target(args)) is not None:
+            dependencies.add(target['feature_id'])
     if feature.kind=='extrude':
         from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET
         if isinstance(scope:=args.get(COMPONENT_EXTRUDE_TARGET),dict) and isinstance(scope.get('component'),str):
@@ -1089,6 +1096,10 @@ class FeatureGraph:
                 elif feature.kind == 'extract_solid_face':
                     from UI.model.extract_solid_face import extract_solid_face
                     result = extract_solid_face(source, feature.input_id, args, body_names.get(feature.input_id))
+                elif feature.kind == 'extract_generated_surface_span':
+                    from UI.model.extract_generated_span import extract_generated_surface_span
+
+                    result = extract_generated_surface_span(source, args)
                 elif feature.kind == 'unstitch_surface_face':
                     from UI.model.surface_body import unstitch_surface_face
                     result = unstitch_surface_face(source, args)
@@ -1255,11 +1266,39 @@ class FeatureGraph:
                     from UI.model.surface_body import rebuild_boundary_patch
                     result = rebuild_boundary_patch(source, feature.input_id, args, body_names.get(feature.input_id))
                 elif feature.kind == 'extrude_surface':
-                    from UI.model.surface_body import extrude_sketch_segment
+                    from UI.model.surface_body import SURFACE_KINDS, extrude_sketch_segment
+                    from UI.model.surface_extrude_extent import get_surface_extrude_target
+                    from UI.model.surface_extrude_target import (
+                        EXTRUDE_PLANE_KINDS, EXTRUDE_SOLID_KINDS, resolve_extrude_solid_face,
+                    )
+
                     if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
                                for item in features[:index]):
                         raise ValueError('Surface Extrude needs a saved planar sketch.')
-                    result = extrude_sketch_segment(source, args, number)
+                    limit = get_surface_extrude_target(args)
+                    target = None
+                    if limit is not None:
+                        target_id = limit['feature_id']
+                        solid_target = limit['kind'] in EXTRUDE_SOLID_KINDS
+                        kinds = {'datum_plane'} if limit['kind'] in EXTRUDE_PLANE_KINDS else SURFACE_KINDS
+                        if not any(item.id == target_id and (solid_target or item.kind in kinds)
+                                   for item in features[:index]):
+                            raise ValueError('The Surface Extrude target must be an earlier plane or planar surface.')
+                        if target_id not in results:
+                            blocked[feature.id] = 'The Surface Extrude target is suppressed or blocked.'
+                            continue
+                        target = results[target_id]
+                        if solid_target:
+                            target = resolve_extrude_solid_face(limit, target, body_names.get(target_id))
+                    result = extrude_sketch_segment(source, args, number, target=target)
+                elif feature.kind == 'offset_axial_surface_shell':
+                    from UI.model.axial_surface_offset import axial_offset_record, offset_axial_shell
+
+                    result = offset_axial_shell(source, number(axial_offset_record(args), 'length'))
+                elif feature.kind == 'extend_axial_surface_shell':
+                    from UI.model.axial_surface_range import rebuild_axial_range
+
+                    result = rebuild_axial_range(source, args, lambda raw: number(raw, 'length'))
                 elif feature.kind == 'ruled_surface_loft':
                     from UI.model.ruled_surface_loft import build_ruled_surface_loft, ruled_loft_sections
 
@@ -1614,6 +1653,25 @@ class FeatureGraph:
                         raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
                     tool = freeform_thicken(face, number(args['thickness'], 'length'), symmetric=args['symmetric'])
                     result = combine_solid(tool, 'new_body', results.get(base_id))
+                elif feature.kind == 'thicken_axial_surface_shell':
+                    from UI.model.axial_concave_wall import CONCAVE_AXIAL_WALL_MODE, thicken_simple_closed_shell
+                    from UI.model.axial_open_wall import OPEN_AXIAL_WALL_MODE, thicken_open_axial_shell
+                    from UI.model.axial_surface_wall import axial_wall_settings, thicken_axial_shell
+                    from UI.model.axial_wall_boolean import apply_axial_wall
+
+                    base_id, side = axial_wall_settings(args)
+                    if base_id is not None and (base_id == feature.id or base_id not in seen):
+                        raise ValueError('The Thicken base is missing or comes later in the timeline.')
+                    if base_id is not None and base_id not in results:
+                        blocked[feature.id] = 'The Thicken base is suppressed or blocked.'
+                        continue
+                    if base_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
+                    builders = {OPEN_AXIAL_WALL_MODE: thicken_open_axial_shell,
+                                CONCAVE_AXIAL_WALL_MODE: thicken_simple_closed_shell, None: thicken_axial_shell}
+                    builder = builders[args.get('section')]
+                    wall = builder(source, number(args['thickness'], 'length'), side)
+                    result = apply_axial_wall(wall, results.get(base_id), body_names.get(base_id, ()), args)
                 elif feature.kind in ('thicken_surface', 'thicken_round_surface', 'thicken_toroidal_surface', 'thicken_cylindrical_surface',
                                       'thicken_cylindrical_surface_symmetric',
                                       'thicken_cylindrical_surface_cut'):
@@ -1954,6 +2012,8 @@ class FeatureGraph:
                     from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET,validate_component_loft,reviewed_loft_index,apply_owned_loft
                     from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
                     from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
+                    from UI.model.polygon_direction_loft import validate_polygon_direction
+                    from UI.model.polygon_loft_wall_support import polygon_wall_records, resolve_polygon_wall_bodies
                     from UI.model.axial_point_loft import AXIAL_POINT_TIPS
                     from UI.model.polygon_point_loft import POLYGON_POINT_TIPS
                     from UI.model.elliptical_direction_loft import ELLIPTICAL_DIRECTION
@@ -1969,14 +2029,18 @@ class FeatureGraph:
                     from UI.model.sketch_sweep import sweep_chain, sweep_curves
                     tip_args = args.get('loft_point_tips', {})
                     tip_ids = loft_tip_dependencies(tip_args)
+                    wall_records = polygon_wall_records(args)
                     sections = args.get('sections')
                     if not isinstance(sections, list) or not (1 if tip_args else 2) <= len(sections) <= 100:
                         raise ValueError('Select closed sketch profiles or planar faces (at least one with a Loft point end).')
                     from UI.model.loft_section_sources import loft_section_source, resolve_loft_section, loft_native_rims
 
-                    dependencies = {loft_section_source(section) for section in sections} | tip_ids
+                    dependencies = ({loft_section_source(section) for section in sections} | tip_ids
+                                    | {row['source_id'] for row in wall_records.values()})
                     scoped=validate_component_loft(args) if COMPONENT_LOFT_TARGET in args else None
                     if scoped is not None:
+                        if wall_records:
+                            raise ValueError('Use polygon wall supports in the Root modeling context.')
                         dependencies.add(scoped['component'])
                     guide_refs = args.get('guides', [])
                     if (not isinstance(guide_refs, list) or len(guide_refs) > 100
@@ -2132,6 +2196,8 @@ class FeatureGraph:
                         elliptical_direction=args.get(ELLIPTICAL_DIRECTION, False),
                         elliptical_direction_bore=args.get(ELLIPTICAL_DIRECTION_BORE, False),
                         rectangle_direction=args.get(RECTANGLE_DIRECTION, False),
+                        polygon_direction=validate_polygon_direction(args),
+                        polygon_walls=resolve_polygon_wall_bodies(wall_records, results, body_names, number),
                         takeoff=takeoff, tangency_weights=tangency_weights, scope_indices=indices, matched_corners=matched)
                     if owned_index is not None:
                         result=apply_owned_loft(base,result,owned_index,operation)
@@ -2223,9 +2289,13 @@ class FeatureGraph:
                     from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_TAPER
                     from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER
                     from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, build_sketch_sweep, sweep_model_path
-                    from UI.model.sweep_model_rail import CIRCULAR_RAIL, MODEL_GUIDE_RAIL, rebuild_model_guide, validate_model_guide
+                    from UI.model.sweep_model_rail import (
+                        CIRCULAR_RAIL, MODEL_GUIDE_RAIL, rebuild_model_guide, validate_model_guide,
+                        validate_closed_circular_rail,
+                    )
                     from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
-                    from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE
+                    from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE, validate_spatial_rail_rotation
+                    from UI.model.sweep_planar_normal_rail import validate_planar_normal_rail
                     from UI.model.sweep_interior_guide import INTERIOR_GUIDE
                     from UI.model.sweep_surface_guide import validate_independent_guide, resolve_independent_guide
                     from UI.model.sweep_surface_isopath import validate_iso_guide_path, guide_path_for_section
@@ -2272,6 +2342,9 @@ class FeatureGraph:
                         raise ValueError('Invalid synchronized circular guide mode.')
                     if CURVED_RAIL_SCALE in args and args[CURVED_RAIL_SCALE] is not True:
                         raise ValueError('Invalid exact curved rail mode.')
+                    spatial_rotation = validate_spatial_rail_rotation(args)
+                    normal_rail = validate_planar_normal_rail(args)
+                    closed_rail = validate_closed_circular_rail(args)
                     support_selection = args.get('guide_surface')
                     if INTERIOR_GUIDE in args and (args[INTERIOR_GUIDE] is not True or args.get(CERTIFIED_GUIDE_SURFACE) is not True):
                         raise ValueError('Invalid exact interior guide setting.')
@@ -2337,11 +2410,14 @@ class FeatureGraph:
                                                model_guide=None if native_guide is None else
                                                rebuild_model_guide(native_guide, results, body_names),
                                                circular_rail=args.get(CIRCULAR_RAIL, False),
+                                               closed_circular_rail=closed_rail,
                                                certified_surface=args.get(CERTIFIED_GUIDE_SURFACE, False),
                                                exact_parallel=args.get(EXACT_PARALLEL_SWEEP, False),
                                                exact_parallel_taper=args.get(EXACT_PARALLEL_TAPER, False),
                                                polygon_parallel_taper=args.get(POLYGON_PARALLEL_TAPER, False),
                                                curved_rail_scale=args.get(CURVED_RAIL_SCALE, False),
+                                               spatial_rail_rotation=spatial_rotation,
+                                               planar_normal_rail=normal_rail,
                                                interior_guide=args.get(INTERIOR_GUIDE,False))
                     if owned_index is not None:
                         result=apply_owned_sweep(base,result,owned_index,operation)

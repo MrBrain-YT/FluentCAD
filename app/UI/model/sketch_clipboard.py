@@ -17,7 +17,7 @@ _BLEND_TYPES = frozenset({'line_blend', 'curve_blend'})
 # Portable types are native entities or Blends with both of their local sources.
 GEOMETRY = {'line': (), 'arc': (), 'circle': (),
             'ellipse': ('radius_x', 'radius_y', 'rotation', 'start_angle', 'end_angle'),
-            'spline': (), 'fit_spline': ('fit_parameters', 'fit_end_tangents', 'fit_closed', 'fit_period', 'fit_interior_tangents', 'fit_curvatures'), 'nurbs': ('knots', 'weights'),
+            'spline': (), 'fit_spline': ('fit_parameters', 'fit_end_tangents', 'fit_closed', 'fit_period', 'fit_interior_tangents', 'fit_curvatures', 'fit_periodic_tangents', 'fit_periodic_curvatures'), 'nurbs': ('knots', 'weights'),
             'periodic_nurbs': ('weights', 'spans')}
 RELATIONS = {
     'coincident', 'fixed', 'horizontal', 'vertical', 'parallel', 'perpendicular',

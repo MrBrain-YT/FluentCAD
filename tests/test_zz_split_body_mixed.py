@@ -377,6 +377,101 @@ class MixedSplitViewportTest(unittest.TestCase):
         self.assertEqual(dialog.piece_list.count(), 4)
         self.assertTrue(all(not actor.GetPickable() for actor in dialog.preview_actors))
 
+    def test_split_review_clear_fields_and_hide_overlay_independently(self):
+        graph, _, _ = graph_source()
+        dialog = self._open(graph)
+        self._pick(dialog)
+        self.assertTrue(dialog.preview_actors)
+        initial_tools = deepcopy(dialog.tools)
+        initial_selection = dialog.selection()
+        dialog.show_preview.setChecked(False)
+        self.assertFalse(dialog.preview_actors)
+        self.assertEqual(dialog.original_actor.GetProperty().GetOpacity(), dialog.original_opacity)
+        self.assertFalse(dialog.show_excluded.isEnabled())
+        self.assertEqual(dialog.selection(), initial_selection)
+        self.assertEqual(dialog.tools, initial_tools)
+        self.assertTrue(dialog.ok.isEnabled())
+
+        # The draft combobox is not the reviewed tool list.
+        dialog.catalog_input.clear_button.click()
+        self.assertIsNone(dialog.catalog.currentData())
+        self.assertIsNone(dialog._picked_face)
+        self.assertEqual(dialog.tools, initial_tools)
+        self.assertEqual(dialog.selection(), initial_selection)
+        dialog.piece_input.clear_button.click()
+        self.assertFalse(dialog.selection())
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIn('at least one piece', dialog.note.text())
+        self.assertEqual(dialog.tools, initial_tools)
+        self.assertEqual(dialog.selected_targets(), (0,))
+        dialog.piece_list.item(0).setCheckState(QtCore.Qt.Checked)
+        self.assertEqual(dialog.selection(), ('nn',))
+        self.assertTrue(dialog.ok.isEnabled())
+        self.assertFalse(dialog.preview_actors)
+
+        dialog.target_input.clear_button.click()
+        self.assertFalse(dialog.selected_targets())
+        self.assertFalse(dialog.piece_list.count())
+        self.assertFalse(dialog.piece_input.clear_button.isEnabled())
+        self.assertEqual(dialog.tools, initial_tools)
+        self.assertFalse(dialog.ok.isEnabled())
+        dialog.target.setCurrentIndex(dialog.target.findData(0))
+        self.assertEqual(dialog.selection(), initial_selection)
+        dialog.show_preview.setChecked(True)
+        self.assertTrue(dialog.preview_actors)
+        self.assertTrue(dialog.show_excluded.isEnabled())
+
+        # Clearing reviewed rows keeps the active draft (including offset).
+        dialog.catalog.setCurrentIndex(dialog.catalog.findText('XY'))
+        dialog.offset.setValue(1.5)
+        draft = deepcopy(dialog.catalog.currentData())
+        dialog.clear_tools.click()
+        self.assertFalse(dialog.tools)
+        self.assertFalse(dialog.clear_tools.isEnabled())
+        self.assertEqual(dialog.catalog.currentData(), draft)
+        self.assertAlmostEqual(dialog.offset.value(), 1.5)
+        self.assertEqual(dialog.selected_targets(), (0,))
+        self.assertFalse(dialog.preview_actors)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIs(dialog.manager.parametric_graph, graph)
+
+    def test_batch_clear_own_targets_then_commit_with_preview_hidden(self):
+        graph, _, _, _ = batch_source()
+        dialog = self._open(graph)
+        dialog.batch_mode.setChecked(True)
+        for index in range(2):
+            dialog.targets.item(index).setCheckState(QtCore.Qt.Checked)
+        dialog.catalog.setCurrentIndex(dialog.catalog.findText('XZ'))
+        self.assertTrue(dialog.save_tool(False))
+        tools = deepcopy(dialog.tools)
+        dialog.batch_target_input.clear_button.click()
+        self.assertFalse(dialog.selected_targets())
+        self.assertFalse(dialog.batch_target_input.clear_button.isEnabled())
+        self.assertEqual(dialog.tools, tools)
+        self.assertEqual(dialog.target.currentData(), 0)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIs(dialog.manager.parametric_graph, graph)
+
+        for index in range(2):
+            dialog.targets.item(index).setCheckState(QtCore.Qt.Checked)
+        dialog.show_preview.setChecked(False)
+        dialog.piece_input.clear_button.click()
+        self.assertFalse(dialog.ok.isEnabled())
+        keep = {(0, 'p'), (1, 'n')}
+        for index in range(dialog.piece_list.count()):
+            item = dialog.piece_list.item(index)
+            if tuple(item.data(QtCore.Qt.UserRole)) in keep:
+                item.setCheckState(QtCore.Qt.Checked)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.note.text())
+        self.assertFalse(dialog.preview_actors)
+        dialog.ok.click()
+        manager = self.owner.action_manager
+        recorded = manager.parametric_graph.features[-1].parameters[MIXED_BODY_SPLIT]['targets']
+        self.assertEqual([row['keep'] for row in recorded], [['p'], ['n']])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
     def test_batch_dock_independent_piece_checks_edit_and_single_undo(self):
         graph, _, _, _ = batch_source()
         dialog = self._open(graph)

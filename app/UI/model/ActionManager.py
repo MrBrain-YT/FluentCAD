@@ -2147,10 +2147,10 @@ class ActionManager():
         self.sketch_modifier = SketchBreakSession(self)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
-    def start_sketch_fit_tangent(self, index, end, *, interior=False):
+    def start_sketch_fit_tangent(self, index, end, *, interior=False, periodic=False):
         from UI.model.sketch_fit_tangent_session import SketchFitTangentSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchFitTangentSession(self, index, end, interior=interior)
+        self.sketch_modifier = SketchFitTangentSession(self, index, end, interior=interior, periodic=periodic)
 
     def start_sketch_conic_rho(self, index):
         from UI.model.sketch_conic_session import SketchConicRhoSession
@@ -2158,10 +2158,10 @@ class ActionManager():
         self.sketch_modifier = SketchConicRhoSession(self, index)
         self.sketch_activity_callback()
 
-    def start_sketch_fit_curvature(self, index, station):
+    def start_sketch_fit_curvature(self, index, station, *, periodic=False):
         from UI.model.sketch_fit_curvature_session import SketchFitCurvatureSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchFitCurvatureSession(self, index, station)
+        self.sketch_modifier = SketchFitCurvatureSession(self, index, station, periodic=periodic)
         self.sketch_activity_callback()
 
     def start_sketch_fit_insert(self, index):
@@ -4508,6 +4508,38 @@ class ActionManager():
                 continue
             rows.append((f'{index}. {step.name}',{'kind':kind,'feature_id':step.id}))
         return rows
+
+    def pick_revolution_surface(self, options):
+        """Pick only eligible, still-visible surface actors at this timeline state."""
+        from UI.main.shell_region_picker import SurfaceActorPicker
+        from UI.model.revolve_surface_limit import same_visible_revolve_frontier
+
+        scene = self.project_selection.surface_scene
+        graph = self.parametric_graph
+        if scene is None or graph is None:
+            return None
+        sources = {}
+        for index, option in options.items():
+            if isinstance(option, dict):
+                witness = scene.selection_source(graph, option.get('feature_id'))
+                if witness is not None:
+                    sources[index] = witness
+        if not sources:
+            return None
+        history = getattr(self, 'operation_history_preview', None)
+        stock = history.actor if history is not None else self.plotter.actors.get('main_part')
+        by_actor = {source.actor: index for index, source in sources.items()}
+        def coincident(actor, foreground, behind):
+            return same_visible_revolve_frontier(self.current_part, sources[by_actor[actor]].native,
+                                                 foreground, behind)
+
+        hit = SurfaceActorPicker(self).at_pointer(tuple(by_actor), stock, same_frontier=coincident)
+        if hit is not None and (match := by_actor.get(hit[0])) is not None:
+            source = sources[match]
+            if (self.parametric_graph is graph and self.project_selection.surface_scene is scene
+                    and source.corresponds(scene.selection_source(graph, source.identity))):
+                return match
+        return None
 
     def pick_revolution_vertex(self):
         face, _ = self._get_face_under_mouse()

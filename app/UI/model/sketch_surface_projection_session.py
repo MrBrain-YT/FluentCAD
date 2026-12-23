@@ -188,12 +188,14 @@ class SketchSurfaceProjectionSession:
                 self.source_id, graph.results[self.source_id], graph.body_names.get(self.source_id), self.source,
                 self.target_id, graph.results[self.target_id], graph.body_names.get(self.target_id), face,
                 link_id=self.repair_id, exact_spline=mode == 'intersection_exact_spline_pair',
+                exact_extruded=mode == 'intersection_exact_extruded_pair',
                 preserve_exact_pair=self.original_mode if self.original_mode in EXACT_SPLINE_FACE_PAIR_MODES else None)
         if self.sketch_pair:
             return make_sketch_curve_intersection(
                 self.source_id, graph.results[self.source_id], self.source,
                 self.target_id, graph.results[self.target_id], face, link_id=self.repair_id,
-                all_pieces=mode == 'intersection_group')
+                all_pieces=mode == 'intersection_group',
+                exact_affine=mode == 'intersection_exact_affine_sketch')
         link, geometry = make_surface_projection(
             self.source_id, graph.results[self.source_id], self.source,
             self.target_id, graph.results[self.target_id], face, graph.body_names.get(self.target_id), vector,

@@ -64,7 +64,7 @@ def sweep_chain(path, results):
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
                        support=None, operation='new_body', fraction=1., model_edge=None, model_path=None,
                        taper=0., scaling='none', scope_indices=None, rail_prefix=False,
-                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False, curved_rail_scale=False, interior_guide=False):
+                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False, curved_rail_scale=False, interior_guide=False, spatial_rail_rotation=False, planar_normal_rail=False, closed_circular_rail=False):
     if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
         raise ValueError('Sweep Distance must be greater than zero and at most one.')
     if model_edge is not None and path:
@@ -85,9 +85,18 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     has_guide = bool(guide) or native_guide
     if type(circular_rail) is not bool or circular_rail and not has_guide:
         raise ValueError('The circular guide mode needs one guide rail.')
+    if (type(closed_circular_rail) is not bool or closed_circular_rail
+            and (not circular_rail or native_guide or model_edge is not None or model_path is not None or rail_prefix)):
+        raise ValueError('Closed Circular Rail needs one full sketch circle in each selection field.')
     if (type(curved_rail_scale) is not bool or curved_rail_scale and
             (not has_guide or circular_rail or rail_prefix or scaling not in ('scale','stretch'))):
         raise ValueError('Exact Curved Rail requires one guide, Scale or Stretch, without other synchronized modes.')
+    if (type(spatial_rail_rotation) is not bool or spatial_rail_rotation
+            and (not curved_rail_scale or scaling != 'scale')):
+        raise ValueError('Exact Spatial Rail rotation requires Exact Curved Rail with Scale.')
+    if (type(planar_normal_rail) is not bool or planar_normal_rail
+            and (not has_guide or circular_rail or curved_rail_scale or rail_prefix or scaling != 'stretch')):
+        raise ValueError('Exact Normal Rail needs one guide and Stretch without other rail modes.')
     if native_guide and (not isinstance(model_guide, (tuple, list)) or not model_guide
                          or any(not isinstance(edge, cad.Edge) or edge.is_closed for edge in model_guide)):
         raise ValueError('Choose an open native model guide.')
@@ -98,7 +107,7 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         return (abs((edge.position_at(end) - origin).dot(normal)) <= 1e-6
                 and abs(edge.tangent_at(end).dot(normal)) > 1e-6)
 
-    if not starts_on_profile(segments[0], 0):
+    if not closed_circular_rail and not starts_on_profile(segments[0], 0):
         if not starts_on_profile(segments[-1], 1):
             raise ValueError('The sweep path must start or end on the profile plane and leave it at that point.')
         segments = [edge.reversed() for edge in reversed(segments)]
@@ -158,14 +167,19 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         if guide and set(map(tuple, guide)) & set(map(tuple, path)):
             raise ValueError('Choose a guide rail distinct from the main path.')
         guide_edges = tuple(model_guide) if native_guide else tuple(sweep_chain(guide, results))
-        if curved_rail_scale:
+        if planar_normal_rail:
+            from UI.model.sweep_planar_normal_rail import exact_planar_normal_rail
+
+            exact_curved = exact_planar_normal_rail(profile, segments, guide_edges, fraction)
+        elif curved_rail_scale:
             from UI.model.sweep_curved_rail import exact_curved_rail_sweep
 
-            exact_curved = exact_curved_rail_sweep(profile,segments,guide_edges,scaling,fraction)
+            exact_curved = exact_curved_rail_sweep(profile,segments,guide_edges,scaling,fraction,spatial=spatial_rail_rotation)
         elif circular_rail:
-            from UI.model.sweep_model_rail import matched_circular_transport
+            from UI.model.sweep_model_rail import matched_circular_transport, matched_closed_circular_transport
 
-            exact_round = matched_circular_transport(profile, segments, guide_edges)
+            match = matched_closed_circular_transport if closed_circular_rail else matched_circular_transport
+            exact_round = match(profile, segments, guide_edges)
         else:
             if native_guide:
                 from UI.model.sweep_model_rail import collinear_rail_chain, oriented_native_wire
