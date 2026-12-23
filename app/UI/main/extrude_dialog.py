@@ -1183,7 +1183,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if not getattr(self, 'picking_geometry', False):
             return False
         self.picking_geometry = False
-        for flag in ('picking_start', 'picking_second', 'picking_limit', 'picking_depth',
+        for flag in ('picking_start', 'picking_second', 'picking_limit', 'picking_opposite_limit', 'picking_depth',
                      'picking_centers', 'neutral_pick', 'parting_pick'):
             if hasattr(self, flag):
                 setattr(self, flag, False)
@@ -1408,6 +1408,7 @@ class RevolveDialog(ExtrudeDialog):
         self.handle = None
         self.picking_geometry = False
         self.picking_limit = False
+        self.picking_opposite_limit = False
         self.limit_selection = None
         self._revolve_limit_pick_label = None
         self.axis_selection = None
@@ -1427,13 +1428,17 @@ class RevolveDialog(ExtrudeDialog):
         directions=[('Partial','one'),('Full (360°)','full'),('Symmetric (angle per side)','symmetric'),('Two sides','two')]
         if self.component_review is None:
             directions += [('To face','to_face'),('To body','to_body'),('To plane','to_plane'),
-                           ('To vertex','to_vertex'),('To surface','to_surface')]
+                           ('To vertex','to_vertex'),('To surface','to_surface'),('To two surfaces','to_two_surfaces')]
         for label,key in directions:
             self.direction.addItem(label,key)
         self.pick_limit = QtWidgets.QPushButton('Select in scene')
         self.limit_plane = QtWidgets.QComboBox()
         self.limit_surface = QtWidgets.QComboBox()
         self.limit_surface.setObjectName('revolveLimitSurface')
+        self.opposite_surface = QtWidgets.QComboBox()
+        self.opposite_surface.setObjectName('revolveOppositeSurface')
+        self.pick_opposite_surface = QtWidgets.QPushButton('Select in scene')
+        self.pick_opposite_surface.setAutoDefault(False)
         self.flip_limit = QtWidgets.QCheckBox('Flip direction')
         self.axis = QtWidgets.QComboBox()
         self.axis.addItem('Sketch horizontal axis', 'horizontal')
@@ -1484,7 +1489,10 @@ class RevolveDialog(ExtrudeDialog):
         form.addRow('Limit object', self.pick_limit)
         form.addRow('Limit plane', self.limit_plane)
         allow_clear(self.limit_surface,lambda:self.limit_surface.setCurrentIndex(0))
-        form.addRow('Limit surface',self.limit_surface)
+        form.addRow('Limit surface', self.limit_surface)
+        allow_clear(self.opposite_surface, lambda: self.opposite_surface.setCurrentIndex(0))
+        form.addRow('Opposite surface', self.opposite_surface)
+        form.addRow('Pick opposite surface', self.pick_opposite_surface)
         form.addRow(self.flip_limit)
         form.addRow('Operation', self.operation)
         form.addRow('Owned target body',self.component_target)
@@ -1506,8 +1514,10 @@ class RevolveDialog(ExtrudeDialog):
         self.flip_limit.toggled.connect(self.request_preview)
         self.limit_plane.currentIndexChanged.connect(self.request_preview)
         self.limit_surface.currentIndexChanged.connect(self.request_preview)
+        self.opposite_surface.currentIndexChanged.connect(self.request_preview)
         self.direction.currentIndexChanged.connect(self._limit_mode_changed)
-        self.pick_limit.clicked.connect(self._toggle_limit_picker)
+        self.pick_limit.clicked.connect(lambda: self._toggle_limit_picker())
+        self.pick_opposite_surface.clicked.connect(lambda: self._toggle_limit_picker(opposite=True))
         self.axis.currentIndexChanged.connect(self._axis_mode_changed)
         self.pick_axis.clicked.connect(self._toggle_axis_picker)
         self.project_axis.toggled.connect(self.request_preview)
@@ -1560,6 +1570,13 @@ class RevolveDialog(ExtrudeDialog):
             options['second_angle'] = self.angle.value()
         elif direction == 'two':
             options['second_angle'] = self.second_angle.value()
+        elif direction == 'to_two_surfaces':
+            target, opposite = self.limit_surface.currentData(), self.opposite_surface.currentData()
+            if target is None or opposite is None:
+                raise ValueError(self.text('Select a finite stopping surface for each Revolve side.'))
+            if target == opposite:
+                raise ValueError(self.text('Choose two different finite stopping surfaces for the two Revolve sides.'))
+            options.update(target=target, opposite_target=opposite, reverse=self.flip_limit.isChecked())
         elif direction in ('to_plane','to_surface') or direction in self.SCENE_LIMITS:
             limit = (self.limit_plane.currentData() if direction=='to_plane' else
                      self.limit_surface.currentData() if direction=='to_surface' else self.limit_selection)
@@ -1580,7 +1597,7 @@ class RevolveDialog(ExtrudeDialog):
         return options
 
     def _limit_mode_changed(self):
-        self.picking_limit = self.picking_geometry = False
+        self.picking_limit = self.picking_geometry = self.picking_opposite_limit = False
         self._show_sketch_lines()
         direction = self.direction.currentData()
         if direction in self.SCENE_LIMITS and self.limit_selection and self.limit_selection['kind'] != self.SCENE_LIMITS[direction]:
@@ -1591,17 +1608,23 @@ class RevolveDialog(ExtrudeDialog):
             self.limit_plane.addItem('Select a plane', None)
             for label, selection in self.manager.extrusion_planes():
                 self.limit_plane.addItem(label, selection)
-        if direction=='to_surface' and not self.limit_surface.count():
-            self.limit_surface.addItem('Select a stopping surface',None)
-            for label,selection in self.manager.revolution_surfaces():
-                self.limit_surface.addItem(label,selection)
+        if direction in ('to_surface', 'to_two_surfaces'):
+            available = self.manager.revolution_surfaces()
+            for selector in (self.limit_surface, self.opposite_surface):
+                if not selector.count():
+                    selector.addItem(self.text('Select a stopping surface'), None)
+                    for label, selection in available:
+                        selector.addItem(label, selection)
         self.request_preview()
 
-    def _toggle_limit_picker(self):
+    def _toggle_limit_picker(self, *, opposite=False):
         direction = self.direction.currentData()
-        if direction != 'to_surface' and direction not in self.SCENE_LIMITS:
+        if opposite and direction != 'to_two_surfaces':
             return
-        self.picking_limit = not self.picking_limit
+        if direction not in ('to_surface', 'to_two_surfaces') and direction not in self.SCENE_LIMITS:
+            return
+        self.picking_limit = not self.picking_limit or self.picking_opposite_limit != opposite
+        self.picking_opposite_limit = opposite and self.picking_limit
         self.picking_geometry = self.picking_limit
         self._show_sketch_lines()
         self.update_preview()
@@ -1613,7 +1636,7 @@ class RevolveDialog(ExtrudeDialog):
     def _axis_mode_changed(self, *args):
         self.axis_selection = self.axis_label = None
         self.picking_geometry = False
-        self.picking_limit = False
+        self.picking_limit = self.picking_opposite_limit = False
         self._show_sketch_lines()
         self.request_preview()
 
@@ -1626,15 +1649,18 @@ class RevolveDialog(ExtrudeDialog):
                 self.manager.plotter.add_lines(points, name='revolve_axis_candidates', color='#f39c12', width=3)
 
     def _toggle_axis_picker(self):
-        self.picking_limit = False
-        self.picking_geometry = not self.picking_geometry
+        was_axis_pick = self.picking_geometry and not self.picking_limit
+        self.picking_limit = self.picking_opposite_limit = False
+        self.picking_geometry = not was_axis_pick
         self._show_sketch_lines()
         self.update_preview()
 
     def pick_instruction(self):
         if self.picking_limit:
             direction = self.direction.currentData()
-            if direction == 'to_surface':
+            if direction in ('to_surface', 'to_two_surfaces'):
+                if self.picking_opposite_limit:
+                    return self.text('Click the visible stopping surface for the opposite side.')
                 return self.text('Click a visible named stopping surface or choose it from the list.')
             kind = self.SCENE_LIMITS[direction]
             if kind == 'body':
@@ -1653,14 +1679,17 @@ class RevolveDialog(ExtrudeDialog):
             return
         if self.picking_limit:
             direction = self.direction.currentData()
-            if direction == 'to_surface':
-                matches = {i: self.limit_surface.itemData(i) for i in range(1, self.limit_surface.count())}
+            if direction in ('to_surface', 'to_two_surfaces'):
+                selector, other = ((self.opposite_surface, self.limit_surface) if self.picking_opposite_limit
+                                   else (self.limit_surface, self.opposite_surface))
+                skip = other.currentData() if direction == 'to_two_surfaces' else None
+                matches = {i: selector.itemData(i) for i in range(1, selector.count()) if selector.itemData(i) != skip}
                 index = self.manager.pick_revolution_surface(matches)
-                if index is None:
+                if index not in matches:
                     self.message.setText(self.pick_instruction())
                     return
-                self.picking_limit = self.picking_geometry = False
-                self.limit_surface.setCurrentIndex(index)
+                self.picking_limit = self.picking_geometry = self.picking_opposite_limit = False
+                selector.setCurrentIndex(index)
                 self.request_preview()
                 return
             kind = self.SCENE_LIMITS[direction]
@@ -1696,14 +1725,17 @@ class RevolveDialog(ExtrudeDialog):
         self.profile_count.setText(f'{len(self.indices)} selected · Click profiles in the scene')
         custom = self.axis.currentData() in ('sketch_line', 'model_geometry')
         direction = self.direction.currentData()
-        limited = direction in ('to_plane','to_surface') or direction in self.SCENE_LIMITS
+        surface_mode = direction in ('to_surface', 'to_two_surfaces')
+        paired = direction == 'to_two_surfaces'
+        limited = direction == 'to_plane' or surface_mode or direction in self.SCENE_LIMITS
         self.form.setRowVisible(self.pick_axis, custom)
         self.form.setRowVisible(self.angle, not limited and direction != 'full')
         self.form.setRowVisible(self.second_angle, direction == 'two')
-        self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS or direction == 'to_surface')
-        if self.picking_limit:
+        self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS or surface_mode)
+        self.form.setRowVisible(self.pick_opposite_surface, paired)
+        if self.picking_limit and not self.picking_opposite_limit:
             self.pick_limit.setText(self.text('Cancel selection'))
-        elif direction == 'to_surface':
+        elif surface_mode:
             self.pick_limit.setText(self.text('Select in scene'))
         elif self.limit_selection is not None and direction in self.SCENE_LIMITS:
             index_label = self._revolve_limit_pick_label
@@ -1711,7 +1743,10 @@ class RevolveDialog(ExtrudeDialog):
         else:
             self.pick_limit.setText(self.text('Select in scene'))
         self.form.setRowVisible(self.limit_plane, direction == 'to_plane')
-        self.form.setRowVisible(self.limit_surface,direction=='to_surface')
+        self.form.setRowVisible(self.limit_surface, surface_mode)
+        self.form.setRowVisible(self.opposite_surface, paired)
+        self.pick_opposite_surface.setText(self.text(
+            'Cancel selection' if self.picking_limit and self.picking_opposite_limit else 'Select in scene'))
         self.form.setRowVisible(self.flip_limit, limited)
         self.form.setRowVisible(self.component_target,self.component_review is not None and self.operation.currentData()!='new_body')
         self.form.setRowVisible(self.project_axis,self.component_review is None)
@@ -1722,7 +1757,7 @@ class RevolveDialog(ExtrudeDialog):
         self.pick_axis.setEnabled(bool(self.indices))
         self.angle.setEnabled(not limited and direction != 'full' and not self.picking_geometry
                               and self.current_axis() is not None)
-        self._update_common_preview()
+        self._update_common_preview(discard_stale=surface_mode)
         self._finish_preview()
 
 class PrimitiveDialog(ExtrudeDialog):
@@ -3522,7 +3557,10 @@ class SolidFeatureDialog(ExtrudeDialog):
         kind=edges[index].geom_type
         if kind==cad.GeomType.CIRCLE:return True
         if kind==cad.GeomType.ELLIPSE:return 'ellipse'
-        if kind in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE):return 'polynomial'
+        if kind in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE):
+            adaptor=edges[index].geom_adaptor()
+            curve=adaptor.Bezier() if kind==cad.GeomType.BEZIER else adaptor.BSpline()
+            return 'rational' if curve.IsRational() else 'polynomial'
         return False
 
     def _chord_curve_kind(self,indices):
@@ -3687,31 +3725,43 @@ class SolidFeatureDialog(ExtrudeDialog):
     def _using_profile_fillet(self):
         return self._using_asymmetric_fillet() or self._using_curvature_fillet()
 
-    def profiled_fillet_selection(self):
-        from UI.model.chamfer_operations import chamfer_reference_face
+    def _profile_fillet_candidates(self):
+        from UI.model.chamfer_operations import chamfer_reference_faces
+        from UI.model.rotational_profile_fillet import reference_faces
 
+        shape = self.manager.current_part
+        cached = getattr(self, '_profile_candidates_cache', None)
+        if cached is None or cached[0] is not shape:
+            straight = {index: (False, faces) for index, faces in chamfer_reference_faces(shape).items()}
+            straight.update(reference_faces(shape))
+            cached = shape, straight
+            self._profile_candidates_cache = cached
+        return cached[1]
+
+    def _profile_fillet_mode(self, index):
+        return self._profile_fillet_candidates().get(index, (False, ()))[0]
+
+    def profiled_fillet_selection(self):
         self._save_active_fillet_set()
         active = self.fillet_sets[self.active_fillet_set]
         if len(self.fillet_sets) != 1 or len(active.edges) != 1:
             raise ValueError('This fillet mode needs one edge in one selection set.')
         index, = active.edges
-        face = chamfer_reference_face(self.manager.current_part, index, active.side)
-        if face is None:
-            raise ValueError('Pick a straight edge from one of its planar faces.')
+        mode, sides = self._profile_fillet_candidates().get(index, (False, ()))
+        if not sides or (mode and active.side not in sides):
+            raise ValueError('Pick a straight planar edge or a supported round rim from its first face.')
+        face = active.side if active.side in sides else sides[0]
         return index, face, active.radius, active.end_radius, active.flip, active.weight
 
     def _asymmetric_fillet_hit(self):
-        from UI.model.chamfer_operations import chamfer_reference_faces
-
         face, _ = self.manager._get_face_under_mouse()
         if face < 0:
             return None
         index = self.manager._edge_on_face(face)
         if index is None:
             return None
-        if not hasattr(self, '_asymmetric_faces'):
-            self._asymmetric_faces = chamfer_reference_faces(self.manager.current_part)
-        return (index, face) if face in self._asymmetric_faces.get(index, ()) else None
+        _, sides = self._profile_fillet_candidates().get(index, (False, ()))
+        return (index, face) if face in sides else None
 
     def _picking_fillet_faces(self):
         return (self.fillet_pick_type.currentData() == 'faces'
@@ -4446,16 +4496,21 @@ class SolidFeatureDialog(ExtrudeDialog):
             strict_rule = self.uses_rule_fillet() and (self.rule_fillet.edge_type != 'both' or self.rule_fillet.uses_operations)
             if not self.uses_rule_fillet() and self._using_profile_fillet():
                 from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
+                from UI.model.rotational_profile_fillet import rotational_profile_fillet
 
                 edge, face, first, second, flip, weight = self.profiled_fillet_selection()
                 curvature = self._using_curvature_fillet()
                 values = (first, weight) if curvature else (second, first) if flip else (first, second)
-                key = (curvature, edge, face, values)
+                mode = self._profile_fillet_mode(edge)
+                key = (curvature, mode, edge, face, values)
                 cached = getattr(self, '_profile_fillet_cache', None)
                 if cached is not None and cached[0] is shape and cached[1] == key:
                     return cached[2]
-                operation = curvature_fillet if curvature else asymmetric_fillet
-                result = operation(shape, edge, face, *values)
+                if mode:
+                    result = rotational_profile_fillet(shape, edge, face, *values, mode, curvature=curvature)
+                else:
+                    operation = curvature_fillet if curvature else asymmetric_fillet
+                    result = operation(shape, edge, face, *values)
                 self._profile_fillet_cache = shape, key, result
                 return result
             if self.uses_rule_fillet():

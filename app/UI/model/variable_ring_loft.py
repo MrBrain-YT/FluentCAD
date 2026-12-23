@@ -116,10 +116,12 @@ def sew_periodic_solid(faces, tolerance):
     return output
 
 
-def hollow_periodic_solid(outer, inner):
+def hollow_periodic_solid(outer,*inners):
     outer_shell, = outer.shells()
-    inner_shell, = inner.shells()
-    native = BRepBuilderAPI_MakeSolid(outer_shell.wrapped, TopoDS.Shell_s(inner_shell.wrapped.Reversed()))
+    native = BRepBuilderAPI_MakeSolid(outer_shell.wrapped)
+    for inner in inners:
+        inner_shell,=inner.shells()
+        native.Add(TopoDS.Shell_s(inner_shell.wrapped.Reversed()))
     if not native.IsDone():
         raise ValueError('The periodic Loft bore could not be installed.')
     result = native.Solid()
@@ -132,10 +134,12 @@ def _ring_solid(center, major, axis, directions, radii, tolerance):
     return sew_periodic_solid(_patch_faces(center, major, axis, directions, radii, tolerance), tolerance)
 
 
-def ring_integrated_volume(major, radii, gaps, section_factor):
+def ring_integrated_volume(major, radii, gaps, section_factor, *, radial_offsets=None):
     total = 0.
     for i, angle in enumerate(gaps):
-        a, b = radii[i], radii[(i + 1) % len(radii)]
+        j = (i + 1) % len(radii)
+        a, b = radii[i], radii[j]
+        offset_start, offset_end = (0., 0.) if radial_offsets is None else (radial_offsets[i], radial_offsets[j])
         cosine, sine = math.cos(angle / 2), math.sin(angle / 2)
 
         def integrand(t):
@@ -147,10 +151,11 @@ def ring_integrated_volume(major, radii, gaps, section_factor):
             y = 2 * t * (1. - t) * sine + t**2 * math.sin(angle)
             dx = -2 * (1. - t) + 2 * (1. - 2 * t) * cosine + 2 * t * math.cos(angle)
             dy = 2 * (1. - 2 * t) * sine + 2 * t * math.sin(angle)
-            return radial * axial * (x * dy - y * dx) / (x * x + y * y)
+            centroid_radius = major + offset_start + easing * (offset_end - offset_start)
+            return centroid_radius * radial * axial * (x * dy - y * dx) / (x * x + y * y)
 
         total += quad(integrand, 0., 1., epsabs=1.e-10, epsrel=1.e-10)[0]
-    return total * section_factor * major
+    return total * section_factor
 
 
 def variable_ring_loft(center, major, axis_x, axis_y, angles, outer, inner=None):

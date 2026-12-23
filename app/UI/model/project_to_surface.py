@@ -14,6 +14,19 @@ from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_projection_curves import sketch_curve_name
 from UI.model.sketch_cylinder_closest import CLOSEST_SPATIAL_CYLINDER, closest_projection_of_oblique_segment
+from UI.model.sketch_piecewise_cone_closest import (
+    PIECEWISE_CONE_CLOSEST, PIECEWISE_CONE_MAX_PIECES, closest_piecewise_cone,
+)
+from UI.model.sketch_piecewise_sphere_closest import (
+    PIECEWISE_SPHERE_CLOSEST, PIECEWISE_SPHERE_MAX_PIECES, closest_piecewise_sphere,
+)
+from UI.model.sketch_piecewise_torus_closest import (
+    PIECEWISE_TORUS_ARC_CLOSEST, PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_MAX_PIECES,
+    closest_piecewise_torus, closest_piecewise_torus_arc,
+)
+from UI.model.sketch_piecewise_cylinder_closest import (
+    PIECEWISE_CYLINDER_CLOSEST, PIECEWISE_CYLINDER_ROLES, closest_piecewise_cylinder,
+)
 from UI.model.sketch_ellipse_cylinder_closest import (
     ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST, closest_ellipse_on_cylinder,
 )
@@ -85,10 +98,12 @@ from UI.model.exact_affine_sketch_section import (
     exact_extruded_face_intersection,
 )
 
+from UI.model.exact_spline_spline_section import EXACT_SPLINE_SPLINE_SECTION, exact_spline_spline_sections
+
 SKETCH_PAIR = 'curtain_sketch'
 SKETCH_PAIR_GROUP = 'curtain_sketch_group'
 FACE_PAIR_GROUP = 'section_face_pair'
-FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_SPLINE_FACE_PAIR_MODES, EXACT_EXTRUDED_FACE_SECTION)
+FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_SPLINE_FACE_PAIR_MODES, EXACT_EXTRUDED_FACE_SECTION, EXACT_SPLINE_SPLINE_SECTION)
 SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION)
 _CURTAIN_GROUP_TARGET_MODES = {kind: mode + '_group' for kind, mode in _CURTAIN_TARGET_MODES.items()}
 CURTAIN_GROUP_MODES = tuple(_CURTAIN_GROUP_TARGET_MODES.values())
@@ -98,7 +113,11 @@ GENERATED_SECTION_MODES=tuple(_CURTAIN_TARGET_MODES[kind] for kind in GENERATED_
     _CURTAIN_GROUP_TARGET_MODES[kind] for kind in GENERATED_SECTION_KINDS)
 
 EXACT_SPLINE_SECTION_MODES = (*EXACT_SPLINE_CURTAIN_MODES, *EXACT_OPENED_CURTAIN_MODES)
-SECTION_GROUP_MODES = (*EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
+PIECEWISE_ROUND_CLOSEST_MODES = (
+    PIECEWISE_CYLINDER_CLOSEST, PIECEWISE_CONE_CLOSEST, PIECEWISE_SPHERE_CLOSEST,
+    PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST,
+)
+SECTION_GROUP_MODES = (*PIECEWISE_ROUND_CLOSEST_MODES, *EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, EXACT_AFFINE_SKETCH_SECTION, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES,
                       *EXACT_SPLINE_SECTION_MODES, *SKETCH_PAIR_MODES, *FACE_PAIR_MODES)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
@@ -120,7 +139,7 @@ _CIRCULAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.CONE: 'closest_circle_cone',
     cad.GeomType.TORUS: TORUS_CIRCLE_CLOSEST,
 }
-CIRCULAR_CLOSEST_MODES = (*PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_CONVEX_CLOSEST,*_CIRCULAR_CLOSEST_TARGET_MODES.values(), SPHERE_PATCH_CIRCLE_CLOSEST,
+CIRCULAR_CLOSEST_MODES = (PIECEWISE_TORUS_ARC_CLOSEST, *PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_CONVEX_CLOSEST,*_CIRCULAR_CLOSEST_TARGET_MODES.values(), SPHERE_PATCH_CIRCLE_CLOSEST,
                           CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST,
                           ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)
 _LINEAR_CLOSEST_TARGET_MODES = {
@@ -133,7 +152,9 @@ _LINEAR_CLOSEST_TARGET_MODES = {
 CLOSEST_CYLINDER_TRIM = 'closest_trim_cylinder'
 CLOSEST_CYLINDER_SECTOR_ARC = 'closest_sector_arc_cylinder'
 LINEAR_CLOSEST_MODES = (*_LINEAR_CLOSEST_TARGET_MODES.values(), CLOSEST_CYLINDER_TRIM,
-                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER, SPHERE_PATCH_LINE_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
+                        CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
+                        *(mode for mode in PIECEWISE_ROUND_CLOSEST_MODES if mode != PIECEWISE_TORUS_ARC_CLOSEST),
+                        SPHERE_PATCH_LINE_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 
 
 def named_surface_projection_lines(sketch):
@@ -758,7 +779,7 @@ def validate_surface_projection(link):
         validate_section_topology(topology)
         if mode != FACE_PAIR_GROUP and has_nested_section_topology(topology):
             raise ValueError('Nested sections need two exact model faces.')
-        if mode in (*EXACT_OPENED_CURTAIN_MODES, *EXACT_SPLINE_FACE_PAIR_MODES) and any(
+        if mode in (*EXACT_OPENED_CURTAIN_MODES, *EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SPLINE_SECTION) and any(
                 branch['closed'] or any(kind not in ('BEZIER', 'BSPLINE') for kind in branch['types'])
                 for branch in topology):
             raise ValueError('The exact spline section must keep open native spline branches.')
@@ -775,6 +796,21 @@ def validate_surface_projection(link):
                 raise ValueError('A round spline projection must keep one native curve.')
     elif 'section_topology' in link:
         raise ValueError('A single projection cannot carry a linked intersection topology.')
+    if mode in PIECEWISE_ROUND_CLOSEST_MODES:
+        roles = link.get('section_roles')
+        cylinder = mode == PIECEWISE_CYLINDER_CLOSEST
+        limit = {PIECEWISE_CYLINDER_CLOSEST:5,PIECEWISE_CONE_CLOSEST:PIECEWISE_CONE_MAX_PIECES,
+                 PIECEWISE_SPHERE_CLOSEST:PIECEWISE_SPHERE_MAX_PIECES,
+                 PIECEWISE_TORUS_CLOSEST:PIECEWISE_TORUS_MAX_PIECES,
+                 PIECEWISE_TORUS_ARC_CLOSEST:PIECEWISE_TORUS_MAX_PIECES}[mode]
+        types = ('CIRCLE',) if mode in (PIECEWISE_SPHERE_CLOSEST, PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST) else ('LINE','CIRCLE','BEZIER')
+        if (len(topology) != 1 or topology[0]['closed'] or not isinstance(roles,list)
+                or len(roles) != len(topology[0]['types']) or not 1 <= len(roles) <= limit
+                or any(not isinstance(role,str) or role not in PIECEWISE_CYLINDER_ROLES for role in roles)
+                or cylinder and len(set(roles)) != len(roles) or any(t not in types for t in topology[0]['types'])):
+            raise ValueError('Invalid native round closest path topology or boundary roles.')
+    elif 'section_roles' in link:
+        raise ValueError('Only a finite round closest path has authored boundary roles.')
     if mode in FACE_PAIR_MODES:
         first, second = link.get('source_face'), link.get('target_face')
         if (link.get('kind') != 'face' or not _exact_face_reference(first) or not _exact_face_reference(second)
@@ -843,6 +879,29 @@ def _section_geometry(link, pieces, plane, *, creating=False):
     elif topology != link['section_topology']:
         raise SurfaceProjectionReferenceLost('The linked intersection split, merged, or changed its native curve types.')
     return LinkedSketchGeometry(tuple((f"{link['id']}:{name}", edge) for name, edge in section.edges), (), spatial=True)
+
+
+def _piecewise_round_closest_group(link, source, face, *, creating=False):
+    from UI.model.sketch_links import LinkedSketchGeometry
+
+    try:
+        projector={PIECEWISE_CYLINDER_CLOSEST:closest_piecewise_cylinder,PIECEWISE_CONE_CLOSEST:closest_piecewise_cone,
+                   PIECEWISE_SPHERE_CLOSEST:closest_piecewise_sphere,
+                   PIECEWISE_TORUS_CLOSEST:closest_piecewise_torus,
+                   PIECEWISE_TORUS_ARC_CLOSEST:closest_piecewise_torus_arc}[link['direction_mode']]
+        path = projector(source,face)
+    except (ValueError,RuntimeError) as exc:
+        if creating:
+            raise
+        raise SurfaceProjectionReferenceLost(str(exc)) from exc
+    topology = section_topology_record(((False,tuple(edge.geom_type.name for edge in path.edges)),))
+    roles = list(path.roles)
+    if creating:
+        link['section_topology'],link['section_roles']=topology,roles
+    elif link['section_topology'] != topology or link['section_roles'] != roles:
+        raise SurfaceProjectionReferenceLost('The finite round closest path changed its native pieces or boundary roles.')
+    return LinkedSketchGeometry(tuple((f"{link['id']}:section:1:{index}",edge)
+                                      for index,edge in enumerate(path.edges,1)),(),spatial=True)
 
 
 def _exact_opened_section_group(link, source, plane, face, *, creating=False):
@@ -1009,7 +1068,9 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
         mode = link['direction_mode']
-        if mode == EXACT_EXTRUDED_FACE_SECTION:
+        if mode == EXACT_SPLINE_SPLINE_SECTION:
+            pieces = exact_spline_spline_sections(first, second)
+        elif mode == EXACT_EXTRUDED_FACE_SECTION:
             pieces = exact_extruded_face_intersection(first, second)
         elif mode in EXACT_SPLINE_FACE_PAIR_MODES:
             pieces = exact_plane_spline_face_pair(first, second, weighted=mode in EXACT_WEIGHTED_PAIR_MODES,
@@ -1027,17 +1088,21 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
 
 def make_face_pair_intersection(source_id, source_shape, source_names, face_index,
                                 target_id, target_shape, target_names, target_index, *, link_id=None,
-                                exact_spline=False, preserve_exact_pair=None, exact_extruded=False):
+                                exact_spline=False, preserve_exact_pair=None, exact_extruded=False,
+                                exact_spline_spline=False):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
-    if (type(exact_extruded) is not bool or exact_extruded and (exact_spline or preserve_exact_pair is not None)):
+    if (type(exact_extruded) is not bool or type(exact_spline_spline) is not bool
+            or sum((bool(exact_spline), exact_extruded, exact_spline_spline))>1
+            or preserve_exact_pair is not None and (exact_extruded or exact_spline_spline)):
         raise ValueError('Choose one exact face section mode.')
     if (type(exact_spline) is not bool or preserve_exact_pair is not None
             and (not exact_spline or preserve_exact_pair not in EXACT_SPLINE_FACE_PAIR_MODES)):
         raise ValueError('Relink must keep the original exact face section mode.')
     source_ref = _pin_section_face(source_id, source_shape, source_names, face_index)
     target_ref = _pin_section_face(target_id, target_shape, target_names, target_index)
-    mode = EXACT_EXTRUDED_FACE_SECTION if exact_extruded else FACE_PAIR_GROUP
+    mode = (EXACT_SPLINE_SPLINE_SECTION if exact_spline_spline else
+            EXACT_EXTRUDED_FACE_SECTION if exact_extruded else FACE_PAIR_GROUP)
     if exact_spline:
         first = projection_support_faces(source_shape)[face_index]
         second = projection_support_faces(target_shape)[target_index]
@@ -1082,6 +1147,8 @@ def rebuild_surface_projection(link, sketch, target_shape, target_names, *, sour
         except ValueError as exc:
             raise SurfaceProjectionReferenceLost(f'The target face reference is unresolved: {exc}') from exc
         face = list(target_shape.faces())[face_index]
+    if mode in PIECEWISE_ROUND_CLOSEST_MODES:
+        return _piecewise_round_closest_group(link,source,face)
     if mode in (*PLANAR_SPLINE_ROUND_MODES, *PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
         return _planar_closest_group(link, source, sketch.plane, face)
     if mode in EXACT_OPENED_CURTAIN_MODES:
@@ -1193,7 +1260,7 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                             preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False,
                             all_pieces=False, preserve_eccentric=False, preserve_rectangle=False, preserve_disk=False, preserve_convex=False,preserve_conic_convex=False,
                             preserve_polygon=False, preserve_annulus=False, preserve_spline_convex=False, preserve_conic_round=None, preserve_spline_round=None, preserve_round_spline=None, preserve_affine_spline=None,
-                            exact_spline_section=False, preserve_exact_section=None):
+                            exact_spline_section=False, preserve_exact_section=None, preserve_piecewise_cylinder=False, preserve_piecewise_cone=False, preserve_piecewise_sphere=False, preserve_piecewise_torus=False, preserve_piecewise_torus_arc=False):
     if (type(exact_spline_section) is not bool
             or exact_spline_section and (not intersection or use_curtain or all_pieces)
             or preserve_exact_section is not None
@@ -1235,8 +1302,17 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         raise ValueError('On this curved face, Closest Point requires a line, coaxial circle or circular arc.')
     if target_kind==cad.GeomType.EXTRUSION and not intersection and curved:
         raise ValueError('Choose a straight source parallel to the native extrusion axis.')
-    if ((preserve_trim or preserve_sector_arc or preserve_spatial)
+    if ((preserve_trim or preserve_sector_arc or preserve_spatial or preserve_piecewise_cylinder)
             and (not closest or curved or target_kind != cad.GeomType.CYLINDER)):
+        raise ValueError('Relink must keep the original surface projection direction and mode.')
+    if preserve_piecewise_cone and (not closest or curved or target_kind != cad.GeomType.CONE):
+        raise ValueError('Relink must keep the original surface projection direction and mode.')
+    if preserve_piecewise_torus_arc and (
+            not closest or source.geom_type != cad.GeomType.CIRCLE or target_kind != cad.GeomType.TORUS):
+        raise ValueError('Relink must retain the coaxial arc and toroidal surface mode.')
+    if preserve_piecewise_torus and (not closest or curved or target_kind != cad.GeomType.TORUS):
+        raise ValueError('Relink must keep the original surface projection direction and mode.')
+    if preserve_piecewise_sphere and (not closest or curved or target_kind != cad.GeomType.SPHERE):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
     if (preserve_rectangle or preserve_disk or preserve_convex or preserve_polygon or preserve_annulus) and (not closest or target_kind != cad.GeomType.PLANE or curved):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
@@ -1293,12 +1369,17 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                 else PLANAR_DISK_CLOSEST if preserve_disk else PLANAR_RECTANGLE_CLOSEST)
     elif closest:
         mode = (PLANAR_CLOSEST if target_kind == cad.GeomType.PLANE
+                else PIECEWISE_TORUS_ARC_CLOSEST if preserve_piecewise_torus_arc
                 else _CIRCULAR_CLOSEST_TARGET_MODES[target_kind] if curved
+                else PIECEWISE_TORUS_CLOSEST if preserve_piecewise_torus
+                else PIECEWISE_SPHERE_CLOSEST if preserve_piecewise_sphere
+                else PIECEWISE_CONE_CLOSEST if preserve_piecewise_cone
+                else PIECEWISE_CYLINDER_CLOSEST if preserve_piecewise_cylinder
                 else CLOSEST_SPATIAL_CYLINDER if preserve_spatial
                 else CLOSEST_CYLINDER_SECTOR_ARC if preserve_sector_arc
                 else CLOSEST_CYLINDER_TRIM if preserve_trim
                 else _LINEAR_CLOSEST_TARGET_MODES[target_kind])
-        if target_kind == cad.GeomType.SPHERE:
+        if target_kind == cad.GeomType.SPHERE and not preserve_piecewise_sphere:
             try:
                 _complete_sphere(face)
             except ValueError:
@@ -1345,6 +1426,10 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             'direction_mode': mode}
     if vector is not None:
         link['vector'] = list(vector)
+    if mode in PIECEWISE_ROUND_CLOSEST_MODES:
+        geometry = _piecewise_round_closest_group(link,source,face,creating=True)
+        validate_surface_projection(link)
+        return link,geometry
     if mode in EXACT_OPENED_CURTAIN_MODES:
         geometry = _exact_opened_section_group(link, source, sketch.plane, face, creating=True)
         validate_surface_projection(link)
@@ -1416,6 +1501,15 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             # certifies offset circles and regular sector boundary clamping.
             link['direction_mode'] = ECCENTRIC_CIRCLE_CYLINDER_CLOSEST
             return link, rebuild_surface_projection(link, sketch, target_shape, target_names)
+        round_fallbacks = {'closest_cone': PIECEWISE_CONE_CLOSEST,
+                           SPHERE_PATCH_LINE_CLOSEST: PIECEWISE_SPHERE_CLOSEST,
+                           TORUS_LINE_CLOSEST: PIECEWISE_TORUS_CLOSEST,
+                           TORUS_CIRCLE_CLOSEST: PIECEWISE_TORUS_ARC_CLOSEST}
+        if link['direction_mode'] in round_fallbacks:
+            link['direction_mode'] = round_fallbacks[link['direction_mode']]
+            geometry = _piecewise_round_closest_group(link,source,face,creating=True)
+            validate_surface_projection(link)
+            return link,geometry
         if link['direction_mode'] != 'closest':
             raise
         # Existing in-band projections keep their exact recipe and version.
@@ -1438,7 +1532,14 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                 link['direction_mode'] = CLOSEST_CYLINDER_SECTOR_ARC
             else:
                 raise trim_error
-            geometry = rebuild_surface_projection(link, sketch, target_shape, target_names)
+            try:
+                geometry = rebuild_surface_projection(link, sketch, target_shape, target_names)
+            except ValueError:
+                if link['direction_mode'] != CLOSEST_SPATIAL_CYLINDER:
+                    raise
+                link['direction_mode'] = PIECEWISE_CYLINDER_CLOSEST
+                geometry = _piecewise_round_closest_group(link,source,face,creating=True)
+                validate_surface_projection(link)
     return link, geometry
 
 

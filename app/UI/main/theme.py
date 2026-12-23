@@ -186,7 +186,7 @@ def apply_theme(window, dark, high_contrast=False):
             border-radius: 2px; padding: 2px 6px;
         }}
         QLineEdit#sketchDimensionValue[invalid="true"] {{ border-color: {c['error']}; }}
-        QFrame#sketchDimensionEditor QLabel[role="error"] {{
+        QFrame#sketchDimensionFeedback QLabel[role="error"] {{
             color: {c['error']}; background: {c['panel']}; border: 1px solid {c['border']}; padding: 2px;
         }}
         QFrame#sketchPrecisionEditor {{

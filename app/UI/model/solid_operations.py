@@ -439,10 +439,13 @@ def combine_solid(tool, operation, current_part, affected=None):
 
 def build_revolution(face, origin, direction, angle, operation='new_body', current_part=None, *,
                      second_angle=None, target=None, reverse=False, affected=None, project_axis=False,
-                     full_revolution=False,component_scope_index=None,capture_scope_provenance=False):
+                     full_revolution=False,component_scope_index=None,capture_scope_provenance=False,
+                     opposite_target=None):
     if (type(full_revolution) is not bool
             or full_revolution and (angle != 360. or second_angle is not None or target is not None or reverse)):
         raise ValueError('Full Revolve requires exactly 360° and cannot use a second angle or target.')
+    if opposite_target is not None and (target is None or second_angle is not None or full_revolution):
+        raise ValueError('Two finite Revolve stops cannot be combined with numeric angles or Full Revolve.')
     profiles = tuple(face) if isinstance(face, (list, tuple)) else (face,)
     if not profiles or any(profile.geom_type != cad.GeomType.PLANE for profile in profiles):
         raise ValueError('Select one or more planar profiles.')
@@ -465,7 +468,11 @@ def build_revolution(face, origin, direction, angle, operation='new_body', curre
     axis = cad.Axis(tuple(origin), tuple(direction / np.linalg.norm(direction)))
     tools = []
     for profile in profiles:
-        if target is not None and second_angle is None:
+        if opposite_target is not None:
+            from UI.model.revolve_surface_limit import revolve_between_finite_surfaces
+
+            tool = revolve_between_finite_surfaces(profile, axis, target, opposite_target, reverse)
+        elif target is not None and second_angle is None:
             tool = _revolve_to_object(profile, axis, target, reverse)
         else:
             limit_angle = revolution_target_angle(profile, axis, target, reverse) if target is not None else angle

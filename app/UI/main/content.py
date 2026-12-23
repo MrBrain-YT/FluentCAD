@@ -1168,7 +1168,8 @@ class LayoutManager:
         if graph is not None:
             icons = {PARAMETER_PIN_KIND: 'derive_solid', DERIVE_SKETCH_KIND: 'derive_sketch', 'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'local_component_from_external': 'new_component', 'external_component_reference': 'external_component', 'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
-                     'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
+                     'frozen_body': 'direct_model', 'base_feature': 'direct_model',
+                     'material_body_identity': 'physical_material', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
                 self.compute_failure = (None, None, '')
@@ -2162,11 +2163,14 @@ class LayoutManager:
                       'tangent_slider_relationship': 'Edit Tangent Relationship',
                       'assembly_pose_preset': 'Preview Position Preset…',
                       'base_feature': 'Edit Base Feature',
+                      'material_body_identity': 'Repair Material Assignments…',
                       'local_component_instance': 'Edit Linked Position…',
                       'external_component_reference': 'Edit External Position…',
                       DERIVE_KIND: 'Update Derived Bodies from File…',
                       PARAMETER_PIN_KIND: 'Update Derived Parameters from File…',
                       DERIVE_SKETCH_KIND: 'Update Derived Sketch from File…'}.get(feature.kind, 'Edit Feature')
+        if feature.kind == 'material_body_identity':
+            edit_label = getattr(getattr(self,'shell_language',None),'text',str)(edit_label)
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         contact_drive = None
@@ -2257,7 +2261,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
+                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', 'material_body_identity', *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
                        and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
@@ -2549,6 +2553,12 @@ class LayoutManager:
         self.show_scene_operation(dialog, dialog.windowTitle())
 
     def can_edit_feature(self, feature):
+        if feature.kind == 'material_body_identity':
+            from UI.model.material_body_identity import material_repair_visible
+
+            manager=self.action_manager
+            return (manager.active_component_occurrence is None and self._direct_model_allowed()
+                    and material_repair_visible(manager.parametric_graph,feature.id))
         if feature.kind == MESH_COMPONENT_POSE:
             from UI.model.mesh_component_motion import mesh_pose_is_editable
             return mesh_pose_is_editable(self.action_manager.parametric_graph, feature)
@@ -2563,6 +2573,10 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'material_body_identity':
+            from UI.main.material_identity_repair_dialog import repair_material_body_identities
+
+            return repair_material_body_identities(self,feature.id)
         if feature.kind in (POLYGON_SPLINE_SIDE_KIND,BEZIER_POLYGON_CONTINUE_KIND):
             return self.open_polygonal_spline_range(edit_id=feature.id)
         if feature.parameters.get('method')=='component_local_datum':
@@ -10940,6 +10954,7 @@ class LayoutManager:
         from UI.main.panel_inputs import run_viewport_tool
         from UI.model.component_material import component_material_target
         from UI.model.legacy_material import prepare_legacy_material
+        from UI.model.material_body_identity import prepare_reviewed_material_targets
 
         manager = self.action_manager
         translate = getattr(getattr(self, 'shell_language', None), 'text', str)
@@ -10963,13 +10978,18 @@ class LayoutManager:
             else:
                 targets = component_material_target(graph, occurrence).indices
             legacy = graph is None
+            new_ids = 0
             if legacy:
                 undo, redo = tuple(manager.undo_stack), tuple(manager.redo_stack)
                 timeline = deepcopy({'entries': manager.timeline.entries, 'cursor': manager.timeline.cursor})
                 material_graph, mapped = prepare_legacy_material(part, undo, redo, timeline, targets)
             else:
                 revision = graph.to_data()
-                material_graph, mapped = graph, targets
+                if occurrence is None:
+                    review = prepare_reviewed_material_targets(graph, targets, step_name=translate('Review material bodies'))
+                    material_graph, mapped, new_ids = review.graph, review.indices, review.new_id_count
+                else:
+                    material_graph, mapped = graph, targets
             # Never silently assign to unnamed or shared ambiguous solids.
             material_graph.edit_body_material(mapped, None)
             assigned = [material_graph.body_material(index) for index in mapped]
@@ -10977,7 +10997,7 @@ class LayoutManager:
             dialog = PhysicalMaterialDialog(len(mapped), current, self.window, translate=translate,
                                             settings=getattr(self, 'settings', None),
                                             run_tool=lambda child: run_viewport_tool(self, child),
-                                            legacy_base=legacy, preset=preset,
+                                            legacy_base=legacy, preset=preset, reviewed_id_count=new_ids,
                                             component_name=self._material_target_name(occurrence))
             try:
                 if run_viewport_tool(self, dialog) != QtWidgets.QDialog.Accepted:
@@ -10996,13 +11016,16 @@ class LayoutManager:
                         return False
                 elif graph.to_data() != revision:
                     raise ValueError('The model changed while assigning a material.')
+                if new_ids and dialog.material is None:
+                    return False
                 updated = material_graph.edit_body_material(mapped, dialog.material)
             finally:
                 dialog.deleteLater()
             if not updated.is_material_only_edit_of(material_graph):
                 return False
 
-            manager.install_parametric_graph(updated, preserve_camera=True)
+            if manager.install_parametric_graph(updated, preserve_camera=True) is False:
+                return False
             self.report_status(translate('Physical material updated. Appearance overrides were preserved.'))
             return True
         except (ValueError, RuntimeError) as exc:
@@ -11014,6 +11037,7 @@ class LayoutManager:
         from UI.main.material_library_dialog import MaterialLibraryDialog
         from UI.main.panel_inputs import PanelInputs, run_viewport_tool
         from UI.model.component_material import component_material_target
+        from UI.model.material_body_identity import review_material_indices
 
         translate = getattr(getattr(self, 'shell_language', None), 'text', str)
         dialog = MaterialLibraryDialog(self.settings, self.window, translate=translate,
@@ -11026,6 +11050,7 @@ class LayoutManager:
         revision = graph.to_data() if graph is not None else None
         document = getattr(getattr(self, 'documents', None), 'current', None)
         active = getattr(manager, 'active_component_occurrence', None)
+        readiness = {}
 
         def can_target(key):
             if (self.model_browser is not browser or self.action_manager is not manager
@@ -11044,12 +11069,18 @@ class LayoutManager:
                     return active is None
             if graph is None or graph.latest_solid is not part or graph.to_data() != revision:
                 return False
-            try:
-                mapped = component_material_target(graph, identity).indices if kind == 'component' else (identity,)
-                graph.edit_body_material(mapped, None)
-            except (ValueError, RuntimeError):
-                return False
-            return True
+            if key not in readiness:
+                try:
+                    if kind=='body' and graph.body_names[graph.latest_solid_id][identity] is None:
+                        review_material_indices(part,graph.body_names[graph.latest_solid_id],(identity,))
+                    else:
+                        mapped = component_material_target(graph, identity).indices if kind == 'component' else (identity,)
+                        graph.edit_body_material(mapped, None)
+                except (KeyError,IndexError,ValueError,RuntimeError):
+                    readiness[key] = False
+                else:
+                    readiness[key] = True
+            return readiness[key]
 
         binding = None
         if (active is None and part is not None and browser is not None and isinstance(bridge, PanelInputs)
@@ -12516,6 +12547,7 @@ class LayoutManager:
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
         from UI.model.exact_affine_sketch_section import EXACT_AFFINE_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION
+        from UI.model.exact_spline_spline_section import EXACT_SPLINE_SPLINE_SECTION
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         title = tr('Intersection Curve from Sketches' if sketch_pair else
@@ -12554,7 +12586,7 @@ class LayoutManager:
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = (section_types if face_pair else ('BEZIER', 'BSPLINE')
+                types = (('BEZIER', 'BSPLINE') if original_mode == EXACT_SPLINE_SPLINE_SECTION else section_types if face_pair else ('BEZIER', 'BSPLINE')
                          if original_mode in (*AFFINE_SPLINE_VECTOR_MODES, *EXACT_SPLINE_SECTION_MODES) else (kind,))
 
             def usable_sources(sketch):
@@ -12581,7 +12613,7 @@ class LayoutManager:
 
             source_kind = 'projection_face' if face_pair else 'sketch_curve'
             valid_sources = {item.id for item in manager.sketch_link_sources(source_kind)
-                             if (any(face.geom_type.name in section_types for face in projection_support_faces(graph.results[item.id]))
+                             if (any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))
                                  if face_pair else usable_sources(graph.results[item.id]))}
             exact_roles = {}
             if original_mode in EXACT_SPLINE_FACE_PAIR_MODES:
@@ -12639,7 +12671,7 @@ class LayoutManager:
                     for key in (source_id, target_id))
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
-                exact = exact_extruded = None
+                exact = exact_extruded = exact_both = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -12656,7 +12688,19 @@ class LayoutManager:
                         exact_extruded.toggled.connect(lambda active: exact.setEnabled(not active))
                     exact_extruded.toggled.connect(panel.refresh)
 
+                if original is None and first_types.intersection(('BEZIER','BSPLINE')) and second_types.intersection(('BEZIER','BSPLINE')):
+                    exact_both = QtWidgets.QCheckBox(tr('Exact intersection of two native spline faces'))
+                    exact_both.setObjectName('sketchFacePairExactSplineSpline')
+                    exact_both.setToolTip(tr('Keep each native crossing inside the common finite Bézier chart.'))
+                    panel.form.addRow(exact_both)
+                    for other in (exact,exact_extruded):
+                        if other is not None:
+                            exact_both.toggled.connect(lambda active, item=other: item.setEnabled(not active))
+                    exact_both.toggled.connect(panel.refresh)
+
                 def settings():
+                    if original_mode == EXACT_SPLINE_SPLINE_SECTION or exact_both is not None and exact_both.isChecked():
+                        return 'intersection_exact_spline_spline', None
                     if original_mode == EXACT_EXTRUDED_FACE_SECTION or exact_extruded is not None and exact_extruded.isChecked():
                         return 'intersection_exact_extruded_pair', None
                     enabled = original_mode in EXACT_SPLINE_FACE_PAIR_MODES or exact is not None and exact.isChecked()
@@ -12756,19 +12800,16 @@ class LayoutManager:
                 panel.form.addRow(multiple)
                 multiple.toggled.connect(lambda enabled: panel.session.set_multiple_faces(enabled)
                                          if panel.session is not None else None)
-            review = None
-            if intersection or sketch_pair or face_pair:
-                from UI.main.sketch_intersection_review import SketchIntersectionReview
+            from UI.main.sketch_intersection_review import SketchIntersectionReview
 
-                review = SketchIntersectionReview(tr, panel)
-                panel.form.addRow(review)
+            review = SketchIntersectionReview(tr, panel, projected=not (intersection or sketch_pair or face_pair))
+            panel.form.addRow(review)
             panel.action_button(tr('Reselect Both Faces' if face_pair else
                                    'Reselect Both Curves' if sketch_pair else 'Reselect Curve and Face'), 'reset_selection')
             manager.start_sketch_surface_projection(source_id, target_id, settings,
                                                     repair_id=repair_id, sketch_pair=sketch_pair, face_pair=face_pair,
                                                     translate=tr)
-            if review is not None:
-                review.attach(manager.sketch_modifier)
+            review.attach(manager.sketch_modifier)
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))
             return False

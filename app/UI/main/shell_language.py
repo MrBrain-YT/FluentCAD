@@ -1427,6 +1427,21 @@ _RU = {
     'Choose the cutout and two 90° flange lengths on a flat rectangular sheet. Use Flat Pattern for the cutting outline and bend guides.': 'Выберите вырез и длины двух стенок с отгибом 90° на прямоугольном листе. Контур реза и линии сгиба доступны в развёртке.',
     'Corner Relief': 'Угловая разгрузка',
     'To surface': 'До поверхности',
+    'Pick a straight planar edge or a supported round rim from its first face.':
+        'Выберите на первой грани прямую кромку или подходящую круглую кромку.',
+    'The open round rim must terminate at two native radial end faces.':
+        'Открытая круглая кромка должна заканчиваться на двух радиальных гранях.',
+    'Both setbacks need a complete round band of original material.':
+        'В пределах обоих отступов должна сохраняться сплошная полоса исходного материала.',
+    'To two surfaces': 'До двух поверхностей',
+    'Opposite surface': 'Поверхность с обратной стороны',
+    'Pick opposite surface': 'Выбор обратной поверхности',
+    'Select a finite stopping surface for each Revolve side.':
+        'Выберите ограничивающую поверхность для каждой стороны вращения.',
+    'Choose two different finite stopping surfaces for the two Revolve sides.':
+        'Выберите разные ограничивающие поверхности для двух сторон вращения.',
+    'Click the visible stopping surface for the opposite side.':
+        'Щёлкните видимую ограничивающую поверхность с обратной стороны.',
     'Limit surface': 'Ограничивающая поверхность',
     'Click a visible named stopping surface or choose it from the list.':
         'Щёлкните по видимой ограничивающей поверхности или выберите её из списка.',
@@ -6417,6 +6432,122 @@ _RU = {
     'The shared Form Box axis already has eight spans.': 'Общая ось формы уже содержит восемь участков.',
     'Choose an internal shared knot apart from all existing stations.': 'Выберите внутренний узел вдали от имеющихся станций.',
     'Shared Form Box insertion changed the exact volume.': 'Вставка общего узла изменила точный объём формы.',
+    'Matched polygons with several moving bores': 'Согласованные многоугольники с несколькими отверстиями',
+    'Closest Point is ambiguous where the segment reaches the spherical pole direction.':
+        'Ближайшая точка неоднозначна: отрезок проходит через направление полюса сферы.',
+    'Closest Point is ambiguous between the two spherical latitude rims.':
+        'Ближайшая точка неоднозначна между двумя широтными границами сферы.',
+    'Closest Point is ambiguous between the two spherical longitude boundaries.':
+        'Ближайшая точка неоднозначна между двумя меридианами сектора сферы.',
+    'Repair Material Assignments': 'Восстановление назначения материалов',
+    'Repair Material Assignments…': 'Восстановить назначение материалов…',
+    'Choose which current body keeps each saved material. Unchanged matches stay locked. Applying may rebuild later Timeline operations.':
+        'Выберите, какое текущее тело сохранит каждый материал. Неизменившиеся тела уже закреплены. Применение может перестроить последующие операции.',
+    'Assignment {slot}: {material}': 'Назначение {slot}: {material}',
+    'No material assigned': 'Материал не назначен',
+    'Previous solid': 'Прежнее тело',
+    'Current solid': 'Текущее тело',
+    'Body {number} (unchanged)': 'Тело {number} (без изменений)',
+    'Replacement for material assignment {slot}': 'Тело для назначения материала {slot}',
+    'Select an unnamed body': 'Выберите тело без идентификатора',
+    'Center ({point}) mm · volume {volume} mm³': 'Центр ({point}) мм · объём {volume} мм³',
+    'Apply reassignment': 'Переназначить',
+    'Choose an unnamed replacement for every changed material body.': 'Выберите тело без идентификатора для каждого изменившегося назначения.',
+    'Choose a different body for each material assignment.': 'Для каждого назначения выберите отдельное тело.',
+    'The model changed while repairing material assignments.': 'Модель изменилась во время восстановления назначений.',
+    'Review the blocked material step on its original solid state.': 'Откройте заблокированный шаг материала на исходном этапе модели.',
+    'There are not enough uniquely identifiable unnamed bodies to repair these assignments.':
+        'Недостаточно однозначно различимых тел без идентификаторов для восстановления назначений.',
+    'Repair would leave a dependent model operation unresolved.': 'После восстановления зависимая операция не сможет перестроиться.',
+    'Material assignments repaired.': 'Назначения материалов восстановлены.',
+    'Review material bodies': 'Проверка тел для материала',
+    'Selected bodies without IDs: {count}. Applying assigns IDs and material together. Geometry and earlier Timeline features stay unchanged.':
+        'Выбрано тел без идентификаторов: {count}. При применении идентификаторы и материал назначаются вместе. Геометрия и прежние операции не меняются.',
+    'The selected body has an ambiguous identity. Material was not assigned.': 'Не удалось однозначно определить выбранное тело. Материал не назначен.',
+    'A reviewed material body changed or is no longer unique. Its material was not transferred.':
+        'Тело с проверенным идентификатором изменилось или больше не определяется однозначно. Материал не перенесён.',
+    'Review at most 16 unnamed bodies in one material assignment.': 'За одно назначение материала можно проверить не более 16 тел без идентификаторов.',
+    'Projected curves': 'Спроецированные кривые',
+    'The finite round closest path changed its native pieces or boundary roles.': 'Изменились участки проекции на цилиндр или соответствующие им границы.',
+    'Relink must keep the original round boundary roles and native pieces.': 'При замене ссылки должны сохраниться участки проекции и соответствующие им границы цилиндра.',
+    'Closest Point is ambiguous between the two conical sector boundaries.': 'Ближайшая точка неоднозначна между двумя границами сектора конуса.',
+    'The segment projects to a single conical point.': 'Отрезок проецируется в одну точку конуса.',
+    'Closest Point is ambiguous between the two cylindrical sector boundaries.': 'Ближайшая точка неоднозначна между двумя границами сектора цилиндра.',
+    'Exact Round Guide Path': 'Точная траектория на поверхности вращения',
+    'Verify the complete selected path on a native round face, even when both surface parameters change.': 'Проверять всю выбранную траекторию на поверхности вращения, даже если изменяются оба параметра поверхности.',
+    'Round Guide Path needs a complete rectangular native round trim without holes.': 'Нужна полная прямоугольная область в параметрах поверхности вращения, без отверстий.',
+    'Choose a regular spherical band or ring torus away from singularities.': 'Выберите сферический пояс или кольцевой тор без вырожденных участков.',
+    'The complete path must lie on the exact round guide surface.': 'Вся траектория должна лежать на точной направляющей поверхности вращения.',
+    'The path leaves the finite axial or angular trim of the round guide.': 'Траектория выходит за осевые или угловые границы поверхности.',
+    'Rotate a coaxial sector along a circular arc': 'Вращать соосный сектор вдоль дуги',
+    'Rotary Solid Sweep needs one native coaxial sector with two radial end faces.': 'Для вращательного сдвига нужен соосный сектор с двумя радиальными торцами.',
+    'Rotary Solid Sweep needs one finite circular arc starting on a radial end face.': 'Выберите конечную дугу, начало которой лежит на радиальном торце.',
+    'Rotary Solid Sweep needs one open circular arc.': 'Для вращательного сдвига выберите одну открытую круговую дугу.',
+    'Could not verify the native rotary Solid Sweep envelope.': 'Не удалось проверить точную огибающую вращательного сдвига.',
+    'Different polygons with named corners along an ellipse': 'Разные многоугольники с указанными углами вдоль эллипса',
+    'Different polygon side counts along an ellipse': 'Многоугольники с разным числом сторон вдоль эллипса',
+    'Match every elliptical polygon bore, including the closing seam.':
+        'Сопоставьте все отверстия, включая переход от последнего сечения к первому.',
+    'Closest Point is ambiguous at the toroidal meridian center.':
+        'Ближайшая точка не определена однозначно в центре сечения тора.',
+    'Closest Point is ambiguous between the two toroidal minor boundaries.':
+        'На двух кольцевых границах тора найдены равноудалённые точки.',
+    'Closest Point is ambiguous between the two toroidal azimuth boundaries.':
+        'На двух боковых границах тора найдены равноудалённые точки.',
+    'The nearest path varies in both toroidal angles and is not an exact circular chain.':
+        'Ближайшая кривая меняется по обоим углам тора и не образует точную цепочку дуг.',
+    'Named polygon corners and moving bores along an ellipse': 'Сопоставленные углы и меняющиеся отверстия вдоль эллипса',
+    'Different side counts and moving bores along an ellipse': 'Разное число сторон и меняющиеся отверстия вдоль эллипса',
+    'Start side boundary': 'Начальная боковая граница',
+    'End side boundary': 'Конечная боковая граница',
+    'Lower boundary': 'Нижняя граница',
+    'Upper boundary': 'Верхняя граница',
+    'Face interior': 'Внутри грани',
+    'Piece {index}: {type} · {where}': 'Участок {index}: {type} · {where}',
+    'Expand a path to highlight individual pieces. Apply keeps the whole path.':
+        'Разверните контур, чтобы подсветить отдельные участки. Применяется весь контур.',
+    'Matched polygons with moving bores along an ellipse': 'Согласованные многоугольники с меняющимися отверстиями вдоль эллипса',
+    'Matched polygons on an elliptical centerline': 'Согласованные многоугольники вдоль эллипса',
+    'Select an earlier construction plane': 'Выберите более раннюю плоскость построения',
+    'The plane origin and its local X and Y axes define the elliptical centerline.': 'Начало координат и локальные оси X и Y плоскости задают осевую траекторию эллипса.',
+    'Centerline plane': 'Плоскость осевой траектории',
+    'Centerline X radius': 'Радиус траектории по X',
+    'Centerline Y radius': 'Радиус траектории по Y',
+    'Enter two positive centerline radius lengths.': 'Введите два положительных радиуса осевой траектории.',
+    'Match each polygon bore across every section pair, including the closing seam.':
+        'Сопоставьте каждое отверстие между всеми парами секций, включая замыкающую.',
+    'The closing seam must reconnect each named bore to itself.':
+        'В замыкающей паре каждое отверстие должно соединиться с самим собой.',
+    'Matched polygons with moving bore': 'Согласованные многоугольники со смещаемым отверстием',
+    'The moving polygon bore touches or crosses the outer wall between Loft sections.':
+        'Отверстие касается наружной стенки или пересекает её между секциями лофта.',
+    'Different polygon side counts': 'Многоугольники с разным числом сторон',
+    'Resampling closed polygon sides requires named corner correspondence.':
+        'Для многоугольников с разным числом сторон укажите соответствующие углы.',
+    'Different polygons with named corners': 'Разные многоугольники с указанными углами',
+    'The matched closed polygon corners fold or touch between authored sections.':
+        'Сопоставленные углы многоугольников пересекаются или касаются между секциями.',
+    'Matched convex polygons': 'Согласованные выпуклые многоугольники',
+    'Closed Polygon Loft needs a planar convex polygon without openings.':
+        'Для замкнутого лофта нужна выпуклая плоская секция без отверстий.',
+    'Closed Polygon Loft needs the same outline with independent positive radial and axial scales.':
+        'Для замкнутого лофта нужен один контур с независимым масштабом по радиусу и оси.',
+    'Exact intersection of two native spline faces': 'Точное пересечение двух сплайновых граней',
+    'Keep each native crossing inside the common finite Bézier chart.':
+        'Сохранять каждую точную ветвь внутри общей конечной области двух граней Безье.',
+    'Choose a native polynomial spline face for the exact pair.':
+        'Для точного пересечения выберите полиномиальную сплайновую грань.',
+    'Exact Synchronized Rail': 'Точные согласованные направляющие',
+    'Synchronized Scale': 'Согласованное масштабирование',
+    'Synchronized Stretch': 'Согласованное растяжение',
+    'Synchronized Rotate and Scale': 'Согласованный поворот и масштабирование',
+    'Exact Synchronized Rail needs Parallel orientation, one guide, and no competing controls.':
+        'Для согласованных направляющих выберите параллельную ориентацию и одну направляющую без других режимов.',
+    'Exact Parallel Twist': 'Точное скручивание параллельных сечений',
+    'Rotate the section around the advancing path point while keeping every section plane parallel.':
+        'Поворачивать сечение вокруг точки траектории, сохраняя плоскости сечений параллельными.',
+    'Exact Parallel Twist requires Parallel orientation, a twist angle, and no guide or taper.':
+        'Для точного скручивания выберите параллельную ориентацию и задайте угол без направляющей или уклона.',
     'Exact Parallel Translation': 'Точное параллельное перемещение',
     'Circular taper by plane height': 'Круговой уклон по высоте плоскостей',
     'Polygon taper by plane height': 'Многоугольный уклон по высоте плоскостей',

@@ -10,6 +10,7 @@ from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 from UI.model.geometry_references import resolve_reference
 from UI.model.plane_along_path import native_path_length, point_along_edge, resolve_path_chain, resolve_path_frame
 from UI.model.solid_sweep_extents import axial_cylinder_sweep, axial_frustum_or_tube_sweep, trim_perpendicular_ends
+from UI.model.solid_sweep_rotary_sector import ROTARY_SECTOR, rotary_sector_envelope
 from UI.model.solid_sweep_translation import TRANSLATION_MODE, TRANSLATION_MODES, reviewed_translation_envelope
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
@@ -25,7 +26,7 @@ _LIMIT = 1.e6
 
 
 def linear_solid_sweep_source(args):
-    if (not isinstance(args, dict) or not _KEYS <= args.keys() <= _KEYS | {ALIGN_AXIS, BOOLEAN, BALL_TOOL, CLOSED_RING, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN, TRANSLATION_MODE}
+    if (not isinstance(args, dict) or not _KEYS <= args.keys() <= _KEYS | {ALIGN_AXIS, BOOLEAN, BALL_TOOL, CLOSED_RING, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN, TRANSLATION_MODE, ROTARY_SECTOR}
             or not isinstance(args['body'], str) or not args['body'] or len(args['body']) > 4096
             or type(args['reverse']) is not bool
             or ALIGN_AXIS in args and args[ALIGN_AXIS] not in ('X', 'Y', 'Z')
@@ -35,6 +36,9 @@ def linear_solid_sweep_source(args):
             or PERPENDICULAR_ENDS in args and (args[PERPENDICULAR_ENDS] is not True or args.get(CLOSED_RING))
             or SPHERE_PATH_CHAIN in args and (args[SPHERE_PATH_CHAIN] is not True
                                                or not args.get(BALL_TOOL) or args.get(CLOSED_RING))
+            or ROTARY_SECTOR in args and (args[ROTARY_SECTOR] is not True or
+                {ALIGN_AXIS, BALL_TOOL, CLOSED_RING, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN,
+                 TRANSLATION_MODE}.intersection(args))
             or not isinstance(args['references'], list)
             or (not 3 <= len(args['references']) <= 9 if args.get(SPHERE_PATH_CHAIN)
                 else len(args['references']) != (1 if args.get(CLOSED_RING) else 2))
@@ -333,7 +337,9 @@ def build_linear_solid_sweep(source, source_id, results, body_names, args, numbe
         output = spherical_chain_envelope(body, edges, fraction, perpendicular=args.get(PERPENDICULAR_ENDS) is True)
     else:
         edge, marked, _ = resolve_path_frame(args['references'], results, body_names, extended=True)
-        if not args.get(BALL_TOOL) and edge.geom_type != cad.GeomType.LINE:
+        if args.get(ROTARY_SECTOR) and (edge.geom_type != cad.GeomType.CIRCLE or edge.is_closed):
+            raise ValueError('Rotary Solid Sweep needs one open circular arc.')
+        if not args.get(BALL_TOOL) and not args.get(ROTARY_SECTOR) and edge.geom_type != cad.GeomType.LINE:
             raise ValueError('Choose one finite straight path for Linear Solid Sweep.')
         endpoints = edge.position_at(0.), edge.position_at(1.)
         matches = [i for i, point in enumerate(endpoints) if (point - marked).length <= 1.e-7]
@@ -347,7 +353,9 @@ def build_linear_solid_sweep(source, source_id, results, body_names, args, numbe
             raise ValueError('The chosen path start must touch the swept body. Try reversing the path.')
         travel = (end - origin) * fraction
         tool = align_tool_axis(body, origin, travel, args[ALIGN_AXIS]) if ALIGN_AXIS in args else body
-        if args.get(BALL_TOOL):
+        if args.get(ROTARY_SECTOR):
+            output = rotary_sector_envelope(body, edge, origin, fraction)
+        elif args.get(BALL_TOOL):
             output = spherical_sweep_envelope(tool, edge, origin, fraction, perpendicular=args.get(PERPENDICULAR_ENDS) is True)
         else:
             if TRANSLATION_MODE in args:

@@ -29,16 +29,16 @@ def _members(shape, edge_index, first_face):
     return solid, edge, first, second
 
 
-def _curvature_edge(start, x, y, size, weight):
+def curvature_section_poles(size, weight):
     if not isfinite(weight) or not .25 <= weight <= 2.:
         raise ValueError('Tangency Weight must be between 0.25 and 2.')
     fraction = .08 + .12 * weight
-    # The first and last three poles are collinear. Each end has a
-    # nonzero first derivative and zero normal curvature (G2 to its plane).
-    return cad.Edge.make_bezier(start + y * size, start + y * (size * (1. - fraction)),
-                               start + y * (size * (1. - 2. * fraction)),
-                               start + x * (size * (1. - 2. * fraction)),
-                               start + x * (size * (1. - fraction)), start + x * size)
+    inner, outer = size * (1.-2.*fraction), size * (1.-fraction)
+    return ((0., size), (0., outer), (0., inner), (inner, 0.), (outer, 0.), (size, 0.))
+
+
+def _curvature_edge(start, x, y, size, weight):
+    return cad.Edge.make_bezier(*(start+x*u+y*v for u,v in curvature_section_poles(size, weight)))
 
 
 def asymmetric_fillet(shape, edge_index, first_face, first_size, second_size):

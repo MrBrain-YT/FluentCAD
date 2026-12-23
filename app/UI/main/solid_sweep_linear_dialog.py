@@ -13,6 +13,7 @@ from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
 from UI.main.solid_sweep_source_picker import SweepSourcePicker
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import Feature
+from UI.model.solid_sweep_rotary_sector import ROTARY_SECTOR
 from UI.model.solid_sweep_translation import TRANSLATION_MODE
 from UI.model.solid_sweep_linear import (
     ALIGN_AXIS, BOOLEAN, LINEAR_SOLID_SWEEP, PERPENDICULAR_ENDS,
@@ -69,7 +70,9 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.direction.addItem(translate('Keep the initial orientation'), None)
         for axis in 'XYZ':
             self.direction.addItem(translate('Align local {axis} with path').format(axis=axis), axis)
-        self.direction.setCurrentIndex(max(0, self.direction.findData(self.params.get(ALIGN_AXIS))))
+        self.direction.addItem(translate('Rotate a coaxial sector along a circular arc'), ROTARY_SECTOR)
+        orientation = ROTARY_SECTOR if self.params.get(ROTARY_SECTOR) else self.params.get(ALIGN_AXIS)
+        self.direction.setCurrentIndex(max(0, self.direction.findData(orientation)))
         form.addRow(translate('Tool orientation'), self.direction)
         self.translation = QtWidgets.QComboBox()
         self.translation.setObjectName('solidSweepTranslation')
@@ -122,7 +125,8 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.finished.connect(self.timer.stop)
         self.fraction.valueChanged.connect(self.queue)
         self.reverse.toggled.connect(self.queue)
-        for field in (self.direction, self.translation, self.extent, self.operation, self.target):
+        self.direction.currentIndexChanged.connect(self._orientation_changed)
+        for field in (self.translation, self.extent, self.operation, self.target):
             field.currentIndexChanged.connect(self.queue)
 
     def _selection_row(self, label, widget, reset):
@@ -174,22 +178,29 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self._update_selection_buttons()
         self.timer.start()
 
+    def _uses_rotary_orientation(self):
+        return not self.source.is_sphere() and self.direction.currentData() == ROTARY_SECTOR
+
+    def _orientation_changed(self, *_):
+        self.source.select_rotary(self._uses_rotary_orientation())
+        self.queue()
+
     def _options(self):
         body = self.source.body.currentData()
         if body is None:
             raise ValueError('Select a tool body.')
         path = self.source.path()
-        if path.ball != self.source.is_sphere():
+        if path.ball != self.source.is_sphere() or path.rotary != self._uses_rotary_orientation():
             raise ValueError('The saved path and the selected tool shape no longer match.')
         args = {'body': body,
                 'fraction': 1. if path.ring else self.fraction.stored_expression() or self.fraction.value(),
                 'reverse': not path.ring and self.reverse.isChecked()}
         path.apply(args)
-        if not path.ball and (axis := self.direction.currentData()):
+        if not (path.ball or path.rotary) and (axis := self.direction.currentData()):
             args[ALIGN_AXIS] = axis
-        if not path.ball and (mode := self.translation.currentData()):
+        if not (path.ball or path.rotary) and (mode := self.translation.currentData()):
             args[TRANSLATION_MODE] = mode
-        if not path.ring and self.extent.currentData():
+        if not (path.ring or path.rotary) and self.extent.currentData():
             args[PERPENDICULAR_ENDS] = True
         if (operation := self.operation.currentData()) is not None:
             if (chosen := self.target.currentData()) is None:
@@ -226,9 +237,10 @@ class SolidSweepDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.curve_field, self.source.paths.currentData() in self.source.catalog)
         self.form.setRowVisible(self.target_field, self.operation.currentData() is not None)
         self.form.setRowVisible(self.direction, not self.source.is_sphere())
-        self.form.setRowVisible(self.translation, not self.source.is_sphere())
+        rotary = self._uses_rotary_orientation()
+        self.form.setRowVisible(self.translation, not self.source.is_sphere() and not rotary)
         for widget in (self.extent, self.reverse, self.fraction):
-            self.form.setRowVisible(widget, not (path and path.ring))
+            self.form.setRowVisible(widget, not (path and path.ring) and not (rotary and widget is self.extent))
         show = self.show_preview.isChecked()
         self.form.setRowVisible(self.analysis, show)
         try:

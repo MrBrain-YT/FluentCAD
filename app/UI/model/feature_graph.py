@@ -241,6 +241,10 @@ def feature_dependencies(feature):
     if feature.kind=='loft':
         from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET
         from UI.model.polygon_loft_wall_support import polygon_wall_dependencies
+        from UI.model.closed_elliptical_polygon_loft import elliptical_polygon_options
+
+        if (ellipse := elliptical_polygon_options(args)) is not None:
+            dependencies.add(ellipse['plane'])
         dependencies.update(polygon_wall_dependencies(args))
         if isinstance(scope:=args.get(COMPONENT_LOFT_TARGET),dict) and isinstance(scope.get('component'),str):
             dependencies.add(scope['component'])
@@ -499,6 +503,8 @@ def feature_dependencies(feature):
     if (feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD
             and isinstance(origin_id := args.get('origin_id'), str)):
         dependencies.add(origin_id)
+    if feature.kind == 'revolve' and isinstance(opposite := args.get('opposite_target'), dict):
+        dependencies.add(opposite.get('feature_id'))
     for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane', 'direction_x', 'direction_y'):
         if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
             dependencies.add(selection['feature_id'])
@@ -792,7 +798,39 @@ class FeatureGraph:
         all_ids = {feature.id for feature in features}
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
+        from UI.model.rotational_profile_fillet import profile_mode
+        from UI.model.sweep_exact_parallel_twist import exact_parallel_twist_used
+        from UI.model.sweep_synchronized_curved_rail import synchronized_rail_mode
+        from UI.model.closed_polygon_ring import (
+            closed_polygon_ring_used, closed_polygon_bore_used, closed_polygon_corners_used, closed_polygon_resample_used,
+            closed_polygon_multi_bore_used, resolve_closed_bore_names,
+        )
+
+        from UI.model.closed_elliptical_polygon_loft import EllipticalRingChart, elliptical_polygon_options
+
         for feature in features:
+            if feature.kind == 'loft':
+                try:
+                    closed_polygon_ring_used(feature.parameters)
+                    closed_polygon_bore_used(feature.parameters)
+                    closed_polygon_corners_used(feature.parameters)
+                    closed_polygon_resample_used(feature.parameters)
+                    closed_polygon_multi_bore_used(feature.parameters)
+                    elliptical_polygon_options(feature.parameters)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
+            if feature.kind == 'sweep':
+                try:
+                    exact_parallel_twist_used(feature.parameters)
+                    synchronized_rail_mode(feature.parameters)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
+            if feature.kind == 'fillet' and {'asymmetric_fillet', 'curvature_fillet'}.intersection(feature.parameters):
+                try:
+                    profile_mode(feature.parameters, curvature=False)
+                    profile_mode(feature.parameters, curvature=True)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
             if feature.kind == PARAMETER_PIN_KIND:
                 try:
                     pin_arguments(feature)
@@ -1936,6 +1974,17 @@ class FeatureGraph:
                     from UI.model.base_feature import build_base_feature
 
                     result = build_base_feature(args, source)
+                elif feature.kind == 'material_body_identity':
+                    from UI.model.material_body_identity import MaterialBodyUnavailable, rebuild_material_body_identity
+
+                    if feature.input_id != FeatureGraph._solid_id(features,results,index):
+                        raise ValueError('Review material identity on the active solid state.')
+                    try:
+                        result,reviewed_pattern_names = rebuild_material_body_identity(
+                            feature.id,args,source,body_names.get(feature.input_id,()))
+                    except MaterialBodyUnavailable as exc:
+                        blocked[feature.id] = str(exc)
+                        continue
                 elif feature.kind == 'frozen_body':
                     from UI.model.legacy_conversion import decode_body
                     if args.get('imported_project') is True:
@@ -2178,10 +2227,21 @@ class FeatureGraph:
                     sections = args.get('sections')
                     if not isinstance(sections, list) or not (1 if tip_args else 2) <= len(sections) <= 100:
                         raise ValueError('Select closed sketch profiles or planar faces (at least one with a Loft point end).')
-                    from UI.model.loft_section_sources import loft_section_source, resolve_loft_section, loft_native_rims
+                    from UI.model.loft_section_sources import (
+                        loft_section_source, resolve_loft_section, loft_native_rims, native_loft_bores_used,
+                    )
 
                     dependencies = ({loft_section_source(section) for section in sections} | tip_ids
                                     | {row['source_id'] for row in wall_records.values()})
+                    elliptical = elliptical_polygon_options(args)
+                    native_bores = native_loft_bores_used(args)
+                    ellipse_plane = None
+                    if elliptical is not None:
+                        ellipse_plane = elliptical['plane']
+                        if not any(item.id == ellipse_plane and item.kind == 'datum_plane'
+                                   for item in features[:index]):
+                            raise ValueError('Choose an earlier construction plane for the elliptical Loft.')
+                        dependencies.add(ellipse_plane)
                     scoped=validate_component_loft(args) if COMPONENT_LOFT_TARGET in args else None
                     if scoped is not None:
                         if wall_records:
@@ -2237,6 +2297,9 @@ class FeatureGraph:
                     if dependencies - results.keys():
                         blocked[feature.id] = 'A loft dependency is suppressed or blocked.'
                         continue
+                    ellipse_chart = None if elliptical is None else EllipticalRingChart.from_radii(
+                        results[ellipse_plane], number(elliptical['x_radius'], 'length'),
+                        number(elliptical['y_radius'], 'length'))
                     profiles = []
                     section_sketches = []
                     selected = set()
@@ -2273,21 +2336,39 @@ class FeatureGraph:
                         matched = []
                         for selection, profile, ref in zip(sections, profiles, refs, strict=True):
                             identity = loft_section_source(selection)
-                            matched.append(resolve_corner(ref, identity, results[identity], profile,
-                                                          body_names.get(identity)))
+                            matched.append(resolve_corner(
+                                ref, identity, results[identity], profile, body_names.get(identity),
+                                outer_only=elliptical is not None and elliptical.get('moving_bores') is True))
 
                     rim_cache = {}
 
                     def rims_at(level):
                         if level not in rim_cache:
                             sketch = section_sketches[level]
-                            rims = (section_rims(sketch, profiles[level]) if sketch is not None
-                                    else loft_native_rims(profiles[level]))
+                            if sketch is not None:
+                                rims = section_rims(sketch, profiles[level])
+                            else:
+                                selection = sections[level]
+                                identity = loft_section_source(selection)
+                                rims = loft_native_rims(
+                                    profiles[level], selection=selection, shape=results[identity],
+                                    names=body_names.get(identity), allow_named_bores=native_bores,
+                                    allow_conics=args.get('closed', False) is False,
+                                )
                             rim_cache[level] = {key: (index, face) for index, (key, face) in enumerate(rims)
                                                 if key is not None}
                         return rim_cache[level]
 
-                    hole_matches = resolve_hole_matches(args.get('hole_matches', []), len(profiles), rims_at)
+                    hole_refs = args.get('hole_matches', [])
+                    closed_bore_map = elliptical_bore_map = None
+                    if elliptical is not None and elliptical.get('moving_bores'):
+                        elliptical_bore_map = resolve_closed_bore_names(hole_refs, profiles, rims_at, allow_single=True)
+                        hole_matches = {}
+                    elif closed_polygon_multi_bore_used(args):
+                        closed_bore_map = resolve_closed_bore_names(hole_refs, profiles, rims_at)
+                        hole_matches = {}
+                    else:
+                        hole_matches = resolve_hole_matches(hole_refs, len(profiles), rims_at)
                     end_levels = {'start': 0, 'end': len(profiles) - 1}
                     ends = {side: resolve_condition(profiles[end_levels[side]], condition)
                             for side, condition in end_refs.items()}
@@ -2332,6 +2413,14 @@ class FeatureGraph:
                         rim_ends=rim_ends, hole_matches=hole_matches, centerline=centerline,
                         operation='new_body' if owned_index is not None else operation, closed=args.get('closed', False), closed_rectangle=args.get(RECTANGULAR_RING, False),
                         closed_rotating_ellipse=args.get(ROTATING_ELLIPSE_RING, False),
+                        closed_polygon=closed_polygon_ring_used(args),
+                        closed_polygon_bore=closed_polygon_bore_used(args),
+                        closed_polygon_corners=closed_polygon_corners_used(args),
+                        closed_polygon_resample=closed_polygon_resample_used(args),
+                        closed_polygon_bore_map=closed_bore_map,
+                        elliptical_polygon_ring=ellipse_chart,
+                        elliptical_correspondence=None if elliptical is None else elliptical.get('correspondence'),
+                        elliptical_bore_map=elliptical_bore_map,
                         tangent_edges=args.get('loft_tangent_edges'), point_tips=resolve_loft_tips(tip_args, results, number),
                         axial_point_tangent=args.get(AXIAL_POINT_TIPS, False),
                         variable_axial_tangent=args.get(VARIABLE_AXIAL_TIPS, False),
@@ -2442,6 +2531,7 @@ class FeatureGraph:
                     from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE, validate_spatial_rail_rotation
                     from UI.model.sweep_planar_normal_rail import validate_planar_normal_rail
                     from UI.model.sweep_interior_guide import INTERIOR_GUIDE
+                    from UI.model.sweep_round_guide_path import round_guide_path_used
                     from UI.model.sweep_surface_guide import validate_independent_guide, resolve_independent_guide
                     from UI.model.sweep_surface_isopath import validate_iso_guide_path, guide_path_for_section
 
@@ -2491,6 +2581,7 @@ class FeatureGraph:
                     normal_rail = validate_planar_normal_rail(args)
                     closed_rail = validate_closed_circular_rail(args)
                     support_selection = args.get('guide_surface')
+                    exact_round_path = round_guide_path_used(args)
                     if INTERIOR_GUIDE in args and (args[INTERIOR_GUIDE] is not True or args.get(CERTIFIED_GUIDE_SURFACE) is not True):
                         raise ValueError('Invalid exact interior guide setting.')
                     if CERTIFIED_GUIDE_SURFACE in args:
@@ -2546,7 +2637,7 @@ class FeatureGraph:
                             raise ValueError('The reviewed component Sweep must follow the active solid state.')
                         owned_index=reviewed_sweep_index(features[:index],results,args,base,names,feature.input_id)
                     result = build_sketch_sweep(profile, path, results, None if owned_index is not None else base,
-                                               orientation=args.get('orientation', 'follow'), twist=number(args.get('twist', 0)),
+                                               orientation=args.get('orientation', 'follow'), twist=number(args.get('twist', 0), 'angle'),
                                                guide=guide, support=support, operation='new_body' if owned_index is not None else operation,
                                                fraction=number(args.get('fraction', 1.)), model_path=model_path,
                                                taper=number(args.get('sweep_taper', 0.)),
@@ -2558,12 +2649,15 @@ class FeatureGraph:
                                                closed_circular_rail=closed_rail,
                                                certified_surface=args.get(CERTIFIED_GUIDE_SURFACE, False),
                                                exact_parallel=args.get(EXACT_PARALLEL_SWEEP, False),
+                                               exact_parallel_twist=exact_parallel_twist_used(args),
+                                               synchronized_rail=synchronized_rail_mode(args),
                                                exact_parallel_taper=args.get(EXACT_PARALLEL_TAPER, False),
                                                polygon_parallel_taper=args.get(POLYGON_PARALLEL_TAPER, False),
                                                curved_rail_scale=args.get(CURVED_RAIL_SCALE, False),
                                                spatial_rail_rotation=spatial_rotation,
                                                planar_normal_rail=normal_rail,
-                                               interior_guide=args.get(INTERIOR_GUIDE,False))
+                                               interior_guide=args.get(INTERIOR_GUIDE,False),
+                                               round_guide_path=exact_round_path)
                     if owned_index is not None:
                         result=apply_owned_sweep(base,result,owned_index,operation)
                     if indices is not None or owned_index is not None:
@@ -2730,6 +2824,18 @@ class FeatureGraph:
                             plane = source.plane if isinstance(source, ParametricSketch) else cad.Plane(profiles[0])
                             origin = tuple(plane.origin)
                             axis = tuple(plane.x_dir if sketch_axis == 'horizontal' else plane.y_dir)
+                        from UI.model.revolve_surface_limit import paired_revolve_limit_ids
+
+                        paired = paired_revolve_limit_ids(args)
+                        opposite_limit = None
+                        if paired:
+                            if any(identity == feature.id or identity not in seen for identity in paired):
+                                raise ValueError('A finite Revolve stop is missing or occurs later in the timeline.')
+                            if any(identity in blocked for identity in paired):
+                                blocked[feature.id] = 'An authored finite Revolve stop is suppressed or blocked.'
+                                continue
+                            opposite_limit = revolution_limit(args['opposite_target'], base, base_id,
+                                                              body_names.get(base_id), results)
                         limit = args.get('target')
                         if limit:
                             target_id = limit.get('feature_id')
@@ -2752,7 +2858,7 @@ class FeatureGraph:
                         result = build_revolution(profiles, origin, axis, number(args.get('angle', 360), 'angle'),
                             args.get('operation', 'new_body'), base,
                             second_angle=number(args['second_angle'], 'angle') if 'second_angle' in args else None,
-                            target=limit, reverse=bool(args.get('reverse', False)),
+                            target=limit, opposite_target=opposite_limit, reverse=bool(args.get('reverse', False)),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             project_axis=bool(args.get('project_axis', False)),
                             full_revolution=args.get('full_revolution', False),
@@ -3025,10 +3131,16 @@ class FeatureGraph:
                             reviewed_pattern_names = identities
                     elif feature.kind == 'fillet' and {'asymmetric_fillet', 'curvature_fillet'}.intersection(args):
                         from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
+                        from UI.model.rotational_profile_fillet import (
+                            ASYMMETRIC_MODE, CURVATURE_MODE, rotational_profile_fillet,
+                        )
 
                         curvature = 'curvature_fillet' in args
+                        mode = profile_mode(args, curvature=curvature)
                         spec = args['curvature_fillet' if curvature else 'asymmetric_fillet']
                         keys = {'edge', 'side', 'first_setback'} | ({'tangency_weight'} if curvature else {'second_setback', 'flip'})
+                        if mode:
+                            keys.add(CURVATURE_MODE if curvature else ASYMMETRIC_MODE)
                         if (not isinstance(spec, dict) or set(spec) != keys
                                 or not isinstance(side_ref := spec.get('side'), dict) or side_ref.get('kind') != 'face'
                                 or curvature and 'asymmetric_fillet' in args
@@ -3039,10 +3151,15 @@ class FeatureGraph:
                                                  body_names=body_names.get(feature.input_id))
                         first = number(spec['first_setback'])
                         if curvature:
-                            result = curvature_fillet(source, edge, side, first, number(spec['tangency_weight']))
+                            values = first, number(spec['tangency_weight'])
                         else:
                             second = number(spec['second_setback'])
-                            result = asymmetric_fillet(source, edge, side, *((second, first) if spec['flip'] else (first, second)))
+                            values = (second, first) if spec['flip'] else (first, second)
+                        if mode:
+                            result = rotational_profile_fillet(source, edge, side, *values, mode, curvature=curvature)
+                        else:
+                            operation = curvature_fillet if curvature else asymmetric_fillet
+                            result = operation(source, edge, side, *values)
                     elif feature.kind == 'fillet' and 'rule_fillet' in args:
                         from types import SimpleNamespace
                         from UI.model.rule_fillet import rebuild_rule_fillet

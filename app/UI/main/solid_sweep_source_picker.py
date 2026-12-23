@@ -10,6 +10,7 @@ from UI.model.plane_along_path import (
     path_plane_references, sketch_chain_references, sketch_path_references, solid_chain_references,
 )
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.solid_sweep_rotary_sector import ROTARY_SECTOR
 from UI.model.solid_sweep_linear import BALL_TOOL, CLOSED_RING, SPHERE_PATH_CHAIN, full_sphere_tool
 
 
@@ -26,17 +27,19 @@ class SweepPath:
     ball: bool
     ring: bool
     chain: bool
+    rotary: bool = False
 
     def apply(self, args):
         args['references'] = self.refs
-        for key, enabled in ((BALL_TOOL, self.ball), (CLOSED_RING, self.ring), (SPHERE_PATH_CHAIN, self.chain)):
+        for key, enabled in ((BALL_TOOL, self.ball), (CLOSED_RING, self.ring), (SPHERE_PATH_CHAIN, self.chain),
+                             (ROTARY_SECTOR, self.rotary)):
             if enabled:
                 args[key] = True
             else:
                 args.pop(key, None)
 
 
-def path_from_sketch(graph, feature_id, tokens, *, sphere):
+def path_from_sketch(graph, feature_id, tokens, *, sphere, rotary=False):
     sketch = graph.results.get(feature_id)
     all_curves = projectable_sketch_curves(sketch)
     wanted = tuple(tokens)
@@ -54,15 +57,17 @@ def path_from_sketch(graph, feature_id, tokens, *, sphere):
         return SweepPath(sketch_chain_references(sketch, feature_id, wanted), True, False, True)
     edge, = resolved
     key, = wanted
-    if not sphere and edge.geom_type != cad.GeomType.LINE:
+    if rotary and (sphere or edge.geom_type != cad.GeomType.CIRCLE or edge.is_closed):
+        raise ValueError('Rotary Solid Sweep needs one open circular arc.')
+    if not (sphere or rotary) and edge.geom_type != cad.GeomType.LINE:
         raise ValueError('A non-spherical Solid Sweep tool needs a straight path.')
     ring = sphere and edge.geom_type == cad.GeomType.CIRCLE and edge.is_closed
     refs = ([{'kind': 'sketch_curve', 'feature_id': feature_id, 'curve': key}] if ring
             else sketch_path_references(sketch, feature_id, key))
-    return SweepPath(refs, sphere, ring, False)
+    return SweepPath(refs, sphere, ring, False, rotary)
 
 
-def path_from_model_edges(shape, feature_id, names, picked, *, sphere):
+def path_from_model_edges(shape, feature_id, names, picked, *, sphere, rotary=False):
     all_edges = list(shape.edges())
     if not picked or any(type(index) is not int or not 0 <= index < len(all_edges) for index in picked):
         raise ValueError('The selected model edge no longer exists.')
@@ -72,12 +77,14 @@ def path_from_model_edges(shape, feature_id, names, picked, *, sphere):
         return SweepPath(solid_chain_references(shape, feature_id, names, picked), True, False, True)
     index, = picked
     edge = all_edges[index]
-    if edge.geom_type not in _PATH_TYPES or not sphere and edge.geom_type != cad.GeomType.LINE:
+    if rotary and (sphere or edge.geom_type != cad.GeomType.CIRCLE or edge.is_closed):
+        raise ValueError('Rotary Solid Sweep needs one open circular arc.')
+    if edge.geom_type not in _PATH_TYPES or not (sphere or rotary) and edge.geom_type != cad.GeomType.LINE:
         raise ValueError('The model path must be a straight line or a circular curve for a sphere.')
     ring = sphere and edge.geom_type == cad.GeomType.CIRCLE and edge.is_closed
     refs = ([make_reference(feature_id, shape, 'edge', index, names, body_frame=True)] if ring
             else path_plane_references(shape, feature_id, names, index, extended=True))
-    return SweepPath(refs, sphere, ring, False)
+    return SweepPath(refs, sphere, ring, False, rotary)
 
 
 class SweepSourcePicker:
@@ -91,6 +98,7 @@ class SweepSourcePicker:
         self.solids = list(self.shape.solids())
         self.names = tuple(graph.body_names.get(base_id, ()))
         self.saved = editing.parameters if editing else None
+        self.rotary = bool(self.saved and self.saved.get(ROTARY_SECTOR))
         self.spheres = {}
         self.body_labels = {}
         self.catalog = {}
@@ -186,7 +194,9 @@ class SweepSourcePicker:
                 row = QtWidgets.QListWidgetItem(f'{ordinal}. {label} · {key}')
                 row.setData(QtCore.Qt.UserRole, key)
                 row.setToolTip(key)
-                if kind != cad.GeomType.LINE and not accepts_curves:
+                eligible = (kind == cad.GeomType.CIRCLE and not closed if self.rotary and not self.is_sphere()
+                            else kind == cad.GeomType.LINE or accepts_curves)
+                if not eligible:
                     row.setFlags(row.flags() & ~QtCore.Qt.ItemIsEnabled & ~QtCore.Qt.ItemIsSelectable)
                 self.curves.addItem(row)
                 row.setSelected(key in selected and bool(row.flags() & QtCore.Qt.ItemIsEnabled))
@@ -195,16 +205,22 @@ class SweepSourcePicker:
         if notify:
             self.changed()
 
+    def select_rotary(self, enabled):
+        if self.rotary != enabled:
+            self.rotary = enabled
+            self.refresh_paths(self.selected_keys())
+
     def path(self):
         source = self.paths.currentData()
         sphere = self.is_sphere()
         if source == _SAVED_PATH:
             return SweepPath(self.saved['references'], bool(self.saved.get(BALL_TOOL)),
-                             bool(self.saved.get(CLOSED_RING)), bool(self.saved.get(SPHERE_PATH_CHAIN)))
+                             bool(self.saved.get(CLOSED_RING)), bool(self.saved.get(SPHERE_PATH_CHAIN)),
+                             bool(self.saved.get(ROTARY_SECTOR)))
         if source == _MODEL_EDGES:
-            return path_from_model_edges(self.shape, self.base_id, self.names, self.edge_selection, sphere=sphere)
+            return path_from_model_edges(self.shape, self.base_id, self.names, self.edge_selection, sphere=sphere, rotary=self.rotary and not sphere)
         if source is None:
             raise ValueError('Choose a source sketch or preselected model edges.')
         selected = self.selected_keys()
         ordered = tuple(token for token, _, _ in self.catalog.get(source, ()) if token in selected)
-        return path_from_sketch(self.graph, source, ordered, sphere=sphere)
+        return path_from_sketch(self.graph, source, ordered, sphere=sphere, rotary=self.rotary and not sphere)

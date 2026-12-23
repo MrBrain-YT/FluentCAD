@@ -21,8 +21,13 @@ from UI.model.variable_axial_point_loft import VARIABLE_AXIAL_TIPS, OFFSET_AXIAL
 from UI.model.rectangular_loft_direction import RECTANGLE_DIRECTION
 from UI.model.polygon_direction_loft import POLYGON_DIRECTION
 from UI.model.polygon_loft_wall_support import POLYGON_WALL_ENDS
+from UI.model.closed_elliptical_polygon_loft import ELLIPTICAL_POLYGON_RING
 from UI.model.closed_rectangular_loft import RECTANGULAR_RING
 from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING
+from UI.model.closed_polygon_ring import (
+    CLOSED_POLYGON_RING, CLOSED_POLYGON_BORE, CLOSED_POLYGON_CORNERS, CLOSED_POLYGON_RESAMPLE,
+    CLOSED_POLYGON_MULTI_BORE,
+)
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.loft_end_conditions import resolve_loft_support
@@ -40,6 +45,33 @@ from UI.model.component_extrude_scope import active_extrude_targets
 from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET
 from UI.model.pipe_component import install_component_result
 from UI.model.sweep_scope import BOOL_OPERATIONS, available_sweep_targets
+
+
+_ELLIPTICAL_SECTIONS = {
+    'elliptical_polygon': None,
+    'elliptical_bores': None,
+    'elliptical_corners_bores': 'corners',
+    'elliptical_resample_bores': 'resample',
+    'elliptical_corners': 'corners',
+    'elliptical_resample': 'resample',
+}
+_NAMED_CORNER_RINGS = frozenset({
+    'polygon_corners', 'polygon_resample', 'elliptical_corners', 'elliptical_resample',
+    'elliptical_corners_bores', 'elliptical_resample_bores',
+})
+
+
+_ELLIPTICAL_BORE_SECTIONS = frozenset({
+    'elliptical_bores', 'elliptical_corners_bores', 'elliptical_resample_bores',
+})
+_CLOSED_BORE_SECTIONS = _ELLIPTICAL_BORE_SECTIONS | {'polygon_multi_bore'}
+
+
+def _saved_elliptical_section(options):
+    wanted = options.get('correspondence')
+    moving = options.get('moving_bores') is True
+    return next((key for key, mode in _ELLIPTICAL_SECTIONS.items()
+                 if mode == wanted and (key in _ELLIPTICAL_BORE_SECTIONS) == moving), 'elliptical_polygon')
 
 
 class LoftDialog(QtWidgets.QDialog):
@@ -240,11 +272,59 @@ class LoftDialog(QtWidgets.QDialog):
         self.ring_sections.addItem(self.translate('Circular or elliptical'), 'round')
         self.ring_sections.addItem(self.translate('Rectangular'), 'rectangle')
         self.ring_sections.addItem(self.translate('Ellipses with rotated axes'), 'rotating_ellipse')
-        ring_key = ('rectangle' if saved.get(RECTANGULAR_RING, False) else
+        self.ring_sections.addItem(self.translate('Matched convex polygons'), 'polygon')
+        self.ring_sections.addItem(self.translate('Matched polygons with moving bore'), 'polygon_bore')
+        self.ring_sections.addItem(self.translate('Different polygons with named corners'), 'polygon_corners')
+        self.ring_sections.addItem(self.translate('Different polygon side counts'), 'polygon_resample')
+        self.ring_sections.addItem(self.translate('Matched polygons with several moving bores'), 'polygon_multi_bore')
+        self.ring_sections.addItem(self.translate('Matched polygons on an elliptical centerline'), 'elliptical_polygon')
+        self.ring_sections.addItem(self.translate('Different polygons with named corners along an ellipse'),
+                                   'elliptical_corners')
+        self.ring_sections.addItem(self.translate('Different polygon side counts along an ellipse'),
+                                   'elliptical_resample')
+        self.ring_sections.addItem(self.translate('Matched polygons with moving bores along an ellipse'),
+                                   'elliptical_bores')
+        self.ring_sections.addItem(self.translate('Named polygon corners and moving bores along an ellipse'),
+                                   'elliptical_corners_bores')
+        self.ring_sections.addItem(self.translate('Different side counts and moving bores along an ellipse'),
+                                   'elliptical_resample_bores')
+        ring_key = (_saved_elliptical_section(saved[ELLIPTICAL_POLYGON_RING]) if ELLIPTICAL_POLYGON_RING in saved else
+                    'polygon_multi_bore' if saved.get(CLOSED_POLYGON_MULTI_BORE, False) else
+                    'polygon_resample' if saved.get(CLOSED_POLYGON_RESAMPLE, False) else
+                    'polygon_corners' if saved.get(CLOSED_POLYGON_CORNERS, False) else
+                    'polygon_bore' if saved.get(CLOSED_POLYGON_BORE, False) else
+                    'polygon' if saved.get(CLOSED_POLYGON_RING, False) else
+                    'rectangle' if saved.get(RECTANGULAR_RING, False) else
                     'rotating_ellipse' if saved.get(ROTATING_ELLIPSE_RING, False) else 'round')
         self.ring_sections.setCurrentIndex(self.ring_sections.findData(ring_key))
         self.ring_sections.setToolTip(self.translate('Align rectangular sides with the radial and axial directions.'))
         settings.addRow(self.translate('Ring sections'), self.ring_sections)
+        ellipse = saved.get(ELLIPTICAL_POLYGON_RING, {})
+        self.ellipse_datum = QtWidgets.QComboBox(self)
+        self.ellipse_datum.setObjectName('loft-ellipse-datum')
+        self.ellipse_datum.addItem(self.translate('Select an earlier construction plane'), None)
+        for source in self.source_features:
+            plane = self.source_results.get(source.id)
+            if source.kind == 'datum_plane' and isinstance(plane, cad.Plane):
+                self.ellipse_datum.addItem(source.name, source.id)
+        self.ellipse_datum.setCurrentIndex(max(0, self.ellipse_datum.findData(ellipse.get('plane'))))
+        self.ellipse_datum.setToolTip(self.translate(
+            'The plane origin and its local X and Y axes define the elliptical centerline.'))
+        settings.addRow(self.translate('Centerline plane'), self.ellipse_datum)
+        self.ellipse_radius_inputs = {}
+        for key, label in (('x_radius', 'Centerline X radius'), ('y_radius', 'Centerline Y radius')):
+            radius = ExpressionSpinBox(self)
+            radius.setObjectName(f'loft-ellipse-{key}')
+            radius.setDecimals(6)
+            radius.setRange(1.e-4, 1.e6)
+            radius.set_length_unit(getattr(manager, 'document_units', 'mm'))
+            radius.load_parameter(ellipse.get(key, 10.), self.source_graph.values_for())
+            settings.addRow(self.translate(label), radius)
+            self.ellipse_radius_inputs[key] = radius
+            radius.valueChanged.connect(self._refresh_preview)
+            radius.lineEdit().textEdited.connect(self._refresh_preview)
+        self.ellipse_datum.currentIndexChanged.connect(self._refresh_preview)
+
         self.tangent_edges = QtWidgets.QComboBox(self)
         self.tangent_edges.setObjectName('loft-tangent-edges')
         for label, key in [('Default', None), ('Merge', 'merge'), ('Keep', 'keep')]:
@@ -286,8 +366,9 @@ class LoftDialog(QtWidgets.QDialog):
         layout.addLayout(settings)
         self.guide_mode.currentIndexChanged.connect(self._refresh_preview)
         self.operation.currentIndexChanged.connect(self._refresh_preview)
-        self.closed.toggled.connect(self._refresh_preview)
-        self.ring_sections.currentIndexChanged.connect(self._refresh_preview)
+        self.closed.toggled.connect(self._change_ring_section_type)
+        self._closed_polygon_corner_selection = self.ring_sections.currentData() in _NAMED_CORNER_RINGS
+        self.ring_sections.currentIndexChanged.connect(self._change_ring_section_type)
         self.tangent_edges.currentIndexChanged.connect(self._refresh_preview)
         self.choose_guides = QtWidgets.QCheckBox(self.translate('Select Guides'), self)
         self.choose_guides.setToolTip('Click open guide curves in the scene. Click again to remove a guide.')
@@ -669,12 +750,16 @@ class LoftDialog(QtWidgets.QDialog):
             identity = section[0]
             face = self._section_face(section)
             source, names = self.source_results[identity], self.graph.body_names.get(identity)
-            if section not in self.corner_cache:
+            outer_only = (self.closed.isChecked()
+                          and self.ring_sections.currentData() in _ELLIPTICAL_BORE_SECTIONS)
+            cache_key = section, outer_only
+            if cache_key not in self.corner_cache:
                 try:
-                    self.corner_cache[section] = corner_options(identity, source, face, names)
+                    self.corner_cache[cache_key] = corner_options(identity, source, face, names,
+                                                                   outer_only=outer_only)
                 except (ValueError, RuntimeError):
-                    self.corner_cache[section] = []
-            for label, ref, pos in self.corner_cache[section]:
+                    self.corner_cache[cache_key] = []
+            for label, ref, pos in self.corner_cache[cache_key]:
                 self.corner_choices.addItem(label, ref)
                 if ref == selected:
                     self.corner_choices.setCurrentIndex(self.corner_choices.count() - 1)
@@ -683,6 +768,17 @@ class LoftDialog(QtWidgets.QDialog):
                         point_size=17, render_points_as_spheres=True, pickable=False, reset_camera=False, render=False)
             self.corner_choices.setEnabled(self.corner_choices.count() > 1)
         self.manager.plotter.render()
+
+    def _change_ring_section_type(self, _index):
+        use_corners = self.closed.isChecked() and self.ring_sections.currentData() in _NAMED_CORNER_RINGS
+        if use_corners or self._closed_polygon_corner_selection:
+            with QtCore.QSignalBlocker(self.match_corners):
+                self.match_corners.setChecked(use_corners)
+            self._sync_corner_picker()
+        self._closed_polygon_corner_selection=use_corners
+        self._refresh_preview()
+        if self.match_holes.isChecked():
+            self._show_hole_matches()
 
     def _change_corner_mode(self, _checked):
         self._sync_corner_picker()
@@ -973,7 +1069,9 @@ class LoftDialog(QtWidgets.QDialog):
         self.guide_chains = params.get('loft_guide_chains', [])
         self.model_guides = params.get(MODEL_GUIDES, [])
         self._sync_model_guide_keys()
-        pairs = list(zip(self.sections, self.sections[1:]))
+        closed_named_bores = (params.get(CLOSED_POLYGON_MULTI_BORE) is True
+                              or params.get(ELLIPTICAL_POLYGON_RING, {}).get('moving_bores') is True)
+        pairs = self._current_hole_pairs(closed_multi=closed_named_bores)
         for level, left, right in params.get('hole_matches', []):
             self.hole_matches.setdefault(pairs[level], []).append((left, right))
 
@@ -1413,13 +1511,30 @@ class LoftDialog(QtWidgets.QDialog):
             actor.SetVisibility(active and not model or chosen)
 
     def _section_rims(self, section):
-        if section not in self.section_rim_cache:
-            feature_id, index = section
+        native = section in self.native_sections
+        ready = native and hasattr(self, 'ring_sections')
+        named_native = ready and (not self.closed.isChecked()
+                                  or self.ring_sections.currentData() in _ELLIPTICAL_BORE_SECTIONS)
+        native_conics = ready and not self.closed.isChecked()
+        cache_key = section, named_native, native_conics
+        if cache_key not in self.section_rim_cache:
+            feature_id, _ = section
             source = self.source_results[feature_id]
             face = self._section_face(section)
-            self.section_rim_cache[section] = (loft_native_rims(face) if section in self.native_sections
-                                               else section_rims(source, face))
-        return self.section_rim_cache[section]
+            if native:
+                selection = None
+                if named_native:
+                    try:
+                        selection = self._section_parameters(section)
+                    except (ValueError, RuntimeError):
+                        pass
+                rims = loft_native_rims(face, selection=selection, shape=source,
+                                       names=self.graph.body_names.get(feature_id), allow_named_bores=named_native,
+                                       allow_conics=native_conics)
+            else:
+                rims = section_rims(source, face)
+            self.section_rim_cache[cache_key] = rims
+        return self.section_rim_cache[cache_key]
 
     def _load_hole_preselection(self, profiles, selected, curves):
         by_sketch = {}
@@ -1468,17 +1583,28 @@ class LoftDialog(QtWidgets.QDialog):
         index = self.match_interval.currentIndex()
         return self.section_pairs[index] if 0 <= index < len(self.section_pairs) else None
 
+    def _current_hole_pairs(self, *, closed_multi):
+        pairs=list(zip(self.sections,self.sections[1:]))
+        if closed_multi and len(self.sections)>=3:
+            pairs.append((self.sections[-1],self.sections[0]))
+        return pairs
+
     def _sync_section_pairs(self):
-        pairs = list(zip(self.sections, self.sections[1:]))
-        if pairs == self.section_pairs:
-            return 0
+        pairs = self._current_hole_pairs(closed_multi=self.closed.isChecked()
+                                         and self.ring_sections.currentData() in _CLOSED_BORE_SECTIONS)
         self.match_holes.setEnabled(any(
             all(any(key is not None for key, _ in self._section_rims(section)[1:]) for section in pair)
             for pair in pairs))
         if not self.match_holes.isEnabled():
+            was_active = self.match_holes.isChecked()
             with QtCore.QSignalBlocker(self.match_holes):
                 self.match_holes.setChecked(False)
             self.match_panel.hide()
+            self.pending_hole = None
+            if was_active:
+                self._clear_hole_actors()
+        if pairs == self.section_pairs:
+            return 0
         current = self._active_pair()
         if current is not None and current not in pairs:
             current = current[::-1]
@@ -1495,6 +1621,14 @@ class LoftDialog(QtWidgets.QDialog):
                 self.preselected_pending[pair] = old_pending[pair]
             elif pair[::-1] in old_pending:
                 self.preselected_pending[pair] = [(1 - side, key) for side, key in old_pending[pair[::-1]]]
+        # Toggling to an open or unperforated variant can temporarily hide
+        # only the final pair. Preserve that reviewed seam when the section
+        # order did not change; a reordered or deleted station is different.
+        adjacent = self._current_hole_pairs(closed_multi=False)
+        closed_pairs = self._current_hole_pairs(closed_multi=True)
+        if (len(closed_pairs) > len(adjacent) and pairs == adjacent and self.section_pairs == closed_pairs
+                and closed_pairs[-1] in old_matches):
+            self.hole_matches[closed_pairs[-1]] = old_matches[closed_pairs[-1]]
         dropped = sum(map(len, old_matches.values())) - sum(map(len, self.hole_matches.values()))
         self.section_pairs = pairs
         seeded = [pair for pair in pairs if self.preselected_holes and self._seed_hole_matches(pair)]
@@ -1512,7 +1646,8 @@ class LoftDialog(QtWidgets.QDialog):
         with QtCore.QSignalBlocker(self.match_interval):
             self.match_interval.clear()
             for level, (left, right) in enumerate(pairs, 1):
-                self.match_interval.addItem(f'{level} → {level + 1} · {self.labels[left]} → {self.labels[right]}')
+                destination=1 if level==len(self.sections) else level+1
+                self.match_interval.addItem(f'{level} → {destination} · {self.labels[left]} → {self.labels[right]}')
             if current in pairs:
                 self.match_interval.setCurrentIndex(pairs.index(current))
         self._load_pending_hole()
@@ -1524,13 +1659,21 @@ class LoftDialog(QtWidgets.QDialog):
             self.manager.plotter.remove_actor(actor, render=False)
         self.hole_actors.clear()
 
+    def _supported_hole_matches(self, pair):
+        rows = self.hole_matches.get(pair, ())
+        if not rows or pair is None:
+            return []
+        keys = [{key for key, _ in self._section_rims(section)[1:] if key is not None}
+                for section in pair]
+        return [row for row in rows if row[0] in keys[0] and row[1] in keys[1]]
+
     def _show_hole_matches(self):
         self._clear_hole_actors()
         self.match_list.clear()
         pair = self._active_pair()
         if pair is None or not self.match_holes.isChecked():
             return
-        matches = self.hole_matches.get(pair, [])
+        matches = self._supported_hole_matches(pair)
         labels = []
         for side, section in enumerate(pair):
             labels.append({})
@@ -1547,7 +1690,7 @@ class LoftDialog(QtWidgets.QDialog):
 
     def _highlight_match(self, row):
         self.remove_match.setEnabled(row >= 0)
-        matches = self.hole_matches.get(self._active_pair(), [])
+        matches = self._supported_hole_matches(self._active_pair())
         selected = matches[row] if 0 <= row < len(matches) else None
         for actor, (side, key) in self.hole_actors.items():
             if (side, key) == self.pending_hole or (selected is not None and key == selected[side]):
@@ -1584,7 +1727,7 @@ class LoftDialog(QtWidgets.QDialog):
         if picker is None:
             return
         _, key = self.hole_actors[picker.GetActor()]
-        matches = self.hole_matches.get(pair, [])
+        matches = self._supported_hole_matches(pair)
         if any(match[side] == key for match in matches):
             self.message.setText('This hole is already matched. Remove its match to choose another.')
             return
@@ -1606,8 +1749,11 @@ class LoftDialog(QtWidgets.QDialog):
         row = self.match_list.currentRow()
         if pair is None or row < 0:
             return
+        visible = self._supported_hole_matches(pair)
+        if row >= len(visible):
+            return
         matches = self.hole_matches[pair]
-        matches.pop(row)
+        matches.remove(visible[row])
         if not matches:
             del self.hole_matches[pair]
         self._load_pending_hole()
@@ -1783,6 +1929,8 @@ class LoftDialog(QtWidgets.QDialog):
                                     'rim_ends', 'closed', 'loft_tangent_edges', 'loft_point_tips',
                                     'loft_takeoff', 'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains',
                                     'loft_corner_refs', COMPONENT_LOFT_TARGET, MODEL_GUIDES, RECTANGULAR_RING, ROTATING_ELLIPSE_RING,
+                                    CLOSED_POLYGON_RING, CLOSED_POLYGON_BORE, CLOSED_POLYGON_CORNERS,
+                                    CLOSED_POLYGON_RESAMPLE, CLOSED_POLYGON_MULTI_BORE, ELLIPTICAL_POLYGON_RING,
                                     AXIAL_POINT_TIPS, VARIABLE_AXIAL_TIPS, OFFSET_AXIAL_CENTERS, ROTATED_AXIAL_SECTIONS, POLYGON_POINT_TIPS, ELLIPTICAL_DIRECTION, ELLIPTICAL_DIRECTION_BORE, RECTANGLE_DIRECTION, POLYGON_DIRECTION, POLYGON_WALL_ENDS)}
             feature = replace(self.edited_feature, parameters={**saved, **params})
         prefix = [*self.source_features, feature]
@@ -1813,6 +1961,26 @@ class LoftDialog(QtWidgets.QDialog):
                 return shape, preview, feature.id, None, str(exc)
         return shape, preview, feature.id, candidate, None
 
+    def _elliptical_polygon_parameters(self):
+        plane = self.ellipse_datum.currentData()
+        if not plane:
+            raise ValueError(self.translate('Select an earlier construction plane'))
+        from UI.model.expressions import model_expression
+
+        result = {'plane': plane}
+        section_mode = self.ring_sections.currentData()
+        if section_mode in _ELLIPTICAL_BORE_SECTIONS:
+            result['moving_bores'] = True
+        if (mode := _ELLIPTICAL_SECTIONS[section_mode]) is not None:
+            result['correspondence'] = mode
+        for key, field in self.ellipse_radius_inputs.items():
+            text = field.lineEdit().text()
+            expr = field._expression(text)
+            if not field.hasAcceptableInput():
+                raise ValueError(self.translate('Enter two positive centerline radius lengths.'))
+            result[key] = expr if model_expression(expr) or field.stored_expression() == expr else field._evaluate(expr)
+        return result
+
     def _refresh_preview(self):
         dropped = self._sync_section_pairs()
         self._sync_rims()
@@ -1827,6 +1995,11 @@ class LoftDialog(QtWidgets.QDialog):
         self.guide_source.setVisible(picking)
         self._update_guide_buttons()
         self.settings_form.setRowVisible(self.ring_sections, self.closed.isChecked())
+        ellipse = self.closed.isChecked() and self.ring_sections.currentData() in _ELLIPTICAL_SECTIONS
+        self.settings_form.setRowVisible(self.ellipse_datum, ellipse)
+        for radius in self.ellipse_radius_inputs.values():
+            self.settings_form.setRowVisible(radius, ellipse)
+
         self.settings_form.setRowVisible(self.scope_mode, selected_operation in BOOL_OPERATIONS and not self.component_boolean)
         self.settings_form.setRowVisible(self.component_target,selected_operation in BOOL_OPERATIONS and self.component_boolean)
         self.settings_form.setRowVisible(self.component_name, selected_operation == 'new_component')
@@ -1858,10 +2031,22 @@ class LoftDialog(QtWidgets.QDialog):
                     params['loft_body_scope'] = scope
                 if self.closed.isChecked():
                     params['closed'] = True
-                    if self.ring_sections.currentData() == 'rectangle':
+                    if self.ring_sections.currentData() in _ELLIPTICAL_SECTIONS:
+                        params[ELLIPTICAL_POLYGON_RING] = self._elliptical_polygon_parameters()
+                    elif self.ring_sections.currentData() == 'rectangle':
                         params[RECTANGULAR_RING] = True
                     elif self.ring_sections.currentData() == 'rotating_ellipse':
                         params[ROTATING_ELLIPSE_RING] = True
+                    elif self.ring_sections.currentData() in ('polygon','polygon_bore','polygon_corners','polygon_resample','polygon_multi_bore'):
+                        params[CLOSED_POLYGON_RING] = True
+                        if self.ring_sections.currentData() in ('polygon_bore','polygon_multi_bore'):
+                            params[CLOSED_POLYGON_BORE] = True
+                            if self.ring_sections.currentData() == 'polygon_multi_bore':
+                                params[CLOSED_POLYGON_MULTI_BORE] = True
+                        elif self.ring_sections.currentData() in _NAMED_CORNER_RINGS:
+                            params[CLOSED_POLYGON_CORNERS] = True
+                            if self.ring_sections.currentData() == 'polygon_resample':
+                                params[CLOSED_POLYGON_RESAMPLE] = True
                 if point_tips:
                     params['loft_point_tips'] = point_tips
                     if any(item['mode'] == 'point_tangent' for item in point_tips.values()):
@@ -1907,7 +2092,7 @@ class LoftDialog(QtWidgets.QDialog):
                         raise ValueError('Select a matching corner in each section.')
                     params['loft_corner_refs'] = [self.corner_refs[section] for section in self.sections]
                 matches = [[level, left, right] for level, pair in enumerate(self.section_pairs)
-                           for left, right in self.hole_matches.get(pair, [])]
+                           for left, right in self._supported_hole_matches(pair)]
                 if matches:
                     params['hole_matches'] = matches
                 for key, mode in self.rim_modes.items():

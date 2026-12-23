@@ -16,11 +16,14 @@ from UI.model.parametric_sketch import ParametricSketch
 from UI.model.sweep_curved_rail import CURVED_RAIL_SCALE, SPATIAL_RAIL_ROTATION
 from UI.model.sweep_planar_normal_rail import PLANAR_NORMAL_RAIL
 from UI.model.sweep_interior_guide import INTERIOR_GUIDE
+from UI.model.sweep_round_guide_path import ROUND_GUIDE_KINDS, ROUND_GUIDE_PATH
 from UI.model.sweep_surface_guide import guide_choices, is_independent_guide, resolve_independent_guide
 from UI.model.sweep_surface_isopath import ISO_GUIDE_PATH, ISO_PATH_FIELDS, isopath_available, native_isopath
 from UI.model.sketch_sweep import MAX_MODEL_SWEEP_EDGES, RAIL_PREFIX, SOLID_PATH_CHAIN, sweep_curves, sweep_model_path
 from UI.model.sweep_scope import BOOL_OPERATIONS, SCOPE, available_sweep_targets
 from UI.model.parallel_sweep_native import EXACT_PARALLEL_SWEEP, EXACT_PARALLEL_TAPER
+from UI.model.sweep_exact_parallel_twist import EXACT_PARALLEL_TWIST
+from UI.model.sweep_synchronized_curved_rail import SYNCHRONIZED_CURVED_RAIL
 from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sweep_model_rail import (
@@ -195,8 +198,15 @@ class SweepDialog(QtWidgets.QDialog):
         self.exact_parallel.setToolTip(self.translate(
             'Keep the section orientation fixed along an advancing path. Circles, ellipses, splines and holes are preserved.'))
         self.exact_parallel.setChecked(settings.get(EXACT_PARALLEL_SWEEP, False))
-        self.exact_parallel.toggled.connect(self._settings_changed)
         form.addRow(self.exact_parallel)
+        self.exact_parallel_twist = QtWidgets.QCheckBox(self.translate('Exact Parallel Twist'), self)
+        self.exact_parallel_twist.setObjectName('sweep-exact-parallel-twist')
+        self.exact_parallel_twist.setToolTip(self.translate(
+            'Rotate the section around the advancing path point while keeping every section plane parallel.'))
+        self.exact_parallel_twist.setChecked(settings.get(EXACT_PARALLEL_TWIST, False))
+        self.exact_parallel.toggled.connect(self._switch_parallel_mode)
+        self.exact_parallel_twist.toggled.connect(self._switch_parallel_mode)
+        form.addRow(self.exact_parallel_twist)
         self.exact_parallel_taper = QtWidgets.QCheckBox(self.translate('Circular taper by plane height'), self)
         self.exact_parallel_taper.setObjectName('sweep-exact-parallel-taper')
         self.exact_parallel_taper.setToolTip(self.translate(
@@ -276,6 +286,14 @@ class SweepDialog(QtWidgets.QDialog):
         self.normal_rail.setChecked(settings.get(PLANAR_NORMAL_RAIL, False))
         self.normal_rail.toggled.connect(self._switch_rail_mode)
         form.addRow(self.normal_rail)
+        self.synchronized_rail = QtWidgets.QComboBox(self)
+        self.synchronized_rail.setObjectName('sweep-exact-synchronized-guide')
+        for label, key in (('Off',None),('Synchronized Scale','scale'),('Synchronized Stretch','stretch'),
+                           ('Synchronized Rotate and Scale','rotate')):
+            self.synchronized_rail.addItem(self.translate(label),key)
+        self.synchronized_rail.setCurrentIndex(max(0,self.synchronized_rail.findData(settings.get(SYNCHRONIZED_CURVED_RAIL))))
+        self.synchronized_rail.currentIndexChanged.connect(self._switch_synchronized_rail)
+        form.addRow(self.translate('Exact Synchronized Rail'),self.synchronized_rail)
         self.certified_guide = QtWidgets.QCheckBox(self.translate('Verify Exact Guide Trim'), self)
         self.certified_guide.setObjectName('sweep-certified-guide-surface')
         self.certified_guide.setToolTip(self.translate(
@@ -289,6 +307,14 @@ class SweepDialog(QtWidgets.QDialog):
         self.interior_guide.setChecked(settings.get(INTERIOR_GUIDE,False))
         self.interior_guide.toggled.connect(self._settings_changed)
         form.addRow(self.interior_guide)
+        self.round_guide_path = QtWidgets.QCheckBox(self.translate('Exact Round Guide Path'), self)
+        self.round_guide_path.setObjectName('sweep-exact-round-guide-path')
+        self.round_guide_path.setToolTip(self.translate(
+            'Verify the complete selected path on a native round face, even when both surface parameters change.'))
+        self.round_guide_path.setChecked(settings.get(ROUND_GUIDE_PATH, False))
+        self.round_guide_path.toggled.connect(self._toggle_round_guide)
+        form.addRow(self.round_guide_path)
+
         iso_settings = settings.get(ISO_GUIDE_PATH,{})
         self.iso_path = QtWidgets.QCheckBox(self.translate('Path from Surface Isocurve'),self)
         self.iso_path.setObjectName('sweep-path-from-isocurve')
@@ -498,13 +524,31 @@ class SweepDialog(QtWidgets.QDialog):
         active = self.iso_path.isChecked()
         for widget in (self.iso_family,*self.iso_fields.values()):
             self.form.setRowVisible(widget,active)
-        self.interior_guide.setEnabled(not active)
+        round_available = self._round_guide_available()
+        if active or not round_available or not self.certified_guide.isChecked():
+            with QtCore.QSignalBlocker(self.round_guide_path):
+                self.round_guide_path.setChecked(False)
+        self.round_guide_path.setEnabled(round_available and not self.choosing_profile and not active)
+        self.form.setRowVisible(self.round_guide_path, round_available and self.certified_guide.isChecked())
+        self.interior_guide.setEnabled(not active and not self.round_guide_path.isChecked())
         if active:
             with QtCore.QSignalBlocker(self.interior_guide):
                 self.interior_guide.setChecked(True)
         with QtCore.QSignalBlocker(self.certified_guide):
             if independent:
                 self.certified_guide.setChecked(True)
+
+    def _round_guide_available(self):
+        ref = (self.guide_surface or {}).get('reference', {})
+        kind = ref.get('geometry', ref.get('local', {}).get('geometry'))
+        return kind in {item.name for item in ROUND_GUIDE_KINDS}
+
+    def _toggle_round_guide(self, checked):
+        if checked:
+            self._disable_isopath()
+            with QtCore.QSignalBlocker(self.interior_guide):
+                self.interior_guide.setChecked(False)
+        self._refresh_preview()
 
     def _disable_isopath(self):
         with QtCore.QSignalBlocker(self.iso_path):
@@ -571,6 +615,8 @@ class SweepDialog(QtWidgets.QDialog):
                 self.remove_surface()
             return
         self.guide_surface = selection
+        with QtCore.QSignalBlocker(self.round_guide_path):
+            self.round_guide_path.setChecked(False)
         self._reload_surface_choices()
         if not isopath_available(selection):
             self._disable_isopath()
@@ -585,7 +631,9 @@ class SweepDialog(QtWidgets.QDialog):
             self.interior_guide.setChecked(selection['reference']['geometry'] != 'PLANE')
         with (QtCore.QSignalBlocker(self.exact_round_rail), QtCore.QSignalBlocker(self.exact_curved_rail),
               QtCore.QSignalBlocker(self.spatial_rail), QtCore.QSignalBlocker(self.normal_rail),
-              QtCore.QSignalBlocker(self.closed_round_rail), QtCore.QSignalBlocker(self.scaling)):
+              QtCore.QSignalBlocker(self.closed_round_rail), QtCore.QSignalBlocker(self.scaling),
+              QtCore.QSignalBlocker(self.synchronized_rail)):
+            self.synchronized_rail.setCurrentIndex(0)
             self.exact_round_rail.setChecked(False)
             self.closed_round_rail.setChecked(False)
             self.exact_curved_rail.setChecked(False)
@@ -757,8 +805,22 @@ class SweepDialog(QtWidgets.QDialog):
         self._refresh_preview()
         return True
 
+    def _switch_synchronized_rail(self, index):
+        if index > 0:
+            with QtCore.QSignalBlocker(self.orientation):
+                self.orientation.setCurrentIndex(self.orientation.findData('parallel'))
+            for control in (self.exact_round_rail,self.closed_round_rail,self.exact_curved_rail,self.spatial_rail,
+                            self.normal_rail,self.exact_parallel,self.exact_parallel_twist):
+                with QtCore.QSignalBlocker(control):
+                    control.setChecked(False)
+            with QtCore.QSignalBlocker(self.scaling):
+                self.scaling.setCurrentIndex(self.scaling.findData('none'))
+        self._settings_changed()
+
     def _switch_rail_mode(self,checked):
         if checked:
+            with QtCore.QSignalBlocker(self.synchronized_rail):
+                self.synchronized_rail.setCurrentIndex(0)
             sender=self.sender()
             for control in (self.exact_round_rail, self.exact_curved_rail, self.normal_rail):
                 if control is not sender:
@@ -791,6 +853,7 @@ class SweepDialog(QtWidgets.QDialog):
         self.exact_round_rail.setChecked(False)
         self.exact_curved_rail.setChecked(False)
         self.normal_rail.setChecked(False)
+        self.synchronized_rail.setCurrentIndex(0)
         self.scaling.setCurrentIndex(self.scaling.findData('none'))
         if not (self.choosing_profile or self.choosing_face):
             self._show_path()
@@ -1018,8 +1081,9 @@ class SweepDialog(QtWidgets.QDialog):
                 except (ValueError, RuntimeError) as exc:
                     self.message.setText(self.translate(str(exc)))
                     return
-                with QtCore.QSignalBlocker(self.interior_guide):
+                with QtCore.QSignalBlocker(self.interior_guide), QtCore.QSignalBlocker(self.round_guide_path):
                     self.interior_guide.setChecked(False)
+                    self.round_guide_path.setChecked(False)
                 with QtCore.QSignalBlocker(self.certified_guide):
                     self.certified_guide.setChecked(body.faces()[index].geom_type == cad.GeomType.PLANE
                                                    and reference.get('body_frame') is True)
@@ -1119,6 +1183,15 @@ class SweepDialog(QtWidgets.QDialog):
             self._show_path()
         self._refresh_preview()
 
+    def _switch_parallel_mode(self, checked):
+        if checked:
+            other = self.exact_parallel if self.sender() is self.exact_parallel_twist else self.exact_parallel_twist
+            with QtCore.QSignalBlocker(other):
+                other.setChecked(False)
+            with QtCore.QSignalBlocker(self.synchronized_rail):
+                self.synchronized_rail.setCurrentIndex(0)
+        self._settings_changed()
+
     def _switch_parallel_taper(self, checked):
         if checked:
             other = (self.polygon_parallel_taper if self.sender() is self.exact_parallel_taper
@@ -1183,6 +1256,7 @@ class SweepDialog(QtWidgets.QDialog):
                                 and self.guide_surface.get('reference',{}).get(
                                     'geometry',self.guide_surface.get('reference',{}).get('local',{}).get('geometry'))!='PLANE')
         self.form.setRowVisible(self.exact_parallel, self.orientation.currentData() == 'parallel')
+        self.form.setRowVisible(self.exact_parallel_twist, self.orientation.currentData() == 'parallel')
         self.form.setRowVisible(self.exact_parallel_taper, self.orientation.currentData() == 'parallel' and self.exact_parallel.isChecked())
         self.form.setRowVisible(self.polygon_parallel_taper, self.orientation.currentData() == 'parallel' and self.exact_parallel.isChecked())
         has_rail = bool(self.guide or self.model_guide)
@@ -1194,7 +1268,9 @@ class SweepDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.spatial_rail, (has_rail or self.choosing_guide or self.choosing_model_guide)
                                 and self.exact_curved_rail.isChecked())
         self.form.setRowVisible(self.normal_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
-        self.scaling.setEnabled(not (self.normal_rail.isChecked() or
+        self.form.setRowVisible(self.synchronized_rail, has_rail or self.choosing_guide or self.choosing_model_guide)
+        active_sync = has_rail and self.synchronized_rail.currentData() is not None
+        self.scaling.setEnabled(not (active_sync or self.normal_rail.isChecked() or
                                     self.exact_curved_rail.isChecked() and self.spatial_rail.isChecked()))
         # A zero twist or taper has no effect in a guided sweep. Keep a
         # nonzero value visible so an incompatible draft can be corrected.
@@ -1249,7 +1325,9 @@ class SweepDialog(QtWidgets.QDialog):
                 if fraction != 1.:
                     selection['fraction'] = fraction
                 selection['orientation'] = self.orientation.currentData()
-                if selection['orientation'] == 'parallel' and self.exact_parallel.isChecked():
+                if selection['orientation'] == 'parallel' and self.exact_parallel_twist.isChecked():
+                    selection[EXACT_PARALLEL_TWIST] = True
+                elif selection['orientation'] == 'parallel' and self.exact_parallel.isChecked():
                     selection[EXACT_PARALLEL_SWEEP] = True
                     if self.exact_parallel_taper.isChecked():
                         selection[EXACT_PARALLEL_TAPER] = True
@@ -1258,7 +1336,7 @@ class SweepDialog(QtWidgets.QDialog):
                 taper = self.taper.stored_expression() or self.taper.value()
                 if taper:
                     selection['sweep_taper'] = taper
-                if has_rail and self.scaling.currentData() != 'none':
+                if has_rail and self.synchronized_rail.currentData() is None and self.scaling.currentData() != 'none':
                     selection['rail_scaling'] = self.scaling.currentData()
                 selection['twist'] = self.twist.stored_expression() or self.twist.value()
                 selection['operation'] = self.operation.currentData()
@@ -1275,7 +1353,9 @@ class SweepDialog(QtWidgets.QDialog):
                     selection['guide'] = [list(ref) for ref in self.guide]
                 if self.model_guide:
                     selection[MODEL_GUIDE_RAIL] = self.model_guide
-                if has_rail and self.normal_rail.isChecked():
+                if has_rail and self.synchronized_rail.currentData() is not None:
+                    selection[SYNCHRONIZED_CURVED_RAIL] = self.synchronized_rail.currentData()
+                elif has_rail and self.normal_rail.isChecked():
                     selection[PLANAR_NORMAL_RAIL] = True
                 elif has_rail and self.exact_round_rail.isChecked():
                     selection[CIRCULAR_RAIL] = True
@@ -1292,7 +1372,9 @@ class SweepDialog(QtWidgets.QDialog):
                     if self.certified_guide.isChecked():
                         exact_guide_ref(self.guide_surface)
                         selection[CERTIFIED_GUIDE_SURFACE] = True
-                        if self.interior_guide.isChecked() and self.form.isRowVisible(self.interior_guide):
+                        if self.round_guide_path.isChecked() and self._round_guide_available():
+                            selection[ROUND_GUIDE_PATH] = True
+                        elif self.interior_guide.isChecked() and self.form.isRowVisible(self.interior_guide):
                             selection[INTERIOR_GUIDE]=True
                 if self.base_id:
                     selection['base_id'] = self.base_id

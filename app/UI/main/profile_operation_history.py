@@ -133,6 +133,11 @@ class ProfileOperationHistory(ActionManager):
             dialog.angle.load_parameter(args.get('angle', 360.), variables)
             if args.get('full_revolution') is True:
                 _choose(dialog.direction, 'full')
+            elif 'opposite_target' in args:
+                _choose(dialog.direction, 'to_two_surfaces')
+                _choose(dialog.limit_surface, args['target'])
+                _choose(dialog.opposite_surface, args['opposite_target'])
+                dialog.flip_limit.setChecked(args.get('reverse', False))
             elif target := args.get('target'):
                 _choose(dialog.direction, 'to_surface' if target['kind']=='surface_shell' else 'to_' + target['kind'])
                 if target['kind'] == 'plane':

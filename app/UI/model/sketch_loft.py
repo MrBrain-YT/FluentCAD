@@ -79,7 +79,7 @@ def _loft_result(solid, operation, base, tangent_edges, scope_indices):
 
 def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=None, hole_matches=None,
                       centerline=(), operation='new_body', closed=False, tangent_edges=None, point_tips=None,
-                      takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None, ordered_centerline=False, closed_rectangle=False, closed_rotating_ellipse=False,
+                      takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None, ordered_centerline=False, closed_rectangle=False, closed_rotating_ellipse=False, closed_polygon=False, closed_polygon_bore=False, closed_polygon_corners=False, closed_polygon_resample=False, closed_polygon_bore_map=None, elliptical_polygon_ring=None, elliptical_correspondence=None, elliptical_bore_map=None,
                       axial_point_tangent=False, rectangle_direction=False, variable_axial_tangent=False, offset_axial_centers=False, rotated_axial_sections=False, polygon_point_tangent=False, elliptical_direction=False, elliptical_direction_bore=False, polygon_direction=False, polygon_walls=None):
     if polygon_walls and not polygon_direction:
         raise ValueError('Polygon wall supports require the Polygon Direction mode.')
@@ -112,6 +112,23 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
     if (type(closed_rotating_ellipse) is not bool
             or closed_rotating_ellipse and (not closed or closed_rectangle)):
         raise ValueError('Rotating ellipses require their own Closed Loft section type.')
+    if closed_polygon_bore_map is not None and not closed_polygon_bore:
+        raise ValueError('Named closed polygon hole correspondence needs a moving bore.')
+    if type(closed_polygon_resample) is not bool or closed_polygon_resample and not closed_polygon_corners:
+        raise ValueError('Resampling closed polygon sides requires named corner correspondence.')
+    if (type(closed_polygon_corners) is not bool or closed_polygon_corners
+            and (not closed_polygon or closed_polygon_bore or matched_corners is None)):
+        raise ValueError('Closed Polygon Corner Loft needs one named corner per section and no moving bore.')
+    if type(closed_polygon_bore) is not bool or closed_polygon_bore and not closed_polygon:
+        raise ValueError('The moving polygon bore requires explicit Closed Polygon Loft.')
+    if type(closed_polygon) is not bool or closed_polygon and (
+            not closed or closed_rectangle or closed_rotating_ellipse):
+        raise ValueError('Choose a separate Closed Polygon Loft mode.')
+    if elliptical_polygon_ring is not None and (
+            not closed or closed_polygon or closed_rectangle or closed_rotating_ellipse):
+        raise ValueError('Choose a separate closed polygon Loft on an elliptical centerline.')
+    if (elliptical_correspondence is not None or elliptical_bore_map is not None) and elliptical_polygon_ring is None:
+        raise ValueError('Elliptical corner correspondence needs an elliptical centerline.')
     if type(closed) is not bool:
         raise ValueError('Choose a valid Closed Loft setting.')
     if tangent_edges not in (None, 'merge', 'keep'):
@@ -125,7 +142,7 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
             raise ValueError('Polygon Point Tangent does not use guides or other end conditions.')
         solid = polygon_point_tangent_loft(profiles, matched_corners, point_tips)
         return _loft_result(solid, operation, base, tangent_edges, scope_indices)
-    if matched_corners is not None:
+    if matched_corners is not None and not closed_polygon_corners and elliptical_polygon_ring is None:
         from UI.model.loft_corner_mapping import build_corner_matched_loft
 
         if closed or guides or ends or rim_ends or hole_matches or centerline or point_tips or takeoff or tangency_weights:
@@ -137,7 +154,19 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
 
         if guides or ends or rim_ends or hole_matches or centerline or point_tips or takeoff or tangency_weights:
             raise ValueError('Closed ring Loft requires independent sections without guides or end conditions.')
-        if closed_rectangle:
+        if elliptical_polygon_ring is not None:
+            from UI.model.closed_elliptical_polygon_loft import closed_elliptical_polygon_loft
+
+            solid = closed_elliptical_polygon_loft(profiles, elliptical_polygon_ring,
+                                                   corners=matched_corners, correspondence=elliptical_correspondence,
+                                                   bore_map=elliptical_bore_map)
+        elif closed_polygon:
+            from UI.model.closed_polygon_ring import closed_polygon_ring
+
+            solid = closed_polygon_ring(profiles, bore=closed_polygon_bore,
+                                        corners=matched_corners if closed_polygon_corners else None,
+                                        resample=closed_polygon_resample,bore_map=closed_polygon_bore_map)
+        elif closed_rectangle:
             from UI.model.closed_rectangular_loft import closed_rectangular_loft
 
             solid = closed_rectangular_loft(profiles)

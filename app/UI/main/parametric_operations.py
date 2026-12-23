@@ -82,11 +82,17 @@ def commit_parametric_operation(manager, dialog):
         if (direct := dialog.rule_fillet.direct_faces()) is not None:
             params['rule_fillet'][MIXED_RULE_FACES] = [face_refs(group) for group in direct]
     elif kind == 'fillet_selected' and getattr(dialog, '_using_profile_fillet', lambda: False)():
+        from UI.model.rotational_profile_fillet import ASYMMETRIC_MODE, CURVATURE_MODE
+
         kind = 'fillet'
         edge, face, first, second, flip, weight = dialog.profiled_fillet_selection()
-        selection = {'edge': make_reference(source.id, shape, 'edge', edge, body_names),
-                     'side': make_reference(source.id, shape, 'face', face, body_names)}
-        if dialog._using_curvature_fillet():
+        mode = dialog._profile_fillet_mode(edge)
+        curvature = dialog._using_curvature_fillet()
+        selection = {'edge': make_reference(source.id, shape, 'edge', edge, body_names, body_frame=bool(mode)),
+                     'side': make_reference(source.id, shape, 'face', face, body_names, body_frame=bool(mode))}
+        if mode:
+            selection[CURVATURE_MODE if curvature else ASYMMETRIC_MODE] = mode
+        if curvature:
             params = {'curvature_fillet': {**selection, 'first_setback': first, 'tangency_weight': weight}}
         else:
             params = {'asymmetric_fillet': {**selection, 'first_setback': first,

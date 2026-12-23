@@ -165,6 +165,8 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
     if row.surface_projection:
         if any(replacement.get(key) != original.get(key) for key in ('direction_mode', 'vector', 'section_topology')):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
+        if replacement.get('section_roles') != original.get('section_roles'):
+            raise ValueError('Relink must keep the original round boundary roles and native pieces.')
     if any(item['id'] != identifier and (same_surface_projection(item, replacement) if row.surface_projection
                                           else all(item.get(key) == replacement.get(key) for key in fields))
            for item in params['links']):

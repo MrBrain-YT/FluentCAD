@@ -7,7 +7,7 @@ from UI.main.material_library_dialog import MaterialBaseColor, MaterialLibraryDi
 
 class PhysicalMaterialDialog(QtWidgets.QDialog):
     def __init__(self, selection_count, current=None, parent=None, *, translate=None, settings=None, run_tool=None, legacy_base=False,
-                 component_name=None, preset=None):
+                 component_name=None, preset=None, reviewed_id_count=0):
         super().__init__(parent)
         self.text = translate or (lambda value: value)
         self.material = None
@@ -49,6 +49,14 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
             conversion.setWordWrap(True)
             conversion.setTextFormat(QtCore.Qt.PlainText)
             form.addRow(conversion)
+        if reviewed_id_count:
+            review = QtWidgets.QLabel(self.text(
+                'Selected bodies without IDs: {count}. Applying assigns IDs and material together. '
+                'Geometry and earlier Timeline features stay unchanged.').format(count=reviewed_id_count))
+            review.setObjectName('materialIdentityReview')
+            review.setWordWrap(True)
+            review.setTextFormat(QtCore.Qt.PlainText)
+            form.addRow(review)
         self.error = QtWidgets.QLabel()
         self.error.setTextFormat(QtCore.Qt.PlainText)
         self.error.setWordWrap(True)
@@ -56,7 +64,7 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         self.buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.remove = None
-        if not legacy_base:
+        if not legacy_base and not reviewed_id_count:
             self.remove = self.buttons.addButton(self.text('Remove Assignment'), QtWidgets.QDialogButtonBox.ActionRole)
             self.remove.clicked.connect(self.clear_assignment)
         self.buttons.accepted.connect(self.accept)

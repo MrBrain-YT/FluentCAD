@@ -4888,6 +4888,12 @@ class ActionManager():
             args['sketch_axis' if isinstance(axis,str) else 'axis_selection']=axis
             profile_ids=[self.profiles[i].get('sketch_id') for i in indices]
             options['component_scope_index']=reviewed_revolve_index(graph,args,self.current_part,names,profile_ids)
+        if 'opposite_target' in options:
+            from UI.model.revolve_surface_limit import paired_revolve_limit_ids
+
+            paired_revolve_limit_ids(options)
+            options['opposite_target'] = revolution_limit(
+                options['opposite_target'], self.current_part, source_id, names, results)
         if options.get('target'):
             options['target'] = revolution_limit(options['target'], self.current_part, source_id, names, results)
         if options.get('affected'):
@@ -4976,11 +4982,13 @@ class ActionManager():
             decorations = ('parameter_annotations', 'body_materials')
             from UI.model.component_graph import same_model_after_component_edit
             from UI.model.surface_body import same_solid_after_surface_edit
+            from UI.model.material_body_identity import is_material_identity_alias
             decorated_only = (any(previous.get(key) != data.get(key) for key in decorations)
                               and previous['parameters'] == data['parameters']
                               and previous['features'] == data['features'])
             if (decorated_only or same_model_after_component_edit(previous, data)
-                    or same_solid_after_surface_edit(previous, data)):
+                    or same_solid_after_surface_edit(previous, data)
+                    or is_material_identity_alias(active_graph,graph,previous,data)):
                 # Keep the native actor and topology for metadata-only edits.
                 # Browser refresh reapplies inherited material and component tints.
                 self.parametric_graph = graph

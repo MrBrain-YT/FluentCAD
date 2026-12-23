@@ -64,7 +64,7 @@ def sweep_chain(path, results):
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
                        support=None, operation='new_body', fraction=1., model_edge=None, model_path=None,
                        taper=0., scaling='none', scope_indices=None, rail_prefix=False,
-                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False, curved_rail_scale=False, interior_guide=False, spatial_rail_rotation=False, planar_normal_rail=False, closed_circular_rail=False):
+                       model_guide=None, circular_rail=False, certified_surface=False, exact_parallel=False, exact_parallel_taper=False, polygon_parallel_taper=False, curved_rail_scale=False, interior_guide=False, spatial_rail_rotation=False, planar_normal_rail=False, closed_circular_rail=False, exact_parallel_twist=False, synchronized_rail=None, round_guide_path=False):
     if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
         raise ValueError('Sweep Distance must be greater than zero and at most one.')
     if model_edge is not None and path:
@@ -83,6 +83,13 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         raise ValueError('Choose one sketch guide or one native model guide.')
     native_guide = model_guide is not None
     has_guide = bool(guide) or native_guide
+    if (synchronized_rail is not None and
+            (synchronized_rail not in ('scale','stretch','rotate') or not has_guide or orientation!='parallel'
+             or support is not None or any((twist,taper,circular_rail,closed_circular_rail,rail_prefix,
+                 exact_parallel,exact_parallel_taper,polygon_parallel_taper,exact_parallel_twist,
+                 curved_rail_scale,spatial_rail_rotation,planar_normal_rail,certified_surface,interior_guide,round_guide_path))
+             or scaling != 'none')):
+        raise ValueError('Exact Synchronized Rail needs Parallel orientation, one guide, and no competing controls.')
     if type(circular_rail) is not bool or circular_rail and not has_guide:
         raise ValueError('The circular guide mode needs one guide rail.')
     if (type(closed_circular_rail) is not bool or closed_circular_rail
@@ -118,12 +125,18 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     if (type(interior_guide) is not bool or interior_guide and
             (not certified_surface or support is None or support.geom_type==cad.GeomType.PLANE)):
         raise ValueError('Exact Interior Guide requires a reviewed curved guide surface.')
+    if (type(round_guide_path) is not bool or round_guide_path and
+            (not certified_surface or interior_guide)):
+        raise ValueError('Round Guide Path requires a separate exact round guide surface.')
     if certified_surface and support.geom_type != cad.GeomType.PLANE:
         from UI.model.sweep_guide_certificate import certify_native_curved_edges
 
         # Certify the original native incidences before shortening creates
         # new edges. Every prefix of a native face edge remains on the face.
-        if interior_guide:
+        if round_guide_path:
+            from UI.model.sweep_round_guide_path import certify_round_guide_path
+            certify_round_guide_path(segments, support)
+        elif interior_guide:
             from UI.model.sweep_interior_guide import certify_interior_guide
             certify_interior_guide(segments,support)
         else:
@@ -131,6 +144,8 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     if fraction < 1 and not has_guide:
         segments = finite_path_prefix(segments, fraction)
     if certified_surface and support.geom_type == cad.GeomType.PLANE:
+        if round_guide_path:
+            raise ValueError('Round Guide Path needs a curved guide face.')
         from UI.model.sweep_guide_certificate import certify_planar_guide
 
         certify_planar_guide(segments, support)
@@ -147,6 +162,10 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
             (orientation != 'parallel' or has_guide or support is not None or twist
              or taper and not (exact_parallel_taper or polygon_parallel_taper))):
         raise ValueError('Exact Parallel Sweep requires Parallel orientation without twist, taper or guides.')
+    if (type(exact_parallel_twist) is not bool or exact_parallel_twist and
+            (orientation != 'parallel' or has_guide or support is not None
+             or exact_parallel or taper or not twist)):
+        raise ValueError('Exact Parallel Twist requires Parallel orientation, a twist angle, and no guide or taper.')
     if orientation not in ('follow', 'parallel', 'frenet'):
         raise ValueError('Choose a sweep orientation.')
     if not math.isfinite(twist) or abs(twist) > 3600:
@@ -158,7 +177,7 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
     if taper and (has_guide or support is not None or twist or orientation == 'parallel' and not (exact_parallel_taper or polygon_parallel_taper)):
         raise ValueError('Use Sweep Taper with one perpendicular path and no twist or guide.')
     controls = sum((has_guide, bool(twist), support is not None))
-    if controls > 1 or controls and orientation != 'follow':
+    if controls > 1 or controls and orientation != 'follow' and not exact_parallel_twist and synchronized_rail is None:
         raise ValueError('Use Follow path and choose one of twist, guide rail or guide surface.')
     rail = None
     exact_round = None
@@ -167,7 +186,11 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         if guide and set(map(tuple, guide)) & set(map(tuple, path)):
             raise ValueError('Choose a guide rail distinct from the main path.')
         guide_edges = tuple(model_guide) if native_guide else tuple(sweep_chain(guide, results))
-        if planar_normal_rail:
+        if synchronized_rail is not None:
+            from UI.model.sweep_synchronized_curved_rail import exact_synchronized_rail
+
+            exact_curved = exact_synchronized_rail(profile, segments, guide_edges, synchronized_rail, fraction)
+        elif planar_normal_rail:
             from UI.model.sweep_planar_normal_rail import exact_planar_normal_rail
 
             exact_curved = exact_planar_normal_rail(profile, segments, guide_edges, fraction)
@@ -204,7 +227,11 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
             elif not native_guide and (rail.position_at(1) - wire.position_at(0)).length < (
                     rail.position_at(0) - wire.position_at(0)).length:
                 rail = rail.reversed()
-    if exact_parallel:
+    if exact_parallel_twist:
+        from UI.model.sweep_exact_parallel_twist import exact_parallel_twist as twist_sweep
+
+        solid = twist_sweep(profile, segments, twist)
+    elif exact_parallel:
         from UI.model.parallel_sweep_native import exact_parallel_sweep
 
         solid = exact_parallel_sweep(profile, segments,

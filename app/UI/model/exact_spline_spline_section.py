@@ -1,0 +1,399 @@
+"""Finite exact intersection on two registered native polynomial spline charts."""
+from dataclasses import dataclass
+import itertools
+import math
+
+import build123d as cad
+import numpy as np
+from OCP.BRep import BRep_Tool
+from OCP.BRepTools import BRepTools
+from OCP.Geom import Geom_BezierSurface, Geom_BSplineSurface, Geom_RectangularTrimmedSurface
+from OCP.GeomConvert import GeomConvert_BSplineSurfaceToBezierSurface, GeomConvert_CompCurveToBSplineCurve
+from OCP.TColStd import TColStd_Array1OfReal
+
+from UI.model.bernstein_section_clipping import _stations, _unique, restrict_controls
+from UI.model.curve_spans import make_curve_edge, native_curve
+from UI.model.parallel_sweep_native import BezierSpan
+from UI.model.spline_iso_vector import _affine_chart, _stations as _native_stations
+from UI.model.spline_polynomial_projection import _basis, _homogeneous_basis, _powers, _product
+from UI.model.sweep_curved_rail import _casteljau
+
+
+EXACT_SPLINE_SPLINE_SECTION = 'intersection_exact_spline_spline'
+EXACT_SPLINE_SPLINE_SECTION_ARCHIVE = 518
+_TOL = 1.e-7
+
+
+@dataclass(frozen=True)
+class _Chart:
+    surface: object
+    first: cad.Vector
+    u: cad.Vector
+    v: cad.Vector
+    trim: tuple
+    domain: tuple
+
+
+def _native_surface(face):
+    if (not isinstance(face,cad.Face) or not face.is_valid
+            or face.geom_type not in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE)):
+        raise ValueError('Choose two finite native polynomial spline faces.')
+    native=BRep_Tool.Surface_s(face.wrapped)
+    while isinstance(native,Geom_RectangularTrimmedSurface):
+        native=native.BasisSurface()
+    if (not isinstance(native,(Geom_BezierSurface,Geom_BSplineSurface))
+            or native.IsUPeriodic() or native.IsVPeriodic()
+            or not 1<=native.UDegree()<=5 or not 1<=native.VDegree()<=5):
+        raise ValueError('The exact spline intersection needs a clamped polynomial chart of degree one through five.')
+    return native
+
+
+def _normalized_cut(surface,trim):
+    bounded=surface.Copy()
+    if isinstance(bounded,Geom_BezierSurface):
+        if trim!=(0.,1.,0.,1.):
+            bounded.Segment(*trim)
+        return bounded
+    if tuple(bounded.Bounds())!=trim:
+        bounded.Segment(*trim)
+    for axis in ('U','V'):
+        get=getattr(bounded,axis+'Knot')
+        size=getattr(bounded,'Nb'+axis+'Knots')()
+        first,last=get(1),get(size)
+        if last-first<=1.e-10:
+            raise ValueError('The exact spline intersection contains a degenerate native knot range.')
+        knots=TColStd_Array1OfReal(1,size)
+        for i in range(1,size+1):
+            knots.SetValue(i,(get(i)-first)/(last-first))
+        getattr(bounded,'Set'+axis+'Knots')(knots)
+    return bounded
+
+
+def _chart(face, normal):
+    native=_native_surface(face)
+    _coordinates,transverse=_affine_chart(native,normal)
+    u0,u1,v0,v1=BRepTools.UVBounds_s(face.wrapped)
+    if not all(map(math.isfinite,(u0,u1,v0,v1))) or min(u1-u0,v1-v0)<=1.e-8:
+        raise ValueError('The exact spline intersection needs a nondegenerate finite chart.')
+    # An unholed native face is not necessarily a rectangle. Its actual
+    # wire may be triangular or oblique; validate all complete UV sides.
+    boundaries=[]
+    for edge in face.outer_wire().edges():
+        curve=BRep_Tool.CurveOnSurface_s(edge.wrapped,face.wrapped,0.,0.)
+        if curve is None or not edge.is_valid:
+            raise ValueError('The exact spline face needs a verified rectangular native trim.')
+        from OCP.BRepAdaptor import BRepAdaptor_Curve2d
+
+        row=BRepAdaptor_Curve2d(edge.wrapped,face.wrapped)
+        if row.GetType().name!='GeomAbs_Line':
+            raise ValueError('The exact spline face needs straight rectangular UV boundaries.')
+        a,b=(row.Value(t).Coord() for t in (row.FirstParameter(),row.LastParameter()))
+        matches=[i for i,(axis,bound) in enumerate(((0,u0),(0,u1),(1,v0),(1,v1)))
+                 if abs(a[axis]-bound)<=_TOL and abs(b[axis]-bound)<=_TOL]
+        if len(matches)!=1:
+            raise ValueError('The exact spline face needs a verified rectangular native trim.')
+        side=matches[0]
+        axis=1-side//2
+        expected=(v0,v1) if axis else (u0,u1)
+        if any(abs(x-y)>_TOL for x,y in zip(sorted((a[axis],b[axis])),expected,strict=True)):
+            raise ValueError('The exact spline face needs four complete native rectangular UV sides.')
+        boundaries.append(side)
+    if sorted(boundaries)!=[0,1,2,3]:
+        raise ValueError('The exact spline face needs four complete native rectangular UV sides.')
+    bounded=_normalized_cut(native,(u0,u1,v0,v1))
+    origin=cad.Vector(bounded.Pole(1,1).Coord())
+    u=transverse(cad.Vector(bounded.Pole(bounded.NbUPoles(),1).Coord())-origin)
+    v=transverse(cad.Vector(bounded.Pole(1,bounded.NbVPoles()).Coord())-origin)
+    return _Chart(bounded,transverse(origin),u,v,(u0,u1,v0,v1),tuple(native.Bounds()))
+
+
+def _aligned_overlapping_charts(first,second):
+    # Register directions under the eight exact parameter orientations.
+    # Unlike a world bounding-box overlap, this remains exact on oblique
+    # parallelogram charts with nonorthogonal independent U and V.
+    matches=[]
+    uu,vv,uv=first.u.dot(first.u),first.v.dot(first.v),first.u.dot(first.v)
+    determinant=uu*vv-uv*uv
+    for swap,ru,rv in itertools.product((False,True),repeat=3):
+        x,y=(second.v,second.u) if swap else (second.u,second.v)
+        origin=second.first+(x if ru else cad.Vector())+(y if rv else cad.Vector())
+        x,y=(-x if ru else x),(-y if rv else y)
+        sx,sy=x.dot(first.u)/uu,y.dot(first.v)/vv
+        if sx<=_TOL or sy<=_TOL:
+            continue
+        if max((x-first.u*sx).length,(y-first.v*sy).length)>_TOL:
+            continue
+        delta=origin-first.first
+        du,dv=delta.dot(first.u),delta.dot(first.v)
+        off_u,off_v=(du*vv-dv*uv)/determinant,(dv*uu-du*uv)/determinant
+        if (delta-first.u*off_u-first.v*off_v).length<=_TOL:
+            matches.append(((swap,ru,rv),(off_u,off_v),(sx,sy)))
+    if len(matches)!=1:
+        raise ValueError('The two exact spline-face charts must register over parallel native directions.')
+    alignment,offset,scales=matches[0]
+    bounds_a,bounds_b=[],[]
+    for shift,scale in zip(offset,scales,strict=True):
+        low,high=max(0.,shift),min(1.,shift+scale)
+        if high-low<=1.e-8:
+            raise ValueError('The registered spline charts have no finite overlapping rectangle.')
+        bounds_a.extend((low,high))
+        bounds_b.extend((max(0.,(low-shift)/scale),min(1.,(high-shift)/scale)))
+    a,b=first.surface.Copy(),second.surface.Copy()
+    swap,ru,rv=alignment
+    if swap:
+        b.ExchangeUV()
+    if ru:
+        b.UReverse()
+    if rv:
+        b.VReverse()
+    a,b=_normalized_cut(a,tuple(bounds_a)),_normalized_cut(b,tuple(bounds_b))
+    return a,b,alignment,tuple(bounds_a),tuple(bounds_b)
+
+
+def _axis_breaks(surface, axis):
+    if isinstance(surface,Geom_BezierSurface):
+        return (0.,1.)
+    count=getattr(surface,'Nb'+axis+'Knots')()
+    get=getattr(surface,axis+'Knot')
+    if not 2<=count<=33:
+        raise ValueError('The exact spline intersection exceeds the native knot budget.')
+    return tuple(get(i) for i in range(1,count+1))
+
+
+def _grid(a,b):
+    axes=[]
+    for axis in ('U','V'):
+        breaks=_unique((*_axis_breaks(a,axis),*_axis_breaks(b,axis)))
+        if breaks[0]!=0. or breaks[-1]!=1. or any(q-p<=1.e-8 for p,q in zip(breaks,breaks[1:])):
+            raise ValueError('The exact spline intersection contains ambiguous shared knot stations.')
+        axes.append(tuple(zip(breaks[:-1],breaks[1:],strict=True)))
+    if len(axes[0])*len(axes[1])>96:
+        raise ValueError('The combined spline section chart exceeds the native tile budget.')
+    return tuple((*u,*v) for u,v in itertools.product(*axes))
+
+
+def _bezier_cell(surface,bounds):
+    cell=_normalized_cut(surface,bounds)
+    if isinstance(cell,Geom_BezierSurface):
+        return cell
+    converter=GeomConvert_BSplineSurfaceToBezierSurface(cell)
+    if converter.NbUPatches()!=1 or converter.NbVPatches()!=1:
+        raise ValueError('Could not certify one exact native Bézier tile inside the shared knot grid.')
+    return converter.Patch(1,1)
+
+
+def _subinterval(region,cell):
+    a,b,c,d=region
+    u0,u1,v0,v1=cell
+    return (a+u0*(b-a),a+u1*(b-a),c+v0*(d-c),c+v1*(d-c))
+
+
+def _original_overlap(trim, normalized, alignment):
+    """Convert the overlap rect into the face's original UV coordinates."""
+    a,b,c,d=normalized
+    swap,ru,rv=alignment
+    if ru:
+        a,b=1.-b,1.-a
+    if rv:
+        c,d=1.-d,1.-c
+    if swap:
+        a,b,c,d=c,d,a,b
+    u0,u1,v0,v1=trim
+    return (u0+a*(u1-u0),u0+b*(u1-u0),v0+c*(v1-v0),v0+d*(v1-v0))
+
+
+def _elevated_height(surface, normal, origin, m, n):
+    grid=[]
+    for i in range(1,surface.NbUPoles()+1):
+        row=tuple((cad.Vector(surface.Pole(i,j).Coord())-origin).dot(normal)
+                  for j in range(1,surface.NbVPoles()+1))
+        grid.append(_product(row,(1.,)*(1+n-surface.VDegree())))
+    cols=[_product(column,(1.,)*(1+m-surface.UDegree())) for column in zip(*grid,strict=True)]
+    return np.array(tuple(zip(*cols,strict=True)))
+
+
+def _coefficients(a,b,normal):
+    m,n=max(a.UDegree(),b.UDegree()),max(a.VDegree(),b.VDegree())
+    origin=cad.Vector(a.Pole(1,1).Coord())
+    delta=_elevated_height(a,normal,origin,m,n)-_elevated_height(b,normal,origin,m,n)
+    numerator=-delta[0]
+    denominator=delta[-1]-delta[0]
+    if np.max(np.abs(delta-(delta[0]+np.linspace(0.,1.,m+1)[:,None]*denominator)))>_TOL:
+        raise ValueError('The two native spline surfaces are not affine-different in their shared transverse station.')
+    if max(map(abs,denominator))<=_TOL:
+        raise ValueError('The two spline sheets must cross transversely, not coincide in the chart.')
+    return np.column_stack((numerator,denominator))
+
+
+def _windows(data):
+    numerator,denominator=data.T
+    margins=(numerator,denominator-numerator,denominator)
+    if any(max(map(abs,row))<=_TOL for row in margins[:2]):
+        raise ValueError('The exact spline intersection coincides with a finite native spline tile boundary.')
+    events=_unique((0.,1.,*(r for values in margins for r in _stations(values))))
+    for t in events:
+        u,w=_casteljau(data,t)
+        if abs(w)<=_TOL and abs(u)<=_TOL:
+            raise ValueError('The exact spline intersection is ambiguous at a shared zero or tangent station.')
+    result=[]
+    for a,b in zip(events,events[1:]):
+        p,w=_casteljau(data,(a+b)*.5)
+        if abs(w)>_TOL and _TOL<p/w<1.-_TOL:
+            # Merge across a touch at the rectangle boundary, not a gap.
+            if result and abs(result[-1][1]-a)<=1.e-11:
+                result[-1]=(result[-1][0],b)
+            else:
+                result.append((a,b))
+    return tuple(result)
+
+
+def _native_section(surface, data, a, b):
+    nu,w=restrict_controls(data,a,b).T
+    if w[0]<0.:
+        nu,w=-nu,-w
+    maximum=max(w)
+    if not math.isfinite(maximum) or min(w)<=max(1.e-12,maximum*1.e-8):
+        raise ValueError('The exact spline intersection does not have positive rational weights on this interval.')
+    m,n=surface.UDegree(),surface.VDegree()
+    degree=(len(w)-1)*m+n
+    if degree>32:
+        raise ValueError('The exact spline intersection exceeds the native rational degree budget.')
+    world_origin=cad.Vector(surface.Pole(1,1).Coord())
+    ubase=_homogeneous_basis(tuple(nu),tuple(w),m)
+    vbase=_basis((a,b),n)
+    denom=_product(_powers(tuple(w),m)[m],(1.,)*(n+1))
+    native=[cad.Vector() for _ in denom]
+    for i,ui in enumerate(ubase,1):
+        for j,vj in enumerate(vbase,1):
+            offset=cad.Vector(surface.Pole(i,j).Coord())-world_origin
+            for k,coefficient in enumerate(_product(ui,vj)):
+                native[k]+=offset*coefficient
+    weight=max(denom)
+    return BezierSpan(tuple(world_origin+p/wt for p,wt in zip(native,denom,strict=True)),
+                      tuple(wt/weight for wt in denom)).edge()
+
+
+def _conditioned_sections(chart, data, a, b, depth=0):
+    try:
+        return (_native_section(chart,data,a,b),)
+    except ValueError as exc:
+        if 'positive rational weights' not in str(exc) or depth>=9:
+            raise
+        mid=(a+b)*.5
+        return _conditioned_sections(chart,data,a,mid,depth+1)+_conditioned_sections(chart,data,mid,b,depth+1)
+
+
+def _join(edges):
+    if len(edges)==1:
+        return edges[0]
+    convert=GeomConvert_CompCurveToBSplineCurve(native_curve(edges[0])[0])
+    for edge in edges[1:]:
+        if not convert.Add(native_curve(edge)[0],_TOL,True,True,1):
+            raise ValueError('Could not retain all exact native spline intersection spans.')
+    return make_curve_edge(convert.BSplineCurve())
+
+
+def intrinsic_spline_height(first, second):
+    """Infer a reproducible height direction from nonlinear control differences."""
+    residuals=[]
+    for face in (first,second):
+        native=_native_surface(face)
+        count_u,count_v=native.NbUPoles(),native.NbVPoles()
+        if count_u*count_v>1024:
+            raise ValueError('The native spline intersection exceeds the control-net budget.')
+        grid=np.array([[native.Pole(i,j).Coord() for j in range(1,count_v+1)] for i in range(1,count_u+1)])
+        grid-=grid[0,0].copy()
+        us,vs=map(np.asarray,(_native_stations(native,'U'),_native_stations(native,'V')))
+        u=(us-us[0])/(us[-1]-us[0])
+        v=(vs-vs[0])/(vs[-1]-vs[0])
+        affine=u[:,None,None]*grid[-1,0]+v[None,:,None]*grid[0,-1]
+        residuals.extend(tuple(row) for row in (grid-affine).reshape(-1,3))
+    strongest=max(residuals,key=lambda row:sum(x*x for x in row))
+    height=cad.Vector(*strongest)
+    if not math.isfinite(height.length) or height.length<=_TOL:
+        raise ValueError('The two spline surfaces need a nonplanar affine height chart.')
+    direction=height.normalized()
+    if any((cad.Vector(*row)-direction*cad.Vector(*row).dot(direction)).length>_TOL for row in residuals):
+        raise ValueError('The native spline surfaces do not share one affine height direction.')
+    return direction
+
+
+def _join_tile_branches(edges):
+    first=[edge.position_at(0.) for edge in edges]
+    last=[edge.position_at(1.) for edge in edges]
+    next_,previous={},{}
+    for i,end in enumerate(last):
+        matches=[j for j,start in enumerate(first) if i!=j and (end-start).length<=_TOL]
+        if len(matches)>1 or (matches and matches[0] in previous):
+            raise ValueError('More than one exact section branch meets at a native tile junction.')
+        if matches:
+            j=matches[0]
+            next_[i]=j
+            previous[j]=i
+    result=[]
+    visited=set()
+    for start in range(len(edges)):
+        if start in previous:
+            continue
+        row=[]
+        index=start
+        while index is not None:
+            if index in visited:
+                raise ValueError('The native section tile branches contain an ambiguous cycle.')
+            visited.add(index)
+            row.append(edges[index])
+            index=next_.get(index)
+        joined=_join(row)
+        if (not joined.is_valid or not math.isclose(joined.length,sum(edge.length for edge in row),
+                                                    rel_tol=2.e-7,abs_tol=_TOL)):
+            raise ValueError('Could not retain all exact spline intersection tile lengths.')
+        result.append(joined)
+    if len(visited)!=len(edges):
+        raise ValueError('The native section tile junctions are not one-to-one.')
+    return tuple(result)
+
+
+def exact_spline_spline_sections(first, second, normal=None):
+    """Return all disjoint finite rational branches without a sampled BRep section."""
+    if not isinstance(first,cad.Face) or not isinstance(second,cad.Face) or first.is_same(second):
+        raise ValueError('Choose two distinct native spline support faces.')
+    normal=intrinsic_spline_height(first,second) if normal is None else cad.Vector(normal)
+    if not math.isfinite(normal.length) or normal.length<=1.e-9:
+        raise ValueError('Choose a finite sketch normal for the exact spline section.')
+    normal=normal.normalized()
+    chart,other=_chart(first,normal),_chart(second,normal)
+    from UI.model.spline_spline_openings import clip_section_openings
+
+    a_surface,b_surface,alignment,a_bounds,b_bounds=_aligned_overlapping_charts(chart,other)
+    identity=(False,False,False)
+    pieces=[]
+    for cell in _grid(a_surface,b_surface):
+        aa,bb=_bezier_cell(a_surface,cell),_bezier_cell(b_surface,cell)
+        coefficients=_coefficients(aa,bb,normal)
+        native_charts=((first,_original_overlap(chart.trim,_subinterval(a_bounds,cell),identity),
+                        chart.trim,chart.domain,identity),
+                       (second,_original_overlap(other.trim,_subinterval(b_bounds,cell),alignment),
+                        other.trim,other.domain,alignment))
+        for a,b in _windows(coefficients):
+            for lo,hi in clip_section_openings(coefficients,a,b,native_charts):
+                section=_join(_conditioned_sections(aa,coefficients,lo,hi))
+                if not section.is_valid or section.length<=_TOL:
+                    raise ValueError('The exact spline section produced a degenerate branch.')
+                pieces.append(section)
+                if len(pieces)>128:
+                    raise ValueError('The exact spline intersection exceeds its native branch span budget.')
+    branches=[]
+    for section in _join_tile_branches(pieces):
+        sense=[]
+        for t in (.15,.45,.8):
+            point=section.position_at(t)
+            orientation=first.normal_at(point).cross(second.normal_at(point)).dot(section.tangent_at(t))
+            if abs(orientation)<=1.e-7:
+                raise ValueError('The native spline intersection is tangent instead of transverse.')
+            sense.append(orientation>0.)
+        if len(set(sense))!=1:
+            raise ValueError('The native spline intersection reverses its signed orientation.')
+        branches.append(section if sense[0] else section.reversed())
+    if not branches:
+        raise ValueError('The two spline faces have no transverse intersection inside their common finite trim.')
+    return tuple(branches)

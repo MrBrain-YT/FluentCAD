@@ -10,8 +10,8 @@ from UI.model.geometry_references import make_reference, resolve_reference
 _TOL = 1.e-7
 
 
-def polygon_vertices(face):
-    if face.inner_wires():
+def polygon_vertices(face, *, outer_only=False):
+    if not outer_only and face.inner_wires():
         raise ValueError('Corner correspondence currently needs profiles without holes.')
     edges = list(face.outer_wire().order_edges())
     if not 3 <= len(edges) <= 64 or any(edge.geom_type != cad.GeomType.LINE for edge in edges):
@@ -32,10 +32,10 @@ def _is_corner(vertices, index):
     return abs(abs(forward.dot(backward)) - 1.) > 1.e-8
 
 
-def corner_options(section_id, source, face, names=()):
+def corner_options(section_id, source, face, names=(), *, outer_only=False):
     from UI.model.parametric_sketch import ParametricSketch
 
-    vertices = polygon_vertices(face)
+    vertices = polygon_vertices(face, outer_only=outer_only)
     available = []
     for index, point in enumerate(vertices):
         if not _is_corner(vertices, index):
@@ -59,7 +59,7 @@ def corner_options(section_id, source, face, names=()):
     return available
 
 
-def resolve_corner(ref, source_id, source, face, names):
+def resolve_corner(ref, source_id, source, face, names, *, outer_only=False):
     if not isinstance(ref, dict) or ref.get('feature_id') != source_id:
         raise ValueError('Each matched corner must refer to the same source as its section.')
     if ref.get('kind') == 'sketch_point':
@@ -78,7 +78,7 @@ def resolve_corner(ref, source_id, source, face, names):
         point = vertex.center()
     else:
         raise ValueError('Match a named sketch point or a stable model vertex.')
-    vertices = polygon_vertices(face)
+    vertices = polygon_vertices(face, outer_only=outer_only)
     matches = [i for i, vertex in enumerate(vertices)
                if (vertex - point).length <= _TOL and _is_corner(vertices, i)]
     if len(matches) != 1:

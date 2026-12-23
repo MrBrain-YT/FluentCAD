@@ -7,6 +7,7 @@ ARC_RADIUS_LAW = 'arc_radius_law'
 ARC_RADIUS_ARCHIVE = 277
 NATIVE_RADIUS_LAW='native_radius_law'
 NATIVE_RADIUS_ARCHIVE=356
+RATIONAL_RADIUS_ARCHIVE=520
 
 
 def arc_radius_archive_used(args):
@@ -23,11 +24,17 @@ def native_radius_archive_used(args):
     used=False
     for group in args.get('edge_groups') or ():
         if isinstance(group,dict) and NATIVE_RADIUS_LAW in group:
-            if (group[NATIVE_RADIUS_LAW] not in ('ellipse','polynomial') or ARC_RADIUS_LAW in group
+            if (group[NATIVE_RADIUS_LAW] not in ('ellipse','polynomial','rational') or ARC_RADIUS_LAW in group
                     or group.get('end_radius') is None or 'chord_length' in group):
                 raise ValueError('Invalid native varying-radius law.')
             used=True
     return used
+
+
+def rational_radius_archive_used(args):
+    native_radius_archive_used(args)
+    return any(isinstance(group,dict) and group.get(NATIVE_RADIUS_LAW)=='rational'
+               for group in args.get('edge_groups') or ())
 
 
 MAX_RADIUS_POINTS = 12
@@ -88,6 +95,10 @@ def native_radius_endpoints(shape,edge,mode):
         if edge.geom_type not in (GeomType.BEZIER,GeomType.BSPLINE):
             raise ValueError('The saved radius law requires a native polynomial spline edge.')
         polynomial_radius_bound(edge)
+    elif mode=='rational':
+        from UI.model.rational_fillet_clearance import rational_radius_bound
+
+        rational_radius_bound(edge)
     else:
         raise ValueError('Invalid native varying-radius law.')
     return _local_open_endpoints(shape,edge)
@@ -138,6 +149,10 @@ def native_radius_bound(edge,mode):
     if mode=='ellipse':
         ellipse=BRepAdaptor_Curve(edge.wrapped).Ellipse()
         bound=ellipse.MinorRadius()**2/ellipse.MajorRadius()
+    elif mode=='rational':
+        from UI.model.rational_fillet_clearance import rational_radius_bound
+
+        bound=rational_radius_bound(edge)
     else:
         bound=polynomial_radius_bound(edge)
     return .8*bound

@@ -9,16 +9,71 @@ from UI.model.document_units import LENGTH_UNITS, canonical_sketch_input, length
 from UI.model.sketch_dimensions import ANGULAR_DIMENSIONS, DIMENSION_NAMES, DimensionReferenceOffer
 
 
+def _native_overlay(widget):
+    if sys.platform == 'win32':
+        # The VTK canvas is a native child. Keep both overlay layers above it,
+        # without ever resizing the keyboard's native host to fit a message.
+        widget.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
+        widget.setAttribute(QtCore.Qt.WA_NativeWindow)
+        widget.setAutoFillBackground(True)
+
+
+def _remove_render_hook(slot):
+    if slot:
+        window, identity = slot.pop()
+        try:
+            window.RemoveObserver(identity)
+        except RuntimeError:
+            pass  # The canvas may already be going away.
+
+
+def _feedback_geometry(view, field, label, button):
+    """Fit feedback beside a fixed input rectangle; never cover the input."""
+    gap = 4
+    width, height = view.width(), view.height()
+    desired = min(width, max(field.width(), 310))
+    left = max(0, min(field.left(), width-desired))
+    top_edge, bottom_edge = field.top()-gap, field.bottom()+1+gap
+    left_edge, right_edge = field.left()-gap, field.right()+1+gap
+    options = [
+        QtCore.QRect(left,bottom_edge,desired,height-bottom_edge),
+        QtCore.QRect(left,0,desired,top_edge),
+        QtCore.QRect(right_edge,0,min(desired,width-right_edge),height),
+        QtCore.QRect(max(0,left_edge-desired),0,min(desired,left_edge),height),
+    ]
+    button_height = button.sizeHint().height() if not button.isHidden() else 0
+    controls = button_height + (gap if button_height else 0)
+    ranked = []
+    for side, region in enumerate(options):
+        if region.width() < min(90,width) or region.height() <= controls:
+            continue
+        required = max(label.fontMetrics().height(),label.heightForWidth(region.width()))
+        text_height = min(required,region.height()-controls)
+        if text_height < label.fontMetrics().height():
+            continue
+        total = text_height+controls
+        if side == 0:
+            y = region.top()
+        elif side == 1:
+            y = region.bottom()+1-total
+        else:
+            y = min(field.top(),height-total)
+        rect = QtCore.QRect(region.left(),y,region.width(),total)
+        if text_height == required:
+            return rect,text_height,button_height,gap
+        ranked.append((text_height,rect,button_height,gap))
+    if not ranked:
+        return None
+    text_height,rect,button_height,gap = max(ranked,key=lambda entry: entry[0])
+    return rect,text_height,button_height,gap
+
+
 class SketchDimensionEditor(QtWidgets.QFrame):
     def __init__(self, view):
         super().__init__(view)
         self.view = view
         self.setObjectName('sketchDimensionEditor')
-        if sys.platform == 'win32':
-            # Keep the field above the native VTK surface on Windows.
-            self.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
-            self.setAttribute(QtCore.Qt.WA_NativeWindow)
-            self.setAutoFillBackground(True)
+        _native_overlay(self)
         self.setAccessibleName('Edit sketch dimension in place')
         self.transaction = None
         self.timer = QtCore.QTimer(self)
@@ -28,10 +83,11 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.position_timer = QtCore.QTimer(self)
         self.position_timer.setSingleShot(True)
         self.position_timer.timeout.connect(self._place)
-        self._render_hook = None
+        self._render_slot = []
+        self.destroyed.connect(lambda _obj=None, slot=self._render_slot: _remove_render_hook(slot))
         self._last_position = None
         self._field_width = 110
-        self._reference_pending_height = 0
+        self._description = ''
 
         self.field = QtWidgets.QLineEdit(self)
         self.field.setObjectName('sketchDimensionValue')
@@ -39,12 +95,18 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.field.setMaxLength(256)
         self.field.installEventFilter(self)
         self.field.textChanged.connect(self._queue_validation)
-        self.error = QtWidgets.QLabel(self)
+        self.feedback = QtWidgets.QFrame(view)
+        self.feedback.setObjectName('sketchDimensionFeedback')
+        self.feedback.setFocusPolicy(QtCore.Qt.NoFocus)
+        _native_overlay(self.feedback)
+        self.destroyed.connect(self.feedback.deleteLater)
+        self.feedback.hide()
+        self.error = QtWidgets.QLabel(self.feedback)
         self.error.setProperty('role', 'error')
         self.error.setWordWrap(True)
         self.error.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.error.hide()
-        self.reference_button = QtWidgets.QPushButton(self)
+        self.reference_button = QtWidgets.QPushButton(self.feedback)
         self.reference_button.setObjectName('sketchDimensionMakeReference')
         self.reference_button.setToolTip('Add the measured value without changing the sketch geometry.')
         self.reference_button.installEventFilter(self)
@@ -55,7 +117,7 @@ class SketchDimensionEditor(QtWidgets.QFrame):
 
     @property
     def active(self):
-        return self.transaction is not None
+        return getattr(self, 'transaction', None) is not None
 
     def begin(self, dimension, preview, finish, anchor, *, unit='mm', name=False, restore_focus=False):
         if self.active:
@@ -70,7 +132,7 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.transaction = (dimension, initial, preview, finish, anchor, unit, angular, name, restore_focus)
         self._last_position = None
         self._field_width = 110
-        self._reference_pending_height = 0
+        self._set_feedback()
         self._listen_to_render()
 
         with QtCore.QSignalBlocker(self.field):
@@ -82,7 +144,9 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         description = (f'{title}. Enter to apply, Esc to cancel.' if name else
                        f'{title} ({"°" if angular else unit}). Enter to apply, Esc to cancel.')
         self.field.setAccessibleName(title)
+        self._description = description
         self.field.setToolTip(description)
+        self.field.setAccessibleDescription(description)
         initial_width = self.field.fontMetrics().horizontalAdvance(self.field.text()) + 24
         self._field_width = max(110, min(220, initial_width))
         # Place the overlay before making its native child window visible.
@@ -96,12 +160,10 @@ class SketchDimensionEditor(QtWidgets.QFrame):
 
     def _queue_validation(self):
         if self.active:
-            # An offer belongs to the validated input, not unvalidated text.
-            # Reserve its old row until revalidation so the field stays still.
-            if not self.reference_button.isHidden():
-                self._reference_pending_height = self.reference_button.sizeHint().height() + 3
-            self.reference_button.setEnabled(False)
-            self.reference_button.hide()
+            # The offer belongs to the previous validated input. Leave the
+            # last error legible while typing but never let it accept stale text.
+            self._hide_offer()
+            self._place_feedback()
             self.timer.start()
 
     def _listen_to_render(self):
@@ -115,7 +177,31 @@ class SketchDimensionEditor(QtWidgets.QFrame):
             if editor is not None:
                 editor._queue_position()
 
-        self._render_hook = window, window.AddObserver('EndEvent', after_render)
+        self._render_slot.append((window,window.AddObserver('EndEvent', after_render)))
+
+    @property
+    def _render_hook(self):
+        return self._render_slot[-1] if self._render_slot else None
+
+    def _hide_offer(self):
+        if self.reference_button.hasFocus() and self.active:
+            self.field.setFocus(QtCore.Qt.OtherFocusReason)
+        self.reference_button.setEnabled(False)
+        self.reference_button.hide()
+
+    def _set_feedback(self, message='', offer=None):
+        self.error.setText(message)
+        self.error.setVisible(bool(message))
+        if offer is None:
+            self._hide_offer()
+        else:
+            self.reference_button.setText(f'Add reference (Driven)  {offer}')
+            self.reference_button.setEnabled(True)
+            self.reference_button.show()
+        description = ' '.join(filter(None,(self._description,message)))
+        self.field.setAccessibleDescription(description)
+        self.field.setToolTip(description)
+        self._invalid_style(bool(message))
 
     def _queue_position(self):
         if self.active and not self.position_timer.isActive():
@@ -131,7 +217,6 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         if not self.active:
             return None
         self.timer.stop()
-        self._reference_pending_height = 0
         dimension, initial, preview, _finish, _anchor, unit, angular, name, _focus = self.transaction
         text = self.field.text()
         options = {}
@@ -147,23 +232,13 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         try:
             candidate = preview(text, **options)
         except DimensionReferenceOffer as exc:
-            self.error.setText(str(exc))
-            self.error.show()
-            self._invalid_style(True)
-            self.reference_button.setText(f'Add reference (Driven)  {exc.measurement}')
-            self.reference_button.setEnabled(True)
-            self.reference_button.show()
+            self._set_feedback(str(exc), exc.measurement)
             candidate = None
         except (ValueError, RuntimeError) as exc:
-            self.error.setText(str(exc))
-            self.error.show()
-            self.reference_button.hide()
-            self._invalid_style(True)
+            self._set_feedback(str(exc))
             candidate = None
         else:
-            self.error.hide()
-            self.reference_button.hide()
-            self._invalid_style(False)
+            self._set_feedback()
         self._place()
         return candidate
 
@@ -183,23 +258,34 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         height = self.field.sizeHint().height()
         field_left = max(0, min(x - field_width // 2, self.view.width() - field_width))
         top = max(0, min(y - height // 2, self.view.height() - height))
-        if self.error.isHidden():
-            self._geometry(self, field_left, top, field_width, height)
-            self._geometry(self.field, 0, 0, field_width, height)
-        else:
-            width = max(field_width, min(310, self.view.width()))
-            left = max(0, min(field_left, self.view.width() - width))
-            error_height = self.error.heightForWidth(width)
-            button_height = (self._reference_pending_height if self.reference_button.isHidden()
-                             else self.reference_button.sizeHint().height() + 3)
-            extra = error_height + button_height + 3
-            below = top + height + extra <= self.view.height()
-            self._geometry(self, left, max(0, top if below else top - extra), width, height + extra)
-            self._geometry(self.field, field_left - left, 0 if below else extra, field_width, height)
-            first = height + 3 if below else 0
-            self._geometry(self.error, 0, first, width, error_height)
-            if not self.reference_button.isHidden():
-                self._geometry(self.reference_button, 0, first + error_height + 3, width, button_height - 3)
+        self._geometry(self, field_left, top, field_width, height)
+        self._geometry(self.field, 0, 0, field_width, height)
+        self._place_feedback()
+
+    def _place_feedback(self):
+        fit = (None if not self.isVisible() or self.error.isHidden() else
+               _feedback_geometry(self.view,self.geometry(),self.error,self.reference_button))
+        if fit is None:
+            if self.reference_button.hasFocus() and self.active:
+                self.field.setFocus(QtCore.Qt.OtherFocusReason)
+            self.feedback.hide()
+            return
+        rect,error_height,button_height,gap = fit
+        self._geometry(self.feedback,rect.x(),rect.y(),rect.width(),rect.height())
+        self._geometry(self.error,0,0,rect.width(),error_height)
+        if button_height:
+            self._geometry(self.reference_button,0,error_height+gap,rect.width(),button_height)
+        if self.feedback.isHidden():
+            self.feedback.show()
+            self.feedback.raise_()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._place_feedback()
+
+    def hideEvent(self, event):
+        self.feedback.hide()
+        super().hideEvent(event)
 
     @staticmethod
     def _geometry(widget, left, top, width, height):
@@ -216,16 +302,14 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         return True
 
     def commit_reference(self):
-        if not self.active or self.reference_button.isHidden() or not self.reference_button.isEnabled():
+        if not self.active or not self.reference_button.isVisible() or not self.reference_button.isEnabled():
             return False
         preview = self.transaction[2]
         try:
             candidate = preview('', driven=True)
         except (ValueError, RuntimeError) as exc:
-            self.reference_button.hide()
-            self.error.setText(str(exc))
-            self.error.show()
-            self._place()
+            self._set_feedback(str(exc))
+            self._place_feedback()
             return False
         if candidate is not None:
             self._finish(candidate)
@@ -243,10 +327,8 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.transaction = None
         self.timer.stop()
         self.position_timer.stop()
-        if self._render_hook is not None:
-            window, identity = self._render_hook
-            window.RemoveObserver(identity)
-            self._render_hook = None
+        _remove_render_hook(self._render_slot)
+        self.feedback.hide()
         self.hide()
         finish(candidate)
         if restore_focus:
@@ -256,6 +338,13 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         if self.active:
             kind = event.type()
             if watched in (self.field, self.reference_button) and kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride):
+                if (event.key() in (QtCore.Qt.Key_Tab, QtCore.Qt.Key_Backtab)
+                        and self.reference_button.isVisible() and self.reference_button.isEnabled()):
+                    if kind == QtCore.QEvent.KeyPress:
+                        other = self.reference_button if watched is self.field else self.field
+                        other.setFocus(QtCore.Qt.TabFocusReason)
+                    event.accept()
+                    return True
                 if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter, QtCore.Qt.Key_Escape):
                     if kind == QtCore.QEvent.KeyPress:
                         if event.key() == QtCore.Qt.Key_Escape:

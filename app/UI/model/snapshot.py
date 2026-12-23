@@ -22,6 +22,20 @@ from UI.model.polygon_loft_wall_support import POLYGON_WALL_ARCHIVE, polygon_wal
 from UI.model.elliptical_direction_bore import ELLIPTICAL_BORE_ARCHIVE, ELLIPTICAL_DIRECTION_BORE
 from UI.model.profile_identity import ELLIPSE_PROFILE_ARCHIVE
 from UI.model.parallel_polygon_taper import POLYGON_PARALLEL_TAPER_ARCHIVE, POLYGON_PARALLEL_TAPER
+from UI.model.closed_elliptical_polygon_loft import (
+    ELLIPTICAL_POLYGON_BORE_ARCHIVE, ELLIPTICAL_POLYGON_COMBINED_ARCHIVE, ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE,
+    ELLIPTICAL_POLYGON_RING_ARCHIVE, elliptical_polygon_options,
+)
+from UI.model.loft_section_sources import (
+    NATIVE_LOFT_BORE_ARCHIVE, NATIVE_OPEN_LOFT_BORE_ARCHIVE, native_loft_bores_used,
+)
+from UI.model.closed_polygon_ring import (
+    CLOSED_POLYGON_RING_ARCHIVE, CLOSED_POLYGON_BORE_ARCHIVE, CLOSED_POLYGON_CORNERS_ARCHIVE,
+    CLOSED_POLYGON_RESAMPLE_ARCHIVE, closed_polygon_ring_used, closed_polygon_bore_used,
+    closed_polygon_corners_used, closed_polygon_resample_used,
+    CLOSED_POLYGON_MULTI_BORE_ARCHIVE, closed_polygon_multi_bore_used,
+)
+from UI.model.sweep_exact_parallel_twist import EXACT_PARALLEL_TWIST_ARCHIVE, exact_parallel_twist_used
 from UI.model.parallel_sweep_native import (EXACT_PARALLEL_ARCHIVE, EXACT_PARALLEL_SWEEP,
                                            EXACT_PARALLEL_TAPER_ARCHIVE, EXACT_PARALLEL_TAPER)
 from UI.model.variable_axial_point_loft import (VARIABLE_AXIAL_ARCHIVE, VARIABLE_AXIAL_TIPS,
@@ -178,7 +192,11 @@ from UI.model.split_face_projected_edges import (
 )
 from UI.model.fillet_chord import CIRCULAR_CHORD_ARCHIVE, circular_chord_used
 from UI.model.native_chord_fillet import NATIVE_CHORD_ARCHIVE,native_chord_used
-from UI.model.fillet_radius_law import (ARC_RADIUS_ARCHIVE, arc_radius_archive_used,NATIVE_RADIUS_ARCHIVE,native_radius_archive_used)
+from UI.model.rotational_profile_fillet import MODE_ARCHIVES, profile_archive
+from UI.model.fillet_radius_law import (
+    ARC_RADIUS_ARCHIVE, arc_radius_archive_used, NATIVE_RADIUS_ARCHIVE, native_radius_archive_used,
+    RATIONAL_RADIUS_ARCHIVE, rational_radius_archive_used,
+)
 from UI.model.circular_chamfer import CIRCULAR_CHAMFER_ARCHIVE, circular_chamfer_used
 from UI.model.full_round_fillet import EXTENDED_ROUND_ARCHIVE, extended_full_round_used
 from UI.model.thread_stations import THREAD_STATION_ARCHIVE, uses_thread_stations
@@ -192,6 +210,7 @@ from UI.model.sweep_model_rail import (
     validate_closed_circular_rail,
 )
 from UI.model.sweep_planar_normal_rail import PLANAR_NORMAL_RAIL_ARCHIVE, validate_planar_normal_rail
+from UI.model.sweep_synchronized_curved_rail import SYNCHRONIZED_CURVED_RAIL_ARCHIVE, synchronized_rail_mode
 from UI.model.sweep_curved_rail import (
     CURVED_RAIL_SCALE, CURVED_RAIL_SCALE_ARCHIVE, SPATIAL_RAIL_ROTATION_ARCHIVE, validate_spatial_rail_rotation,
 )
@@ -217,6 +236,7 @@ from UI.model.spline_iso_vector import (
 from UI.model.component_datum_scope import COMPONENT_DATUM_ARCHIVE,component_datum_archive_used
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sweep_interior_guide import INTERIOR_GUIDE_ARCHIVE,interior_guide_archive_used
+from UI.model.sweep_round_guide_path import ROUND_GUIDE_PATH_ARCHIVE, round_guide_path_archive_used
 from UI.model.sweep_surface_guide import INDEPENDENT_GUIDE_ARCHIVE, independent_guide_archive_used
 from UI.model.sweep_surface_isopath import ISO_GUIDE_PATH_ARCHIVE, iso_guide_path_archive_used
 from UI.model.sketch_sweep import RAIL_PREFIX, SOLID_PATH_CHAIN, has_v45_sweep_options
@@ -801,6 +821,22 @@ def _uses_native_chord(manifest):
     return used
 
 
+def _uses_synchronized_rail(manifest):
+    return any(synchronized_rail_mode(args) is not None for args in _feature_records(manifest, 'sweep'))
+
+
+def _uses_exact_parallel_twist(manifest):
+    return any(exact_parallel_twist_used(args) for args in _feature_records(manifest, 'sweep'))
+
+
+def _round_profile_archive(manifest):
+    return max((profile_archive(args) for args in _feature_records(manifest, 'fillet')), default=0)
+
+
+def _uses_rational_radius(manifest):
+    return any(rational_radius_archive_used(args) for args in _feature_records(manifest, 'fillet'))
+
+
 def _uses_native_radius(manifest):
     used=False
     for args in _feature_records(manifest,'fillet'):
@@ -936,6 +972,14 @@ from UI.model.exact_spline_plane_section import (
     EXACT_SPLINE_REGION_PAIR_MODES,
 )
 from UI.model.exact_spline_section_openings import EXACT_OPENED_CURTAIN_ARCHIVE, EXACT_OPENED_CURTAIN_MODES
+from UI.model.exact_spline_spline_section import EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_SECTION_ARCHIVE
+from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_ARCHIVE, PIECEWISE_CYLINDER_CLOSEST
+from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_ARCHIVE, PIECEWISE_CONE_CLOSEST
+from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_ARCHIVE, PIECEWISE_SPHERE_CLOSEST
+from UI.model.sketch_piecewise_torus_closest import (
+    PIECEWISE_TORUS_ARC_ARCHIVE, PIECEWISE_TORUS_ARC_CLOSEST, PIECEWISE_TORUS_ARCHIVE, PIECEWISE_TORUS_CLOSEST,
+)
+from UI.model.material_body_identity import MATERIAL_IDENTITY_ARCHIVE, material_identity_archive_used
 
 
 _PROJECTION_ARCHIVE_MODES = (
@@ -982,6 +1026,12 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_SPLINE_REGION_PAIR_ARCHIVE, EXACT_SPLINE_REGION_PAIR_MODES),
     (EXACT_AFFINE_SKETCH_SECTION_ARCHIVE, (EXACT_AFFINE_SKETCH_SECTION,)),
     (EXACT_EXTRUDED_FACE_SECTION_ARCHIVE, (EXACT_EXTRUDED_FACE_SECTION,)),
+    (EXACT_SPLINE_SPLINE_SECTION_ARCHIVE, (EXACT_SPLINE_SPLINE_SECTION,)),
+    (PIECEWISE_CYLINDER_ARCHIVE, (PIECEWISE_CYLINDER_CLOSEST,)),
+    (PIECEWISE_CONE_ARCHIVE, (PIECEWISE_CONE_CLOSEST,)),
+    (PIECEWISE_SPHERE_ARCHIVE, (PIECEWISE_SPHERE_CLOSEST,)),
+    (PIECEWISE_TORUS_ARCHIVE, (PIECEWISE_TORUS_CLOSEST,)),
+    (PIECEWISE_TORUS_ARC_ARCHIVE, (PIECEWISE_TORUS_ARC_CLOSEST,)),
 )
 _PROJECTION_ARCHIVE_VERSIONS = frozenset({96, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
                                           *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
@@ -1372,6 +1422,57 @@ def _uses_spatial_component_pattern(manifest):
     return (any(SPATIAL_PATTERN in args for args in _feature_records(manifest, LINKED_KIND))
             or any({CLOSED_BODY_PATH, MODEL_BODY_PATH, PLANAR_BODY_PATH}.intersection(args)
                    for kind in ('path_pattern', 'path_direction_pattern') for args in _feature_records(manifest, kind)))
+
+
+def _uses_native_open_loft_bores(manifest):
+    return any(args.get('closed', False) is False and native_loft_bores_used(args)
+               for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_native_loft_bores(manifest):
+    return any(native_loft_bores_used(args) for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_elliptical_polygon_combined(manifest):
+    for args in _feature_records(manifest, 'loft'):
+        options = elliptical_polygon_options(args)
+        if options is not None and {'correspondence', 'moving_bores'} <= options.keys():
+            return True
+    return False
+
+
+def _uses_elliptical_polygon_bores(manifest):
+    return any('moving_bores' in (elliptical_polygon_options(args) or {})
+               for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_elliptical_polygon_correspondence(manifest):
+    return any('correspondence' in (elliptical_polygon_options(args) or {})
+               for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_elliptical_polygon_ring(manifest):
+    return any(elliptical_polygon_options(args) is not None for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_closed_polygon_multi_bore(manifest):
+    return any(closed_polygon_multi_bore_used(args) for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_closed_polygon_resample(manifest):
+    return any(closed_polygon_resample_used(args) for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_closed_polygon_corners(manifest):
+    return any(closed_polygon_corners_used(args) for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_closed_polygon_bore(manifest):
+    return any(closed_polygon_bore_used(args) for args in _feature_records(manifest, 'loft'))
+
+
+def _uses_closed_polygon_ring(manifest):
+    return any(closed_polygon_ring_used(args) for args in _feature_records(manifest, 'loft'))
 
 
 def _uses_extended_loft(manifest):
@@ -1793,6 +1894,18 @@ def _uses_ground_display(manifest):
     return bool(flags or isinstance(hidden, list) and 'joint_origin' in hidden)
 
 
+from UI.model.solid_sweep_rotary_sector import ROTARY_SECTOR, ROTARY_SECTOR_ARCHIVE
+
+
+def _uses_rotary_solid_sweep(manifest):
+    from UI.model.solid_sweep_linear import LINEAR_SOLID_SWEEP, linear_solid_sweep_source
+
+    rows = [args for args in _feature_records(manifest, LINEAR_SOLID_SWEEP) if ROTARY_SECTOR in args]
+    for args in rows:
+        linear_solid_sweep_source(args)
+    return bool(rows)
+
+
 def _legacy_solid_sweep_version(manifest):
     from UI.model.solid_sweep_linear import (
         ALIGN_AXIS, BALL_TOOL, BOOLEAN, CLOSED_RING, LINEAR_SOLID_SWEEP, PERPENDICULAR_ENDS, SPHERE_PATH_CHAIN,
@@ -1983,13 +2096,16 @@ from UI.model.move_native_through import (
     NATIVE_THROUGH_ROTATION, NATIVE_THROUGH_ROTATION_ARCHIVE,
     NATIVE_THROUGH_CURVED_MOVE, NATIVE_THROUGH_CURVED_MOVE_ARCHIVE,
 )
-from UI.model.revolve_surface_limit import REVOLVE_SURFACE_LIMIT_ARCHIVE,revolve_surface_limit_used,REVOLVE_SHELL_LIMIT_ARCHIVE,revolve_shell_limit_used
+from UI.model.revolve_surface_limit import (
+    REVOLVE_SURFACE_LIMIT_ARCHIVE, revolve_surface_limit_used, REVOLVE_SHELL_LIMIT_ARCHIVE, revolve_shell_limit_used,
+    REVOLVE_PAIRED_LIMIT_ARCHIVE, paired_revolve_limits_used,
+)
 from UI.model.reinforcement_directional_limit import DIRECTIONAL_PRISM_STOP_ARCHIVE,directional_prism_used
 from UI.model.reinforcement_round_limit import (ROUND_RIB_STOP_ARCHIVE,round_rib_used,CONVEX_RIB_WEB_STOP_ARCHIVE,convex_reinforcement_used)
 
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200,
                              202, 203, 208, 209, 210, 212, 213, MANIFOLD_STITCH_ARCHIVE_VERSION,
-                             PARAMETRIC_SURFACE_EXTEND_VERSION, MULTI_SURFACE_EXTENSION_ARCHIVE, HINGED_SURFACE_ARCHIVE, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, REVOLVE_SHELL_LIMIT_ARCHIVE, RESTORE_NATIVE_SPLINE_ARCHIVE, PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE, NATIVE_MULTI_UNTRIM_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE,DIRECTIONAL_PRISM_STOP_ARCHIVE, EXTRACT_GENERATED_SPAN_ARCHIVE, AXIAL_WALL_ARCHIVE, OPEN_AXIAL_WALL_ARCHIVE, AXIAL_SURFACE_RANGE_ARCHIVE, CONCAVE_AXIAL_WALL_ARCHIVE, AXIAL_WALL_BOOLEAN_ARCHIVE, AXIAL_SURFACE_OFFSET_ARCHIVE, PLANAR_SPLINE_PATCH_ARCHIVE, PLANAR_PATCH_LOOPS_ARCHIVE, HIGH_ORDER_COONS_ARCHIVE, TRIANGULAR_PATCH_ARCHIVE, TRIANGULAR_POINT_ARCHIVE, TRIANGULAR_RAIL_ARCHIVE, TRIANGULAR_RAIL_POINTS_ARCHIVE, TRIANGULAR_RAIL_FAMILY_ARCHIVE, RESTORE_POLYGONAL_SPLINE_ARCHIVE, RESTORE_HOLED_POLYGONAL_ARCHIVE, POLYGON_SPLINE_SIDE_ARCHIVE, PRESERVE_POLYGON_SPLINE_ARCHIVE, POLYGON_SPLINE_MULTI_SIDE_ARCHIVE, POLYGON_SPLINE_OFFSET_ARCHIVE, PRESERVE_POLYGON_OFFSET_ARCHIVE, POLYGON_SPLINE_THICKEN_ARCHIVE, PRESERVE_POLYGON_THICKEN_ARCHIVE, BEZIER_POLYGON_CONTINUE_ARCHIVE, BSPLINE_POLYGON_CONTINUE_ARCHIVE, CAVITY_STITCH_ARCHIVE, INDEPENDENT_STITCH_ARCHIVE, TRIM_POLYNOMIAL_POLYGON_ARCHIVE, MULTI_POLYGON_TRIM_ARCHIVE, PRESERVE_SPLINE_TRIM_HOLES_ARCHIVE, CONIC_SPLINE_TRIM_ARCHIVE, MIXED_SPLINE_TRIM_ARCHIVE, PRESERVE_CONIC_TRIM_ARCHIVE, RESTORE_PROJECTED_SPLINE_ARCHIVE, CONCAVE_SPLINE_TRIM_ARCHIVE, PRESERVE_CONCAVE_TRIM_ARCHIVE, SPLIT_PROJECTED_SPLINE_ARCHIVE, MULTI_PROJECTED_SPLINE_SPLIT_ARCHIVE)
+                             PARAMETRIC_SURFACE_EXTEND_VERSION, MULTI_SURFACE_EXTENSION_ARCHIVE, HINGED_SURFACE_ARCHIVE, GENERATED_SURFACE_RANGE_ARCHIVE, FREEFORM_OFFSET_ARCHIVE, FREEFORM_THICKEN_ARCHIVE, COONS_PATCH_ARCHIVE, REVOLVE_SURFACE_LIMIT_ARCHIVE, REVOLVE_SHELL_LIMIT_ARCHIVE, REVOLVE_PAIRED_LIMIT_ARCHIVE, RESTORE_NATIVE_SPLINE_ARCHIVE, PRESERVE_SPLINE_RANGE_HOLES_ARCHIVE, NATIVE_MULTI_UNTRIM_ARCHIVE, ROUND_RIB_STOP_ARCHIVE, CONVEX_RIB_WEB_STOP_ARCHIVE,DIRECTIONAL_PRISM_STOP_ARCHIVE, EXTRACT_GENERATED_SPAN_ARCHIVE, AXIAL_WALL_ARCHIVE, OPEN_AXIAL_WALL_ARCHIVE, AXIAL_SURFACE_RANGE_ARCHIVE, CONCAVE_AXIAL_WALL_ARCHIVE, AXIAL_WALL_BOOLEAN_ARCHIVE, AXIAL_SURFACE_OFFSET_ARCHIVE, PLANAR_SPLINE_PATCH_ARCHIVE, PLANAR_PATCH_LOOPS_ARCHIVE, HIGH_ORDER_COONS_ARCHIVE, TRIANGULAR_PATCH_ARCHIVE, TRIANGULAR_POINT_ARCHIVE, TRIANGULAR_RAIL_ARCHIVE, TRIANGULAR_RAIL_POINTS_ARCHIVE, TRIANGULAR_RAIL_FAMILY_ARCHIVE, RESTORE_POLYGONAL_SPLINE_ARCHIVE, RESTORE_HOLED_POLYGONAL_ARCHIVE, POLYGON_SPLINE_SIDE_ARCHIVE, PRESERVE_POLYGON_SPLINE_ARCHIVE, POLYGON_SPLINE_MULTI_SIDE_ARCHIVE, POLYGON_SPLINE_OFFSET_ARCHIVE, PRESERVE_POLYGON_OFFSET_ARCHIVE, POLYGON_SPLINE_THICKEN_ARCHIVE, PRESERVE_POLYGON_THICKEN_ARCHIVE, BEZIER_POLYGON_CONTINUE_ARCHIVE, BSPLINE_POLYGON_CONTINUE_ARCHIVE, CAVITY_STITCH_ARCHIVE, INDEPENDENT_STITCH_ARCHIVE, TRIM_POLYNOMIAL_POLYGON_ARCHIVE, MULTI_POLYGON_TRIM_ARCHIVE, PRESERVE_SPLINE_TRIM_HOLES_ARCHIVE, CONIC_SPLINE_TRIM_ARCHIVE, MIXED_SPLINE_TRIM_ARCHIVE, PRESERVE_CONIC_TRIM_ARCHIVE, RESTORE_PROJECTED_SPLINE_ARCHIVE, CONCAVE_SPLINE_TRIM_ARCHIVE, PRESERVE_CONCAVE_TRIM_ARCHIVE, SPLIT_PROJECTED_SPLINE_ARCHIVE, MULTI_PROJECTED_SPLINE_SPLIT_ARCHIVE)
 
 
 def _surface_archive_version(manifest):
@@ -2021,6 +2137,7 @@ def _surface_archive_version(manifest):
          lambda args: TRIANGULAR_RAIL_FAMILY in args),
         (REVOLVE_SURFACE_LIMIT_ARCHIVE,('revolve',),revolve_surface_limit_used),
         (REVOLVE_SHELL_LIMIT_ARCHIVE,('revolve',),revolve_shell_limit_used),
+        (REVOLVE_PAIRED_LIMIT_ARCHIVE, ('revolve',), paired_revolve_limits_used),
         (RESTORE_NATIVE_SPLINE_ARCHIVE,(RESTORE_OUTER_TRIM_KIND,),lambda args: RESTORE_NATIVE_SPLINE_DOMAIN in args),
         (RESTORE_POLYGONAL_SPLINE_ARCHIVE,(RESTORE_OUTER_TRIM_KIND,),lambda args: RESTORE_POLYGONAL_SPLINE_DOMAIN in args),
         (RESTORE_HOLED_POLYGONAL_ARCHIVE,(RESTORE_OUTER_TRIM_KIND,),lambda args: RESTORE_HOLED_POLYGONAL_DOMAIN in args),
@@ -2328,6 +2445,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     if _has_face_pattern_manifest(manifest):
         manifest['version'] = 79
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
+                              MATERIAL_IDENTITY_ARCHIVE if material_identity_archive_used(manifest) else 0,
                               _advanced_projection_archive_version(manifest),
                               DESIGN_INTENT_ARCHIVE_VERSION if _uses_typed_design_capabilities(manifest) else 0,
                               COMPONENT_OPACITY_ARCHIVE_VERSION if _uses_component_opacities(manifest) else 0,
@@ -2353,11 +2471,13 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               MODELED_TAPER_TAP_ARCHIVE if _uses_modeled_taper_tap(manifest) else 0,
                               MODELED_TAPER_SINK_ARCHIVE if _uses_modeled_taper_sink(manifest) else 0,
                               CURVED_RAIL_SCALE_ARCHIVE if _uses_curved_rail_scale(manifest) else 0,
+                              SYNCHRONIZED_CURVED_RAIL_ARCHIVE if _uses_synchronized_rail(manifest) else 0,
                               CIRCULAR_CHAIN_ARCHIVE if _uses_circular_guide_chain(manifest) else 0,
                               SPATIAL_RAIL_ROTATION_ARCHIVE if _uses_spatial_rail_rotation(manifest) else 0,
                               PLANAR_NORMAL_RAIL_ARCHIVE if _uses_planar_normal_rail(manifest) else 0,
                               CLOSED_CIRCULAR_RAIL_ARCHIVE if _uses_closed_circular_rail(manifest) else 0,
                               INTERIOR_GUIDE_ARCHIVE if interior_guide_archive_used(manifest) else 0,
+                              ROUND_GUIDE_PATH_ARCHIVE if round_guide_path_archive_used(manifest) else 0,
                               INDEPENDENT_GUIDE_ARCHIVE if independent_guide_archive_used(manifest) else 0,
                               ISO_GUIDE_PATH_ARCHIVE if iso_guide_path_archive_used(manifest) else 0,
                               DIRECT_DOCUMENT_ARCHIVE if validate_direct_document_archive(manifest) else 0,
@@ -2438,7 +2558,20 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               CIRCULAR_CHORD_ARCHIVE if _uses_circular_chord(manifest) else 0,
                               ARC_RADIUS_ARCHIVE if _uses_arc_radius(manifest) else 0,
                               NATIVE_RADIUS_ARCHIVE if _uses_native_radius(manifest) else 0,
+                              RATIONAL_RADIUS_ARCHIVE if _uses_rational_radius(manifest) else 0,
+                              CLOSED_POLYGON_RING_ARCHIVE if _uses_closed_polygon_ring(manifest) else 0,
+                              CLOSED_POLYGON_BORE_ARCHIVE if _uses_closed_polygon_bore(manifest) else 0,
+                              CLOSED_POLYGON_CORNERS_ARCHIVE if _uses_closed_polygon_corners(manifest) else 0,
+                              CLOSED_POLYGON_RESAMPLE_ARCHIVE if _uses_closed_polygon_resample(manifest) else 0,
+                              ELLIPTICAL_POLYGON_RING_ARCHIVE if _uses_elliptical_polygon_ring(manifest) else 0,
+                              ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE if _uses_elliptical_polygon_correspondence(manifest) else 0,
+                              ELLIPTICAL_POLYGON_BORE_ARCHIVE if _uses_elliptical_polygon_bores(manifest) else 0,
+                              ELLIPTICAL_POLYGON_COMBINED_ARCHIVE if _uses_elliptical_polygon_combined(manifest) else 0,
+                              NATIVE_LOFT_BORE_ARCHIVE if _uses_native_loft_bores(manifest) else 0,
+                              NATIVE_OPEN_LOFT_BORE_ARCHIVE if _uses_native_open_loft_bores(manifest) else 0,
+                              CLOSED_POLYGON_MULTI_BORE_ARCHIVE if _uses_closed_polygon_multi_bore(manifest) else 0,
                               NATIVE_CHORD_ARCHIVE if _uses_native_chord(manifest) else 0,
+                              _round_profile_archive(manifest),
                               CIRCULAR_CHAMFER_ARCHIVE if _uses_circular_chamfer(manifest) else 0,
                               EXTENDED_ROUND_ARCHIVE if _uses_extended_round(manifest) else 0,
                               THREAD_STATION_ARCHIVE if _uses_thread_stations(manifest) else 0,
@@ -2449,6 +2582,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               HOLE_REFERENCE_ARCHIVE if _uses_circular_hole_reference(manifest) else 0,
                               MODEL_GUIDE_ARCHIVE if _uses_native_sweep_guide(manifest) else 0,
                               EXACT_PARALLEL_ARCHIVE if any(EXACT_PARALLEL_SWEEP in args for args in _feature_records(manifest, 'sweep')) else 0,
+                              EXACT_PARALLEL_TWIST_ARCHIVE if _uses_exact_parallel_twist(manifest) else 0,
                               EXACT_PARALLEL_TAPER_ARCHIVE if any(EXACT_PARALLEL_TAPER in args for args in _feature_records(manifest, 'sweep')) else 0,
                               POLYGON_PARALLEL_TAPER_ARCHIVE if any(POLYGON_PARALLEL_TAPER in args for args in _feature_records(manifest, 'sweep')) else 0,
                               _sketch_construction_archive_version(manifest),
@@ -2477,6 +2611,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               SECTION_SUPPORT_ARCHIVE_VERSION if has_section_support_manifest(manifest) else 0,
                               ROUND_PATTERN_ARCHIVE_VERSION if has_new_round_pattern_manifest(manifest) else 0,
                               TORUS_SURFACE_ARCHIVE_VERSION if _uses_toroidal_surface(manifest) else 0,
+                              ROTARY_SECTOR_ARCHIVE if _uses_rotary_solid_sweep(manifest) else 0,
                               _SOLID_SWEEP_ARCHIVE_VERSION if _legacy_solid_sweep_version(manifest) else 0,
                               DERIVE_PARAMETER_ARCHIVE if _uses_derive_parameters(manifest) else 0,
                               TRANSLATION_ARCHIVE if any(TRANSLATION_MODE in args for args in _feature_records(manifest, 'linear_solid_sweep')) else 0,
@@ -2880,7 +3015,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          DRAFT_FACE_ANGLES_VERSION, ROUND_SHELL_WALLS_VERSION,
                                                                          ROUND_PAIR_ANGLES_VERSION, BOUNDARY_FILL_GROUPS_VERSION,
                                                                          HEAL_CURVED_MOUTHS_VERSION, HEAL_PARTITIONED_MOUTHS_ARCHIVE, SPLIT_FACE_TOOL_OPTIONS_VERSION,
-                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, MERIDIAN_SPLINE_SPLIT_VERSION, EQUATORIAL_SPLINE_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, HOLED_SPLINE_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, RATIONAL_SPLINE_SPLIT_ARCHIVE, WEIGHTED_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE, TAPERED_PASSAGE_WALL_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_STOCK_MOVE_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
+                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, MERIDIAN_SPLINE_SPLIT_VERSION, EQUATORIAL_SPLINE_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, SYNCHRONIZED_CURVED_RAIL_ARCHIVE, ROUND_GUIDE_PATH_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, HOLED_SPLINE_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, RATIONAL_SPLINE_SPLIT_ARCHIVE, WEIGHTED_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE, TAPERED_PASSAGE_WALL_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_STOCK_MOVE_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
                                                                          CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
                                                                          DESIGN_INTENT_ARCHIVE_VERSION,
                                                                          COMPONENT_OPACITY_ARCHIVE_VERSION,
@@ -2893,7 +3028,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          MESH_COMPONENT_POSE_ARCHIVE,
                                                                          ORIGIN_WITNESS_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
-                                                                         ARC_RADIUS_ARCHIVE,NATIVE_RADIUS_ARCHIVE,NATIVE_CHORD_ARCHIVE,
+                                                                         ARC_RADIUS_ARCHIVE,NATIVE_RADIUS_ARCHIVE,NATIVE_CHORD_ARCHIVE,RATIONAL_RADIUS_ARCHIVE,CLOSED_POLYGON_RING_ARCHIVE,CLOSED_POLYGON_BORE_ARCHIVE,CLOSED_POLYGON_CORNERS_ARCHIVE,CLOSED_POLYGON_RESAMPLE_ARCHIVE,CLOSED_POLYGON_MULTI_BORE_ARCHIVE,ELLIPTICAL_POLYGON_RING_ARCHIVE,ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE,ELLIPTICAL_POLYGON_BORE_ARCHIVE,ELLIPTICAL_POLYGON_COMBINED_ARCHIVE,NATIVE_LOFT_BORE_ARCHIVE,NATIVE_OPEN_LOFT_BORE_ARCHIVE,*MODE_ARCHIVES,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
                                                                          EXTENDED_ROUND_ARCHIVE,
                                                                          THREAD_STATION_ARCHIVE,
@@ -2903,9 +3038,11 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          ROUND_HOLE_LIMIT_ARCHIVE,
                                                                          HOLE_REFERENCE_ARCHIVE,
                                                                          MODEL_GUIDE_ARCHIVE, CIRCULAR_CHAIN_ARCHIVE, SPATIAL_RAIL_ROTATION_ARCHIVE, PLANAR_NORMAL_RAIL_ARCHIVE, CLOSED_CIRCULAR_RAIL_ARCHIVE,
-                                                                         EXACT_PARALLEL_ARCHIVE,
+                                                                         EXACT_PARALLEL_ARCHIVE,EXACT_PARALLEL_TWIST_ARCHIVE,
                                                                          EXACT_PARALLEL_TAPER_ARCHIVE,
                                                                          POLYGON_PARALLEL_TAPER_ARCHIVE,
+                                                                         ROTARY_SECTOR_ARCHIVE,
+                                                                         MATERIAL_IDENTITY_ARCHIVE,
                                                                          _SOLID_SWEEP_ARCHIVE_VERSION,
                                                                          TRANSLATION_ARCHIVE,
                                                                          DERIVE_PARAMETER_ARCHIVE,
@@ -2988,9 +3125,95 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SPLINE_SURFACE_REVOLVE_ARCHIVE
                     and _uses_spline_surface_revolve(manifest) != (version == SPLINE_SURFACE_REVOLVE_ARCHIVE)):
                 raise ValueError('Unsupported spline Surface Revolve archive.')
+            if (version <= PIECEWISE_TORUS_ARC_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest, PIECEWISE_TORUS_ARC_CLOSEST)
+                    != (version == PIECEWISE_TORUS_ARC_ARCHIVE)):
+                raise ValueError('Unsupported finite toroidal arc Closest Point archive.')
+            if (version <= PIECEWISE_TORUS_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest, PIECEWISE_TORUS_CLOSEST)
+                    != (version == PIECEWISE_TORUS_ARCHIVE)):
+                raise ValueError('Unsupported finite toroidal Closest Point archive.')
+            if (version <= PIECEWISE_SPHERE_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest,PIECEWISE_SPHERE_CLOSEST)
+                    != (version == PIECEWISE_SPHERE_ARCHIVE)):
+                raise ValueError('Unsupported finite spherical Closest Point archive.')
+            if (version <= MATERIAL_IDENTITY_ARCHIVE
+                    and material_identity_archive_used(manifest) != (version == MATERIAL_IDENTITY_ARCHIVE)):
+                raise ValueError('Unsupported reviewed material body identity archive.')
+            if (version <= PIECEWISE_CONE_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest,PIECEWISE_CONE_CLOSEST)
+                    != (version == PIECEWISE_CONE_ARCHIVE)):
+                raise ValueError('Unsupported finite conical Closest Point archive.')
+            if (version <= PIECEWISE_CYLINDER_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest,PIECEWISE_CYLINDER_CLOSEST)
+                    != (version == PIECEWISE_CYLINDER_ARCHIVE)):
+                raise ValueError('Unsupported finite cylindrical Closest Point archive.')
+            if (version <= ROUND_GUIDE_PATH_ARCHIVE
+                    and round_guide_path_archive_used(manifest) != (version == ROUND_GUIDE_PATH_ARCHIVE)):
+                raise ValueError('Unsupported Round Guide Path Sweep archive.')
+            if (version <= ROTARY_SECTOR_ARCHIVE
+                    and _uses_rotary_solid_sweep(manifest) != (version == ROTARY_SECTOR_ARCHIVE)):
+                raise ValueError('Unsupported Rotary Solid Sweep archive.')
+            if (version <= NATIVE_OPEN_LOFT_BORE_ARCHIVE
+                    and _uses_native_open_loft_bores(manifest) != (version == NATIVE_OPEN_LOFT_BORE_ARCHIVE)):
+                raise ValueError('Unsupported native Open Loft bore archive.')
+            if (version <= NATIVE_LOFT_BORE_ARCHIVE
+                    and _uses_native_loft_bores(manifest) != (version == NATIVE_LOFT_BORE_ARCHIVE)):
+                raise ValueError('Unsupported native Loft bore archive.')
+            if (version <= ELLIPTICAL_POLYGON_COMBINED_ARCHIVE
+                    and _uses_elliptical_polygon_combined(manifest) != (version == ELLIPTICAL_POLYGON_COMBINED_ARCHIVE)):
+                raise ValueError('Unsupported combined Elliptical Closed Polygon archive.')
+            if (version <= ELLIPTICAL_POLYGON_BORE_ARCHIVE
+                    and _uses_elliptical_polygon_bores(manifest) != (version == ELLIPTICAL_POLYGON_BORE_ARCHIVE)):
+                raise ValueError('Unsupported Elliptical Closed Polygon bore archive.')
+            if (version <= ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE
+                    and _uses_elliptical_polygon_correspondence(manifest)
+                    != (version == ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE)):
+                raise ValueError('Unsupported Elliptical Closed Polygon correspondence archive.')
+            if (version <= ELLIPTICAL_POLYGON_RING_ARCHIVE
+                    and _uses_elliptical_polygon_ring(manifest) != (version == ELLIPTICAL_POLYGON_RING_ARCHIVE)):
+                raise ValueError('Unsupported Elliptical Closed Polygon Loft archive.')
+            if (version <= CLOSED_POLYGON_RESAMPLE_ARCHIVE
+                    and _uses_closed_polygon_resample(manifest) != (version == CLOSED_POLYGON_RESAMPLE_ARCHIVE)):
+                raise ValueError('Unsupported Resampled Closed Polygon Loft archive.')
+            if (version <= CLOSED_POLYGON_MULTI_BORE_ARCHIVE
+                    and _uses_closed_polygon_multi_bore(manifest) != (version == CLOSED_POLYGON_MULTI_BORE_ARCHIVE)):
+                raise ValueError('Unsupported Closed Polygon Multi-Bore Loft archive.')
+            if (version <= CLOSED_POLYGON_CORNERS_ARCHIVE
+                    and _uses_closed_polygon_corners(manifest) != (version == CLOSED_POLYGON_CORNERS_ARCHIVE)):
+                raise ValueError('Unsupported Closed Polygon Corner Loft archive.')
+            if (version <= CLOSED_POLYGON_BORE_ARCHIVE
+                    and _uses_closed_polygon_bore(manifest) != (version == CLOSED_POLYGON_BORE_ARCHIVE)):
+                raise ValueError('Unsupported Closed Polygon Loft Bore archive.')
+            if (version <= CLOSED_POLYGON_RING_ARCHIVE
+                    and _uses_closed_polygon_ring(manifest) != (version == CLOSED_POLYGON_RING_ARCHIVE)):
+                raise ValueError('Unsupported Closed Polygon Loft archive.')
+            if (version <= SYNCHRONIZED_CURVED_RAIL_ARCHIVE
+                    and _uses_synchronized_rail(manifest) != (version == SYNCHRONIZED_CURVED_RAIL_ARCHIVE)):
+                raise ValueError('Unsupported Exact Synchronized Rail archive.')
+            if (version <= EXACT_PARALLEL_TWIST_ARCHIVE
+                    and _uses_exact_parallel_twist(manifest) != (version == EXACT_PARALLEL_TWIST_ARCHIVE)):
+                raise ValueError('Unsupported Exact Parallel Twist archive.')
+            if (version <= RATIONAL_RADIUS_ARCHIVE
+                    and _uses_rational_radius(manifest) != (version == RATIONAL_RADIUS_ARCHIVE)):
+                raise ValueError('Invalid rational spline varying-radius law archive version.')
+            required_round_archive = _round_profile_archive(manifest)
+            uses_paired_revolve = any(paired_revolve_limits_used(args)
+                                      for args in _feature_records(manifest, 'revolve'))
+            if version < required_round_archive:
+                raise ValueError('Invalid native round-rim Fillet archive version.')
+            if ((uses_paired_revolve and version < REVOLVE_PAIRED_LIMIT_ARCHIVE)
+                    or (version == REVOLVE_PAIRED_LIMIT_ARCHIVE and not uses_paired_revolve)):
+                raise ValueError('Invalid two finite Revolve stops archive version.')
+            if version in MODE_ARCHIVES and version != required_round_archive:
+                raise ValueError('Invalid native round-rim Fillet archive version.')
             if (version <= SPLINE_SURFACE_EXTRUDE_ARCHIVE
                     and _uses_spline_surface_extrude(manifest) != (version == SPLINE_SURFACE_EXTRUDE_ARCHIVE)):
                 raise ValueError('Unsupported spline Surface Extrude archive.')
+            if (version <= EXACT_SPLINE_SPLINE_SECTION_ARCHIVE
+                    and (_advanced_projection_archive_version(manifest) == EXACT_SPLINE_SPLINE_SECTION_ARCHIVE)
+                    != (version == EXACT_SPLINE_SPLINE_SECTION_ARCHIVE)):
+                raise ValueError('Unsupported Exact Spline Intersection archive.')
             if (version <= EXACT_EXTRUDED_FACE_SECTION_ARCHIVE
                     and (_advanced_projection_archive_version(manifest) == EXACT_EXTRUDED_FACE_SECTION_ARCHIVE)
                     != (version == EXACT_EXTRUDED_FACE_SECTION_ARCHIVE)):

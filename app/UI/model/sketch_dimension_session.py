@@ -668,6 +668,7 @@ class SketchDimensionSession:
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         state = graph.results[feature_id].constraint_status
+        display_index = None
         if index is None and dimension['kind'] == 'ellipse_axis_radius':
             _, axis, entity_index = dimension['entities'][0][1].split(':')
             _, params = self._sketch()
@@ -679,6 +680,15 @@ class SketchDimensionSession:
         if dimension.get('driven', False):
             dimension = {**dimension, 'value': measure_dimension(dimension, state)}
         last = None
+        shown = graph
+        original_data = graph.to_data()
+
+        def show(candidate):
+            nonlocal shown
+            if candidate is shown:
+                return
+            manager.render_history_sketch(candidate)
+            shown = candidate
 
         def reference_label():
             try:
@@ -717,32 +727,48 @@ class SketchDimensionSession:
             except (ValueError, RuntimeError) as exc:
                 if last is not None:
                     last = None
-                    manager.render_history_sketch(graph)
+                    show(graph)
                 if (may_offer and isinstance(exc, RebuildError) and exc.feature_id == feature_id
                         and isinstance(exc.__cause__, SketchConstraintConflict)):
                     label = reference_label()
                     if label is not None:
                         raise DimensionReferenceOffer('This value conflicts with the sketch constraints.', label) from exc
                 raise
-            manager.render_history_sketch(candidate)
+            # Merely opening an existing dimension or re-entering the same
+            # value must not destroy/rebuild all its VTK annotations.
+            if candidate.to_data() == original_data:
+                candidate = graph
+            show(candidate)
             last = key, candidate
             return candidate
 
         def finish(candidate):
             self.editing = False
             self.cancel_inline = None
-            if self.inline is not None:
+            owns_label = self.inline is not None and manager.history_dimension_editor_index == display_index
+            if owns_label:
                 manager.history_dimension_editor_index = None
+                if manager.history_edit_id == feature_id:
+                    if (text := manager.history_dimension_text.get(display_index)) is not None:
+                        text.SetVisibility(True)
             if self.standalone and manager.sketch_modifier is self:
                 manager.sketch_modifier = None
             if manager.history_edit_id != feature_id or manager.history_edit_graph is not graph:
+                if owns_label and manager.history_edit_id == feature_id:
+                    manager.plotter.render()
                 return False
-            if candidate is not None:
-                if self.inline is not None and candidate.to_data() != graph.to_data():
+            if candidate is not None and candidate is not graph:
+                if self.inline is not None:
                     manager.record_sketch_constraint_change(candidate)
                 manager.history_edit_graph = candidate
                 manager.history_selection = None
-            manager.render_history_sketch()
+                manager.render_history_sketch()
+            elif self.inline is not None and shown is graph:
+                # The editor temporarily hid only the edited label. No
+                # candidate geometry is on screen, so restore that one prop.
+                manager.plotter.render()
+            else:
+                manager.render_history_sketch()
             manager.status_callback('Dimension updated.' if candidate is not None else
                                     self.prompt() if not self.standalone else 'Dimension edit cancelled.')
             return candidate is not None

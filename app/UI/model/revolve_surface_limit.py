@@ -1,5 +1,6 @@
 """Finite associative surface stop for a revolution; native solid partition."""
 from collections import defaultdict
+from dataclasses import dataclass
 import math
 
 import build123d as cad
@@ -12,6 +13,7 @@ from OCP.TopoDS import TopoDS
 REVOLVE_SURFACE_LIMIT_ARCHIVE=358
 REVOLVE_SHELL_LIMIT_ARCHIVE=392
 REVOLVE_SHELL_LIMIT='surface_shell'
+REVOLVE_PAIRED_LIMIT_ARCHIVE = 523
 
 
 def surface_limit_id(selection):
@@ -36,6 +38,24 @@ def revolve_shell_limit_used(args):
         surface_limit_id(selection)
         return True
     return False
+
+
+def paired_revolve_limit_ids(args):
+    if 'opposite_target' not in args:
+        return None
+    if ('second_angle' in args or 'component_revolve_scope' in args
+            or args.get('full_revolution', False) is not False
+            or type(args.get('reverse', False)) is not bool):
+        raise ValueError('Two finite Revolve stops require an unscoped partial revolution without numeric angles.')
+    first = surface_limit_id(args.get('target'))
+    opposite = surface_limit_id(args['opposite_target'])
+    if first == opposite:
+        raise ValueError('Choose two different finite stopping surfaces for the two Revolve sides.')
+    return first, opposite
+
+
+def paired_revolve_limits_used(args):
+    return paired_revolve_limit_ids(args) is not None
 
 
 def exact_revolve_shell(surface):
@@ -116,7 +136,17 @@ def same_visible_revolve_frontier(stock, native, in_front, behind):
     return solid_hit is not None and native_hit is not None and abs(solid_hit - native_hit) <= 2.e-7
 
 
-def revolve_to_finite_surface(profile,axis,surface,reverse):
+@dataclass(frozen=True)
+class _FiniteRevolveSpan:
+    solid: cad.Solid
+    caps: tuple[cad.Face, ...]
+
+
+def revolve_to_finite_surface(profile, axis, surface, reverse):
+    return _finite_revolve_span(profile, axis, surface, reverse).solid
+
+
+def _finite_revolve_span(profile, axis, surface, reverse):
     """Keep the uniquely connected first sector of a finite split revolution.
 
     A finite surface must actually separate the whole profile sweep: an
@@ -190,6 +220,48 @@ def revolve_to_finite_surface(profile,axis,surface,reverse):
                 caps.append(item)
         if not caps:
             raise ValueError('The finite stopping surface did not produce a verified cut interface.')
-        return tool
+        return _FiniteRevolveSpan(tool, tuple(caps))
     except Standard_Failure as error:
         raise ValueError('OpenCascade could not resolve the finite revolution stop.') from error
+
+
+def revolve_between_finite_surfaces(profile, axis, forward, backward, reverse=False):
+    """Certify two independently stopped spans meeting only at the start."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Fuse
+    from UI.model.solid_sweep_translation import _native_boolean
+    from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
+
+    valid = (SurfaceBody, SewnSurfaceBody)
+    if type(reverse) is not bool or not isinstance(forward, valid) or not isinstance(backward, valid):
+        raise ValueError('Choose two different finite stopping surfaces for the two Revolve sides.')
+    a = forward.face if isinstance(forward, SurfaceBody) else forward.shell
+    b = backward.face if isinstance(backward, SurfaceBody) else backward.shell
+    if a.is_same(b):
+        raise ValueError('Choose two different finite stopping surfaces for the two Revolve sides.')
+    left = _finite_revolve_span(profile, axis, forward, reverse)
+    right = _finite_revolve_span(profile, axis, backward, not reverse)
+    try:
+        # Distinct stop entries may still produce the same or crossing cut
+        # frontier. Do not silently form a closed or overlapping revolution.
+        if any(f.distance_to(g) <= 1.e-7 for f in left.caps for g in right.caps):
+            raise ValueError('The two finite Revolve end caps meet or cross.')
+        expected_volume = left.solid.volume+right.solid.volume
+        shared = _native_boolean(left.solid, (right.solid,), BRepAlgoAPI_Common)
+        if any(solid.volume > 1.e-8 for solid in shared.solids()):
+            raise ValueError('The two finite Revolve sides overlap.')
+        total = _native_boolean(left.solid, (right.solid,), BRepAlgoAPI_Fuse)
+    except Standard_Failure as error:
+        raise ValueError('Could not verify the two exact finite Revolve sides.') from error
+    solids = tuple(total.solids())
+    if (len(solids) != 1 or not solids[0].is_valid
+            or not math.isclose(solids[0].volume, expected_volume, rel_tol=2.e-7, abs_tol=1.e-7)):
+        raise ValueError('The two finite Revolve sides must join through the complete starting profile.')
+    exterior = tuple(solids[0].faces())
+    for original_cap in (*left.caps, *right.caps):
+        # Both authored stops, including every member of a shell cap, must
+        # survive in the exterior; a successful fuse alone is insufficient.
+        area = sum(member.area for face in exterior
+                   for member in _native_boolean(original_cap, (face,), BRepAlgoAPI_Common).faces())
+        if not math.isclose(area, original_cap.area, rel_tol=2.e-7, abs_tol=1.e-7):
+            raise ValueError('The combined Revolve lost part of an exact finite stop.')
+    return solids[0]
