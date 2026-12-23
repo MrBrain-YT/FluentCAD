@@ -142,6 +142,56 @@ class ShellLanguageControlsTest(unittest.TestCase):
         self.assertEqual(ui.settings.value('preferences/recovery_interval', type=int), 17)
         self.assertEqual(ui.settings.value('preferences/language', type=str), 'English')
 
+    def test_graphics_driver_setting_persists_only_after_apply_and_does_not_change_live_session(self):
+        from UI.graphics_driver import (DRIVER_SETTING, GraphicsDriverSession,
+                                        SOFTWARE_DRIVER, SYSTEM_DRIVER, driver_preference)
+        ui = self.owner()
+        ui.apply_preferences = Mock()
+        active = GraphicsDriverSession('linux', {'DISPLAY': ':2'}, _has_software=True)
+        ui.window.fluentcad_graphics_driver = active
+
+        canceled = self.preferences(ui)
+        field = canceled.graphics_driver_field
+        self.assertEqual(field.currentData(), SYSTEM_DRIVER)
+        self.assertTrue(field.isEnabled())
+        field.setCurrentIndex(field.findData(SOFTWARE_DRIVER))
+        self.assertIn('Restart FluentCAD', canceled._driver_note.text())
+        canceled.reject()
+        self.assertFalse(ui.settings.contains(DRIVER_SETTING))
+
+        dialog = self.preferences(ui)
+        field = dialog.graphics_driver_field
+        field.setCurrentIndex(field.findData(SOFTWARE_DRIVER))
+        ui.shell_language.configure('Russian', True)
+        self.assertEqual(field.currentData(), SOFTWARE_DRIVER)
+        self.assertEqual(field.currentText(), 'Программный OpenGL (Mesa)')
+        self.assertIn('Перезапустите FluentCAD', dialog._driver_note.text())
+        self.assertTrue(dialog.apply())
+        self.assertEqual(active.active_driver, SYSTEM_DRIVER)
+        self.assertEqual(driver_preference(QtCore.QSettings(self.settings_path, QtCore.QSettings.IniFormat)),
+                         SOFTWARE_DRIVER)
+        dialog.reset_page('graphics')
+        self.assertTrue(dialog.apply())
+        self.assertEqual(driver_preference(ui.settings), SYSTEM_DRIVER)
+
+    def test_unavailable_driver_remains_saved_until_explicit_graphics_reset(self):
+        from UI.graphics_driver import (DRIVER_SETTING, GraphicsDriverSession,
+                                        SOFTWARE_DRIVER, SYSTEM_DRIVER, driver_preference)
+        ui = self.owner()
+        ui.apply_preferences = Mock()
+        ui.settings.setValue(DRIVER_SETTING, SOFTWARE_DRIVER)
+        ui.window.fluentcad_graphics_driver = GraphicsDriverSession('win32', {}, pending_unavailable=True)
+        dialog = self.preferences(ui)
+        field = dialog.graphics_driver_field
+        self.assertFalse(field.isEnabled())
+        self.assertEqual(field.count(), 1)
+        self.assertIn('unavailable at launch', dialog._driver_note.text())
+        self.assertTrue(dialog.apply())
+        self.assertEqual(driver_preference(ui.settings), SOFTWARE_DRIVER)
+        dialog.reset_page('graphics')
+        self.assertTrue(dialog.apply())
+        self.assertEqual(driver_preference(ui.settings), SYSTEM_DRIVER)
+
     def test_russian_filters_keep_serialized_ids_and_browser_names_reopen_verbatim(self):
         ui = self.owner()
         plotter = pv.Plotter(off_screen=True)

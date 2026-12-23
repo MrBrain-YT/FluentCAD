@@ -98,7 +98,7 @@ def _profile(body, faces, first, second, tolerance):
     return PrismaticStock(body, tuple(faces), (first, second), tuple(lower_groups), normal, height, tolerance)
 
 
-def verified_uniform_prism(body, selected, *, side_walls=False):
+def verified_uniform_prism(body, selected, *, side_walls=False, cap_witnesses=None):
     """Return one oriented isolated stock and indices of the original picks."""
     if not body.is_valid or len(body.shells()) != 1 or not 1 <= len(selected) <= _MAX_FACES:
         raise ValueError('Choose complete through-opening walls or the end caps of one solid.')
@@ -123,6 +123,20 @@ def verified_uniform_prism(body, selected, *, side_walls=False):
     caps = [i for i, face in enumerate(faces) if face.geom_type == cad.GeomType.PLANE
             and 1 <= len(face.inner_wires()) <= _MAX_OPENINGS]
     tol = max(1.e-7, 1.e-9 * stock.bounding_box().size.length)
+    if cap_witnesses is not None:
+        if not side_walls or len(cap_witnesses) != 2:
+            raise ValueError('Two exact witnesses are required for the uniform stock caps.')
+        hits = [tuple(i for i, face in enumerate(originals) if face.is_same(witness))
+                for witness in cap_witnesses]
+        if any(len(group) != 1 for group in hits):
+            raise ValueError('The reviewed end caps no longer belong uniquely to the stock.')
+        first, second = (group[0] for group in hits)
+        if first == second or {first, second} & wanted or any(faces[i].geom_type != cad.GeomType.PLANE for i in (first, second)):
+            raise ValueError('Choose lateral supports distinct from the original planar end caps.')
+        proof = _profile(stock, faces, first, second, tol) or _profile(stock, faces, second, first, tol)
+        if proof is None:
+            raise ValueError('The reviewed end caps do not bound one exact uniform extrusion.')
+        return proof, wanted
     if side_walls and not caps:
         # A non-pierced candidate must identify exactly one extrusion axis
         # from the unsplit caps and selected original wall supports.

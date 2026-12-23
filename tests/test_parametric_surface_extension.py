@@ -26,8 +26,10 @@ from UI.model.ActionManager import ActionManager
 from UI.model.bezier_surface import BEZIER_SURFACE_KIND, bezier_surface
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.parametric_surface_extension import (
-    EXTEND_PARAMETRIC_SURFACE_KIND, PARAMETRIC_SURFACE_EXTEND_VERSION, TRIM_PARAMETRIC_SURFACE_KIND,
-    extend_parametric_surface, parametric_extension_edges, parametric_extension_strip,
+    EXTEND_PARAMETRIC_SURFACE_KIND, MULTI_SURFACE_EXTENSION, MULTI_SURFACE_EXTENSION_ARCHIVE,
+    PARAMETRIC_SURFACE_EXTEND_VERSION, TRIM_PARAMETRIC_SURFACE_KIND,
+    extend_parametric_edges, extend_parametric_surface, parametric_extension_edges,
+    parametric_extension_strip, parametric_extension_strips,
     parametric_trim_edges, trim_parametric_surface,
 )
 from UI.model.snapshot import load_snapshot, save_snapshot
@@ -54,6 +56,75 @@ def same_support(a, b):
 
 
 class ParametricSurfaceModelTest(unittest.TestCase):
+    def test_all_four_distances_use_original_chart_and_preview_covers_corners_once(self):
+        basis = BRep_Tool.Surface_s(bezier_surface(BEZIER).face.wrapped)
+        bspline = GeomConvert.SurfaceToBSplineSurface_s(basis)
+        face = cad.Face(BRepBuilderAPI_MakeFace(bspline, 0., 1., 0., 1., 1.e-7).Face())
+        transformed = SurfaceBody(-face.moved(cad.Location((6., 8., -3.), (-22., 14., 31.))))
+        for source in (bezier_surface(BEZIER), transformed):
+            trimmed = trim_parametric_surface(source, FRACTIONS)
+            before = _brep(trimmed.face)
+            rows = [{'side': side, 'distance': d}
+                    for side, d in zip(('u_min', 'u_max', 'v_min', 'v_max'), (1.2, 2.4, .75, .9), strict=True)]
+            result = extend_parametric_edges(trimmed, list(reversed(rows)))
+            actual = BRepTools.UVBounds_s(result.face.wrapped)
+            self.assertTrue(same_support(source, result))
+            self.assertEqual(source.face.wrapped.Orientation(), result.face.wrapped.Orientation())
+            for index, row in enumerate(rows):
+                single = extend_parametric_surface(trimmed, row['side'], row['distance'])
+                self.assertAlmostEqual(actual[index], BRepTools.UVBounds_s(single.face.wrapped)[index], places=9)
+            strips = parametric_extension_strips(trimmed, result, rows)
+            self.assertEqual(len(strips), 4)
+            self.assertAlmostEqual(sum(strip.area for strip in strips) + trimmed.face.area, result.face.area, places=6)
+            a, b, _, _ = actual
+            expected = ((a, FRACTIONS[0], actual[2], actual[3]),
+                        (FRACTIONS[1], b, actual[2], actual[3]),
+                        (FRACTIONS[0], FRACTIONS[1], actual[2], FRACTIONS[2]),
+                        (FRACTIONS[0], FRACTIONS[1], FRACTIONS[3], actual[3]))
+            for strip, gap in zip(strips, expected, strict=True):
+                np.testing.assert_allclose(BRepTools.UVBounds_s(strip.wrapped), gap, atol=1.e-9)
+            self.assertEqual(before, _brep(trimmed.face))
+
+    def test_multi_edge_extension_preserves_exact_hole_wires_and_refuses_unavailable_limits(self):
+        from test_restore_spline_domain import holed
+
+        source = SurfaceBody(holed(True))
+        rows = [{'side': 'u_min', 'distance': .6}, {'side': 'v_max', 'distance': .8}]
+        result = extend_parametric_edges(source, rows, preserve_holes=True)
+        strips = parametric_extension_strips(source, result, rows, preserve_holes=True)
+        self.assertAlmostEqual(source.face.area + sum(strip.area for strip in strips), result.face.area, places=6)
+        self.assertEqual(len(result.face.inner_wires()), 2)
+        for hole in source.face.inner_wires():
+            self.assertEqual(sum((other.center() - hole.center()).length < 1.e-7
+                                 and abs(other.length - hole.length) < 1.e-7 for other in result.face.inner_wires()), 1)
+        for invalid in ([rows[0], rows[0]], [rows[0], {**rows[1], 'distance': 50.}], [rows[0]]):
+            with self.assertRaises(ValueError):
+                extend_parametric_edges(source, invalid, preserve_holes=True)
+
+    def test_multi_edge_archive_replays_per_edge_expressions(self):
+        graph, _, trim = source_graph()
+        rows = [{'side': 'u_min', 'distance': 'reach'}, {'side': 'v_max', 'distance': 1.}]
+        feature = Feature.create('Extend two edges', EXTEND_PARAMETRIC_SURFACE_KIND, {MULTI_SURFACE_EXTENSION: rows}, trim.id)
+        graph = graph.inserting(len(graph.features), [feature])
+        with tempfile.TemporaryDirectory() as loc:
+            path, old = Path(loc, 'multi-extend.fcad'), Path(loc, 'old.fcad')
+            save_snapshot(path, None, [], [], feature_graph=graph)
+            with ZipFile(path) as a, ZipFile(old, 'w') as b:
+                data = json.loads(a.read('manifest.json'))
+                self.assertEqual(data['version'], MULTI_SURFACE_EXTENSION_ARCHIVE)
+                data['version'] = PARAMETRIC_SURFACE_EXTEND_VERSION
+                for item in a.namelist():
+                    b.writestr(item, json.dumps(data) if item == 'manifest.json' else a.read(item))
+            with self.assertRaisesRegex(ValueError, 'native surface'):
+                load_snapshot(old)
+            opened = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(opened.feature_step(feature.id), feature)
+        a = BRepTools.UVBounds_s(opened.results[feature.id].face.wrapped)
+        opened.set_parameters({'reach': '2'})
+        b = BRepTools.UVBounds_s(opened.results[feature.id].face.wrapped)
+        self.assertLess(b[0], a[0])
+        np.testing.assert_allclose(a[1:], b[1:], atol=1.e-9)
+
     def test_exact_native_trim_and_all_four_extensions_preserve_spline_support(self):
         surface = bezier_surface(BEZIER)
         original = _brep(surface.face)
@@ -210,6 +281,45 @@ class ParametricSurfaceViewportTest(unittest.TestCase):
         self.assertTrue(same_support(graph.results[self.trim.id], graph.results[step.id]))
         self.assertFalse('parametric-surface-range-preview' in self.plotter.actors)
         self.assertFalse('parametric-surface-edge-preview' in self.plotter.actors)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertEqual(self.manager.parametric_graph.to_data(), self.graph.to_data())
+
+    def test_multi_edge_preview_apply_reopen_and_undo(self):
+        def review(dialog):
+            dialog.multi_toggle.setChecked(True)
+            for name in ('u_min', 'v_max'):
+                dialog.multi_fields[name][0].setChecked(True)
+            self.assertTrue(dialog.multi_fields['u_min'][1].apply_input('reach'))
+            dialog.multi_fields['v_max'][1].setValue(.75)
+            self.assertTrue(dialog.refresh(), dialog.message.text())
+            self.assertEqual(len(dialog.face.faces()), 2)
+            self.assertEqual(len(dialog.preview_edges()), 2)
+            self.assertFalse(self.plotter.actors['parametric-surface-edge-preview'].GetPickable())
+            self.assertIs(self.manager.parametric_graph, self.graph)
+            dialog.accept()
+            return dialog.result()
+
+        self.owner.exec_viewport_tool.side_effect = review
+        self.assertTrue(self.owner.open_extend_spline_edge(surface_id=self.trim.id))
+        graph = self.manager.parametric_graph
+        step = graph.features[-1]
+        self.assertEqual(step.parameters[MULTI_SURFACE_EXTENSION],
+                         [{'side': 'u_min', 'distance': 'reach'}, {'side': 'v_max', 'distance': .75}])
+
+        def reopen(dialog):
+            self.assertTrue(dialog.multi_toggle.isChecked())
+            self.assertTrue(dialog.multi_fields['u_min'][0].isChecked())
+            self.assertTrue(dialog.multi_fields['v_max'][0].isChecked())
+            self.assertTrue(dialog.refresh(), dialog.message.text())
+            dialog.multi_fields['v_max'][0].setChecked(False)
+            self.assertFalse(dialog.refresh())
+            dialog.reject()
+            return dialog.result()
+
+        self.owner.exec_viewport_tool.side_effect = reopen
+        self.assertFalse(self.owner.open_parametric_surface_range(edit_id=step.id))
+        self.assertIs(self.manager.parametric_graph, graph)
         self.assertEqual(len(self.manager.graph_undo), 1)
         self.assertTrue(self.manager.undo_solid())
         self.assertEqual(self.manager.parametric_graph.to_data(), self.graph.to_data())

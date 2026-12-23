@@ -4,8 +4,11 @@ from collections import defaultdict
 
 from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
 from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
-from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT
-from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT
+from UI.model.spline_iso_vector import (
+    CONIC_SPLINE_CHARTS, CONIC_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_CHARTS, CURVES_SPLINE_OPENINGS_SPLIT,
+    RATIONAL_SPLINE_SPLIT, SPLINE_ISO_SPLIT, WEIGHTED_SPLINE_SPLIT,
+)
+from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT
 
 from UI.model.round_surface_support import ANALYTIC_CLOSEST
 from UI.model.split_face import apply_face_patches, prepare_face_patches, split_face_tools
@@ -18,8 +21,8 @@ MAX_GROUPS = 12
 MAX_GROUP_FACES = 32
 MAX_GROUP_TOOLS = 64
 _FLAGS = (ANALYTIC_CLOSEST, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,
-          'split_reverse_vector', CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT)
-_FIELDS = frozenset(('faces', 'tools', 'split_projection', 'split_axis', *_FLAGS))
+          'split_reverse_vector', CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT, MERIDIAN_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT, RATIONAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT)
+_FIELDS = frozenset(('faces', 'tools', 'split_projection', 'split_axis', CONIC_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_SPLIT, *_FLAGS))
 
 
 def _validate_groups(rows, *, minimum=2):
@@ -30,7 +33,9 @@ def _validate_groups(rows, *, minimum=2):
         if (not isinstance(row, dict) or set(row) - _FIELDS or not {'faces', 'tools'} <= set(row)
                 or not isinstance(row['faces'], list) or not row['faces'] or any(
                     not isinstance(target, dict) or target.get('kind') != 'face' for target in row['faces'])
-                or any(row[key] is not True for key in _FLAGS if key in row)):
+                or any(row[key] is not True for key in _FLAGS if key in row)
+                or CONIC_SPLINE_SPLIT in row and row[CONIC_SPLINE_SPLIT] not in CONIC_SPLINE_CHARTS
+                or CURVES_SPLINE_OPENINGS_SPLIT in row and row[CURVES_SPLINE_OPENINGS_SPLIT] not in CURVES_SPLINE_OPENINGS_CHARTS):
             raise ValueError('Invalid reviewed Split Face group settings.')
         faces += len(row['faces'])
         tools += len(split_face_tools(row))
@@ -67,7 +72,13 @@ def group_options(row):
             'closest_round_curves':row.get(CLOSEST_ROUND_CURVES_SPLIT,False),
             'generated_vector':row.get(GENERATED_VECTOR_SPLIT,False),
             'generated_closest':row.get(GENERATED_CLOSEST_SPLIT,False),
-            'spline_iso_vector':row.get(SPLINE_ISO_SPLIT,False)}
+            'spline_iso_vector':row.get(SPLINE_ISO_SPLIT,False),
+            'meridian_splines': row.get(MERIDIAN_SPLINE_SPLIT, False),
+            'equatorial_splines': row.get(EQUATORIAL_SPLINE_SPLIT, False),
+            'rational_spline_vector': row.get(RATIONAL_SPLINE_SPLIT, False),
+            'weighted_spline_vector': row.get(WEIGHTED_SPLINE_SPLIT, False),
+            'conic_spline_chart': row.get(CONIC_SPLINE_SPLIT),
+            'opened_spline_chart': row.get(CURVES_SPLINE_OPENINGS_SPLIT)}
 
 
 def review_split_face_groups(source, source_id, names, rows, results, *, draft=False, number=None, include_patches=False):

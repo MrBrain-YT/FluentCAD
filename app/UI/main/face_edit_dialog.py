@@ -18,16 +18,19 @@ from UI.model.geometry_references import make_reference
 from UI.model.heal_face_partitions import HEAL_PARTITIONS
 from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS
 from UI.model.heal_blind_pockets import HEAL_BLIND_POCKETS, HEAL_CURVED_MOUTHS
+from UI.model.heal_native_through import HEAL_CURVED_THROUGH, HEAL_NATIVE_THROUGH
 from UI.model.heal_partitioned_mouth import HEAL_PARTITIONED_MOUTHS
 from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_POCKETS,MOVE_CURVED_BLIND_GROUPS
 from UI.model.move_blind_pockets import MOVE_BLIND_POCKETS,MOVE_BLIND_POCKET_GROUPS
 from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS
+from UI.model.move_native_through import MOVE_NATIVE_THROUGH, MOVE_NATIVE_THROUGH_GROUPS, NATIVE_THROUGH_CURVED_MOVE, NATIVE_THROUGH_ROTATION
 from UI.model.move_face_groups import (
     MAX_MOVE_GROUPS, MOTION_VECTORS, MOVE_FACE_GROUPS, MOVE_OPENING_GROUPS, move_group_records,
 )
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT
 from UI.model.prismatic_side_walls import PRISMATIC_SIDE_WALLS
+from UI.model.offset_tapered_passages import TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_STOCK_MOVE, TAPERED_PASSAGE_WALL_REPLACEMENT
 from UI.model.stepped_round_offsets import STEPPED_ROUND_REPLACEMENT
 from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT
 from UI.model.replace_round_prism_cap import ROUND_PRISMATIC_CAP,round_prism_cap_pair
@@ -71,9 +74,9 @@ class FaceEditDialog(QtWidgets.QDialog):
         if editing and self.replacing:
             coordinated = saved.get(COORDINATED_REPLACEMENT, False) is True
             for row in replacement_sets(saved):
-                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated or DUAL_CAP_REPLACEMENT in saved or PRISMATIC_SIDE_WALLS in saved or STEPPED_ROUND_REPLACEMENT in saved or {SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}.intersection(row))
+                targets = self._reopen_target_set(row['target_faces'], pinned=coordinated or DUAL_CAP_REPLACEMENT in saved or PRISMATIC_SIDE_WALLS in saved or STEPPED_ROUND_REPLACEMENT in saved or {TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_WALL_REPLACEMENT}.intersection(saved) or {SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}.intersection(row))
                 replacement = row['replacement']
-                if (coordinated or STEPPED_ROUND_REPLACEMENT in saved or {SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}.intersection(row)) and replacement is not None:
+                if (coordinated or STEPPED_ROUND_REPLACEMENT in saved or {TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_WALL_REPLACEMENT}.intersection(saved) or {SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}.intersection(row)) and replacement is not None:
                     try:
                         replacement_geometry(replacement, self.source, self.source_id, self.names,
                                              self.prefix.results, pinned=True)
@@ -94,7 +97,7 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.seeds = self._reopen_target_set(saved.get('target_faces'),
                                                 pinned=any(saved.get(flag) is True for flag in
                                                            (HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,
-                                                            HEAL_BLIND_POCKETS,PRISMATIC_SIDE_WALLS,HEAL_ADVANCED_PARTITIONS)))
+                                                            HEAL_BLIND_POCKETS,MOVE_NATIVE_THROUGH,TAPERED_PASSAGE_STOCK_MOVE,PRISMATIC_SIDE_WALLS,HEAL_ADVANCED_PARTITIONS)))
         else:
             self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
             self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
@@ -140,6 +143,12 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.stepped_round.setChecked(saved.get(STEPPED_ROUND_REPLACEMENT,False) is True)
         form.addRow('',self.stepped_round)
         form.setRowVisible(self.stepped_round,self.replacing)
+        self.tapered_cap_replace = QtWidgets.QCheckBox(tr('Preserve tapered cap passages'))
+        self.tapered_cap_replace.setToolTip(tr('Replace planar caps or exterior walls while keeping exact cylindrical, conical and stepped passages.'))
+        self.tapered_cap_replace.setChecked(any(saved.get(flag) is True for flag in (
+            TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_WALL_REPLACEMENT)))
+        form.addRow('', self.tapered_cap_replace)
+        form.setRowVisible(self.tapered_cap_replace, self.replacing)
         self.set_list = EdgeSetList(tr('Move Faces' if self.moving else 'Replace Face'),
                                     tr('Transform' if self.moving else 'Replacement'), self, entity='face',
                                     translate=tr, row_label=lambda i,n: tr('{index}: {count} faces').format(index=i,count=n))
@@ -205,6 +214,16 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.heal_openings.setToolTip(tr('Select all walls of each through opening to close. Other openings are kept.'))
         form.addRow('', self.heal_openings)
         form.setRowVisible(self.heal_openings, self.healing)
+        self.heal_native_through = QtWidgets.QCheckBox(tr('Allow stepped or branching passages'))
+        self.heal_native_through.setChecked(saved.get(HEAL_NATIVE_THROUGH, False) is True)
+        self.heal_native_through.setToolTip(tr('Recover the exact void from all its walls and complete planar mouth loops.'))
+        form.addRow('', self.heal_native_through)
+        form.setRowVisible(self.heal_native_through, self.healing and self.heal_openings.isChecked())
+        self.heal_curved_through = QtWidgets.QCheckBox(tr('Allow curved passage mouths'))
+        self.heal_curved_through.setChecked(saved.get(HEAL_CURVED_THROUGH, False) is True)
+        form.addRow('', self.heal_curved_through)
+        form.setRowVisible(self.heal_curved_through, self.healing and self.heal_openings.isChecked()
+                           and self.heal_native_through.isChecked())
         self.heal_blind = QtWidgets.QCheckBox(tr('Close Complete Blind Pockets'))
         self.heal_blind.setChecked(saved.get(HEAL_BLIND_POCKETS, False) is True)
         self.heal_blind.setToolTip(tr('Select all walls and the floor of a blind pocket, not its mouth face.'))
@@ -222,10 +241,25 @@ class FaceEditDialog(QtWidgets.QDialog):
         form.addRow('',self.heal_partitioned)
         form.setRowVisible(self.heal_partitioned,self.healing and self.heal_blind.isChecked())
         self.move_openings = QtWidgets.QCheckBox(tr('Move Complete Through Openings'))
-        self.move_openings.setChecked(saved.get(MOVE_THROUGH_OPENINGS, False) is True or MOVE_OPENING_GROUPS in saved)
+        self.move_openings.setChecked(saved.get(MOVE_THROUGH_OPENINGS, False) is True or any(flag in saved for flag in (MOVE_OPENING_GROUPS, MOVE_NATIVE_THROUGH, MOVE_NATIVE_THROUGH_GROUPS)))
         self.move_openings.setToolTip(tr('Move all walls of each picked opening together in the cap plane.'))
         form.addRow('', self.move_openings)
         form.setRowVisible(self.move_openings, self.moving)
+        self.move_native_through = QtWidgets.QCheckBox(tr('Move stepped or branching passages'))
+        self.move_native_through.setChecked(MOVE_NATIVE_THROUGH in saved or MOVE_NATIVE_THROUGH_GROUPS in saved)
+        self.move_native_through.setToolTip(tr('Translate all passage walls together, parallel to every planar mouth.'))
+        form.addRow('', self.move_native_through)
+        form.setRowVisible(self.move_native_through, self.moving and self.move_openings.isChecked())
+        self.curved_native_move = QtWidgets.QCheckBox(tr('Preserve curved passage mouths'))
+        self.curved_native_move.setChecked(saved.get(NATIVE_THROUGH_CURVED_MOVE, False) is True)
+        form.addRow('', self.curved_native_move)
+        form.setRowVisible(self.curved_native_move, self.moving and self.move_openings.isChecked()
+                           and self.move_native_through.isChecked())
+        self.rotate_native_through = QtWidgets.QCheckBox(tr('Allow rotation preserving mouth supports'))
+        self.rotate_native_through.setChecked(saved.get(NATIVE_THROUGH_ROTATION, False) is True)
+        form.addRow('', self.rotate_native_through)
+        form.setRowVisible(self.rotate_native_through, self.moving and self.move_openings.isChecked()
+                           and self.move_native_through.isChecked())
         self.move_blind=QtWidgets.QCheckBox(tr('Move Complete Blind Pockets'))
         self.move_blind.setChecked(any(key in saved for key in (MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,MOVE_BLIND_POCKET_GROUPS,MOVE_CURVED_BLIND_GROUPS)))
         self.move_blind.setToolTip(tr('Move all walls and the floor of a blind cavity in its original mouth plane.'))
@@ -236,6 +270,11 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.move_curved_blind.setChecked(MOVE_CURVED_BLIND_POCKETS in saved or MOVE_CURVED_BLIND_GROUPS in saved)
         form.addRow('',self.move_curved_blind)
         form.setRowVisible(self.move_curved_blind,self.moving and self.move_blind.isChecked())
+        self.tapered_stock_move = QtWidgets.QCheckBox(tr('Move stock faces around tapered passages'))
+        self.tapered_stock_move.setToolTip(tr('Move exterior supports while keeping the exact passage axes and profile.'))
+        self.tapered_stock_move.setChecked(saved.get(TAPERED_PASSAGE_STOCK_MOVE, False) is True)
+        form.addRow('', self.tapered_stock_move)
+        form.setRowVisible(self.tapered_stock_move, self.moving)
         self.motion = {}
         for key, label in (('translation', 'Translate XYZ'), ('rotation', 'Rotate XYZ'), ('pivot', 'Pivot XYZ')):
             if not self.moving:
@@ -290,16 +329,23 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.prismatic.toggled.connect(self.refresh)
         self.coordinated.toggled.connect(self.refresh)
         self.stepped_round.toggled.connect(self.refresh)
+        self.tapered_cap_replace.toggled.connect(self.refresh)
         self.heal_partitions.toggled.connect(self.healing_mode_changed)
         self.heal_advanced_seams.toggled.connect(self.refresh)
         self.heal_openings.toggled.connect(self.healing_mode_changed)
+        self.heal_native_through.toggled.connect(self.refresh)
+        self.heal_curved_through.toggled.connect(self.refresh)
         self.heal_blind.toggled.connect(self.healing_mode_changed)
         self.heal_curved.toggled.connect(self.refresh)
         self.heal_partitioned.toggled.connect(self.refresh)
-        self.move_openings.toggled.connect(lambda checked:self._exclusive_move_mode(self.move_blind,checked))
+        self.move_openings.toggled.connect(lambda checked: self._exclusive_move_mode(self.move_blind, checked))
+        self.move_native_through.toggled.connect(self.refresh)
+        self.rotate_native_through.toggled.connect(self.refresh)
+        self.curved_native_move.toggled.connect(self.refresh)
         self.move_blind.toggled.connect(lambda checked:self._exclusive_move_mode(self.move_openings,checked))
         self.move_curved_blind.toggled.connect(self.refresh)
         self.prismatic_sides.toggled.connect(self.prismatic_sides_changed)
+        self.tapered_stock_move.toggled.connect(self.stock_move_changed)
         self.replacement.currentIndexChanged.connect(self.replacement_changed)
         self.result_preview.toggled.connect(self.refresh)
         self.refresh()
@@ -315,9 +361,16 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.review_required = True
             return set()
 
+    def stock_move_changed(self, enabled):
+        if enabled:
+            for field in (self.move_blind, self.move_openings, self.prismatic_sides):
+                with QtCore.QSignalBlocker(field):
+                    field.setChecked(False)
+        self.refresh()
+
     def prismatic_sides_changed(self, enabled):
         if enabled:
-            for field in (self.coordinated,self.move_openings,self.move_blind,self.prismatic):
+            for field in (self.coordinated,self.move_openings,self.move_blind,self.prismatic,self.tapered_stock_move):
                 with QtCore.QSignalBlocker(field):
                     field.setChecked(False)
         self.refresh()
@@ -471,6 +524,17 @@ class FaceEditDialog(QtWidgets.QDialog):
     def parameters(self):
         if self.replacing:
             self._save_active_set()
+            if self.tapered_cap_replace.isChecked():
+                records, walls = [], False
+                for group in self.face_sets:
+                    indices = self._group_indices(group)
+                    if len(indices) != 1 or group['replacement'] is None:
+                        raise ValueError('Choose one target cap and a parallel replacement in each set.')
+                    walls |= not bool(self.topology.faces[indices[0]].inner_wires())
+                    records.append({'target_faces': self._target_references(indices, pinned=True),
+                                    'replacement': self._replacement_for_mode(group['replacement'], True),
+                                    'extend_replacement': group['extend']})
+                return {'replacement_sets': records, TAPERED_PASSAGE_WALL_REPLACEMENT if walls else TAPERED_PASSAGE_REPLACEMENT: True}
             turned=self.stepped_round.isChecked()
             walls = self.prismatic_sides.isChecked() and not turned
             coordinated = self.coordinated.isChecked() and not walls and not turned
@@ -533,10 +597,16 @@ class FaceEditDialog(QtWidgets.QDialog):
             result = {MOVE_FACE_GROUPS: [
                 {'target_faces':self._target_references(self._group_indices(group), pinned=True), **group['motion']}
                 for group in self.face_sets]}
-            if self.prismatic_sides.isChecked():
+            if self.tapered_stock_move.isChecked():
+                result[TAPERED_PASSAGE_STOCK_MOVE] = True
+            elif self.prismatic_sides.isChecked():
                 result[PRISMATIC_SIDE_WALLS] = True
             elif self.move_openings.isChecked():
-                result[MOVE_OPENING_GROUPS] = True
+                result[MOVE_NATIVE_THROUGH_GROUPS if self.move_native_through.isChecked() else MOVE_OPENING_GROUPS] = True
+                if self.move_native_through.isChecked() and self.rotate_native_through.isChecked():
+                    result[NATIVE_THROUGH_ROTATION] = True
+                if self.move_native_through.isChecked() and self.curved_native_move.isChecked():
+                    result[NATIVE_THROUGH_CURVED_MOVE] = True
             elif self.move_blind.isChecked():
                 result[MOVE_CURVED_BLIND_GROUPS if self.move_curved_blind.isChecked() else MOVE_BLIND_POCKET_GROUPS]=True
             return result
@@ -545,17 +615,28 @@ class FaceEditDialog(QtWidgets.QDialog):
         move_openings = self.moving and self.move_openings.isChecked()
         move_blind=self.moving and self.move_blind.isChecked()
         walls = self.moving and self.prismatic_sides.isChecked()
+        tapered_stock = self.moving and self.tapered_stock_move.isChecked()
         advanced_seams = self.healing and self.heal_partitions.isChecked() and self.heal_advanced_seams.isChecked()
         params = {'target_faces':self._target_references(self.indices(),
-                   pinned=close_openings or move_openings or move_blind or close_blind or walls or advanced_seams)}
+                   pinned=close_openings or move_openings or move_blind or close_blind or walls or advanced_seams or tapered_stock)}
         if walls:
             params[PRISMATIC_SIDE_WALLS] = True
+        if tapered_stock:
+            params[TAPERED_PASSAGE_STOCK_MOVE] = True
         if move_openings:
-            params[MOVE_THROUGH_OPENINGS] = True
+            params[MOVE_NATIVE_THROUGH if self.move_native_through.isChecked() else MOVE_THROUGH_OPENINGS] = True
+            if self.move_native_through.isChecked() and self.rotate_native_through.isChecked():
+                params[NATIVE_THROUGH_ROTATION] = True
+            if self.move_native_through.isChecked() and self.curved_native_move.isChecked():
+                params[NATIVE_THROUGH_CURVED_MOVE] = True
         if move_blind:
             params[MOVE_CURVED_BLIND_POCKETS if self.move_curved_blind.isChecked() else MOVE_BLIND_POCKETS]=True
         if close_openings:
             params[HEAL_THROUGH_OPENINGS] = True
+            if self.heal_native_through.isChecked():
+                params[HEAL_NATIVE_THROUGH] = True
+                if self.heal_curved_through.isChecked():
+                    params[HEAL_CURVED_THROUGH] = True
         elif close_blind:
             params[HEAL_BLIND_POCKETS] = True
             if self.heal_curved.isChecked():
@@ -571,9 +652,10 @@ class FaceEditDialog(QtWidgets.QDialog):
         return params
 
     def _exclusive_move_mode(self,other,checked):
-        if checked and other.isChecked():
-            with QtCore.QSignalBlocker(other):
-                other.setChecked(False)
+        if checked:
+            for field in (other, self.tapered_stock_move):
+                with QtCore.QSignalBlocker(field):
+                    field.setChecked(False)
         self.refresh()
 
     def scene_click(self):
@@ -643,12 +725,19 @@ class FaceEditDialog(QtWidgets.QDialog):
         move_openings = self.moving and self.move_openings.isChecked()
         grouped_move = self.moving and len(self.face_sets) > 1
         self.form.setRowVisible(self.replacement, self.replacing)
+        self.form.setRowVisible(self.heal_native_through, self.healing and self.heal_openings.isChecked())
+        self.form.setRowVisible(self.heal_curved_through, close_openings and self.heal_native_through.isChecked())
         self.form.setRowVisible(self.heal_curved,close_blind)
         self.form.setRowVisible(self.heal_partitioned,close_blind)
         self.form.setRowVisible(self.heal_advanced_seams,self.healing and self.heal_partitions.isChecked())
         self.form.setRowVisible(self.stepped_round,self.replacing)
         self.form.setRowVisible(self.coordinated,self.replacing and not walls and not self.stepped_round.isChecked())
         self.form.setRowVisible(self.move_openings,self.moving and not walls)
+        self.form.setRowVisible(self.move_native_through, self.moving and not walls and move_openings)
+        self.form.setRowVisible(self.curved_native_move, self.moving and not walls and move_openings
+                                and self.move_native_through.isChecked())
+        self.form.setRowVisible(self.rotate_native_through, self.moving and not walls and move_openings
+                                and self.move_native_through.isChecked())
         self.form.setRowVisible(self.move_blind,self.moving and not walls)
         self.form.setRowVisible(self.move_curved_blind,self.moving and not walls and self.move_blind.isChecked())
         self.form.setRowVisible(self.prismatic_sides,(self.replacing or self.moving) and not self.stepped_round.isChecked())

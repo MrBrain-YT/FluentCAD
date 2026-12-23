@@ -1,5 +1,7 @@
 import sys
 
+from UI.graphics_driver import PROBE_ARGUMENT
+
 
 def smoke_test():
     """Check bundled CAD dependencies and resources without opening a window."""
@@ -25,6 +27,9 @@ def smoke_test():
 if __name__ == '__main__':
     if sys.argv[1:] == ['--smoke-test']:
         smoke_test()
+    elif sys.argv[1:] == [PROBE_ARGUMENT]:
+        from UI.graphics_driver import probe_mesa_software_opengl
+        raise SystemExit(probe_mesa_software_opengl())
     else:
         from UI.main import open_window
         open_window()

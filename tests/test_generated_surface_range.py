@@ -18,8 +18,8 @@ from UI.model.feature_graph import Feature,FeatureGraph
 from UI.model.legacy_conversion import encode_body
 from UI.model.parametric_surface_extension import (
     EXTEND_PARAMETRIC_SURFACE_KIND,TRIM_PARAMETRIC_SURFACE_KIND,GENERATED_SURFACE_RANGE,
-    GENERATED_SURFACE_RANGE_ARCHIVE,extend_parametric_surface,trim_parametric_surface,
-    parametric_extension_edges,parametric_extension_strip,parametric_trim_edges,
+    GENERATED_SURFACE_RANGE_ARCHIVE,extend_parametric_edges,extend_parametric_surface,trim_parametric_surface,
+    parametric_extension_edges,parametric_extension_strip,parametric_extension_strips,parametric_trim_edges,
 )
 from UI.model.snapshot import load_snapshot,save_snapshot
 from UI.model.surface_body import EXTRACT_SOLID_FACE_KIND,SurfaceBody
@@ -94,6 +94,20 @@ class GeneratedSurfaceRangeModelTest(unittest.TestCase):
         full=body(revolution_surface(),(0.,math.tau,.15,.8))
         with self.assertRaisesRegex(ValueError,'below a full turn'):
             parametric_extension_edges(full,generated=True)
+
+    def test_combined_native_revolution_grows_through_zero_but_not_across_itself(self):
+        source = body(revolution_surface(), (.2, 2., .15, .8))
+        choices = {c.side: c for c in parametric_extension_edges(source, generated=True)}
+        rows = [{'side': 'u_min', 'distance': 2.}, {'side': 'v_max', 'distance': .2}]
+        result = extend_parametric_edges(source, rows, generated=True)
+        self.assertTrue(same_support(source, result))
+        strips = parametric_extension_strips(source, result, rows, generated=True)
+        self.assertAlmostEqual(source.face.area + sum(strip.area for strip in strips), result.face.area, places=5)
+        both = [{'side': side, 'distance': choices[side].available_mm * .7} for side in ('u_min', 'u_max')]
+        for row in both:
+            self.assertTrue(extend_parametric_surface(source, row['side'], row['distance'], generated=True).face.is_valid)
+        with self.assertRaisesRegex(ValueError, 'overlap the revolution seam'):
+            extend_parametric_edges(source, both, generated=True)
 
     def test_graph_support_flag_and_archive_preserve_original_native_surface(self):
         graph,stock,extraction=stock_graph()

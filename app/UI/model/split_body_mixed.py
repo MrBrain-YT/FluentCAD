@@ -12,6 +12,7 @@ from OCP.Standard import Standard_Failure
 from UI.model.body_visibility import resolve_solid_body_reference, solid_body_reference
 from UI.model.boundary_fill import _corners, _plane_tool, _signed_side
 from UI.model.geometry_references import make_reference
+from UI.model.hinged_split_tool import HINGED_SHEET_ROW
 from UI.model.operation_geometry import resolve_operation_geometry
 from UI.model.round_surface_support import ROUND_SUPPORT_TYPES, axial_bounds, band_face, round_band, support_of
 from UI.model.split_body import splitting_plane
@@ -21,6 +22,9 @@ from UI.model.toroidal_surface_tools import extend_toroidal_split_tool, toroidal
 
 
 MIXED_BODY_SPLIT = 'split_supports'
+NATIVE_SPLINE_RANGE_ROW = 'native_spline_range_openings'
+NATIVE_GENERATED_EXTENT_ROW = 'native_generated_extent'
+NATIVE_EXTENSION_ROWS = (NATIVE_SPLINE_RANGE_ROW, NATIVE_GENERATED_EXTENT_ROW, HINGED_SHEET_ROW)
 MAX_MIXED_TOOLS = 6
 MAX_MIXED_CELLS = 24
 MIN_CELL_VOLUME = 1.e-8
@@ -129,16 +133,31 @@ def pinned_split_face(source, source_id, names, index):
     return {'kind': 'face', 'reference': reference}
 
 
-def _review_rows(rows, *, allow_single=False):
+def _review_rows(rows, *, allow_single=False, allow_native_extensions=False):
     minimum = 1 if allow_single else 2
     if not isinstance(rows, (tuple, list)) or not minimum <= len(rows) <= MAX_MIXED_TOOLS:
         raise ValueError(f'Use {minimum}–{MAX_MIXED_TOOLS} plane or surface tools for one mixed split.')
     for row in rows:
-        if (not isinstance(row, dict) or set(row) != {'tool', 'extend', 'offset'}
+        required = {'tool', 'extend', 'offset'}
+        flags = set()
+        if allow_native_extensions and isinstance(row, dict):
+            flags = set(NATIVE_EXTENSION_ROWS).intersection(row)
+            required.update(flags)
+        if (not isinstance(row, dict) or set(row) != required
                 or type(row['extend']) is not bool or type(row['offset']) not in (int, float, str)
                 or not isinstance(selection := row['tool'], dict)):
             raise ValueError('Each splitting tool needs its own extension and offset settings.')
         kind = selection.get('kind')
+        if flags and (len(flags) != 1 or not row['extend'] or type(row['offset']) not in (int, float)
+                      or row['offset'] != 0. or kind not in ('face', 'surface')):
+            raise ValueError('A reviewed native extension requires one zero-offset face and one extension mode.')
+        if NATIVE_SPLINE_RANGE_ROW in flags and (type(row[NATIVE_SPLINE_RANGE_ROW]) is not int
+                                                  or not 0 <= row[NATIVE_SPLINE_RANGE_ROW] <= 32):
+            raise ValueError('A reviewed spline extension requires its saved opening count.')
+        if NATIVE_GENERATED_EXTENT_ROW in flags and row[NATIVE_GENERATED_EXTENT_ROW] not in ('extrusion', 'revolution'):
+            raise ValueError('Select the reviewed native spline extrusion or spline revolution.')
+        if HINGED_SHEET_ROW in flags and (kind != 'surface' or row[HINGED_SHEET_ROW] is not True):
+            raise ValueError('Select the reviewed sewn planar sheet for hinge extension.')
         if kind == 'face':
             ref = selection.get('reference')
             if (set(selection) != {'kind', 'reference'} or not isinstance(ref, dict) or ref.get('kind') != 'face'

@@ -184,12 +184,12 @@ def _check_surviving_wall(result, edge, axis, height, tol, target, original):
         raise ValueError('A wall outside the selected groups moved off its original support.')
 
 
-def replace_prismatic_side_walls(body, tasks):
+def replace_prismatic_side_walls(body, tasks, *, cap_witnesses=None):
     if not tasks or any(task.old.geom_type != cad.GeomType.PLANE or not isinstance(task.support,cad.Plane)
                         for task in tasks):
         raise ValueError('Choose distinct planar side walls and planar replacements.')
     try:
-        proof, wanted = verified_uniform_prism(body,tuple(task.old for task in tasks),side_walls=True)
+        proof, wanted = verified_uniform_prism(body, tuple(task.old for task in tasks), side_walls=True, cap_witnesses=cap_witnesses)
         originals = tuple(body.faces())
         mapped = {i:task for i in wanted for task in tasks if originals[i].is_same(task.old)}
         frame = cad.Plane(proof.caps[0].center(),z_dir=proof.normal)

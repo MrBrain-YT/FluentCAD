@@ -58,7 +58,30 @@ def _selected_edges(shape, indices):
     return body, selected
 
 
-def fillet_edges(shape, indices, radius, end_radius=None):
+def _native_generated_fillet_faces(builder, result, contours):
+    """Match only generated faces with exact built-shape identity."""
+    from OCP.TopAbs import TopAbs_FACE
+
+    output = {}
+    supported = (cad.GeomType.CYLINDER, cad.GeomType.TORUS, cad.GeomType.SPHERE,
+                 cad.GeomType.BSPLINE, cad.GeomType.BEZIER)
+    for face in result.faces():
+        if face.geom_type in supported:
+            output.setdefault(hash(face.wrapped), []).append(face)
+    for contour, group in contours:
+        for index in range(1, builder.NbEdges(contour) + 1):
+            try:
+                native = builder.Generated(builder.Edge(contour, index))
+            except (RuntimeError, Standard_Failure):
+                # Failure to obtain native history must not alter a
+                # valid fillet. It only disables the direct edit route.
+                continue
+            for new in native:
+                if new.ShapeType() == TopAbs_FACE:
+                    yield from ((group, face) for face in output.get(hash(new), ()) if face.wrapped.IsSame(new))
+
+
+def fillet_edges(shape, indices, radius, end_radius=None, *, generated_faces=None):
     # Older single-set documents may contain several witnesses on the same
     # variable-radius contour. Replay their original OCC setup unchanged.
     if end_radius is not None and end_radius != radius:
@@ -72,8 +95,12 @@ def fillet_edges(shape, indices, radius, end_radius=None):
         builder.Build()
         if not builder.IsDone():
             raise ValueError('The selected edges cannot be filleted with those end radii.')
-        return _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
-    return fillet_edge_groups(shape, [(indices, radius, end_radius)])
+        result = _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
+        if generated_faces is not None:
+            witnesses = sorted({builder.Contour(edge.wrapped) for edge in edges} - {0})
+            generated_faces.extend(_native_generated_fillet_faces(builder, result, ((n, 0) for n in witnesses)))
+        return result
+    return fillet_edge_groups(shape, [(indices, radius, end_radius)], generated_faces=generated_faces)
 
 
 def fillet_edge_groups(shape, groups, *, strict_scope=False, generated_faces=None):
@@ -227,32 +254,8 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope, generated_face
                     from UI.model.native_chord_fillet import verify_native_chord
                     for rim in verify_native_rims:verify_native_chord(builder,result,rim)
                 if generated_faces is not None:
-                    # OCCT's generated history, unlike a radius comparison,
-                    # distinguishes sets even when their numeric radii match.
-                    from OCP.TopAbs import TopAbs_FACE
-
-                    output_faces = {}
-                    for face in result.faces():
-                        # Only native curved support faces are direct-edit
-                        # candidates. Authored law/size and unique ancestry
-                        # are checked by the picker before presenting edits.
-                        if face.geom_type in (cad.GeomType.CYLINDER,cad.GeomType.TORUS,cad.GeomType.SPHERE,
-                                              cad.GeomType.BSPLINE,cad.GeomType.BEZIER):
-                            output_faces.setdefault(hash(face.wrapped), []).append(face)
-                    for contour, group_index in contours.items():
-                        original_index = group_indices[group_index]
-                        for member in range(1, builder.NbEdges(contour) + 1):
-                            old = builder.Edge(contour, member)
-                            try:
-                                created = builder.Generated(old)
-                            except (RuntimeError, Standard_Failure):
-                                # A missing history witness never prevents an otherwise
-                                # valid fillet. It only disables the direct face edit.
-                                continue
-                            for generated in created:
-                                if generated.ShapeType() == TopAbs_FACE:
-                                    generated_faces.extend((original_index, face)
-                                        for face in output_faces.get(hash(generated), ()) if face.wrapped.IsSame(generated))
+                    witness = tuple((contour, group_indices[group_index]) for contour, group_index in contours.items())
+                    generated_faces.extend(_native_generated_fillet_faces(builder, result, witness))
                 return result
     except RuntimeError as exc:
         raise ValueError('The selected edges cannot be filleted with those radii.') from exc

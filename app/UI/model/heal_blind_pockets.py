@@ -13,6 +13,7 @@ from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.ShapeBuild import ShapeBuild_ReShape
 from OCP.TopoDS import TopoDS
+from OCP.TopLoc import TopLoc_Location
 from OCP.Standard import Standard_Failure
 
 
@@ -112,10 +113,13 @@ def _mouth_patch(mouth,wire,tolerance):
     # The pcurves already belong to this exact cylinder, cone, sphere or
     # torus. Preserve them on the native support rather than using a planar
     # cap or fitting a new patch from the 3-D boundary.
-    rebuilt = BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(mouth.wrapped),wire.wrapped,True)
+    location = TopLoc_Location()
+    surface = BRep_Tool.Surface_s(mouth.wrapped, location)
+    local = TopoDS.Wire_s(wire.wrapped.Moved(location.Inverted()))
+    rebuilt = BRepBuilderAPI_MakeFace(surface, local, True)
     if not rebuilt.IsDone() or rebuilt.Shape().IsNull():
         raise ValueError('Could not recover the complete curved native mouth loop.')
-    face = cad.Face(rebuilt.Face())
+    face = cad.Face(TopoDS.Face_s(rebuilt.Face().Moved(location)))
     if (not face.is_valid or face.geom_type!=mouth.geom_type or face.inner_wires()
             or {edge for edge in face.outer_wire().edges()}!={edge for edge in wire.edges()}
             or face.area<=tolerance**2):

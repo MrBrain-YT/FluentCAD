@@ -436,6 +436,25 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.update_empty()
         return False
 
+    def start_detached_slicer(self, exe, models):
+        arguments = [str(path) for path in models]
+        working_directory = str(Path(exe).parent)
+        session = getattr(self.owner.window, 'fluentcad_graphics_driver', None)
+        overrides = session.process_only_overrides() if session is not None else {}
+        if not overrides:
+            return QtCore.QProcess.startDetached(exe, arguments, working_directory)
+
+        child = QtCore.QProcess()
+        child.setProgram(exe)
+        child.setArguments(arguments)
+        child.setWorkingDirectory(working_directory)
+        environment = QtCore.QProcessEnvironment.systemEnvironment()
+        for key, injected in overrides.items():
+            if environment.value(key) == injected:
+                environment.remove(key)
+        child.setProcessEnvironment(environment)
+        return child.startDetached()
+
     def launch(self, exe, vendor, models=(), *, wait_for_window=True):
         if self.shutdown.waiting:
             return False
@@ -474,7 +493,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 self._hidden_processes[exe] = child
                 started, pid = True, child.pid
             else:
-                started, pid = QtCore.QProcess.startDetached(exe, [str(p) for p in models], str(Path(exe).parent))
+                started, pid = self.start_detached_slicer(exe, models)
         except (OSError, RuntimeError) as error:
             self._launch_errors[exe] = str(error)
             self.status(str(error))

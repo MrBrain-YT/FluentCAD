@@ -300,6 +300,16 @@ class ExtendSurfaceDialog(CylindricalOffsetDialog):
         return self.build_extend(selection, distance)
 
 
+class ExtendHingedSurfaceDialog(ExtendSurfaceDialog):
+    title = 'Extend Hinged Surface'
+    description = ('Extend one outer edge or both ends along the hinge. '
+                   'Both planar supports are kept and the original sheet is retained.')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setProperty('anchorUnderCube', True)
+
+
 class ConicalOffsetDialog(CylindricalOffsetDialog):
     title = 'Offset Conical Surface'
     description = ('Offset the conical side along its normal. The two circular rims and any straight generator '

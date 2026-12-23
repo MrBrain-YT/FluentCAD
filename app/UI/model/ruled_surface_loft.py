@@ -12,6 +12,9 @@ from OCP.TopAbs import TopAbs_SHELL
 from OCP.TopoDS import TopoDS
 
 
+from UI.model.shell_region_bookmark import loft_span_id
+
+
 RULED_LOFT_KIND = 'ruled_surface_loft'
 MAX_RULED_LOFT_SECTIONS = 8
 _TOL = 1.e-7
@@ -182,6 +185,20 @@ def _loft_span(first, second, axis):
     return face
 
 
+def _mapped_region_faces(faces, ordered):
+    """Return sewn occurrences in reviewed span order, or no region identities."""
+    boundaries = [(face, tuple(face.edges())) for face in faces]
+    matched = []
+    for lower, upper in zip(ordered, ordered[1:]):
+        candidates = [face for face, edges in boundaries
+                      if all(sum(_same_edge(edge, boundary) for edge in edges) == 1
+                             for boundary in (lower, upper))]
+        if len(candidates) != 1 or any(candidates[0].is_same(previous) for previous in matched):
+            return ()
+        matched.append(candidates[0])
+    return tuple(matched)
+
+
 def build_ruled_surface_loft(parameters, results):
     from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 
@@ -217,6 +234,8 @@ def build_ruled_surface_loft(parameters, results):
         if (len(free) != 2 * len(pieces) + 2 or len(shared) != len(pieces) - 1
                 or any(sum(_same_edge(edge, expected) for edge in shared) != 1 for expected in ordered[1:-1])):
             raise ValueError('The loft did not preserve each intermediate section as one exact seam.')
-        return SewnSurfaceBody(shell, tuple(free), result, operation=RULED_LOFT_KIND)
+        matched = _mapped_region_faces(result, ordered)
+        ids = tuple(loft_span_id(first, second) for first, second in zip(sections, sections[1:])) if matched else ()
+        return SewnSurfaceBody(shell, tuple(free), matched or result, operation=RULED_LOFT_KIND, region_face_ids=ids)
     except Standard_Failure as error:
         raise ValueError('The exact ruled loft could not be completed.') from error

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.graphics_driver import DRIVER_LABELS, DRIVER_SETTING, SYSTEM_DRIVER, driver_preference
 from UI.main.command_palette import read_palette_pins, set_palette_pins
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.design_intent import DESIGN_LABELS, DESIGN_TYPES, HYBRID_DESIGN
@@ -104,6 +105,9 @@ class PreferencesDialog(QtWidgets.QDialog):
         self._field_labels = {}
         self._field_tips = {}
         self._tab_labels = {}
+        self.graphics_driver = getattr(owner.window, 'fluentcad_graphics_driver', None)
+        self.graphics_driver_field = None
+        self._reset_driver = False
         self.setWindowTitle('FluentCAD Preferences')
         self.resize(690, 475)
         layout = QtWidgets.QVBoxLayout(self)
@@ -145,6 +149,8 @@ class PreferencesDialog(QtWidgets.QDialog):
                     form.addRow(label, row)
                 else:
                     form.addRow(label, field)
+            if section == 'graphics' and self.graphics_driver is not None:
+                self._add_graphics_driver_field(form)
             reset = QtWidgets.QPushButton('Reset this page')
             reset.clicked.connect(partial(self.reset_page, section))
             form.addRow(reset)
@@ -174,6 +180,63 @@ class PreferencesDialog(QtWidgets.QDialog):
         if changed := getattr(getattr(owner, 'shell_language', None), 'changed', None):
             changed.connect(self.retranslate)
 
+    def _add_graphics_driver_field(self, form):
+        self.graphics_driver_field = field = QtWidgets.QComboBox()
+        field.setObjectName('graphicsDriver')
+        for mode in self.graphics_driver.available_drivers():
+            field.addItem(DRIVER_LABELS[mode], mode)
+        selected = field.findData(driver_preference(self.owner.settings))
+        field.setCurrentIndex(max(0, selected))
+        self._driver_baseline = field.currentData()
+        field.setEnabled(field.count() > 1)
+        self._driver_label = QtWidgets.QLabel()
+        self._driver_label.setBuddy(field)
+        self._driver_note = QtWidgets.QLabel()
+        self._driver_note.setObjectName('graphicsDriverStatus')
+        self._driver_note.setTextFormat(QtCore.Qt.PlainText)
+        self._driver_note.setWordWrap(True)
+        form.addRow(self._driver_label, field)
+        form.addRow(self._driver_note)
+        field.currentIndexChanged.connect(self._sync_graphics_driver_labels)
+
+    def _sync_graphics_driver_labels(self, *_):
+        field = self.graphics_driver_field
+        if field is None:
+            return
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+        label = tr('Graphics driver')
+        self._driver_label.setText(label)
+        field.setAccessibleName(label)
+        with QtCore.QSignalBlocker(field):
+            for index in range(field.count()):
+                field.setItemText(index, tr(DRIVER_LABELS[field.itemData(index)]))
+        session = self.graphics_driver
+        if session.externally_configured:
+            note = tr('OpenGL is controlled by the process launch settings.')
+        else:
+            note = tr('Active graphics driver: {driver}.').format(driver=tr(DRIVER_LABELS[session.active_driver]))
+            if session.rescued:
+                note += ' ' + tr('System OpenGL was requested for this session only.')
+            elif session.pending_unavailable:
+                note += ' ' + tr('The saved driver was unavailable at launch.')
+            if field.count() == 1:
+                note += ' ' + tr('No alternate graphics driver was verified for this session.')
+            elif field.currentData() != session.active_driver:
+                note += ' ' + tr('Restart FluentCAD to apply this driver.')
+        self._driver_note.setText(note)
+        field.setToolTip(note)
+
+    def _apply_graphics_driver_preference(self):
+        field = self.graphics_driver_field
+        if field is None:
+            return
+        choice = field.currentData()
+        if self._reset_driver or choice != self._driver_baseline:
+            self.owner.settings.setValue(DRIVER_SETTING, choice)
+            self.owner.settings.sync()
+            self._driver_baseline = choice
+            self._reset_driver = False
+
     def sync_mouse_setup_fields(self, *_):
         self.fields['middle_orbits'].setEnabled(self.fields['mouse_setup'].currentData() == CUSTOM_MOUSE_SETUP)
 
@@ -195,6 +258,7 @@ class PreferencesDialog(QtWidgets.QDialog):
                         for index in range(field.count()):
                             value = field.itemData(index)
                             field.setItemText(index, translate(DESIGN_LABELS[value] if key == 'default_design_intent' else value))
+        self._sync_graphics_driver_labels()
         self.fields['recovery_folder'].setPlaceholderText(translate('Default application folder'))
         self._shortcut_table.setHorizontalHeaderLabels([translate('Command'), translate('Shortcut'),
                                                         *([translate('S palette')] if self.palette_pin_fields else [])])
@@ -238,6 +302,9 @@ class PreferencesDialog(QtWidgets.QDialog):
             self.fields['recovery_folder'].setText(path)
 
     def reset_page(self, section):
+        if section == 'graphics' and self.graphics_driver_field is not None:
+            self.graphics_driver_field.setCurrentIndex(self.graphics_driver_field.findData(SYSTEM_DRIVER))
+            self._reset_driver = True
         for key, _, value, _ in PREFERENCES[section]:
             field = self.fields[key]
             if isinstance(field, QtWidgets.QCheckBox):
@@ -351,6 +418,7 @@ class PreferencesDialog(QtWidgets.QDialog):
                 reverse[key] = name
             keys[name] = key
         self.owner.apply_preferences(settings, keys)
+        self._apply_graphics_driver_preference()
         changed = {self.palette_pin_keys[name]: field.isChecked()
                    for name, field in self.palette_pin_fields.items()
                    if field.isChecked() != self.palette_pin_baseline[name]}

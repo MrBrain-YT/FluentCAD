@@ -54,8 +54,13 @@ class SketchIntersectionReview(QtWidgets.QWidget):
             self.rows.clear()
             for row in rows:
                 tr = self.translate
-                state = tr('Closed curve') if row.closed else tr('Open curve')
-                label = tr('Curve {index}: {type}').format(index=row.branch, type=state)
+                if row.nesting_depth == 0:
+                    label = tr('Outer section loop')
+                elif row.nesting_depth is not None:
+                    label = tr('Inner section loop {index}').format(index=row.nesting_depth)
+                else:
+                    state = tr('Closed curve') if row.closed else tr('Open curve')
+                    label = tr('Curve {index}: {type}').format(index=row.branch, type=state)
                 if any(record.support != row.support for record in rows):
                     label = tr('Face {face} · {curve}').format(face=row.support, curve=label)
                 locale = self.locale()

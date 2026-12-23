@@ -14,6 +14,8 @@ from UI.main.content import LayoutManager
 from UI.main.external_component_commands import ExternalRevisionDialog, SavedExternalRevisionsDialog
 from UI.main.model_browser import ModelBrowser
 from UI.model.ActionManager import ActionManager
+from UI.model.external_source_location import (external_source_location_key, remembered_external_source,
+                                               review_remembered_source)
 from UI.model.component_graph import (
     DETACHED_KIND, EXTERNAL_KIND, active_component_creation, component_occurrence_projection,
     edit_component_properties,
@@ -253,6 +255,106 @@ class NativeExternalEditTest(TestCase):
         result = self.owner.run_browser_command(f'external_component:{command}:{self.occurrence}')
         self.assertEqual(seen, [cls])
         return result
+
+    def test_get_latest_uses_only_the_opt_in_local_source_and_reviews_the_exact_revision(self):
+        install_viewport_review_host(self.owner)
+        settings_path = self.source.with_suffix('.settings.ini')
+        self.owner.settings = QtCore.QSettings(str(settings_path), QtCore.QSettings.IniFormat)
+        self.browser.external_source_settings = self.owner.settings
+        key = self.key
+        args = self.graph.feature_step(key).parameters
+        scene = self.manager.plotter
+        version = self.source.read_bytes()
+        choices = self.action_names()
+        self.assertIn('Remember Local Source…', choices)
+        self.assertNotIn('Get Latest from Remembered Source…', choices)
+
+        with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.source), '')):
+            self.assertTrue(self.owner.run_browser_command(f'external_component:remember_source:{self.occurrence}'))
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertEqual(self.source.read_bytes(), version)
+        self.assertNotIn(str(self.source), json.dumps(self.graph.to_data()))
+        self.owner.settings = QtCore.QSettings(str(settings_path), QtCore.QSettings.IniFormat)
+        self.browser.external_source_settings = self.owner.settings
+        self.assertEqual(remembered_external_source(self.owner.settings, args), self.source)
+        self.assertIn('Get Latest from Remembered Source…', self.action_names())
+
+        command = f'external_component:get_latest:{self.occurrence}'
+        with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', side_effect=AssertionError('unexpected chooser')):
+            self.assertTrue(self.owner.run_browser_command(command))
+        self.assertIn('already pinned', self.owner.report_status.call_args.args[0])
+        self.assertFalse(self.manager.graph_undo)
+        self.source.write_bytes(self.version.read_bytes())
+        updated_bytes = self.source.read_bytes()
+        seen = []
+
+        def run(approve, *, replace_with=None):
+            timer = QtCore.QTimer(singleShot=True)
+            def drive():
+                dialog = self.owner.panel_inputs.active_dialog
+                if not isinstance(dialog, ExternalRevisionDialog):
+                    if dialog is not None:
+                        dialog.reject()
+                    return
+                dialog.preview_button.click()
+                actor = scene.actors.get('external-component-revision-preview')
+                location = any(str(self.source) in label.text() for label in dialog.findChildren(QtWidgets.QLabel))
+                seen.append((location, actor is not None and not actor.GetPickable(), dialog.isWindow()))
+                if approve:
+                    if replace_with is not None:
+                        self.source.write_bytes(replace_with)
+                    dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                else:
+                    dialog.reject()
+            timer.timeout.connect(drive)
+            timer.start(0)
+            try:
+                with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', side_effect=AssertionError('unexpected chooser')):
+                    return self.owner.run_browser_command(command)
+            finally:
+                timer.stop()
+
+        self.assertFalse(run(False))
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertEqual(self.source.read_bytes(), updated_bytes)
+        self.assertFalse(run(True, replace_with=version))
+        self.assertIn('changed during review', self.owner.report_status.call_args.args[0])
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertFalse(self.manager.graph_undo)
+        self.source.write_bytes(updated_bytes)
+        self.assertTrue(run(True))
+        self.assertEqual(seen, [(True, True, False)] * 3)
+        self.assertNotIn('external-component-revision-preview', scene.actors)
+        self.assertAlmostEqual(self.manager.current_part.solids()[1].volume, 192.)
+        self.assertEqual(self.source.read_bytes(), updated_bytes)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertAlmostEqual(self.manager.current_part.solids()[1].volume, 48.)
+        self.assertTrue(self.owner.run_browser_command(f'external_component:forget_source:{self.occurrence}'))
+        self.assertIsNone(remembered_external_source(self.owner.settings, args))
+        self.assertNotIn('Get Latest from Remembered Source…', self.action_names())
+        self.assertIn('Get Latest from File…', self.action_names())
+
+    def test_remembered_source_refuses_stale_location_and_unrelated_revision(self):
+        self.owner.settings = QtCore.QSettings(str(self.source.with_suffix('.settings.ini')), QtCore.QSettings.IniFormat)
+        args = self.graph.feature_step(self.key).parameters
+        self.owner.settings.setValue(external_source_location_key(args), str(self.source))
+        anchor = self.source
+        other = self.source.parent / 'other' / self.source.name
+        with patch('UI.model.external_source_location.validated_selection', return_value=other):
+            with self.assertRaisesRegex(ValueError, 'location changed'):
+                review_remembered_source(self.owner.settings, args)
+        command = f'external_component:get_latest:{self.occurrence}'
+        anchor.unlink()
+        with patch('UI.main.external_component_commands.read_external_revision') as read:
+            self.assertFalse(self.owner.run_browser_command(command))
+            read.assert_not_called()
+        self.assertIn('unavailable', self.owner.report_status.call_args.args[0])
+        anchor.write_bytes(self.replacement.read_bytes())
+        self.assertFalse(self.owner.run_browser_command(command))
+        self.assertIn('does not match', self.owner.report_status.call_args.args[0])
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertFalse(self.manager.graph_undo)
 
     def test_saved_revision_preview_docks_and_clears_on_selection_without_touching_files(self):
         install_viewport_review_host(self.owner)

@@ -73,6 +73,27 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.app.processEvents()
         self.owner = owner
 
+    def test_detached_slicer_does_not_inherit_the_canvas_software_driver(self):
+        from UI.graphics_driver import GraphicsDriverSession, SOFTWARE_DRIVER
+        self.owner.window.fluentcad_graphics_driver = GraphicsDriverSession(
+            'linux', {}, active_driver=SOFTWARE_DRIVER)
+        workspace = self.enter()
+        child = Mock()
+        child.startDetached.return_value = (True, 123)
+        inherited = {'LIBGL_ALWAYS_SOFTWARE': '1', '__GLX_VENDOR_LIBRARY_NAME': 'mesa',
+                     'FCAD_TEST_KEEP_CHILD_ENV': 'keep-me'}
+        with patch.dict(os.environ, inherited), patch('UI.main.printing_workspace.QtCore.QProcess', return_value=child):
+            result = workspace.start_detached_slicer(str(self.exe), [self.directory / 'part.step'])
+            self.assertEqual(os.environ['LIBGL_ALWAYS_SOFTWARE'], '1')
+        self.assertEqual(result, (True, 123))
+        child.setProgram.assert_called_once_with(str(self.exe))
+        child.setArguments.assert_called_once_with([str(self.directory / 'part.step')])
+        child.setWorkingDirectory.assert_called_once_with(str(self.directory))
+        env = child.setProcessEnvironment.call_args.args[0]
+        self.assertFalse(env.contains('LIBGL_ALWAYS_SOFTWARE'))
+        self.assertFalse(env.contains('__GLX_VENDOR_LIBRARY_NAME'))
+        self.assertEqual(env.value('FCAD_TEST_KEEP_CHILD_ENV'), 'keep-me')
+
     def close_window(self, window):
         window.close()
         window.deleteLater()

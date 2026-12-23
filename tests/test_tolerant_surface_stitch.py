@@ -86,6 +86,56 @@ class TolerantStitchModelTest(unittest.TestCase):
         self.assertAlmostEqual(reopened.results[steps[1].id].face.bounding_box().min.Z, 1.01)
         self.assertEqual(len(reopened.results[moved.id].shell.faces()), 2)
 
+    def test_shell_face_barriers_use_the_tolerant_native_seam_after_copy_and_reopen(self):
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.native_surface_selection import SurfaceDisplaySource
+        from UI.model.shell_face_region import OpenShellTopology
+
+        graph, (first, second) = model()
+        sewn = make_feature(graph, first, second, '.02')
+        copied = Feature.create('Shift sewn shell', SURFACE_PATTERN_KIND, {
+            'offset': [20., 3., 1.], 'shell_copy': True,
+        }, sewn.id)
+        built = graph.inserting(len(graph.features), [sewn, copied])
+
+        def topology(graph, feature):
+            body = graph.results[feature.id]
+            mesh = b123d_to_pro_mesh(body.shell)
+            return OpenShellTopology(SurfaceDisplaySource(feature.id, body, actor=None, mesh=mesh))
+
+        exact = topology(built, sewn)
+        selected = exact.region_from_faces(exact.face_sources.index(first.id),
+                                           {exact.face_sources.index(second.id)})
+        self.assertEqual(selected.source_face_ids, (first.id,))
+        self.assertEqual(selected.edges, exact.seams)
+        bounds = exact.mesh_for(selected.faces).bounds
+        self.assertAlmostEqual(bounds.z_min, 0.)
+        shifted = topology(built, copied)
+        selected = shifted.region_from_faces(shifted.face_sources.index(second.id),
+                                             {shifted.face_sources.index(first.id)})
+        bookmark = shifted.bookmark(selected)
+        self.assertEqual(bookmark.shell, copied.id)
+        self.assertEqual(bookmark.faces, (second.id,))
+        self.assertEqual(selected.edges, shifted.seams)
+        with self.assertRaisesRegex(ValueError, 'same source faces'):
+            exact.restore(bookmark)
+
+        with tempfile.TemporaryDirectory() as loc:
+            path = Path(loc, 'shell-face-barrier.fcad')
+            save_snapshot(path, None, [], [], feature_graph=built)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        topology_after_reopen = topology(reopened, copied)
+        recovered = topology_after_reopen.restore(bookmark)
+        self.assertEqual(recovered.source_face_ids, (second.id,))
+        bounds = topology_after_reopen.mesh_for(recovered.faces).bounds
+        self.assertAlmostEqual(bounds.x_min, 23.)
+        self.assertGreaterEqual(bounds.z_min, 1. - 1.e-6)
+        self.assertLessEqual(bounds.z_min, 1.01 + 1.e-6)
+        body = reopened.results[copied.id]
+        extracted = unstitch_surface_face(body, unstitch_selection(body, recovered.source_face_ids[0]))
+        self.assertAlmostEqual(extracted.face.bounding_box().min.Z, 1.01, places=6)
+        self.assertEqual(recovered.edges, topology_after_reopen.seams)
+
     def test_native_edge_topology_original_trims_and_measured_bounds_after_reopen(self):
         graph, (first, second) = model()
         inputs = tuple(graph.results[item.id].face for item in (first, second))

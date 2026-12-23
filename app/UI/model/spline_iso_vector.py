@@ -7,14 +7,44 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 from OCP.Geom import Geom_BezierSurface,Geom_BSplineSurface,Geom_RectangularTrimmedSurface
 from OCP.Standard import Standard_Failure
 
+from UI.model.curve_spans import native_curve
 from UI.model.parametric_surface_extension import _support
 from UI.model.parallel_sweep_native import _convert_edge
 from UI.model.surface_body import SurfaceBody
 
 SPLINE_ISO_VECTOR_MODE='vector_iso_spline'
 SPLINE_ISO_VECTOR_ARCHIVE=387
+RATIONAL_SPLINE_VECTOR_MODE = 'vector_rational_spline'
+RATIONAL_SPLINE_VECTOR_ARCHIVE = 418
+WEIGHTED_CHART_VECTOR_MODE = 'vector_weighted_spline_chart'
+WEIGHTED_CHART_VECTOR_ARCHIVE = 439
+CONIC_AFFINE_VECTOR_MODE = 'vector_conic_affine_spline'
+CONIC_WEIGHTED_VECTOR_MODE = 'vector_conic_weighted_spline'
+CONIC_SPLINE_VECTOR_ARCHIVE = 441
+CONIC_SPLINE_VECTOR_MODES = (CONIC_AFFINE_VECTOR_MODE, CONIC_WEIGHTED_VECTOR_MODE)
+HOLED_AFFINE_SPLINE_MODE = 'vector_holed_affine_spline'
+HOLED_WEIGHTED_SPLINE_MODE = 'vector_holed_weighted_spline'
+HOLED_SPLINE_VECTOR_ARCHIVE = 443
+HOLED_SPLINE_VECTOR_MODES = (HOLED_AFFINE_SPLINE_MODE, HOLED_WEIGHTED_SPLINE_MODE)
+RATIONAL_REPLAY_VECTOR_MODES = (
+    RATIONAL_SPLINE_VECTOR_MODE, WEIGHTED_CHART_VECTOR_MODE, *CONIC_SPLINE_VECTOR_MODES, *HOLED_SPLINE_VECTOR_MODES,
+)
+AFFINE_SPLINE_VECTOR_MODES = (SPLINE_ISO_VECTOR_MODE, *RATIONAL_REPLAY_VECTOR_MODES)
+SPLINE_CONIC_KINDS = frozenset((cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE))
 SPLINE_ISO_SPLIT='split_spline_iso_vector'
 SPLINE_ISO_SPLIT_ARCHIVE=388
+RATIONAL_SPLINE_SPLIT = 'split_rational_spline_vector'
+RATIONAL_SPLINE_SPLIT_ARCHIVE = 419
+WEIGHTED_SPLINE_SPLIT = 'split_weighted_spline_vector'
+WEIGHTED_SPLINE_SPLIT_ARCHIVE = 440
+CONIC_SPLINE_SPLIT = 'split_conic_spline_chart'
+CONIC_SPLINE_SPLIT_ARCHIVE = 442
+CONIC_SPLINE_OPENINGS_ARCHIVE = 444
+CURVES_SPLINE_OPENINGS_SPLIT = 'split_curves_opened_spline_chart'
+CURVES_SPLINE_OPENINGS_ARCHIVE = 445
+CURVES_SPLINE_OPENINGS_CHARTS = ('affine', 'weighted')
+CONIC_OPENING_SPLIT_CHARTS = ('affine_openings', 'weighted_openings')
+CONIC_SPLINE_CHARTS = ('affine', 'weighted', *CONIC_OPENING_SPLIT_CHARTS)
 _TARGETS=(cad.GeomType.BEZIER,cad.GeomType.BSPLINE)
 _TOL=2.e-7
 
@@ -166,14 +196,40 @@ def _diagonal_curve(surface,first,last):
     return joined.BSplineCurve()
 
 
-def project_line_to_spline_iso(edge,face,vector):
-    """Return one finite native iso or polynomial restriction, never a fitted spatial curve."""
-    if not isinstance(edge,cad.Edge) or edge.geom_type not in (cad.GeomType.LINE,cad.GeomType.BEZIER,cad.GeomType.BSPLINE) or not edge.is_valid:
-        raise ValueError('Choose a line or polynomial source spline for exact native spline projection.')
+def rational_spline_source(edge):
+    if edge.geom_type not in _TARGETS:
+        return False
+    curve, _, _ = native_curve(edge)
+    return curve.IsRational()
+
+
+def weighted_spline_target(face):
+    from UI.model.weighted_spline_chart import is_weighted_spline
+
+    return spline_iso_target(face) and is_weighted_spline(BRep_Tool.Surface_s(face.wrapped))
+
+
+def project_line_to_spline_iso(edge, face, vector, *, allow_rational=False, weighted_chart=False,
+                               conic_source=False, preserve_holes=False):
+    """Return one finite native iso or spline restriction, never a fitted spatial curve."""
+    if conic_source:
+        if not isinstance(edge, cad.Edge) or edge.geom_type not in SPLINE_CONIC_KINDS or not edge.is_valid:
+            raise ValueError('The directed conic recipe requires a native circular or elliptical source edge.')
+        allow_rational = True
+    elif (not isinstance(edge, cad.Edge) or edge.geom_type not in (cad.GeomType.LINE, *_TARGETS)
+          or not edge.is_valid):
+        raise ValueError('Choose a line or native source spline for exact native spline projection.')
+    if allow_rational and not (weighted_chart or conic_source or preserve_holes) and edge.geom_type not in _TARGETS:
+        raise ValueError('The selected directed spline recipe requires a native source spline.')
     if not spline_iso_target(face):
         raise ValueError('Choose a bounded native Bézier or B-spline face.')
     try:
-        support=_support(SurfaceBody(face),generated=False)
+        if preserve_holes:
+            from UI.model.spline_projection_openings import opened_spline_support
+
+            support, openings = opened_spline_support(face)
+        else:
+            support, openings = _support(SurfaceBody(face), generated=False), ()
         surface=BRep_Tool.Surface_s(face.wrapped)
         while isinstance(surface,Geom_RectangularTrimmedSurface):
             surface=surface.BasisSurface()
@@ -181,10 +237,25 @@ def project_line_to_spline_iso(edge,face,vector):
         if not math.isfinite(ray.length) or ray.length<=_TOL:
             raise ValueError('Choose a finite nonzero projection vector.')
         ray=ray.normalized()
-        coordinates,transverse=_affine_chart(surface,ray)
-        if edge.geom_type!=cad.GeomType.LINE:
+        if conic_source:
+            curve, _first, _last = native_curve(edge)
+            axis = cad.Vector(curve.Axis().Direction().Coord())
+            if abs(axis.dot(ray)) < 1.e-6:
+                raise ValueError('The directed conic would collapse against an edge-on projection vector.')
+        if weighted_chart:
+            from UI.model.weighted_spline_chart import certified_weighted_chart
             from UI.model.spline_polynomial_projection import project_polynomial_spans
-            return project_polynomial_spans(edge,surface,support.trim,coordinates,ray,transverse)
+
+            coordinates, transverse = certified_weighted_chart(surface, ray)
+            return project_polynomial_spans(edge, surface, support.trim, coordinates, ray, transverse,
+                                            allow_rational=True, weighted_chart=True,
+                                            preserve_closure=conic_source, openings=openings)
+        coordinates,transverse=_affine_chart(surface,ray)
+        if edge.geom_type != cad.GeomType.LINE or openings:
+            from UI.model.spline_polynomial_projection import project_polynomial_spans
+            return project_polynomial_spans(edge,surface,support.trim,coordinates,ray,transverse,
+                                            allow_rational=allow_rational or bool(openings),
+                                            preserve_closure=conic_source, openings=openings)
         p,q=edge.position_at(0.),edge.position_at(1.)
         width=transverse(q-p)
         if width.length<=_TOL:

@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -14,12 +15,13 @@ from PySide6 import QtCore
 
 import test_external_component_edit as fixture
 from test_external_component_reference import box, save
+from test_external_in_place import prism_source
 from UI.main.assembly_context import AssemblyPointContextDialog
 from UI.model.assembly_context import begin_context, eligible_assembly_planes, eligible_assembly_points, eligible_assembly_references
 from UI.model.external_component import (
     edit_external_position, external_pose, prepare_external_insert, prepare_external_update, read_external_revision,
 )
-from UI.model.external_edit_in_place import SourceChanged, save_reviewed_source
+from UI.model.external_edit_in_place import SourceChanged, begin_external_edit, save_reviewed_source
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
 from UI.model.snapshot import load_snapshot
@@ -33,6 +35,27 @@ def point(position):
 
 def source_graph(path):
     return load_snapshot(path, include_feature_graph=True)[-1]
+
+
+def prism_anchors(*, taper=0.):
+    source, sketch, extrusion = prism_source(4., hole=False, taper=taper)
+    # The part recipe becomes the original assembly-owned stock, not an external cache.
+    root = FeatureGraph(source.features, source.parameters)
+    body = root.results[extrusion.id]
+    names = root.body_names[extrusion.id]
+    f = next(i for i, face in enumerate(body.faces()) if face.normal_at().Z > .9)
+    e = next(i for i, edge in enumerate(body.edges()) if abs(edge.tangent_at(.5).X) > .9)
+    plane = Feature.create('Prism cap plane', 'datum_plane', {
+        'face': make_reference(extrusion.id, body, 'face', f, names, body_frame=True),
+    }, extrusion.id)
+    axis = Feature.create('Prism rail axis', 'datum_axis', {'method': 'axis_from_geometry',
+        'references': [{'kind': 'edge', 'reference': make_reference(extrusion.id, body, 'edge', e, names,
+                                                                   body_frame=True)}],
+    })
+    corner = Feature.create('Prism corner point', 'datum_point', {'method': 'point', 'references': [
+        make_reference(extrusion.id, body, 'vertex', 0, names, body_frame=True)]})
+    root = root.inserting(len(root.features), [plane, axis, corner])
+    return root, sketch.input_id, (plane, axis, corner)
 
 
 class AssemblyContextModelTest(TestCase):
@@ -252,6 +275,114 @@ class AssemblyContextModelTest(TestCase):
         with self.assertRaisesRegex(ValueError, 'occurrence frame'):
             updated.replacing(replace(guard, parameters={**guard.parameters, 'local_axis': wrong}))
 
+    def test_prism_face_edge_and_vertex_are_source_local_and_refresh_without_rebinding(self):
+        root, datum_id, anchors = prism_anchors()
+        parent, key = prepare_external_insert(root, read_external_revision(self.path), (13., -7., 24.), (21., 32., -57.))
+        self.key = key
+        self.assertEqual(set(eligible_assembly_references(parent, key)), {item.id for item in anchors})
+        self.assertEqual(set(eligible_assembly_points(parent, key)), {anchors[-1].id})
+        session = self.context(parent)
+        staged = session.stage_many(tuple(item.id for item in anchors))
+        self.assertEqual(staged.kinds, ('datum_plane', 'datum_axis', 'datum_point'))
+        self.assertTrue(staged.graph.latest_solid.solids()[0].is_same(parent.latest_solid.solids()[0]))
+        before = self.path.read_bytes()
+        save_reviewed_source(session, staged)
+        self.assertNotEqual(self.path.read_bytes(), before)
+        source = source_graph(self.path)
+        assembly_frame = np.array(external_pose(parent.feature_step(key).parameters)).reshape(3, 4)
+        for anchor, identity in zip(anchors, staged.reference_ids, strict=True):
+            world, local = parent.results[anchor.id], source.results[identity]
+            if isinstance(world, cad.Plane):
+                np.testing.assert_allclose(tuple(local.origin), self.expected_local(tuple(world.origin), parent), atol=1e-8)
+                np.testing.assert_allclose(tuple(local.z_dir), assembly_frame[:, :3].T @ np.asarray(tuple(world.z_dir)), atol=1e-8)
+            elif isinstance(world, cad.Axis):
+                np.testing.assert_allclose(tuple(local.position), self.expected_local(tuple(world.position), parent), atol=1e-8)
+                np.testing.assert_allclose(tuple(local.direction), assembly_frame[:, :3].T @ np.asarray(tuple(world.direction)), atol=1e-8)
+            else:
+                np.testing.assert_allclose(tuple(local), self.expected_local(tuple(world), parent), atol=1e-8)
+
+        datum = staged.graph.feature_step(datum_id)
+        moved = staged.graph.replacing(replace(datum, parameters=datum.parameters | {'origin': [0., 0., 6.]}))
+        after = self.context(moved, refresh=True)
+        renewed = after.stage_many(tuple(item.id for item in anchors))
+        self.assertEqual(renewed.reference_ids, staged.reference_ids)
+        save_reviewed_source(after, renewed)
+        updated = source_graph(self.path)
+        local_corner = updated.results[staged.point_id]
+        np.testing.assert_allclose(tuple(local_corner),
+                                   self.expected_local(tuple(moved.results[anchors[-1].id]), moved), atol=1e-8)
+        self.assertAlmostEqual((local_corner - source.results[staged.point_id]).length, 4.)
+        self.assertTrue(renewed.graph.latest_solid.solids()[0].is_same(moved.latest_solid.solids()[0]))
+
+    def test_in_place_depth_edit_keeps_saved_native_context_until_explicit_refresh(self):
+        source, sketch, extrusion = prism_source(4., opposite=3.)
+        save(self.path, source)
+        root, _, anchors = prism_anchors()
+        parent, key = prepare_external_insert(root, read_external_revision(self.path), (11., -7., 13.), (21., 32., -57.))
+        session = begin_context(parent, key, self.path)
+        staged = session.stage_many(tuple(anchor.id for anchor in anchors))
+        save_reviewed_source(session, staged)
+        recorded = source_graph(self.path)
+        context_ids = staged.reference_ids
+        old_steps = [recorded.feature_step(identity) for identity in context_ids]
+        old_bytes = self.path.read_bytes()
+
+        edit = begin_external_edit(staged.graph, key, self.path)
+        self.assertEqual(edit.recipe.protected_datums, context_ids)
+        candidate = edit.stage((4., 9.))
+        self.assertEqual(self.path.read_bytes(), old_bytes)
+        self.assertAlmostEqual(candidate.revision.volume, (48. - math.pi) * 13.)
+        self.assertTrue(candidate.graph.latest_solid.solids()[0].is_same(staged.graph.latest_solid.solids()[0]))
+        save_reviewed_source(edit, candidate)
+        current = source_graph(self.path)
+        self.assertEqual([current.feature_step(identity) for identity in context_ids], old_steps)
+        self.assertEqual(current.feature_step(sketch.id), sketch)
+        self.assertEqual(current.feature_step(extrusion.id).parameters['second_distance'], 9.)
+        self.assertIsNone(begin_context(candidate.graph, key, self.path, refresh=True).stage_many(
+                          tuple(anchor.id for anchor in anchors)))
+        history = load_snapshot(self.path, include_graph_history=True)[-1]
+        self.assertEqual(history['undo'], [source.to_data(), recorded.to_data()])
+
+        # Another occurrence must neither edit these stored context members nor
+        # silently reinterpret them as its own assembly references.
+        other, foreign = prepare_external_insert(root, read_external_revision(self.path), (11., -7., 13.), (21., 32., -57.))
+        safe_bytes = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'different assembly occurrence'):
+            begin_external_edit(other, foreign, self.path)
+        self.assertEqual(self.path.read_bytes(), safe_bytes)
+
+    def test_in_place_primitive_with_same_occurrence_context_stays_editable(self):
+        session = self.context()
+        staged = session.stage(self.witness.id)
+        save_reviewed_source(session, staged)
+        before = source_graph(self.path)
+        editing = begin_external_edit(staged.graph, self.key, self.path)
+        self.assertEqual(editing.fields, ('Length', 'Width', 'Height'))
+        self.assertEqual(editing.recipe.protected_datums, (staged.point_id,))
+        candidate = editing.stage((5., 4., 6.))
+        save_reviewed_source(editing, candidate)
+        reopened = source_graph(self.path)
+        self.assertEqual(reopened.feature_step(staged.point_id), before.feature_step(staged.point_id))
+        self.assertAlmostEqual(reopened.latest_solid.volume, 120.)
+        self.assertAlmostEqual((reopened.results[staged.point_id] - before.results[staged.point_id]).length, 0.)
+
+    def test_prism_context_ignores_tapered_sources_and_legacy_vertex_ordinals(self):
+        revision = read_external_revision(self.path)
+        tapered, _, anchors = prism_anchors(taper=2.)
+        rejected, key = prepare_external_insert(tapered, revision, (1., 0., 0.), (0., 0., 0.))
+        self.assertTrue(all(anchor.id in rejected.results for anchor in anchors))
+        self.assertEqual(eligible_assembly_references(rejected, key), {})
+        root, _, anchors = prism_anchors()
+        corner = anchors[-1]
+        stored = corner.parameters['references'][0]
+        feature = stored['feature_id']
+        legacy = make_reference(feature, root.results[feature], 'vertex', 0, root.body_names[feature])
+        legacy_corner = replace(corner, parameters={**corner.parameters, 'references': [legacy]})
+        root = root.replacing(legacy_corner)
+        parent, key = prepare_external_insert(root, revision, (1., 0., 0.), (0., 0., 0.))
+        self.assertIn(corner.id, parent.results)
+        self.assertEqual(set(eligible_assembly_references(parent, key)), {anchor.id for anchor in anchors[:2]})
+
     def test_more_than_eight_context_points_are_rejected_before_staging(self):
         witnesses = [point((float(index), 0., 0.)) for index in range(8)]
         parent = self.parent.inserting(2, witnesses)
@@ -310,6 +441,44 @@ class AssemblyContextNativeTest(TestCase):
     setUpClass = classmethod(fixture.NativeExternalEditTest.setUpClass.__func__)
     setUp = fixture.NativeExternalEditTest.setUp
     action_names = fixture.NativeExternalEditTest.action_names
+
+    def test_browser_reviews_a_prism_cap_context_in_the_visible_assembly(self):
+        fixture.install_viewport_review_host(self.owner)
+        self.owner.documents.documents = []
+        root, _, anchors = prism_anchors()
+        self.graph, self.key = prepare_external_insert(root, read_external_revision(self.source),
+                                                       (9., 12., 3.), (20., -15., 30.))
+        self.occurrence = self.graph.feature_step(self.key).parameters['occurrence']
+        self.manager.install_parametric_graph(self.graph, reset_history=True)
+        before = self.source.read_bytes()
+        seen = []
+
+        def observe():
+            dialog = self.owner.panel_inputs.active_dialog
+            if not isinstance(dialog, AssemblyPointContextDialog):
+                if dialog is not None:
+                    dialog.reject()
+                return
+            try:
+                dialog.pick.setCurrentIndex(dialog.pick.findData(anchors[0].id))
+                marker = self.manager.plotter.actors.get(dialog.plane_marker)
+                seen.append((dialog.pick.currentData(), marker is not None, dialog.save.isEnabled(),
+                             dialog.parentWidget() is self.owner.operation_content))
+            finally:
+                dialog.reject()
+
+        timer = QtCore.QTimer(singleShot=True)
+        timer.timeout.connect(observe)
+        timer.start(0)
+        try:
+            with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.source), '')):
+                self.assertFalse(self.owner.run_browser_command(f'external_component:create_context:{self.occurrence}'))
+        finally:
+            timer.stop()
+        self.assertEqual(seen, [(anchors[0].id, True, True, True)])
+        self.assertFalse(self.manager.graph_undo)
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertNotIn('assembly-context-reviewed-plane', self.manager.plotter.actors)
 
     def test_multi_point_review_is_hosted_and_cancel_clears_all_markers(self):
         fixture.install_viewport_review_host(self.owner)

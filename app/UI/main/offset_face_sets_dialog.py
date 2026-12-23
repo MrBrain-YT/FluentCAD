@@ -17,6 +17,7 @@ from UI.model.offset_face_sets import MAX_OFFSET_SETS, load_offset_sets, pack_of
 from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
 from UI.model.advanced_solid_offsets import PRISMATIC_OFFSET_PROFILE
 from UI.model.stepped_round_offsets import STEPPED_ROUND_PROFILE
+from UI.model.offset_tapered_passages import TAPERED_PASSAGE_OFFSET, TAPERED_PASSAGE_WALL_OFFSET
 
 
 _SUPPORTED = {cad.GeomType.PLANE,cad.GeomType.TORUS,*ROUND_SUPPORT_TYPES}
@@ -113,6 +114,11 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.stepped_round.setToolTip(tr('Offset complete coaxial cylindrical or conical walls and planar shoulders together.'))
         self.stepped_round.setChecked(bool(editing and editing.parameters.get(STEPPED_ROUND_PROFILE)))
         form.addRow('',self.stepped_round)
+        self.tapered_passages = QtWidgets.QCheckBox(tr('Preserve tapered cap passages'))
+        self.tapered_passages.setToolTip(tr('Offset exterior side walls or caps while keeping exact cylindrical, conical and stepped passages.'))
+        self.tapered_passages.setChecked(bool(editing and any(
+            flag in editing.parameters for flag in (TAPERED_PASSAGE_OFFSET, TAPERED_PASSAGE_WALL_OFFSET))))
+        form.addRow('', self.tapered_passages)
         self.show_result = QtWidgets.QCheckBox(tr('Preview Result'))
         self.show_result.setChecked(True)
         form.addRow('', self.show_result)
@@ -137,15 +143,17 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.chain.toggled.connect(self.changed)
         self.advanced.toggled.connect(self.change_profile_mode)
         self.stepped_round.toggled.connect(self.change_profile_mode)
+        self.tapered_passages.toggled.connect(self.change_profile_mode)
         self.show_result.toggled.connect(self.preview_toggled)
         self._load_set()
         self.review()
 
     def change_profile_mode(self,checked):
         if checked:
-            other=self.stepped_round if self.sender() is self.advanced else self.advanced
-            with QtCore.QSignalBlocker(other):
-                other.setChecked(False)
+            for other in (self.advanced, self.stepped_round, self.tapered_passages):
+                if other is not self.sender():
+                    with QtCore.QSignalBlocker(other):
+                        other.setChecked(False)
         self.changed()
 
     def _supported(self, i):
@@ -320,9 +328,12 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
                     tint, opacity = ('#54b8f5', .48) if index == self.active_set else ('#9d81df', .22)
                     mesh = self.manager._face_mesh(members, self.input_actor)
                     self.highlights.append(self.manager._highlight_geometry(mesh, tint, opacity=opacity))
+            walls = self.tapered_passages.isChecked() and any(
+                not self.topology.faces[i].inner_wires() for group in self.groups for i in group.seeds)
             args = pack_offset_sets(self.source, self.source_id, self.names,
                                     [(sorted(g.seeds),g.distance,g.chain) for g in self.groups],
-                                    prismatic=self.advanced.isChecked(), stepped_round=self.stepped_round.isChecked(), advanced=any(
+                                    prismatic=self.advanced.isChecked(), stepped_round=self.stepped_round.isChecked(),
+                                    tapered_passages=self.tapered_passages.isChecked() and not walls, tapered_walls=walls, advanced=any(
                                         self.topology.faces[i].geom_type==cad.GeomType.TORUS
                                         for group in self.groups for i in group.seeds))
             feature = replace(self.feature, parameters=args)
@@ -347,7 +358,7 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self._render()
 
     def _records(self):
-        return self.advanced.isChecked(),self.stepped_round.isChecked(),tuple((tuple(sorted(group.seeds)),group.distance,group.chain) for group in self.groups)
+        return self.advanced.isChecked(),self.stepped_round.isChecked(),self.tapered_passages.isChecked(),tuple((tuple(sorted(group.seeds)),group.distance,group.chain) for group in self.groups)
 
     def accept(self):
         self.distance.interpretText()

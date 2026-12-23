@@ -128,22 +128,38 @@ def _literal_primitive(step):
             and args.get('operation', 'new_body') == 'new_body')
 
 
+def _literal_prism(graph, step):
+    if step.kind != 'extrude':
+        return False
+    from UI.model.external_edit_in_place import reviewed_native_prism
+
+    try:
+        reviewed_native_prism(graph, step)
+    except (ValueError, RuntimeError):
+        return False
+    return True
+
+
 def eligible_assembly_points(graph, key):
-    """Only literal points, or native vertices on a previous standalone literal primitive."""
+    """Only literal points or exact vertices of a reviewed previous native solid."""
     from UI.model.external_component import _finite_vector
 
-    proven_primitives = set()
+    proven_bodies = {}
     points = {}
     for step in graph.features:
         if step.id == key:
             return points
-        if step.suppressed or step.input_id is not None or step.id not in graph.results:
+        if step.suppressed or step.id not in graph.results:
             continue
         args = step.parameters
         if _literal_primitive(step):
-            proven_primitives.add(step.id)
+            proven_bodies[step.id] = 'primitive'
             continue
-        if step.kind != 'datum_point' or args.get('method') != 'point' or set(args) != {'method', 'references'}:
+        if _literal_prism(graph, step):
+            proven_bodies[step.id] = 'prism'
+            continue
+        if (step.kind != 'datum_point' or step.input_id is not None or args.get('method') != 'point'
+                or set(args) != {'method', 'references'}):
             continue
         refs = args['references']
         if not isinstance(refs, list) or len(refs) != 1 or not isinstance(ref := refs[0], dict):
@@ -151,7 +167,10 @@ def eligible_assembly_points(graph, key):
         if ref.get('kind') == 'coordinates':
             if set(ref) != {'kind', 'point'} or not _finite_vector(ref['point'], 1.e6):
                 continue
-        elif ref.get('kind') != 'vertex' or not isinstance(ref.get('feature_id'), str) or ref['feature_id'] not in proven_primitives:
+        elif (ref.get('kind') != 'vertex' or not isinstance(ref.get('feature_id'), str)
+              or ref['feature_id'] not in proven_bodies
+              or proven_bodies[ref['feature_id']] == 'prism'
+              and (ref.get('version') != 3 or ref.get('body_frame') is not True)):
             continue
         point = graph.results[step.id]
         if isinstance(point, cad.Vector) and _finite_vector(list(point), 1.e6):
@@ -160,17 +179,17 @@ def eligible_assembly_points(graph, key):
 
 
 def eligible_assembly_frames(graph, key):
-    """Literal planes/axes, or stable planar face/straight edge of a root primitive."""
+    """Literal planes/axes, or an exact planar face or straight edge of a reviewed solid."""
     from UI.model.external_component import _finite_vector
 
-    primitives, frames = set(), {}
+    bodies, frames = set(), {}
     for step in graph.features:
         if step.id == key:
             return frames
         if step.suppressed or step.id not in graph.results:
             continue
-        if _literal_primitive(step):
-            primitives.add(step.id)
+        if _literal_primitive(step) or _literal_prism(graph, step):
+            bodies.add(step.id)
             continue
         args, geometry = step.parameters, graph.results[step.id]
         if step.kind == 'datum_plane' and isinstance(geometry, cad.Plane):
@@ -179,7 +198,7 @@ def eligible_assembly_frames(graph, key):
                 if (set(args) - {'origin', 'normal', 'x_dir', 'display_extent', 'face'}
                         or not isinstance(face, dict) or face.get('kind') != 'face'
                         or face.get('version') != 3 or face.get('body_frame') is not True
-                        or step.input_id not in primitives or face.get('feature_id') != step.input_id):
+                        or step.input_id not in bodies or face.get('feature_id') != step.input_id):
                     continue
             elif (step.input_id is not None or not {'origin', 'normal'} <= args.keys()
                   or set(args) - {'origin', 'normal', 'x_dir', 'display_extent'}):
@@ -204,7 +223,7 @@ def eligible_assembly_frames(graph, key):
                 ref = selected.get('reference', selected)
                 local = ref.get('local') if isinstance(ref, dict) else None
                 if (selected.get('kind') != 'edge' or not isinstance(ref, dict)
-                        or ref.get('kind') != 'edge' or ref.get('feature_id') not in primitives
+                        or ref.get('kind') != 'edge' or ref.get('feature_id') not in bodies
                         or not isinstance(local, dict) or local.get('geometry') != 'LINE' or ref.get('version') != 3
                         or ref.get('body_frame') is not True):
                     continue

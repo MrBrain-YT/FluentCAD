@@ -1061,6 +1061,9 @@ class FeatureGraph:
                 elif feature.kind == 'extend_cylindrical_surface':
                     from UI.model.cylindrical_surface_extend import rebuild_cylindrical_extend
                     result = rebuild_cylindrical_extend(source, args, number)
+                elif feature.kind == 'extend_hinged_surface':
+                    from UI.model.hinged_surface_extension import rebuild_hinged_surface
+                    result = rebuild_hinged_surface(source, args, number)
                 elif feature.kind == 'extend_planar_surface':
                     from UI.model.surface_body import planar_extend_surface
                     result = planar_extend_surface(source, feature.input_id, args, number)
@@ -1843,7 +1846,8 @@ class FeatureGraph:
                             continue
                         check_sketch_owner(args, features[:index], results)
                     from UI.model.project_to_surface import (
-                        SECTION_GROUP_MODES, SurfaceProjectionReferenceLost, rebuild_surface_projection,
+                        EXACT_SPLINE_CURTAIN_MODES, RATIONAL_REPLAY_VECTOR_MODES, SECTION_GROUP_MODES,
+                        SurfaceProjectionReferenceLost, rebuild_surface_projection,
                         surface_projection_target_id,
                     )
 
@@ -1885,6 +1889,14 @@ class FeatureGraph:
                                 if link['direction_mode'] in SECTION_GROUP_MODES:
                                     from UI.model.sketch_intersection_groups import verify_cached_section
                                     verify_cached_section(link, geometry)
+                                if link['direction_mode'] in RATIONAL_REPLAY_VECTOR_MODES:
+                                    if (len(geometry.edges) != 1 or geometry.edges[0][0] != f"{link['id']}:section"
+                                            or geometry.edges[0][1].geom_type not in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)):
+                                        raise ValueError('Invalid saved directed spline projection geometry.') from exc
+                                if link['direction_mode'] in EXACT_SPLINE_CURTAIN_MODES:
+                                    if (len(geometry.edges) != 1 or geometry.edges[0][0] != f"{link['id']}:section"
+                                            or geometry.edges[0][1].geom_type not in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)):
+                                        raise ValueError('Invalid saved exact spline section geometry.') from exc
                                 # Keep the last model-space curves visibly unresolved. Do not
                                 # hide invalid new geometry (e.g. projection outside a trim).
                                 link_issues.setdefault(feature.id, {})[link['id']] = str(exc)
@@ -2865,10 +2877,15 @@ class FeatureGraph:
                             raise ValueError('Invalid reviewed fillet edge selection.')
                         if corner == SETBACK_FILLET:
                             result = setback_edge_groups(source, [(indices, radius, end)], span)
-                        elif reviewed:
-                            result = fillet_edge_groups(source, [(indices, radius, end, (), False, True)])
                         else:
-                            result = fillet_edges(source, indices, radius, end)
+                            generated = [] if end is not None else None
+                            if reviewed:
+                                result = fillet_edge_groups(source, [(indices, radius, end, (), False, True)],
+                                                            generated_faces=generated)
+                            else:
+                                result = fillet_edges(source, indices, radius, end, generated_faces=generated)
+                            if generated:
+                                fillet_patch_groups[feature.id] = tuple(generated)
                     elif 'edge_groups' in args:
                         from UI.model.circular_chamfer import CIRCULAR_CHAMFER, circular_chamfer_used
 
@@ -3159,6 +3176,7 @@ class FeatureGraph:
                         reviewed_pattern_names = partition.body_names(names, feature.id)
                 elif feature.kind == 'split_body' and 'surface_tool' in args:
                     from UI.model.split_body_surface import split_body_with_surface, split_tool_geometry
+                    from UI.model.hinged_split_tool import hinged_single_tool_used
 
                     if (source is None or not hasattr(source, 'solids') or 'plane' in args
                             or feature.input_id != FeatureGraph._solid_id(features, results, index)):
@@ -3178,18 +3196,22 @@ class FeatureGraph:
                         raise ValueError('Invalid stored analytic splitting tool mode.')
                     if 'toroidal_tool' in args and args['toroidal_tool'] is not True:
                         raise ValueError('Invalid stored toroidal splitting tool mode.')
-                    from UI.model.generated_split_tool import GENERATED_SPLIT_TOOL,SPLINE_RANGE_SPLIT_TOOL
-                    if GENERATED_SPLIT_TOOL in args and args[GENERATED_SPLIT_TOOL] is not True:
-                        raise ValueError('Invalid stored generated splitting tool mode.')
-                    if SPLINE_RANGE_SPLIT_TOOL in args and args[SPLINE_RANGE_SPLIT_TOOL] is not True:
-                        raise ValueError('Invalid stored spline range splitting tool mode.')
+                    from UI.model.generated_split_tool import GENERATED_SPLIT_TOOL, HOLED_SPLINE_SPLIT_TOOL, SPLINE_RANGE_SPLIT_TOOL
+                    if any(key in args and args[key] is not True
+                           for key in (GENERATED_SPLIT_TOOL, SPLINE_RANGE_SPLIT_TOOL, HOLED_SPLINE_SPLIT_TOOL)):
+                        raise ValueError('Invalid stored native splitting tool mode.')
                     result = split_body_with_surface(source, target, tool, extend=args.get('extend_tool', False),
                                                      analytic_tool=args.get('analytic_tool', False),
                                                      toroidal_tool=args.get('toroidal_tool', False),
                                                      generated_tool=args.get(GENERATED_SPLIT_TOOL,False),
-                                                     spline_range_tool=args.get(SPLINE_RANGE_SPLIT_TOOL,False))
+                                                     spline_range_tool=args.get(SPLINE_RANGE_SPLIT_TOOL, False),
+                                                     holed_spline_tool=args.get(HOLED_SPLINE_SPLIT_TOOL, False),
+                                                     hinged_sheet_tool=hinged_single_tool_used(args))
                 elif feature.kind == 'split_body':
+                    from UI.model.hinged_split_tool import hinged_single_tool_used
                     from UI.model.split_body import split_body, splitting_plane
+
+                    hinged_single_tool_used(args)
 
                     if source is None or not hasattr(source, 'solids'):
                         raise ValueError('Split Body requires a solid.')
@@ -3266,13 +3288,25 @@ class FeatureGraph:
                         from UI.model.split_face_projected_edges import CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXTENDED_ROUND_SPLIT
                         from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
                         from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
-                        from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT
-                        from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT
+                        from UI.model.spline_iso_vector import (
+                            CONIC_SPLINE_CHARTS, CONIC_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_CHARTS,
+                            CURVES_SPLINE_OPENINGS_SPLIT, RATIONAL_SPLINE_SPLIT, SPLINE_ISO_SPLIT,
+                            WEIGHTED_SPLINE_SPLIT,
+                        )
+                        from UI.model.split_face_round_curves import (
+                            CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT,
+                        )
+                        projected_options = (
+                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT, CLOSEST_ROUND_CURVES_SPLIT,
+                            GENERATED_VECTOR_SPLIT, GENERATED_CLOSEST_SPLIT, SPLINE_ISO_SPLIT, RATIONAL_SPLINE_SPLIT,
+                            MERIDIAN_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT,
+                        )
                         if (any(key in args and args[key] is not True
-                                for key in ('split_projected_edges', 'split_reverse_vector',
-                                            EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT))
-                                or any(key in args for key in (EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT))
-                                and not args.get('split_projected_edges')):
+                                for key in ('split_projected_edges', 'split_reverse_vector', CONE_VECTOR_SPLIT, *projected_options))
+                                or any(key in args for key in projected_options) and not args.get('split_projected_edges')
+                                or CONIC_SPLINE_SPLIT in args and args[CONIC_SPLINE_SPLIT] not in CONIC_SPLINE_CHARTS
+                                or CURVES_SPLINE_OPENINGS_SPLIT in args
+                                and args[CURVES_SPLINE_OPENINGS_SPLIT] not in CURVES_SPLINE_OPENINGS_CHARTS):
                             raise ValueError('Invalid stored projected-edge Split Face settings.')
                         result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
                                                names=body_names.get(feature.input_id), results=results,
@@ -3288,7 +3322,13 @@ class FeatureGraph:
                                                closest_round_curves=args.get(CLOSEST_ROUND_CURVES_SPLIT,False),
                                                generated_vector=args.get(GENERATED_VECTOR_SPLIT,False),
                                                generated_closest=args.get(GENERATED_CLOSEST_SPLIT,False),
-                                               spline_iso_vector=args.get(SPLINE_ISO_SPLIT,False))
+                                               spline_iso_vector=args.get(SPLINE_ISO_SPLIT,False),
+                                               meridian_splines=args.get(MERIDIAN_SPLINE_SPLIT, False),
+                                               equatorial_splines=args.get(EQUATORIAL_SPLINE_SPLIT, False),
+                                               rational_spline_vector=args.get(RATIONAL_SPLINE_SPLIT, False),
+                                               weighted_spline_vector=args.get(WEIGHTED_SPLINE_SPLIT, False),
+                                               conic_spline_chart=args.get(CONIC_SPLINE_SPLIT),
+                                               opened_spline_chart=args.get(CURVES_SPLINE_OPENINGS_SPLIT))
                     if scoped is not None:
                         reviewed_pattern_names = names
                         reviewed_touched[feature.id] = certify_component_split_face(source, result, names, scoped)

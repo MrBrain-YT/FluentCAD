@@ -21,6 +21,8 @@ from OCP.TopLoc import TopLoc_Location
 EXTEND_PARAMETRIC_SURFACE_KIND = 'extend_parametric_surface'
 TRIM_PARAMETRIC_SURFACE_KIND = 'trim_parametric_surface'
 PARAMETRIC_SURFACE_EXTEND_VERSION = 315
+MULTI_SURFACE_EXTENSION = 'extended_edges'
+MULTI_SURFACE_EXTENSION_ARCHIVE = 424
 GENERATED_SURFACE_RANGE='generated_surface_range'
 GENERATED_SURFACE_RANGE_ARCHIVE=378
 _SIDES = ('u_min', 'u_max', 'v_min', 'v_max')
@@ -279,6 +281,91 @@ def extend_parametric_surface(body, side, distance,*,generated=False,preserve_ho
 
 
 
+def _extension_choices(rows):
+    if not isinstance(rows, (tuple, list)) or not 2 <= len(rows) <= len(_SIDES):
+        raise ValueError('Choose two to four distinct spline extension edges.')
+    result = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'side', 'distance'}
+                or not isinstance(row['side'], str) or row['side'] not in _SIDES
+                or row['side'] in result or type(row['distance']) not in (int, float, str)):
+            raise ValueError('Choose two to four distinct spline extension edges.')
+        result[row['side']] = row['distance']
+    return result
+
+
+def extend_parametric_edges(body, rows, *, generated=False, preserve_holes=False):
+    """Measure and extend each edge in the original chart, atomically."""
+    from UI.model.surface_body import SurfaceBody
+
+    distances = _extension_choices(rows)
+    if any(type(distance) not in (int, float) or not isfinite(distance) or not 1.e-6 <= distance <= 1.e6
+           for distance in distances.values()):
+        raise ValueError('Enter an extension distance between 0.000001 and 1000000 mm.')
+    if preserve_holes:
+        _range_outline(body, generated, True)
+        from UI.model.restore_spline_domain import edit_native_spline_outer
+
+        return edit_native_spline_outer(body, lambda outer: extend_parametric_edges(outer, rows).face,
+                                        EXTEND_PARAMETRIC_SURFACE_KIND)
+    try:
+        support = _support(body, generated=generated)
+        bounds = list(support.trim)
+        for side in _SIDES:
+            if side not in distances:
+                continue
+            path = _distance_path(support, side)
+            if path is None:
+                raise ValueError(_LIMIT_ERROR)
+            index, parameter = _destination(path, distances[side])
+            bounds[index] = parameter
+        if isinstance(support.geometry, Geom_SurfaceOfRevolution) and bounds[1] - bounds[0] > tau - 1.e-6:
+            raise ValueError('The combined extensions would overlap the revolution seam.')
+        return SurfaceBody(_build_face(support, bounds, growing=True), EXTEND_PARAMETRIC_SURFACE_KIND)
+    except Standard_Failure as error:
+        raise ValueError('Could not build the extended spline trim on the original support.') from error
+
+
+def parametric_extension_strips(original, extended, rows, *, generated=False, preserve_holes=False):
+    """Return disjoint native preview strips. U strips own the new corners."""
+    sides = _extension_choices(rows)
+    old = _support(_range_outline(original, generated, preserve_holes), generated=generated)
+    new = _support(_range_outline(extended, generated, preserve_holes), generated=generated)
+    before, after = old.trim, list(new.trim)
+    if isinstance(old.geometry, Geom_SurfaceOfRevolution):
+        shift = round((sum(before[:2]) - sum(after[:2])) / (2. * tau)) * tau
+        after[0] += shift
+        after[1] += shift
+    tolerance = _uv_scale(old.domain)
+    for i, side in enumerate(_SIDES):
+        change = (after[i] - before[i]) * (-1. if i % 2 == 0 else 1.)
+        if (side in sides and change <= 0.) or (side not in sides and abs(change) > tolerance):
+            raise ValueError('The spline extension changed an unrelated boundary.')
+    strips = []
+    for i, side in enumerate(_SIDES):
+        if side not in sides:
+            continue
+        bounds = list(after if i < 2 else before)
+        bounds[i] = after[i]
+        bounds[i ^ 1] = before[i]
+        maker = BRepBuilderAPI_MakeFace(old.geometry, *bounds, _LENGTH_EPS)
+        if not maker.IsDone():
+            raise ValueError('Could not preview the added spline strip.')
+        native = maker.Face()
+        native.Location(old.location)
+        native.Orientation(old.face.wrapped.Orientation())
+        face = cad.Face(native)
+        if not face.is_valid:
+            raise ValueError('Could not preview the added spline strip.')
+        strips.append(face)
+    from UI.model.split_face_review import native_face_area
+
+    increase = native_face_area(new.face) - native_face_area(old.face)
+    if not isclose(sum(native_face_area(face) for face in strips), increase, rel_tol=5.e-7, abs_tol=1.e-7):
+        raise ValueError('The preview strips do not cover the added surface range.')
+    return tuple(strips)
+
+
 def trim_parametric_surface(body, limits,*,generated=False,preserve_holes=False):
     """Keep a strict rectangle given by fractions of the current trim range."""
     from UI.model.surface_body import SurfaceBody
@@ -353,6 +440,10 @@ def rebuild_parametric_surface(source, kind, args, number):
         if generated or args[PRESERVE_SPLINE_RANGE_HOLES] is not True:
             raise ValueError('Invalid native spline trim hole preservation settings.')
         marker.add(PRESERVE_SPLINE_RANGE_HOLES)
+    if kind == EXTEND_PARAMETRIC_SURFACE_KIND and set(args) == {MULTI_SURFACE_EXTENSION} | marker:
+        distances = _extension_choices(args[MULTI_SURFACE_EXTENSION])
+        rows = [{'side': side, 'distance': number(distances[side])} for side in _SIDES if side in distances]
+        return extend_parametric_edges(source, rows, generated=generated, preserve_holes=preserve)
     if kind == EXTEND_PARAMETRIC_SURFACE_KIND and set(args) == {'side', 'distance'}|marker:
         return extend_parametric_surface(source, args['side'], number(args['distance']),generated=generated,preserve_holes=preserve)
     if kind == TRIM_PARAMETRIC_SURFACE_KIND and set(args) == {'ranges'}|marker:

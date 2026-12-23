@@ -32,9 +32,17 @@ def move_group_records(parameters):
     from UI.model.move_blind_pockets import MOVE_BLIND_POCKET_GROUPS
     from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_GROUPS
 
-    modifiers = {MOVE_OPENING_GROUPS,MOVE_BLIND_POCKET_GROUPS,MOVE_CURVED_BLIND_GROUPS,PRISMATIC_SIDE_WALLS}.intersection(parameters)
+    from UI.model.move_native_through import MOVE_NATIVE_THROUGH_GROUPS, NATIVE_THROUGH_CURVED_MOVE, NATIVE_THROUGH_ROTATION
+
+    from UI.model.offset_tapered_passages import TAPERED_PASSAGE_STOCK_MOVE
+
+    modifiers = {MOVE_OPENING_GROUPS, MOVE_BLIND_POCKET_GROUPS, MOVE_CURVED_BLIND_GROUPS,
+                 MOVE_NATIVE_THROUGH_GROUPS, TAPERED_PASSAGE_STOCK_MOVE, PRISMATIC_SIDE_WALLS}.intersection(parameters)
+    allowed = {NATIVE_THROUGH_ROTATION, NATIVE_THROUGH_CURVED_MOVE}.intersection(parameters)
+    if allowed and (MOVE_NATIVE_THROUGH_GROUPS not in modifiers or any(parameters[key] is not True for key in allowed)):
+        raise ValueError('Invalid native passage group motion settings.')
     rows = parameters.get(MOVE_FACE_GROUPS)
-    if (set(parameters) != {MOVE_FACE_GROUPS,*modifiers} or len(modifiers) > 1
+    if (set(parameters) != {MOVE_FACE_GROUPS,*modifiers,*allowed} or len(modifiers) > 1
             or any(parameters[mode] is not True for mode in modifiers) or not isinstance(rows, list) or not 2 <= len(rows) <= MAX_MOVE_GROUPS
             or any(not isinstance(row, dict) or set(row) != {'target_faces', *MOTION_VECTORS}
                    or any(not isinstance(row[key], list) or len(row[key]) != 3 for key in MOTION_VECTORS)
@@ -136,10 +144,11 @@ def review_move_face_groups(source, groups):
         raise ValueError('Move Faces groups did not preserve the resulting bodies.')
     return result, tuple(touched)
 
-def review_move_opening_groups(source,groups,*,blind=False,curved=False):
+def review_move_opening_groups(source, groups, *, blind=False, curved=False, native_through=False, native_rotation=False, curved_through=False):
     from UI.model.move_prismatic_openings import move_prismatic_opening_groups
     from UI.model.move_blind_pockets import move_blind_pocket_groups
     from UI.model.move_curved_blind_pockets import move_curved_blind_pocket_groups
+    from UI.model.move_native_through import move_native_through_groups
 
     if source is None or not hasattr(source, 'solids') or not source.is_valid:
         raise ValueError('Grouped Move Openings needs valid source solids.')
@@ -170,8 +179,11 @@ def review_move_opening_groups(source,groups,*,blind=False,curved=False):
     output, touched = [], []
     for i, (body, tasks) in enumerate(zip(bodies, jobs, strict=True)):
         if tasks:
-            perform=move_curved_blind_pocket_groups if curved else move_blind_pocket_groups if blind else move_prismatic_opening_groups
-            output.append(perform(body,tasks))
+            if native_through:
+                output.append(move_native_through_groups(body, tasks, allow_rotation=native_rotation, curved=curved_through))
+            else:
+                perform = move_curved_blind_pocket_groups if curved else move_blind_pocket_groups if blind else move_prismatic_opening_groups
+                output.append(perform(body, tasks))
             touched.append(i)
         else:
             output.append(body)

@@ -20,10 +20,11 @@ from UI.model.feature_graph import Feature
 from UI.model.round_surface_support import ANALYTIC_SPLITTING_TYPES, ANALYTIC_SPLIT_TOOL, extend_round_split_tool
 from UI.model.split_body import split_body, splitting_plane
 from UI.model.split_body_surface import extended_cylinder_tool, split_body_with_surface, split_tool_geometry
+from UI.model.hinged_split_tool import HINGED_SINGLE_TOOL, can_extend_hinged_sheet, extend_hinged_sheet
 from UI.model.toroidal_surface_tools import TOROIDAL_SPLIT_TOOL, extend_toroidal_split_tool
 from UI.model.transforms import body_index_for_face
 from UI.model.generated_split_tool import (GENERATED_SPLIT_TOOL,generated_split_supported,extend_generated_split_tool,
-    SPLINE_RANGE_SPLIT_TOOL,spline_range_split_supported,extend_spline_range_split_tool)
+    HOLED_SPLINE_SPLIT_TOOL, SPLINE_RANGE_SPLIT_TOOL, spline_range_split_supported, extend_spline_range_split_tool)
 
 
 class SplitBodyDialog(ExtrudeDialog):
@@ -238,9 +239,13 @@ class SplitBodyDialog(ExtrudeDialog):
             analytic = self._analytic_tool(tool)
             toroidal = self._toroidal_tool(tool)
             generated=self.extend.isChecked() and generated_split_supported(tool)
-            spline_range=self.extend.isChecked() and spline_range_split_supported(tool)
-            if spline_range:
-                self.preview_surface=extend_spline_range_split_tool(tool)
+            spline_range = self.extend.isChecked() and spline_range_split_supported(tool)
+            holed_spline = spline_range and bool(tool.inner_wires())
+            hinged = self.extend.isChecked() and selection['kind'] == 'surface' and can_extend_hinged_sheet(tool)
+            if hinged:
+                self.preview_surface = extend_hinged_sheet(tool, self.bodies[self.target])
+            elif spline_range:
+                self.preview_surface = extend_spline_range_split_tool(tool, preserve_holes=holed_spline)
             elif generated:
                 self.preview_surface=extend_generated_split_tool(tool,self.bodies[self.target])
             elif toroidal and self.extend.isChecked():
@@ -254,7 +259,9 @@ class SplitBodyDialog(ExtrudeDialog):
             else:
                 self.preview_surface = tool
             result = split_body_with_surface(self.source, self.target, tool, extend=self.extend.isChecked(),
-                                             analytic_tool=analytic, toroidal_tool=toroidal,generated_tool=generated,spline_range_tool=spline_range)
+                                             analytic_tool=analytic, toroidal_tool=toroidal, generated_tool=generated,
+                                             spline_range_tool=spline_range and not holed_spline,
+                                             holed_spline_tool=holed_spline, hinged_sheet_tool=hinged)
         else:
             self.preview_plane = splitting_plane(selection, self.offset.value(), self.source, self.source_id,
                                                  self.body_names, self.prefix.results if self.prefix is not None else None)
@@ -309,7 +316,9 @@ class SplitBodyDialog(ExtrudeDialog):
             elif self.extend.isChecked() and generated_split_supported(tool):
                 args[GENERATED_SPLIT_TOOL]=True
             elif self.extend.isChecked() and spline_range_split_supported(tool):
-                args[SPLINE_RANGE_SPLIT_TOOL]=True
+                args[HOLED_SPLINE_SPLIT_TOOL if tool.inner_wires() else SPLINE_RANGE_SPLIT_TOOL] = True
+            elif self.extend.isChecked() and selection['kind'] == 'surface' and can_extend_hinged_sheet(tool):
+                args[HINGED_SINGLE_TOOL] = True
             return args
         value = self.offset.stored_expression()
         return {'target': target, 'plane': selection, 'offset': self.offset.value() if value is None else value}
@@ -329,7 +338,14 @@ class SplitBodyDialog(ExtrudeDialog):
             except ValueError:
                 pass
         extendable = isinstance(face, cad.Face) and (face.geom_type in (ANALYTIC_SPLITTING_TYPES | {cad.GeomType.TORUS}) or generated_split_supported(face) or spline_range_split_supported(face))
+        hinged = surface_kind and not is_face and can_extend_hinged_sheet(face)
+        extendable = extendable or hinged
         self.extend.setEnabled(extendable)
+        self.extend.setToolTip(self.text(
+            'Restore the finite outer spline range without closing any original openings.'
+            if spline_range_split_supported(face) and face.inner_wires()
+            else 'Extend both planar faces without moving their exact hinge.' if hinged
+            else 'Extend the splitting surface on its original mathematical support.'))
         if face is not None and not extendable:
             with QtCore.QSignalBlocker(self.extend):
                 self.extend.setChecked(False)

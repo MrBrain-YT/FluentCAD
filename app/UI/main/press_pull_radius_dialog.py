@@ -1,4 +1,4 @@
-"""Edit the native radius set or authored radius law behind a selected patch."""
+"""Edit the original radius, radius law or chord behind a generated patch."""
 from copy import deepcopy
 from dataclasses import replace
 
@@ -16,7 +16,7 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
     kind = 'press_pull'
     _preview_key = 'press_pull_fillet_set_preview'
 
-    def __init__(self, owner, feature, group, index):
+    def __init__(self, owner, feature, group, index, *, additional=()):
         super().__init__(owner.window)
         self.owner = owner
         self.manager = manager = owner.action_manager
@@ -24,15 +24,20 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         self.shape = manager.current_part
         self.feature, self.group = feature, group
         self.current = owner._model_edit_baseline(manager, self.graph)
-        proof = grouped_fillet_face(self.graph, self.shape, index)
-        if proof is None or proof[0].id != feature.id or proof[1] != group or group is None:
+        self.face_indices = (index, *additional)
+        proofs = (grouped_fillet_face(self.graph, self.shape, face) for face in self.face_indices)
+        if group is None or any(proof is None or proof[0].id != feature.id or proof[1] != group for proof in proofs):
             raise ValueError('The selected fillet set can no longer be identified.')
         tr = self.translate = getattr(getattr(owner, 'shell_language', None), 'text', str)
         self.setProperty('anchorUnderCube', True)
-        self.saved_group = feature.parameters['edge_groups'][group]
+        self.grouped = 'edge_groups' in feature.parameters
+        self.saved_group = feature.parameters['edge_groups'][group] if self.grouped else feature.parameters
         self.law = editable_group_law(self.saved_group)
         self.variable = len(self.law) > 1
-        self.setWindowTitle(tr('Edit Fillet Radius Law' if self.variable else 'Edit Fillet Set Radius'))
+        self.chord_mode = self.law == (('chord_length',),)
+        title = ('Edit Fillet Set Chord Length' if self.chord_mode else
+                 'Edit Fillet Radius Law' if self.variable else 'Edit Fillet Set Radius')
+        self.setWindowTitle(tr(title))
         self.setMinimumWidth(300)
 
         self.preview_actor = self.candidate = self.result_shape = self.badge = None
@@ -52,8 +57,11 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         name.setTextFormat(QtCore.Qt.PlainText)
         name.setWordWrap(True)
         form.addRow(tr('Timeline Operation'), name)
-        form.addRow(tr('Selection Set'), QtWidgets.QLabel(str(group + 1)))
-        self.radius_fields = {}
+        if self.grouped:
+            form.addRow(tr('Selection Set'), QtWidgets.QLabel(str(group + 1)))
+        if additional:
+            form.addRow(tr('Linked Fillet Faces'), QtWidgets.QLabel(str(len(self.face_indices))))
+        self.size_fields = {}
         values = self.graph.values_for(feature.id)
         for path in self.law:
             source = self.saved_group
@@ -61,6 +69,8 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
                 source = source[key]
             if path == ('radius',):
                 label = tr('Start Radius' if self.variable else 'Radius')
+            elif path == ('chord_length',):
+                label = tr('Chord Length')
             elif path == ('end_radius',):
                 label = tr('End Radius')
             else:
@@ -73,15 +83,21 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
             field.setKeyboardTracking(False)
             field.set_length_unit(manager.document_units)
             field.load_parameter(source, values)
-            self.radius_fields[path] = field
+            self.size_fields[path] = field
             form.addRow(label, field)
-        self.radius = self.radius_fields[('radius',)]
+        self.radius_fields = {path: field for path, field in self.size_fields.items() if path != ('chord_length',)}
+        self.radius = self.radius_fields.get(('radius',))
+        self.chord_length = self.size_fields.get(('chord_length',))
         self.initial_values = self._value()
         self.preview = QtWidgets.QCheckBox(tr('Preview'))
         self.preview.setChecked(True)
         form.addRow(self.preview)
         if self.variable:
             note = QtWidgets.QLabel(tr('Only radii change; the original edge stations and contour stay linked.'))
+            note.setWordWrap(True)
+            form.addRow(note)
+        elif self.chord_mode:
+            note = QtWidgets.QLabel(tr('Only the original chord length changes; no radius is inferred.'))
             note.setWordWrap(True)
             form.addRow(note)
         self.message = QtWidgets.QLabel()
@@ -101,20 +117,22 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         self.badge_timer = QtCore.QTimer(self)
         self.badge_timer.setSingleShot(True)
         self.badge_timer.timeout.connect(self.sync_badge)
-        for field in self.radius_fields.values():
+        for field in self.size_fields.values():
             field.valueChanged.connect(self.changed)
             field.editingFinished.connect(self.changed)
         self.preview.toggled.connect(self.update_preview)
         self.finished.connect(self.cleanup)
 
         if not self.variable and isinstance(manager.plotter, QtWidgets.QWidget):
-            self.badge = SceneValueEditor(manager.plotter, self.radius, name=tr('Fillet Set Radius'))
+            name = 'Fillet Set Chord Length' if self.chord_mode else 'Fillet Set Radius'
+            field = self.chord_length if self.chord_mode else self.radius
+            self.badge = SceneValueEditor(manager.plotter, field, name=tr(name))
             self._camera = manager.plotter.renderer.GetActiveCamera()
             self._camera_observer = self._camera.AddObserver('ModifiedEvent', self.schedule_badge)
             manager.plotter.installEventFilter(self)
         self.outline = None
         if self.source_actor is not None:
-            mesh = manager._face_mesh([index], self.source_actor)
+            mesh = manager._face_mesh(list(self.face_indices), self.source_actor)
             self.outline = manager._highlight_geometry(mesh, '#57c1ff', opacity=.4)
         self.review()
         self.sync_badge()
@@ -134,14 +152,14 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
 
     def _value(self):
         return tuple(field.stored_expression() if field.stored_expression() is not None else field.value()
-                     for field in self.radius_fields.values())
+                     for field in self.size_fields.values())
 
     def _edited_parameters(self, values):
         params = deepcopy(self.feature.parameters)
         for path, value, initial in zip(self.law, values, self.initial_values, strict=True):
             if value == initial:
                 continue
-            target = params['edge_groups'][self.group]
+            target = params['edge_groups'][self.group] if self.grouped else params
             for key in path[:-1]:
                 target = target[key]
             target[path[-1]] = value
@@ -201,7 +219,8 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
             if (candidate.latest_solid is None or candidate.blocked.keys() - self.graph.blocked.keys()
                     or any(issues.keys() - self.graph.link_issues.get(key, {}).keys()
                            for key, issues in candidate.link_issues.items())):
-                raise ValueError('This radius would leave a dependent operation unresolved.')
+                raise ValueError('This chord length would leave a dependent operation unresolved.' if self.chord_mode
+                                 else 'This radius would leave a dependent operation unresolved.')
             self.candidate, self.result_shape, self._last_value = candidate, candidate.latest_solid, value
             self.ok.setEnabled(True)
             self.message.clear()
@@ -210,7 +229,7 @@ class PressPullRadiusDialog(QtWidgets.QDialog):
         self.update_preview()
 
     def accept(self):
-        for field in self.radius_fields.values():
+        for field in self.size_fields.values():
             field.interpretText()
         if self.badge is not None and not self.badge.finish_edit(commit=True, keep_invalid=True):
             return

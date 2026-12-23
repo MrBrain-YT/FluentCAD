@@ -8,6 +8,7 @@ from UI.model.shell_face_region import OpenShellTopology
 
 
 _CHANGED = 'The visible shell or current document changed. Reopen Seed and Boundary.'
+_FACE_BARRIERS = 'Choose visible faces on this shell to stop the region before them.'
 _FREE_RIMS = 'Free shell rims stop the region automatically. Pick shared edges between the two sides.'
 
 
@@ -26,6 +27,7 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
         self.region = self.accepted_region = None
         self.actors = []
         self.edges = set()
+        self.barriers = set()
         self.setWindowTitle(self.t('Seed and Boundary on Open Shell'))
         self.setObjectName('shellSeedBoundary')
         self.setProperty('cancelPickBeforeClose', True)
@@ -39,8 +41,7 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
         self.seed.setObjectName('shell-region-seed')
         self.seed.addItem(self.t('Select Seed Face'), None)
         for i, identity in enumerate(topology.face_sources):
-            self.seed.addItem(self.t('Face {index}: {source}').format(
-                index=i + 1, source=self.graph.feature_name(identity)), i)
+            self.seed.addItem(self._face_caption(i, identity), i)
         controls = QtWidgets.QFormLayout()
         seed_row = QtWidgets.QWidget(self)
         seed_layout = QtWidgets.QHBoxLayout(seed_row)
@@ -55,9 +56,17 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
         seed_clear = clear_selection_button(self, self.t, 'Seed face', lambda: self.seed.setCurrentIndex(0))
         seed_layout.addWidget(seed_clear)
         controls.addRow(self.t('Seed face'), seed_row)
-        self.boundaries = SelectionInput(self.t('Boundary edges'), lambda *_: self._toggle_pick('edges'), self.clear_edges)
+        self.boundary_kind = QtWidgets.QComboBox(self)
+        self.boundary_kind.setObjectName('shell-region-boundary-kind')
+        self.boundary_kind.addItem(self.t('Boundary edges'), 'edges')
+        self.boundary_kind.addItem(self.t('Boundary faces'), 'faces')
+        self.boundary_kind.currentIndexChanged.connect(self._boundary_kind_changed)
+        controls.addRow(self.t('Boundary type'), self.boundary_kind)
+        self.boundaries = SelectionInput(self.t('Boundary edges'), self._pick_boundary, self.clear_boundaries)
         self.boundaries.setObjectName('shell-region-boundaries')
-        controls.addRow(self.t('Boundary edges'), self.boundaries)
+        self.boundary_label = QtWidgets.QLabel(self.t('Boundary edges'), self)
+        self.boundary_label.setBuddy(self.boundaries.button)
+        controls.addRow(self.boundary_label, self.boundaries)
         layout.addLayout(controls)
         self.seed.currentIndexChanged.connect(self._seed_changed)
 
@@ -74,6 +83,19 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
             self.edge_rows[edge] = item
         self.edge_list.itemChanged.connect(self._checked_edge)
         layout.addWidget(self.edge_list)
+        self.face_list = QtWidgets.QListWidget(self)
+        self.face_list.setObjectName('shell-region-face-list')
+        self.face_list.setAccessibleName(self.t('Boundary faces'))
+        self.face_list.setMaximumHeight(self.edge_list.maximumHeight())
+        self.face_rows = {}
+        for face, identity in enumerate(topology.face_sources):
+            item = QtWidgets.QListWidgetItem(self._face_caption(face, identity), self.face_list)
+            item.setData(QtCore.Qt.UserRole, face)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.Unchecked)
+            self.face_rows[face] = item
+        self.face_list.itemChanged.connect(self._checked_face)
+        layout.addWidget(self.face_list)
         self.preview = preview_checkbox(self, self.t, self.refresh)
         layout.addWidget(self.preview)
         self.message = QtWidgets.QLabel(self)
@@ -87,6 +109,11 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.refresh()
+
+    def _face_caption(self, face, identity):
+        if identity in self.topology.loft_spans:
+            return self.t('Loft span {index}').format(index=self.topology.loft_spans[identity])
+        return self.t('Face {index}: {source}').format(index=face + 1, source=self.graph.feature_name(identity))
 
     def current(self):
         scene = getattr(self.owner, 'surface_body_scene', None)
@@ -109,7 +136,43 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
 
     def _seed_changed(self, *_):
         seed = self.seed.currentData()
-        self.pick = 'edges' if seed is not None and not self.edges else None
+        mode = self.boundary_kind.currentData()
+        self.pick = mode if seed is not None and not self._draft(mode) else None
+        self.refresh()
+
+    def _draft(self, mode):
+        return self.barriers if mode == 'faces' else self.edges
+
+    def _boundary_kind_changed(self, *_):
+        if self.pick in ('edges', 'faces'):
+            self.pick = self.boundary_kind.currentData()
+        self.refresh()
+
+    def _pick_boundary(self, *_):
+        self._toggle_pick(self.boundary_kind.currentData())
+
+    def _checked_face(self, item):
+        index = item.data(QtCore.Qt.UserRole)
+        if item.checkState() == QtCore.Qt.Checked:
+            if index == self.seed.currentData():
+                with QtCore.QSignalBlocker(self.face_list):
+                    item.setCheckState(QtCore.Qt.Unchecked)
+                return
+            self.barriers.add(index)
+        else:
+            self.barriers.discard(index)
+        self.refresh()
+
+    def clear_boundaries(self):
+        if self.boundary_kind.currentData() == 'edges':
+            self.clear_edges()
+            return
+        with QtCore.QSignalBlocker(self.face_list):
+            for item in self.face_rows.values():
+                item.setCheckState(QtCore.Qt.Unchecked)
+        self.barriers.clear()
+        if self.pick == 'faces':
+            self.pick = None
         self.refresh()
 
     def _checked_edge(self, item):
@@ -150,19 +213,36 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
             return False
         seed = self.seed.currentData()
         self.seed_pick.setChecked(self.pick == 'seed')
-        label = self.t('{count} boundary edge(s) selected').format(count=len(self.edges)) if self.edges else self.t('Select Boundary Edges')
-        self.boundaries.set_selection(label, bool(self.edges), picking=self.pick == 'edges')
+        mode = self.boundary_kind.currentData()
+        face_mode = mode == 'faces'
+        self.edge_list.setVisible(not face_mode)
+        self.face_list.setVisible(face_mode)
+        field_name = self.t('Boundary faces' if face_mode else 'Boundary edges')
+        self.boundary_label.setText(field_name)
+        self.boundaries.button.setAccessibleName(self.t('Select Boundary Faces' if face_mode else 'Select Boundary Edges'))
+        clear = self.t('Clear {field}').format(field=field_name)
+        self.boundaries.clear_button.setAccessibleName(clear)
+        self.boundaries.clear_button.setToolTip(clear)
+        draft = self._draft(mode)
+        count = '{count} boundary face(s) selected' if face_mode else '{count} boundary edge(s) selected'
+        empty = 'Select Boundary Faces' if face_mode else 'Select Boundary Edges'
+        label = self.t(count).format(count=len(draft)) if draft else self.t(empty)
+        self.boundaries.set_selection(label, bool(draft), picking=self.pick == mode)
         if seed is not None:
             self._add_highlight(self.topology.mesh_for({seed}), '#f4a62a', opacity=.32)
-        for index in sorted(self.edges):
-            self._add_highlight(self.topology.seam_curve(index), '#f2b638', width=4., opacity=1.)
+        if face_mode:
+            self._add_highlight(self.topology.mesh_for(draft), '#f2b638', opacity=.38)
+        else:
+            for index in sorted(self.edges):
+                self._add_highlight(self.topology.seam_curve(index), '#f2b638', width=4., opacity=1.)
         if seed is None:
             self.message.setText(self.t('Pick a visible face of the open shell, or choose it by name.'))
-        elif not self.edges:
-            self.message.setText(self.t(_FREE_RIMS))
+        elif not draft:
+            self.message.setText(self.t(_FACE_BARRIERS if face_mode else _FREE_RIMS))
         else:
             try:
-                self.region = self.topology.region(seed, self.edges)
+                resolve = self.topology.region_from_faces if face_mode else self.topology.region
+                self.region = resolve(seed, draft)
             except ValueError as exc:
                 self.message.setText(self.t(str(exc)))
             else:
@@ -188,6 +268,9 @@ class ShellSeedBoundaryDialog(QtWidgets.QDialog):
                 self._seed_changed()
             else:
                 self.seed.setCurrentIndex(choice)
+        elif self.pick == 'faces':
+            item = self.face_rows[face]
+            item.setCheckState(QtCore.Qt.Unchecked if face in self.barriers else QtCore.Qt.Checked)
         else:
             candidates = self.topology.seam_edges(face)
             index = self.manager._nearest_edge(self.topology.edges, sorted(candidates), samples=65)
@@ -241,6 +324,7 @@ def select_shell_region(owner, identity):
     if selected is None or not manager.project_selection.select_shell_region(selected, topology):
         return False
     owner.model_browser.sync_scene_selection()
-    owner.report_status(tr('Selected {count} shell face(s). Unstitch Faces as Copies uses this selection.').format(
-        count=len(selected.faces)))
+    summary = ('Selected {count} shell face(s). Unstitch Faces as Copies uses this selection.'
+               if topology.can_unstitch else 'Selected {count} ruled loft face(s).')
+    owner.report_status(tr(summary).format(count=len(selected.faces)))
     return True

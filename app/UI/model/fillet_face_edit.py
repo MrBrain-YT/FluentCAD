@@ -54,8 +54,12 @@ def _constant_round_radius(face):
 
 
 def editable_group_law(saved):
-    """Describe only directly editable radius fields, retaining station identity."""
-    if 'radius' not in saved or 'chord_length' in saved:
+    """Return the authored fillet dimensions, without converting chord to radius."""
+    if 'chord_length' in saved:
+        if 'radius' in saved or saved.get('end_radius') is not None or saved.get('radius_points'):
+            return ()
+        return (('chord_length',),)
+    if 'radius' not in saved:
         return ()
     points = saved.get('radius_points') or []
     if points and saved.get('end_radius') is None:
@@ -84,8 +88,14 @@ def grouped_fillet_face(graph, shape, index):
         return None
     found = []
     for feature in reversed(graph.features):
-        if feature.kind != 'fillet' or feature.suppressed or 'edge_groups' not in feature.parameters:
+        if feature.kind != 'fillet' or feature.suppressed:
             continue
+        args = feature.parameters
+        groups = args.get('edge_groups')
+        if groups is None:
+            if args.get('end_radius') is None or 'edges' not in args:
+                continue
+            groups = [args]
         result = graph.results.get(feature.id)
         if result is None or not any(original.is_same(face) for original in result.faces()):
             continue
@@ -100,7 +110,6 @@ def grouped_fillet_face(graph, shape, index):
             found.append((feature,None))
             continue
         group_index = owners.pop()
-        groups = feature.parameters['edge_groups']
         if not 0 <= group_index < len(groups):
             found.append((feature,None))
             continue
@@ -119,11 +128,11 @@ def grouped_fillet_face(graph, shape, index):
                     value=value[member]
                 radius=evaluate_expression(str(value),values,expected='length')
                 if radius<=0.:
-                    raise ValueError('Invalid radius.')
+                    raise ValueError('Invalid fillet size.')
         except (ValueError,TypeError,KeyError,IndexError):
             found.append((feature,None))
             continue
-        if len(law)==1:
+        if law == (('radius',),):
             measured=_constant_round_radius(face)
             if measured is None or abs(measured-radius)>max(1.e-7,1.e-8*radius):
                 found.append((feature,None))

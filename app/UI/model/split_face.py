@@ -5,6 +5,8 @@ import math
 import build123d as cad
 from OCP.BOPAlgo import BOPAlgo_Splitter
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
 from OCP.BRepLib import BRepLib
 from OCP.Standard import Standard_Failure
 
@@ -128,6 +130,26 @@ def split_face_direction(selection, source, source_id, names, results):
     raise ValueError('The selected Along Vector axis is unavailable or not straight.')
 
 
+def preserves_split_volume(before, after, *, adaptive, rel_tol, abs_tol):
+    if math.isclose(after.volume, before.volume, rel_tol=rel_tol, abs_tol=abs_tol):
+        return True
+    if not adaptive:
+        return False
+
+    def integrated(solid):
+        properties = GProp_GProps()
+        error = BRepGProp.VolumePropertiesGK_s(solid.wrapped, properties, 1.e-10, True, True)
+        mass = properties.Mass()
+        if not math.isfinite(error) or not 0. <= error <= 1.e-8 or not math.isfinite(mass) or mass <= 0.:
+            raise ValueError('Could not verify the volume of a split spline solid.')
+        return mass
+
+    # Splitting a native rational face adds new integration boundaries.
+    # Verify both solids with the same adaptive, knot-aware quadrature
+    # rather than changing the volume threshold or trusting sampled area.
+    return math.isclose(integrated(after), integrated(before), rel_tol=rel_tol, abs_tol=abs_tol)
+
+
 def _replace_faces(body, replacements):
     shells = body.shells()
     builder = BRepBuilderAPI_MakeSolid()
@@ -144,7 +166,9 @@ def _replace_faces(body, replacements):
     extra_faces = sum(len(patches) - 1 for patches in replacements.values())
     if (not solid.is_valid or len(solid.shells()) != len(shells)
             or len(solid.faces()) != len(body.faces()) + extra_faces
-            or not math.isclose(solid.volume, body.volume, rel_tol=1e-6, abs_tol=1e-8)):
+            or not preserves_split_volume(body, solid,
+                adaptive=any(face.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE) for face in replacements),
+                rel_tol=1.e-6, abs_tol=1.e-8)):
         raise ValueError('The split did not preserve the solid.')
     return solid
 
@@ -152,18 +176,20 @@ def _replace_faces(body, replacements):
 def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None,
                projection='sketch_normal', axis_selection=None, analytic_closest=False,
                exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
-               clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False):
+               clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False, meridian_splines=False, equatorial_splines=False, rational_spline_vector=False, weighted_spline_vector=False, conic_spline_chart=None, opened_spline_chart=None):
     replacements, seams = prepare_face_patches(source, face_selections, tools, source_id=source_id,
         names=names, results=results, projection=projection, axis_selection=axis_selection,
         analytic_closest=analytic_closest, exact_projected=exact_projected, reverse_vector=reverse_vector,
-        extended_projected=extended_projected, clip_planar=clip_planar, clip_axial=clip_axial, number=number, cone_lines=cone_lines, closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector)
+        extended_projected=extended_projected, clip_planar=clip_planar, clip_axial=clip_axial, number=number, cone_lines=cone_lines, closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector, meridian_splines=meridian_splines, equatorial_splines=equatorial_splines,
+        rational_spline_vector=rational_spline_vector, weighted_spline_vector=weighted_spline_vector,
+        conic_spline_chart=conic_spline_chart, opened_spline_chart=opened_spline_chart)
     return apply_face_patches(source, replacements), seams
 
 
 def prepare_face_patches(source, face_selections, tools, *, source_id=None, names=None, results=None,
                          projection='sketch_normal', axis_selection=None, analytic_closest=False,
                          exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
-                         clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False):
+                         clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False, meridian_splines=False, equatorial_splines=False, rational_spline_vector=False, weighted_spline_vector=False, conic_spline_chart=None, opened_spline_chart=None):
     if source is None or not hasattr(source, 'solids') or not source.solids():
         raise ValueError('Split Face requires a solid.')
     if isinstance(face_selections, dict):
@@ -191,12 +217,44 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
         raise ValueError('Exact cone line projection needs Along Vector without axial-circle or planar clipping.')
     if type(spline_iso_vector) is not bool or spline_iso_vector and (projection!='vector' or not exact_projected or clip_axial or clip_planar or cone_lines or closest_round_curves or generated_vector or generated_closest):
         raise ValueError('Spline iso projection needs Along Vector without incompatible split modes.')
+    if (any(type(flag) is not bool for flag in (rational_spline_vector, weighted_spline_vector))
+            or rational_spline_vector and weighted_spline_vector
+            or (rational_spline_vector or weighted_spline_vector) and
+            (projection != 'vector' or not exact_projected or any((clip_planar, clip_axial, cone_lines,
+               closest_round_curves, generated_vector, generated_closest, spline_iso_vector,
+               meridian_splines, equatorial_splines)))):
+        raise ValueError('Rational spline cuts need exact Along Vector without other projection options.')
+    if conic_spline_chart is not None:
+        from UI.model.spline_iso_vector import CONIC_SPLINE_CHARTS
+
+        if (conic_spline_chart not in CONIC_SPLINE_CHARTS or projection != 'vector' or not exact_projected
+                or any((clip_planar, clip_axial, cone_lines, closest_round_curves, generated_vector,
+                        generated_closest, spline_iso_vector, rational_spline_vector, weighted_spline_vector,
+                        meridian_splines, equatorial_splines))):
+            raise ValueError('Conic spline cuts need exact Along Vector without other projection options.')
+    if opened_spline_chart is not None:
+        from UI.model.spline_iso_vector import CURVES_SPLINE_OPENINGS_CHARTS
+
+        if (opened_spline_chart not in CURVES_SPLINE_OPENINGS_CHARTS or projection != 'vector' or not exact_projected
+                or conic_spline_chart is not None
+                or any((clip_planar, clip_axial, cone_lines, closest_round_curves, generated_vector,
+                        generated_closest, spline_iso_vector, rational_spline_vector, weighted_spline_vector,
+                        meridian_splines, equatorial_splines))):
+            raise ValueError('Cuts around existing spline openings need exact Along Vector without other projection options.')
     if type(generated_closest) is not bool or generated_closest and (projection!='closest' or not exact_projected or clip_axial or clip_planar or cone_lines or closest_round_curves or generated_vector):
         raise ValueError('Generated axial closest projection needs Closest Point without incompatible split modes.')
     if type(generated_vector) is not bool or generated_vector and (projection!='vector' or not exact_projected or clip_axial or clip_planar or cone_lines or closest_round_curves):
         raise ValueError('Generated axial projection needs Along Vector without incompatible split modes.')
     if type(closest_round_curves) is not bool or closest_round_curves and (projection!='closest' or not exact_projected or clip_planar or clip_axial):
         raise ValueError('Extended closest curves need exact Closest Point on round target faces.')
+    if (type(meridian_splines) is not bool or meridian_splines and
+            (projection != 'closest' or not exact_projected or any((clip_planar, clip_axial, cone_lines,
+               closest_round_curves, generated_vector, generated_closest, spline_iso_vector)))):
+        raise ValueError('Meridian split curves need exact Closest Point without other projection options.')
+    if (type(equatorial_splines) is not bool or equatorial_splines and
+            (projection != 'closest' or not exact_projected or any((clip_planar, clip_axial, cone_lines,
+               closest_round_curves, generated_vector, generated_closest, spline_iso_vector, meridian_splines)))):
+        raise ValueError('Equatorial split curves need exact Closest Point without other projection options.')
     if any(tool.get('kind') == NATIVE_SPLIT_EDGE for tool in tools) and not exact_projected:
         raise ValueError('Solid edge tools need exact Closest Point or Along Vector projection.')
     if projection != 'sketch_normal' and not any(tool.get('kind') in ('sketch', NATIVE_SPLIT_EDGE) for tool in tools):
@@ -220,7 +278,10 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
     if reverse_vector:
         vector = -vector
     from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
-    from UI.model.split_face_projected_edges import projected_split_cutters, verify_projected_split
+    from UI.model.split_face_projected_edges import (
+        projected_split_cutters, verify_preserved_spline_openings, verify_projected_split,
+    )
+    from UI.model.spline_iso_vector import CONIC_OPENING_SPLIT_CHARTS
     from UI.model.split_face_round import closest_round_cutters, verify_round_split
 
     if analytic_closest and not any(face.geom_type in ROUND_SUPPORT_TYPES for face, _ in targets.values()):
@@ -244,7 +305,9 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
                 projected = projected_split_cutters(face, geometry, projection, vector, extended=extended_projected,
                     clip_planar=clip_planar, clip_axial=clip_axial,
                     native_ellipse=any(tool['kind'] == NATIVE_SPLIT_EDGE for tool in tools), cone_lines=cone_lines,
-                    closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector)
+                    closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector, meridian_splines=meridian_splines, equatorial_splines=equatorial_splines,
+                    rational_spline_vector=rational_spline_vector, weighted_spline_vector=weighted_spline_vector,
+                    conic_spline_chart=conic_spline_chart, opened_spline_chart=opened_spline_chart)
                 for edge in projected:
                     splitter.AddTool(edge.wrapped)
             elif analytic_closest and face.geom_type in ROUND_SUPPORT_TYPES:
@@ -265,6 +328,8 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
             patches = cad.Compound(splitter.Shape()).faces()
             if len(patches) < 2:
                 raise ValueError(f'The selected tools must divide face {index + 1} into separate regions.')
+            if opened_spline_chart is not None or conic_spline_chart in CONIC_OPENING_SPLIT_CHARTS:
+                verify_preserved_spline_openings(face, patches)
             # Internal edges belong to two patches. Free edges are part of the old perimeter.
             counts = Counter(edge for patch in patches for edge in patch.edges())
             internals = tuple(edge for edge, count in counts.items() if count > 1)

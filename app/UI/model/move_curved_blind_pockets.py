@@ -122,6 +122,11 @@ def _cap_reappears(after,cap,expected,tolerance):
         if (len(holes)!=len(expected) or not _same_native_domain(face,cap,tolerance)
                 or not math.isclose(native_face_area(face),area,rel_tol=5.e-8,abs_tol=1.e-7)):
             continue
+        # Native domain equality alone can also match an inward or
+        # deliberately reversed coincident surface. Verify material side.
+        anchor = cap.position_at(.43, .47)
+        if cap.normal_at(anchor).dot(face.normal_at(anchor)) < 1. - 1.e-9:
+            continue
         regions=[_mouth_patch(face,wire,tolerance) for wire in holes]
         matches=[{i for i,region in enumerate(regions) if _same_aperture(region,wanted,tolerance)}
                  for wanted in expected]

@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import build123d as cad
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
@@ -267,6 +268,86 @@ class NativeExternalReferenceTest(TestCase):
         self.assertNotIn('external-component-position-preview', scene.actors)
         self.assertEqual(self.source.read_bytes(), before)
         self.assertEqual(len(manager.graph_undo), 1)
+
+    def test_initial_position_uses_both_axes_of_a_reviewed_datum_without_a_persistent_link(self):
+        from test_external_component_edit import install_viewport_review_host
+        install_viewport_review_host(self.owner)
+        manager = self.manager
+        scene = manager.plotter
+        target = cad.Plane(cad.Pos(4.123456789, 41.234567891, -7.987654321)
+                           * cad.Rotation(-21., 90., 61.))
+        fixture = Feature.create('Machined fixture frame', 'datum_plane', {
+            'origin': list(target.origin), 'normal': list(target.z_dir), 'x_dir': list(target.x_dir),
+        })
+        other = Feature.create('Other datum', 'datum_plane', {})
+        self.base = self.base.inserting(len(self.base.features), [other, fixture])
+        manager.install_parametric_graph(self.base, reset_history=True)
+        manager.document_units = 'cm'
+        source_bytes = self.source.read_bytes()
+        seen = []
+
+        def run(approve):
+            timer = QtCore.QTimer(singleShot=True)
+
+            def drive():
+                dlg = self.owner.panel_inputs.active_dialog
+                if not isinstance(dlg, ExternalPositionDialog):
+                    if dlg is not None:
+                        dlg.reject()
+                    return
+                try:
+                    self.assertFalse(dlg.apply_datum_pose.isEnabled())
+                    pick = next(i for i in range(dlg.datum_choice.count())
+                                if dlg.datum_choice.itemText(i).startswith(fixture.name))
+                    dlg.datum_choice.setCurrentIndex(pick)
+                    dlg.apply_datum_pose.click()
+                    self.assertEqual(dlg.values()[0], tuple(target.origin))
+                    self.assertIsNone(dlg.candidate)
+                    dlg.preview_button.click()
+                    self.assertIsNotNone(dlg.candidate, dlg.message.text())
+                    actor = scene.actors['external-component-position-preview']
+                    self.assertFalse(actor.GetPickable())
+                    seen.append(dlg.candidate)
+                    self.assertIs(manager.parametric_graph, self.base)
+                    if approve:
+                        dlg.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                finally:
+                    if dlg.result() != QtWidgets.QDialog.Accepted:
+                        dlg.reject()
+
+            timer.timeout.connect(drive)
+            timer.start(0)
+            try:
+                with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.source), '')):
+                    return self.owner.run_browser_command('insert_external_component')
+            finally:
+                timer.stop()
+
+        self.assertFalse(run(False))
+        self.assertIs(manager.parametric_graph, self.base)
+        self.assertFalse(manager.graph_undo)
+        self.assertNotIn('external-component-position-preview', scene.actors)
+        self.assertTrue(run(True))
+        self.assertEqual(len(seen), 2)
+        inserted = manager.parametric_graph
+        self.assertIs(inserted, seen[-1])
+        step = inserted.features[-1]
+        args = step.parameters
+        result = cad.Plane(cad.Pos(*args['offset']) * cad.Rotation(*args['angles']))
+        self.assertLess((result.origin - target.origin).length, 1.e-9)
+        self.assertLess((result.x_dir - target.x_dir).length, 1.e-9)
+        self.assertLess((result.z_dir - target.z_dir).length, 1.e-9)
+        moved = inserted.replacing(replace(fixture, parameters=fixture.parameters | {'origin': [7., 8., 9.]}))
+        self.assertEqual(moved.feature_step(step.id), step)
+        before_body, after_body = inserted.latest_solid.solids()[-1], moved.latest_solid.solids()[-1]
+        before_vertices = sorted(tuple(vertex.center()) for vertex in before_body.vertices())
+        after_vertices = sorted(tuple(vertex.center()) for vertex in after_body.vertices())
+        for old, new in zip(before_vertices, after_vertices, strict=True):
+            self.assertLess((cad.Vector(old) - cad.Vector(new)).length, 1.e-9)
+        self.assertAlmostEqual(after_body.volume, before_body.volume)
+        self.assertEqual(self.source.read_bytes(), source_bytes)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), self.base.to_data())
 
     def test_opening_placement_controls_does_not_round_untouched_values(self):
         offsets, angles = (1.123456789, 0., -3.987654321), (10.0123456789, 0., -20.0123456789)

@@ -1,5 +1,7 @@
 """Explicit pick, preview and atomic update of a pinned local source project."""
 
+from hashlib import sha256
+import math
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
@@ -9,9 +11,11 @@ from UI.model.component_graph import EXTERNAL_KIND, component_projection
 from UI.model.external_component import (
     edit_external_position, external_member_ids, prepare_chosen_external_revision, prepare_external_break_link,
     prepare_external_insert, prepare_external_replacement, prepare_external_update,
-    read_external_revision, require_same_source, validated_selection,
+    read_external_revision, read_source_bytes, require_same_source, validated_selection,
 )
 from UI.model.feature_graph import FeatureGraph
+from UI.model.external_source_location import (external_source_location_key, remembered_external_source,
+                                               review_remembered_source)
 
 
 def _translate(owner):
@@ -53,9 +57,38 @@ def _review_context_matches(owner, manager, context, prior_data):
 def _unchanged(owner, context, prior_data):
     return owner._direct_model_allowed() and _review_context_matches(owner, owner.action_manager, context, prior_data)
 
+def _datum_position_options(graph, before=None):
+    if graph is None:
+        return ()
+    from build123d import Plane, Pos, Rotation
+
+    rows = []
+    for index, feature in enumerate(graph.features, 1):
+        if feature.id == before:
+            break
+        if feature.kind != 'datum_plane' or feature.suppressed:
+            continue
+        plane = graph.results.get(feature.id)
+        if not isinstance(plane, Plane):
+            continue
+        try:
+            origin, angles = tuple(plane.origin), tuple(plane.location.orientation)
+            if (not all(math.isfinite(value) and abs(value) <= 1.e6 for value in origin)
+                    or not all(math.isfinite(value) and abs(value) <= 360. for value in angles)):
+                continue
+            # Verify both authored axes, including a vertical or flipped plane.
+            witness = Plane(Pos(*origin) * Rotation(*angles))
+            if max((witness.x_dir - plane.x_dir).length, (witness.z_dir - plane.z_dir).length) <= 1.e-9:
+                rows.append((index, feature.name, (origin, angles)))
+        except (RuntimeError, ValueError, TypeError):
+            # An optional datum must not prevent ordinary manual placement.
+            continue
+    return tuple(rows)
+
+
 class ExternalPositionDialog(QtWidgets.QDialog):
     """Bounded six numeric offsets around the source design origin."""
-    def __init__(self, label, units, offsets, angles, parent=None, *, editing=False, translate=None):
+    def __init__(self, label, units, offsets, angles, parent=None, *, editing=False, translate=None, datums=()):
         super().__init__(parent)
         self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
@@ -96,6 +129,26 @@ class ExternalPositionDialog(QtWidgets.QDialog):
                 fields.append(spin)
                 form.addRow(tr(caption).format(axis=axis), spin)
         layout.addLayout(form)
+        self.datum_choice = self.apply_datum_pose = None
+        if datums:
+            row = QtWidgets.QHBoxLayout()
+            self.datum_choice = QtWidgets.QComboBox(self)
+            self.datum_choice.setObjectName('externalPlacementDatumPlane')
+            self.datum_choice.setAccessibleName(tr('Datum plane for initial placement'))
+            self.datum_choice.addItem(tr('Choose a datum plane'), None)
+            for index, name, pose in datums:
+                self.datum_choice.addItem(tr('{name} · Timeline {index}').format(name=name, index=index), pose)
+            row.addWidget(self.datum_choice, 1)
+            self.apply_datum_pose = QtWidgets.QPushButton(tr('Use Plane Pose'))
+            self.apply_datum_pose.setObjectName('externalUseDatumPose')
+            self.apply_datum_pose.setAutoDefault(False)
+            self.apply_datum_pose.setEnabled(False)
+            self.apply_datum_pose.setToolTip(tr('Copy the datum pose once. No parametric link will be created.'))
+            self.datum_choice.currentIndexChanged.connect(
+                lambda: self.apply_datum_pose.setEnabled(self.datum_choice.currentData() is not None))
+            self.apply_datum_pose.clicked.connect(self._use_datum_pose)
+            row.addWidget(self.apply_datum_pose)
+            layout.addLayout(row)
         self.tr = tr
         self.message = QtWidgets.QLabel()
         self.message.setTextFormat(QtCore.Qt.PlainText)
@@ -109,6 +162,19 @@ class ExternalPositionDialog(QtWidgets.QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
+
+    def _use_datum_pose(self):
+        pose = self.datum_choice.currentData()
+        if pose is None:
+            return
+        offsets, angles = pose
+        for fields, values, factor in ((self.offset_fields, offsets, self.factor), (self.angle_fields, angles, 1.)):
+            for spin, value in zip(fields, values, strict=True):
+                with QtCore.QSignalBlocker(spin):
+                    spin.setValue(value / factor)
+                    spin.exact_initial = value
+                    spin.display_initial = spin.value()
+        self.invalidate()
 
     def values(self):
         def read(fields, factor):
@@ -245,7 +311,7 @@ class _RevisionPreviewDialog(QtWidgets.QDialog):
 
 class ExternalRevisionDialog(_RevisionPreviewDialog):
     def __init__(self, basename, old_revision, new_revision, count, old_volume, new_volume,
-                 units, parent=None, *, translate=None, replacing=False, old_count=None):
+                 units, parent=None, *, translate=None, replacing=False, old_count=None, source_path=None):
         super().__init__(parent)
         self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
@@ -261,6 +327,12 @@ class ExternalRevisionDialog(_RevisionPreviewDialog):
         details.setTextFormat(QtCore.Qt.PlainText)
         details.setWordWrap(True)
         layout.addWidget(details)
+        if source_path is not None:
+            location = QtWidgets.QLabel(tr('Remembered local source: {path}').format(path=str(source_path)))
+            location.setTextFormat(QtCore.Qt.PlainText)
+            location.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            location.setWordWrap(True)
+            layout.addWidget(location)
         volume = QtWidgets.QLabel(tr('Solid volume: {old} → {new} {units}³').format(
             old=f'{old_volume / unit_volume:.8g}', new=f'{new_volume / unit_volume:.8g}', units=units))
         volume.setTextFormat(QtCore.Qt.PlainText)
@@ -445,7 +517,7 @@ def insert_external_component(owner):
     try:
         revision = read_external_revision(path, _current_path(owner))
         dialog = ExternalPositionDialog(revision.basename, manager.document_units, (0., 0., 0.), (0., 0., 0.),
-                                        owner.window, translate=tr)
+                                        owner.window, translate=tr, datums=_datum_position_options(graph))
         baseline = graph if graph is not None else FeatureGraph()
         candidate = _review_external_position(owner, dialog, context, prior,
                                               lambda offsets, angles: prepare_external_insert(
@@ -461,6 +533,32 @@ def insert_external_component(owner):
         return False
 
 
+def _remember_or_forget_source(owner, command, saved, context, prior):
+    settings = getattr(owner, 'settings', None)
+    args = saved.parameters
+    key = external_source_location_key(args)
+    if settings is None or key is None:
+        raise ValueError('Local source locations are not available.')
+    if command == 'forget_source':
+        if remembered_external_source(settings, args) is None:
+            return False
+        settings.remove(key)
+        message = 'Forgot the local source location. The external link was not changed.'
+    else:
+        path = _pick_source(owner, 'Remember This Local Source on This Computer')
+        if not path or not _unchanged(owner, context, prior):
+            return False
+        chosen = validated_selection(path, _current_path(owner))
+        require_same_source(saved, read_external_revision(chosen, _current_path(owner)))
+        settings.setValue(key, str(chosen))
+        message = 'Remembered the verified local source on this computer.'
+    settings.sync()
+    if settings.status() != QtCore.QSettings.Status.NoError:
+        raise OSError('Could not save your local source locations.')
+    owner.report_status(_translate(owner)(message))
+    return True
+
+
 def external_command(owner, occurrence, command):
     tr = _translate(owner)
     saved = _lookup(owner, occurrence)
@@ -471,6 +569,8 @@ def external_command(owner, occurrence, command):
     prior = graph.to_data()
     args = saved.parameters
     try:
+        if command in ('remember_source', 'forget_source'):
+            return _remember_or_forget_source(owner, command, saved, context, prior)
         if command == 'edit_in_place':
             from UI.main.external_edit_in_place import edit_in_place
             return edit_in_place(owner, saved, context, prior)
@@ -479,7 +579,8 @@ def external_command(owner, occurrence, command):
             return review_assembly_context(owner, saved, context, prior, refresh=command == 'refresh_context')
         if command == 'position':
             dialog = ExternalPositionDialog(args['basename'], manager.document_units, args['offset'], args['angles'],
-                                            owner.window, editing=True, translate=tr)
+                                            owner.window, editing=True, translate=tr,
+                                            datums=_datum_position_options(graph, before=saved.id))
             candidate = _review_external_position(owner, dialog, context, prior, lambda offsets, angles: (
                 edit_external_position(graph, saved.id, offsets, angles), saved.id))
             if candidate is None:
@@ -513,13 +614,19 @@ def external_command(owner, occurrence, command):
             if not _unchanged(owner, context, prior):
                 raise ValueError('The assembly changed. Open the external component command again.')
             candidate = prepare_external_break_link(graph, saved.id)
-        elif command in ('open', 'update', 'replace'):
-            captions = {'open': 'Open External Source', 'update': 'Choose the External Source Revision',
-                        'replace': 'Choose a Replacement Source'}
-            path = _pick_source(owner, captions[command])
-            if not path or not _unchanged(owner, context, prior):
-                return False
-            chosen = validated_selection(path, _current_path(owner))
+        elif command in ('open', 'update', 'replace', 'get_latest'):
+            remembered = command == 'get_latest'
+            if remembered:
+                chosen = review_remembered_source(getattr(owner, 'settings', None), args, _current_path(owner))
+                if not _unchanged(owner, context, prior):
+                    return False
+            else:
+                captions = {'open': 'Open External Source', 'update': 'Choose the External Source Revision',
+                            'replace': 'Choose a Replacement Source'}
+                path = _pick_source(owner, captions[command])
+                if not path or not _unchanged(owner, context, prior):
+                    return False
+                chosen = validated_selection(path, _current_path(owner))
             revision = read_external_revision(chosen, _current_path(owner))
             if command == 'open':
                 # Opening the verified source does not apply its revision.
@@ -536,10 +643,15 @@ def external_command(owner, occurrence, command):
             dialog = ExternalRevisionDialog(revision.basename, args['revision'], revision.revision,
                                             len(revision.members), volume, revision.volume, manager.document_units,
                                             owner.window, translate=tr, replacing=replacing,
-                                            old_count=len(args['members']))
+                                            old_count=len(args['members']), source_path=chosen if remembered else None)
             reviewed = _review_external_revision(owner, dialog, saved, context, prior, lambda: candidate)
             if reviewed is None:
                 return False
+            if remembered:
+                latest_path = review_remembered_source(owner.settings, args, _current_path(owner))
+                if (latest_path != chosen
+                        or sha256(read_source_bytes(latest_path)).hexdigest() != revision.revision):
+                    raise ValueError('The remembered source changed during review. Run Get Latest again.')
             candidate = reviewed
         else:
             return False

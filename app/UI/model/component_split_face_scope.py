@@ -1,5 +1,5 @@
 """Ownership checks for native, non-material component face partitions."""
-import math
+import build123d as cad
 
 from UI.model.boundary_fill_tool_options import tool_identity
 from UI.model.component_datum_scope import read_datum_scope
@@ -7,7 +7,7 @@ from UI.model.component_extrude_scope import _members
 from UI.model.component_graph import valid_component_identity
 from UI.model.component_sketch_scope import read_sketch_scope
 from UI.model.operation_geometry import resolve_operation_geometry
-from UI.model.split_face import split_face_selections, split_face_tools
+from UI.model.split_face import preserves_split_volume, split_face_selections, split_face_tools
 from UI.model.split_face_groups import SPLIT_FACE_GROUPS
 from UI.model.split_face_projected_edges import NATIVE_SPLIT_EDGE
 from UI.model.transforms import body_index_for_face
@@ -138,6 +138,8 @@ def certify_component_split_face(source, result, names, indices):
     for index in selected:
         old, new = original[index], divided[index]
         if (len(new.faces()) <= len(old.faces())
-                or not math.isclose(new.volume, old.volume, abs_tol=1.e-7, rel_tol=2.e-7)):
+                or not preserves_split_volume(old, new,
+                    adaptive=any(face.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE) for face in old.faces()),
+                    abs_tol=1.e-7, rel_tol=2.e-7)):
             raise ValueError('Each reviewed component body must gain a face without changing volume.')
     return tuple(names[index] for index in indices)

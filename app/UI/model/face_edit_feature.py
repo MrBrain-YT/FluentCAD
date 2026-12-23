@@ -8,6 +8,7 @@ from UI.model.delete_face_heal import DELETE_FACE_HEAL_KIND, MAX_HEAL_FACES, del
 from UI.model.dual_prismatic_caps import DUAL_CAP_REPLACEMENT, replace_both_prismatic_caps
 from UI.model.geometry_references import resolve_reference
 from UI.model.heal_blind_pockets import HEAL_BLIND_POCKETS, HEAL_CURVED_MOUTHS, heal_blind_pockets
+from UI.model.heal_native_through import HEAL_NATIVE_THROUGH, HEAL_CURVED_THROUGH, heal_native_through_passages
 from UI.model.heal_partitioned_mouth import HEAL_PARTITIONED_MOUTHS,heal_partitioned_blind_mouths
 from UI.model.heal_face_partitions import HEAL_PARTITIONS, heal_face_partitions
 from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS
@@ -20,6 +21,9 @@ from UI.model.move_face_groups import (
 from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_POCKETS,MOVE_CURVED_BLIND_GROUPS,move_curved_blind_pockets
 from UI.model.move_blind_pockets import MOVE_BLIND_POCKETS,MOVE_BLIND_POCKET_GROUPS,move_complete_blind_pockets
 from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS, move_prismatic_openings
+from UI.model.move_native_through import (
+    MOVE_NATIVE_THROUGH, MOVE_NATIVE_THROUGH_GROUPS, NATIVE_THROUGH_CURVED_MOVE, NATIVE_THROUGH_ROTATION, move_native_through,
+)
 from UI.model.replace_face import MAX_REPLACE_FACES, REPLACE_FACE_KIND, replace_planar_support_sets
 from UI.model.prismatic_face_offset import PRISMATIC_REPLACEMENT, replace_prismatic_cap
 from UI.model.prismatic_side_walls import (
@@ -32,6 +36,10 @@ from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ROUND_SUPPORT_T
 from UI.model.surface_body import SurfaceBody
 from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT, replace_tilted_prismatic_cap
 from UI.model.transforms import body_index_for_face
+from UI.model.offset_tapered_passages import (
+    TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_STOCK_MOVE, TAPERED_PASSAGE_WALL_REPLACEMENT,
+    replace_caps_with_tapered_passages,
+)
 from UI.model.stepped_round_offsets import STEPPED_ROUND_REPLACEMENT,replace_stepped_round_stock
 
 FACE_EDIT_KINDS = frozenset((DELETE_FACE_HEAL_KIND, REPLACE_FACE_KIND, MOVE_PLANAR_FACES_KIND))
@@ -90,15 +98,15 @@ def replacement_sets(parameters):
                     or not isinstance(records, list) or not 1 <= len(records) <= 16):
                 raise ValueError('Choose one to sixteen reviewed coordinated replacement sets.')
         elif (set(parameters) not in ({'replacement_sets'}, {'replacement_sets', DUAL_CAP_REPLACEMENT},
-                                       {'replacement_sets', PRISMATIC_SIDE_WALLS}, {'replacement_sets',STEPPED_ROUND_REPLACEMENT})
-              or any(parameters.get(flag,True) is not True for flag in (DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT))
-              or not isinstance(records,list) or not (1 if PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters else 2) <= len(records) <= 16):
+                                       {'replacement_sets', PRISMATIC_SIDE_WALLS}, {'replacement_sets',STEPPED_ROUND_REPLACEMENT}, {'replacement_sets', TAPERED_PASSAGE_REPLACEMENT}, {'replacement_sets', TAPERED_PASSAGE_WALL_REPLACEMENT})
+              or any(parameters.get(flag,True) is not True for flag in (DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT,TAPERED_PASSAGE_REPLACEMENT,TAPERED_PASSAGE_WALL_REPLACEMENT))
+              or not isinstance(records,list) or not (1 if PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters or TAPERED_PASSAGE_REPLACEMENT in parameters or TAPERED_PASSAGE_WALL_REPLACEMENT in parameters else 2) <= len(records) <= 16):
             raise ValueError('Choose between two and sixteen complete replacement sets.')
     else:
         records = [parameters]
     for record in records:
         required = {'target_faces', 'replacement', 'extend_replacement'}
-        modes = set() if coordinated or PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT, TILTED_CAP_REPLACEMENT,SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}
+        modes = set() if coordinated or PRISMATIC_SIDE_WALLS in parameters or STEPPED_ROUND_REPLACEMENT in parameters or TAPERED_PASSAGE_REPLACEMENT in parameters or TAPERED_PASSAGE_WALL_REPLACEMENT in parameters else {ANALYTIC_REPLACEMENT, PRISMATIC_REPLACEMENT, TILTED_CAP_REPLACEMENT,SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}
         if (not isinstance(record, dict) or set(record) - modes != required
                 or any(record.get(flag, True) is not True for flag in modes)
                 or len(modes.intersection(record)) > 1):
@@ -116,10 +124,10 @@ def all_face_targets(kind, parameters, source, source_id, names):
     if kind != REPLACE_FACE_KIND:
         return resolve_face_targets(parameters.get('target_faces'), source, source_id, names,
                                     pinned=bool({HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,
-                                                 HEAL_BLIND_POCKETS, PRISMATIC_SIDE_WALLS, HEAL_ADVANCED_PARTITIONS}.intersection(parameters)))
+                                                 HEAL_BLIND_POCKETS, HEAL_NATIVE_THROUGH, MOVE_NATIVE_THROUGH, TAPERED_PASSAGE_STOCK_MOVE, PRISMATIC_SIDE_WALLS, HEAL_ADVANCED_PARTITIONS}.intersection(parameters)))
     selected = [index for record in replacement_sets(parameters)
                 for index in resolve_face_targets(record['target_faces'], source, source_id, names,
-                                                  pinned=bool({COORDINATED_REPLACEMENT,DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT}.intersection(parameters))
+                                                  pinned=bool({COORDINATED_REPLACEMENT,DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT,TAPERED_PASSAGE_REPLACEMENT,TAPERED_PASSAGE_WALL_REPLACEMENT}.intersection(parameters))
                                                   or {TILTED_CAP_REPLACEMENT,SPHERICAL_BAND_TRANSITION,SPLINE_CAP_REPLACEMENT,ROUND_PRISMATIC_CAP}.intersection(record))]
     if len(selected) > MAX_REPLACE_FACES:
         raise ValueError(f'Select at most {MAX_REPLACE_FACES} target faces.')
@@ -280,7 +288,24 @@ def _replace_wall_sets(source, parameters, source_id, names, results):
     return apply_prismatic_wall_targets(source,tasks)
 
 
-def _stepped_round_sets(source,parameters,source_id,names,results):
+def _move_tapered_stock_groups(source, groups):
+    faces, bodies = tuple(source.faces()), tuple(source.solids())
+    jobs = [[] for _ in bodies]
+    for group in groups:
+        for index in group.indices:
+            original = faces[index]
+            owner = body_index_for_face(source, index)
+            if owner is None or original.geom_type != cad.GeomType.PLANE:
+                raise ValueError('Select complete planar exterior supports of the pierced stock.')
+            tool = moved_wall_target(original, group.translation, group.rotation, group.pivot)
+            jobs[owner].append((original, tool.support, True))
+    pieces = [replace_caps_with_tapered_passages(body, picks,
+               walls=any(not face.inner_wires() for face, _, _ in picks)) if picks else body
+              for body, picks in zip(bodies, jobs, strict=True)]
+    return _preserved_body_list(bodies, pieces)
+
+
+def _stepped_round_sets(source,parameters,source_id,names,results, *, tapered=False):
     bodies,faces=tuple(source.solids()),tuple(source.faces())
     jobs=[[] for _ in bodies]
     for record in replacement_sets(parameters):
@@ -293,7 +318,10 @@ def _stepped_round_sets(source,parameters,source_id,names,results):
         if owner is None or owner==tool_owner:
             raise ValueError('Pick a replacement face on a different solid, or use a plane or surface.')
         jobs[owner].append((faces[pick],tool,record['extend_replacement']))
-    pieces=[replace_stepped_round_stock(body,group) if group else body for body,group in zip(bodies,jobs,strict=True)]
+    walls = TAPERED_PASSAGE_WALL_REPLACEMENT in parameters
+    pieces = [(replace_caps_with_tapered_passages(body, group, walls=walls) if tapered
+               else replace_stepped_round_stock(body, group)) if group else body
+              for body, group in zip(bodies, jobs, strict=True)]
     return _preserved_body_list(bodies,pieces)
 
 
@@ -353,6 +381,13 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
         raise ValueError('Each selected face must belong to one unambiguous solid.')
     owners = tuple(sorted(owners))
     if kind == DELETE_FACE_HEAL_KIND:
+        if HEAL_NATIVE_THROUGH in parameters or HEAL_CURVED_THROUGH in parameters:
+            curved = HEAL_CURVED_THROUGH in parameters
+            modes = {HEAL_THROUGH_OPENINGS, HEAL_NATIVE_THROUGH} | ({HEAL_CURVED_THROUGH} if curved else set())
+            if set(parameters) != {'target_faces', *modes} or any(parameters[key] is not True for key in modes):
+                raise ValueError('Invalid native through-passage healing settings.')
+            return _edit_openings(source, indices,
+                                  lambda body, faces: heal_native_through_passages(body, faces, curved=curved)), owners
         if HEAL_PARTITIONED_MOUTHS in parameters:
             allowed={'target_faces',HEAL_BLIND_POCKETS,HEAL_PARTITIONED_MOUTHS}
             curved=HEAL_CURVED_MOUTHS in parameters
@@ -388,12 +423,18 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
                 vectors = tuple(tuple(number(value, 'angle' if key == 'rotation' else 'length') for value in row[key])
                                 for key in MOTION_VECTORS)
                 groups.append(FaceMotion(selected, *vectors))
+            if TAPERED_PASSAGE_STOCK_MOVE in parameters:
+                return _move_tapered_stock_groups(source, groups), owners
             if PRISMATIC_SIDE_WALLS in parameters:
                 faces = source.faces()
                 tasks = [moved_wall_target(faces[i],group.translation,group.rotation,group.pivot)
                          for group in groups for i in group.indices]
                 return apply_prismatic_wall_targets(source,tasks), owners
-            if MOVE_CURVED_BLIND_GROUPS in parameters:
+            if MOVE_NATIVE_THROUGH_GROUPS in parameters:
+                result, touched = review_move_opening_groups(source, groups, native_through=True,
+                                                             native_rotation=parameters.get(NATIVE_THROUGH_ROTATION, False),
+                                                             curved_through=parameters.get(NATIVE_THROUGH_CURVED_MOVE, False))
+            elif MOVE_CURVED_BLIND_GROUPS in parameters:
                 result,touched=review_move_opening_groups(source,groups,curved=True)
             elif MOVE_BLIND_POCKET_GROUPS in parameters:
                 result,touched=review_move_opening_groups(source,groups,blind=True)
@@ -404,6 +445,26 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
                 raise ValueError('Grouped Move Faces did not preserve the reviewed owner set.')
             return result, owners
         keys = ('translation', 'rotation', 'pivot')
+        if TAPERED_PASSAGE_STOCK_MOVE in parameters:
+            if (set(parameters) != {'target_faces', *keys, TAPERED_PASSAGE_STOCK_MOVE}
+                    or parameters[TAPERED_PASSAGE_STOCK_MOVE] is not True
+                    or any(not isinstance(parameters[key], list) or len(parameters[key]) != 3 for key in keys)):
+                raise ValueError('Invalid tapered passage stock move settings.')
+            vectors = tuple(tuple(number(value, 'angle' if key == 'rotation' else 'length') for value in parameters[key])
+                            for key in keys)
+            return _move_tapered_stock_groups(source, (FaceMotion(tuple(indices), *vectors),)), owners
+        if MOVE_NATIVE_THROUGH in parameters:
+            native_modes = {NATIVE_THROUGH_CURVED_MOVE, NATIVE_THROUGH_ROTATION}.intersection(parameters)
+            if (set(parameters) != {'target_faces', *keys, MOVE_NATIVE_THROUGH, *native_modes}
+                    or parameters[MOVE_NATIVE_THROUGH] is not True
+                    or any(parameters[key] is not True for key in native_modes)
+                    or any(not isinstance(parameters[key], list) or len(parameters[key]) != 3 for key in keys)):
+                raise ValueError('Invalid native through-passage Move Faces settings.')
+            vectors = [tuple(number(value, 'angle' if key == 'rotation' else 'length') for value in parameters[key])
+                       for key in keys]
+            return _edit_openings(source, indices, lambda body, faces: move_native_through(
+                body, faces, *vectors, allow_rotation=NATIVE_THROUGH_ROTATION in native_modes,
+                curved=NATIVE_THROUGH_CURVED_MOVE in native_modes)), owners
         opening_mode = MOVE_THROUGH_OPENINGS in parameters
         allowed = {MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,PRISMATIC_SIDE_WALLS}.intersection(parameters)
         if (set(parameters) != {'target_faces', *keys, *allowed} or len(allowed) > 1
@@ -423,6 +484,8 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
             return _edit_openings(source, indices, lambda body, faces: move_prismatic_openings(body, faces, *vectors)), owners
         return move_planar_faces(source, indices, *vectors), owners
     if kind == REPLACE_FACE_KIND:
+        if TAPERED_PASSAGE_REPLACEMENT in parameters or TAPERED_PASSAGE_WALL_REPLACEMENT in parameters:
+            return _stepped_round_sets(source, parameters, source_id, names, results, tapered=True), owners
         if STEPPED_ROUND_REPLACEMENT in parameters:
             return _stepped_round_sets(source,parameters,source_id,names,results),owners
         if PRISMATIC_SIDE_WALLS in parameters:

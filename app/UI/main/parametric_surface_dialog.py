@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.operation_fields import clear_selection_button, preview_checkbox
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.parametric_surface_extension import MULTI_SURFACE_EXTENSION
 
 
 class ParametricSurfaceDialog(QtWidgets.QDialog):
@@ -69,6 +70,50 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
             self.available = QtWidgets.QLabel(self)
             self.available.setWordWrap(True)
             form.addRow(self.available)
+            self.multi_toggle = QtWidgets.QCheckBox(self.t('Extend several edges'), self)
+            self.multi_toggle.setObjectName('spline-extend-multiple')
+            self.multi_toggle.setEnabled(len(choices) >= 2)
+            self.multi_controls = QtWidgets.QWidget(self)
+            multi_form = QtWidgets.QFormLayout(self.multi_controls)
+            multi_form.setContentsMargins(0, 0, 0, 0)
+            stored = {item['side']: item['distance'] for item in state.get(MULTI_SURFACE_EXTENSION, [])}
+            self.multi_fields = {}
+            for option in choices:
+                name = self.t(side_name[option.side])
+                check = QtWidgets.QCheckBox(name, self.multi_controls)
+                field = ExpressionSpinBox(self.multi_controls)
+                field.setObjectName(f'spline-extend-distance-{option.side}')
+                field.setAccessibleName(name)
+                field.setDecimals(6)
+                field.setRange(.000001, 1.e6)
+                field.set_length_unit(units)
+                field.setKeyboardTracking(False)
+                field.load_parameter(stored.get(option.side, min(5., option.available_mm / 2.)), variables)
+                check.setChecked(option.side in stored)
+                field.setEnabled(check.isChecked())
+                maximum = self.t('Available along this curve: {distance:.6g} {unit}')
+                field.setToolTip(maximum.format(distance=option.available_mm / self.scale, unit=self.units))
+                check.toggled.connect(field.setEnabled)
+                check.toggled.connect(lambda _: self.queue())
+                field.valueChanged.connect(lambda _: self.queue())
+                field.lineEdit().textEdited.connect(lambda _: self.queue())
+                multi_form.addRow(check, field)
+                self.multi_fields[option.side] = (check, field)
+            multi_hint = QtWidgets.QLabel(self.t('Each distance uses its original edge midpoint, before any extension.'))
+            multi_hint.setWordWrap(True)
+            multi_form.addRow(multi_hint)
+            form.addRow(self.multi_toggle)
+            form.addRow(self.multi_controls)
+
+            def select_mode(multiple):
+                for widget in (row, self.distance, self.available):
+                    form.setRowVisible(widget, not multiple)
+                form.setRowVisible(self.multi_controls, multiple)
+
+            self.multi_toggle.setChecked(bool(stored))
+            select_mode(self.multi_toggle.isChecked())
+            self.multi_toggle.toggled.connect(select_mode)
+            self.multi_toggle.toggled.connect(lambda _: self.queue())
             self.side.currentIndexChanged.connect(lambda _: self.queue())
             hint = self.t('Extend on the original native surface support without refitting. Distance is measured through the midpoint of the selected trim edge.' if generated else
                           'Extend on the original spline support. Distance is measured on the native curve through the midpoint of the selected trim edge.')
@@ -96,9 +141,26 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
     def source_edge(self):
         return None if self.trim else self.choices.get(self.side.currentData())
 
+    def preview_edges(self):
+        if not self.trim and self.multi_toggle.isChecked():
+            return tuple(self.choices[side].edge for side, (check, _) in self.multi_fields.items()
+                         if check.isChecked()) or None
+        item = self.source_edge()
+        return item.edge if item is not None else None
+
     def _params(self):
         if self.trim:
             return {'ranges': [field.value() / 100. for field in self.ranges]}
+        if self.multi_toggle.isChecked():
+            rows = []
+            for side, (check, field) in self.multi_fields.items():
+                if check.isChecked():
+                    if not field.hasAcceptableInput():
+                        raise ValueError('Enter a valid extension distance.')
+                    rows.append({'side': side, 'distance': field.stored_expression() or field.value()})
+            if len(rows) < 2:
+                raise ValueError('Choose two to four distinct spline extension edges.')
+            return {MULTI_SURFACE_EXTENSION: rows}
         item = self.source_edge()
         if item is None:
             raise ValueError('Select an extension edge')
@@ -108,8 +170,7 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
 
     def queue(self):
         self.ok.setEnabled(False)
-        side = self.source_edge()
-        self.preview(None, side.edge if side is not None else None)
+        self.preview(None, self.preview_edges())
         self.timer.start()
 
     def _sync_edge(self, item):
@@ -124,7 +185,7 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
         self.timer.stop()
         item = self.source_edge()
         self._sync_edge(item)
-        edge = item.edge if item is not None else None
+        edge = self.preview_edges()
         try:
             if not self.current():
                 raise ValueError('The model changed while editing the surface.')
@@ -145,7 +206,11 @@ class ParametricSurfaceDialog(QtWidgets.QDialog):
         return self.candidate is not None
 
     def accept(self):
-        if not self.trim and self.distance.hasAcceptableInput():
-            self.distance.interpretText()
+        if not self.trim:
+            fields = ((field for check, field in self.multi_fields.values() if check.isChecked())
+                      if self.multi_toggle.isChecked() else (self.distance,))
+            for field in fields:
+                if field.hasAcceptableInput():
+                    field.interpretText()
         if self.refresh():
             super().accept()

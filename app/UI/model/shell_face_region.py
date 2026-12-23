@@ -6,7 +6,7 @@ import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from UI.model.seed_boundary import build_native_incidence
-from UI.model.shell_region_bookmark import ShellRegionBookmark
+from UI.model.shell_region_bookmark import ShellRegionBookmark, is_loft_span_id
 from UI.model.surface_body import SewnSurfaceBody, unstitch_selection
 
 
@@ -31,15 +31,21 @@ class OpenShellTopology:
         self.edge_ids = {edge: i for i, edge in enumerate(self.edges)}
         if not 2 <= len(self.faces) <= 48 or len(self.edge_ids) != len(self.edges):
             raise ValueError('This shell has no bounded, unique native face and edge table.')
-        # Only shell types with reliable, editable face provenance can hand
-        # this selection onward to Unstitch Faces as Copies.
+        # A ruled loft has authored span identities instead of two extractable
+        # source faces. Both routes use native occurrences, never mesh indices.
+        slots = native.region_face_ids
+        if slots and (native.source_ids or len(slots) != len(self.faces) or not all(map(is_loft_span_id, slots))):
+            raise ValueError('The ruled loft has no unambiguous face span identities.')
+        self.loft_spans = {key: position for position, key in enumerate(slots, 1)}
+        self.can_unstitch = not slots
+        authored = slots or native.source_ids
         provenance = []
         for face in self.faces:
-            ids = [key for key, original in zip(native.source_ids, native.source_faces)
-                   if face.is_same(original)]
+            ids = [key for key, original in zip(authored, native.source_faces) if face.is_same(original)]
             if len(ids) != 1:
                 raise ValueError('The shell does not identify each sewn face unambiguously.')
-            unstitch_selection(native, ids[0])
+            if self.can_unstitch:
+                unstitch_selection(native, ids[0])
             provenance.append(ids[0])
         if len(set(provenance)) != len(self.faces):
             raise ValueError('The shell contains repeated source faces.')
@@ -75,6 +81,18 @@ class OpenShellTopology:
         faces = frozenset(self.incidence.flood(seed, indices))
         records = tuple(key for i, key in enumerate(self.face_sources) if i in faces)
         return ShellFaceRegion(self.source, seed, indices, faces, records)
+
+    def region_from_faces(self, seed, barrier_faces):
+        barriers = frozenset(barrier_faces)
+        if seed not in self.incidence.face_edges:
+            raise ValueError('Choose the shell face that seeds the region.')
+        if not barriers or seed in barriers:
+            raise ValueError('Choose a seed and at least one different boundary face.')
+        if not barriers <= self.incidence.face_edges.keys():
+            raise ValueError('Every boundary face must belong to this visible shell.')
+        faces, edges = self.incidence.flood_to_faces(seed, barriers)
+        records = tuple(key for i, key in enumerate(self.face_sources) if i in faces)
+        return ShellFaceRegion(self.source, seed, edges, frozenset(faces), records)
 
     def bookmark(self, region):
         return ShellRegionBookmark(self.source.identity, self.face_sources[region.seed], region.source_face_ids)

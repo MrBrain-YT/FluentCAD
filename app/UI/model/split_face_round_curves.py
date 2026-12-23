@@ -14,6 +14,10 @@ from UI.model.sketch_trimmed_round_closest import closest_circle_on_radial_patch
 
 CLOSEST_ROUND_CURVES_SPLIT='split_closest_round_curves'
 CLOSEST_ROUND_CURVES_SPLIT_VERSION=365
+MERIDIAN_SPLINE_SPLIT = 'split_meridian_splines'
+MERIDIAN_SPLINE_SPLIT_VERSION = 415
+EQUATORIAL_SPLINE_SPLIT = 'split_equatorial_splines'
+EQUATORIAL_SPLINE_SPLIT_VERSION = 417
 ROUND_CURVE_TARGETS=(cad.GeomType.CYLINDER,cad.GeomType.CONE,cad.GeomType.SPHERE,cad.GeomType.TORUS)
 
 

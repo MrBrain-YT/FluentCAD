@@ -47,6 +47,7 @@ TRIM_SURFACE_KIND = 'trim_planar_surface'
 SOLID_TRIM_SURFACE_KIND = 'trim_surface_with_solid'
 SPLIT_TRIM_SURFACE_KIND = 'trim_split_rectangular_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
+EXTEND_HINGED_SURFACE_KIND = 'extend_hinged_surface'
 EXTEND_OPPOSITE_SURFACE_KIND = 'extend_opposite_planar_surface'
 PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
@@ -63,7 +64,7 @@ SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 SURFACE_PATH_FRACTION = 'path_fraction'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, FREEFORM_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND,
+SURFACE_KINDS = frozenset((SURFACE_KIND, FREEFORM_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND,
                           EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND,
                           PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
@@ -99,6 +100,7 @@ class SewnSurfaceBody:
     seam_gap_mm: float | None = None
     geometric_bound_mm: float | None = None
     kernel_tolerance_mm: float | None = None
+    region_face_ids: tuple = ()
 
 
 def planar_offset(face, distance):
@@ -973,7 +975,7 @@ def unstitch_selection(body, identity):
         data['shell_mode'] = 'tolerant'
     elif body.operation == SURFACE_PATTERN_KIND:
         data['shell_mode'] = 'pattern'
-    elif body.operation != OPEN_SHELL_STITCH_KIND:
+    elif body.operation not in (OPEN_SHELL_STITCH_KIND, EXTEND_HINGED_SURFACE_KIND):
         raise ValueError('The selected face does not belong to this exact sewn two-face shell anymore.')
     return data
 

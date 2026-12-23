@@ -3,6 +3,7 @@ from pathlib import Path
 
 from PySide6 import QtWidgets, QtGui, QtCore
 
+from UI.graphics_driver import configure_startup_driver
 from .app_icon import application_icon
 
 
@@ -16,6 +17,7 @@ def open_window():
         set_app_id.argtypes = (c_wchar_p,)
         set_app_id.restype = c_long
         set_app_id('MrBrainYT.FluentCAD')
+    driver = configure_startup_driver(QtCore.QSettings('FluentCAD', 'FluentCAD'), sys.argv)
     app = QtWidgets.QApplication(sys.argv)
     icon = application_icon()
     app.setWindowIcon(icon)
@@ -23,6 +25,7 @@ def open_window():
     splash = show_splash_screen()
     window = QtWidgets.QMainWindow()
     window.setWindowTitle("Fluent CAD")
+    window.fluentcad_graphics_driver = driver
     window.setWindowIcon(icon)
     # Create central widget
     central_widget = QtWidgets.QWidget()

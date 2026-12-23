@@ -34,8 +34,14 @@ from UI.model.split_body_surface import split_tool_geometry
 from UI.model.split_face_analytic_rays import AXIAL_SPLIT_TARGETS
 from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
 from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
-from UI.model.spline_iso_vector import SPLINE_ISO_SPLIT,spline_iso_target
-from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT,ROUND_CURVE_TARGETS
+from UI.model.spline_iso_vector import (
+    CONIC_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_SPLIT, RATIONAL_SPLINE_SPLIT, SPLINE_ISO_SPLIT, WEIGHTED_SPLINE_SPLIT,
+    spline_iso_target, weighted_spline_target,
+)
+from UI.model.sketch_spline_meridian_closest import PARALLEL_SPLINE_MODES_BY_KIND
+from UI.model.split_face_round_curves import (
+    CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT, ROUND_CURVE_TARGETS,
+)
 from UI.model.split_face_projected_edges import (
     CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, NATIVE_SPLIT_EDGE,
     uses_extended_round_projection,
@@ -151,6 +157,25 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.closest_round_curves=QtWidgets.QCheckBox(self.text('Extended closest round curves'))
         self.closest_round_curves.setToolTip(self.text('Project native conics or transverse splines onto supported finite round faces; only dividing seams are accepted.'))
         self.closest_round_curves.setChecked(bool((saved or {}).get(CLOSEST_ROUND_CURVES_SPLIT)))
+        self.round_spline_mode = QtWidgets.QComboBox()
+        self.round_spline_mode.setObjectName('splitFaceRoundSplineMode')
+        for label, mode in (('None', 'none'), ('Meridian spline cuts', 'meridian'),
+                            ('Equatorial spline cuts', 'equatorial')):
+            self.round_spline_mode.addItem(self.text(label), mode)
+        self.round_spline_mode.setToolTip(self.text(
+            'Use a spline in a radial half-plane, or in the equatorial plane of a sphere or torus. '
+            'The projected edge must divide the selected face.'))
+        self._set_round_spline_mode(group_options(saved or {}))
+        self.rational_spline_vector = QtWidgets.QCheckBox(self.text('Exact rational spline cuts'))
+        self.rational_spline_vector.setObjectName('splitFaceRationalSplineVector')
+        self.rational_spline_vector.setToolTip(self.text(
+            'Project weighted source splines along the vector onto a compatible spline face, without fitting.'))
+        self.rational_spline_vector.setChecked(any(key in (saved or {}) for key in (RATIONAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_SPLIT)))
+        self.conic_spline_vector = QtWidgets.QCheckBox(self.text('Exact circle and ellipse cuts'))
+        self.conic_spline_vector.setObjectName('splitFaceConicSplineVector')
+        self.conic_spline_vector.setToolTip(self.text(
+            'Project complete or trimmed circles and ellipses along a vector onto compatible spline faces.'))
+        self.conic_spline_vector.setChecked(CONIC_SPLINE_SPLIT in (saved or {}))
         self.vector = QtWidgets.QComboBox()
         for axis in 'XYZ':
             self.vector.addItem(axis, {'kind': 'world', 'axis': axis})
@@ -244,6 +269,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.form.addRow('', self.reverse_vector)
         self.form.addRow('',self.cone_lines)
         self.form.addRow('',self.closest_round_curves)
+        self.form.addRow(self.text('Round spline cuts'), self.round_spline_mode)
+        self.form.addRow('', self.rational_spline_vector)
+        self.form.addRow('', self.conic_spline_vector)
         self.form.addRow(self.text('Direction'), self.vector)
         self.form.addRow(self.text('Add from list'), self.tool_choices)
         self.form.addRow(self.tool_button)
@@ -292,6 +320,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.reverse_vector.toggled.connect(self.update_preview)
         self.cone_lines.toggled.connect(self.update_preview)
         self.closest_round_curves.toggled.connect(self.update_preview)
+        self.round_spline_mode.currentIndexChanged.connect(self.update_preview)
+        self.rational_spline_vector.toggled.connect(self.update_preview)
+        self.conic_spline_vector.toggled.connect(self.update_preview)
         self.tool_choices.currentIndexChanged.connect(self._add_tool_from_list)
         self.finished.connect(self.clear_preview)
         self.update_preview()
@@ -632,7 +663,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             for selection in recipe['faces']}
         self.selected_tools = [] if recipe is None else list(recipe['tools'])
         options = group_options(recipe or {})
-        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines,self.closest_round_curves)
+        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines,self.closest_round_curves, self.round_spline_mode, self.rational_spline_vector, self.conic_spline_vector)
         with ExitStack() as stack:
             for control in controls:
                 stack.enter_context(QtCore.QSignalBlocker(control))
@@ -646,6 +677,10 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self.reverse_vector.setChecked(options['reverse_vector'])
             self.cone_lines.setChecked(options['cone_lines'])
             self.closest_round_curves.setChecked(options['closest_round_curves'])
+            self._set_round_spline_mode(options)
+            self.rational_spline_vector.setChecked(options['rational_spline_vector'] or options['weighted_spline_vector']
+                                                   or options['opened_spline_chart'] is not None)
+            self.conic_spline_vector.setChecked(options['conic_spline_chart'] is not None)
             if self.selected_tools:
                 index = self.tool_kind.findData(self.selected_tools[0]['kind'])
                 if index >= 0:
@@ -725,10 +760,33 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 result[EXACT_SPLIT_PROJECTION] = True
                 if any(uses_extended_round_projection(self.source.faces()[i], mode) for i in self.face_indices):
                     result[EXTENDED_ROUND_SPLIT] = True
-                if mode=='vector' and self.face_indices and all(spline_iso_target(self.source.faces()[i]) for i in self.face_indices):
-                    result[SPLINE_ISO_SPLIT]=True
+                if self._vector_spline_targets():
+                    conic = self.conic_spline_vector.isChecked()
+                    if conic or self.rational_spline_vector.isChecked():
+                        faces = self.source.faces()
+                        weighted = [weighted_spline_target(faces[i]) for i in self.face_indices]
+                        if any(weighted) and not all(weighted):
+                            raise ValueError('Use separate Split Face groups for weighted and unweighted spline targets.')
+                        openings = [bool(faces[i].inner_wires()) for i in self.face_indices]
+                        if any(openings) and not all(openings):
+                            raise ValueError('Use separate Split Face groups for targets with and without openings.')
+                        chart = 'weighted' if all(weighted) else 'affine'
+                        if conic:
+                            result[CONIC_SPLINE_SPLIT] = chart + '_openings' if all(openings) else chart
+                        elif all(openings):
+                            result[CURVES_SPLINE_OPENINGS_SPLIT] = chart
+                        else:
+                            result[WEIGHTED_SPLINE_SPLIT if all(weighted) else RATIONAL_SPLINE_SPLIT] = True
+                    else:
+                        result[SPLINE_ISO_SPLIT] = True
                 elif self.face_indices and all(self.source.faces()[i].geom_type==cad.GeomType.EXTRUSION for i in self.face_indices):
                     result[GENERATED_VECTOR_SPLIT if mode=='vector' else GENERATED_CLOSEST_SPLIT]=True
+                elif self._closest_round_targets() and self.round_spline_mode.currentData() != 'none':
+                    equatorial = self.round_spline_mode.currentData() == 'equatorial'
+                    if equatorial and not all(self.source.faces()[i].geom_type in PARALLEL_SPLINE_MODES_BY_KIND
+                                              for i in self.face_indices):
+                        raise ValueError('Equatorial split curves require Closest Point on an eligible sphere or torus.')
+                    result[EQUATORIAL_SPLINE_SPLIT if equatorial else MERIDIAN_SPLINE_SPLIT] = True
                 elif self.closest_round_curves.isChecked() and self._closest_round_targets():
                     result[CLOSEST_ROUND_CURVES_SPLIT]=True
                 elif self.cone_lines.isChecked() and self._cone_targets():
@@ -745,10 +803,19 @@ class SplitFaceDialog(QtWidgets.QDialog):
                     result['split_reverse_vector'] = True
         return result
 
+    def _set_round_spline_mode(self, options):
+        mode = 'equatorial' if options['equatorial_splines'] else 'meridian' if options['meridian_splines'] else 'none'
+        self.round_spline_mode.setCurrentIndex(self.round_spline_mode.findData(mode))
+
     def _closest_round_targets(self):
         faces=self.source.faces()
         return (bool(self.face_indices) and self.projection.currentData()=='closest'
                 and all(faces[i].geom_type in ROUND_CURVE_TARGETS for i in self.face_indices))
+
+    def _vector_spline_targets(self):
+        faces = self.source.faces()
+        return (bool(self.face_indices) and self.projection.currentData() == 'vector'
+                and all(spline_iso_target(faces[i]) for i in self.face_indices))
 
     def _cone_targets(self):
         faces = self.source.faces()
@@ -846,7 +913,14 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.exact_projected, sketch_modes and self.projection.currentData() != 'sketch_normal')
         self.form.setRowVisible(self.clip_planar, sketch_modes and self.projection.currentData() != 'sketch_normal'
                                 and self.exact_projected.isChecked() and (self._planar_targets() or self._axial_targets()))
-        self.form.setRowVisible(self.closest_round_curves,sketch_modes and self.exact_projected.isChecked() and self._closest_round_targets())
+        native_closest = sketch_modes and self.exact_projected.isChecked() and self._closest_round_targets()
+        self.form.setRowVisible(self.round_spline_mode, native_closest)
+        exact_spline = sketch_modes and self.exact_projected.isChecked() and self._vector_spline_targets()
+        self.form.setRowVisible(self.rational_spline_vector, exact_spline)
+        self.form.setRowVisible(self.conic_spline_vector, exact_spline)
+        self.rational_spline_vector.setEnabled(not self.conic_spline_vector.isChecked())
+        self.form.setRowVisible(self.closest_round_curves, native_closest)
+        self.closest_round_curves.setEnabled(self.round_spline_mode.currentData() == 'none')
         self.form.setRowVisible(self.cone_lines,sketch_modes and self.exact_projected.isChecked() and self._cone_targets())
         self.clip_planar.setEnabled(not (self.cone_lines.isChecked() and self._cone_targets()))
         self.form.setRowVisible(self.reverse_vector, sketch_modes and self.projection.currentData() == 'vector'

@@ -31,7 +31,7 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
@@ -68,6 +68,7 @@ _SURFACE_EDIT_COMMANDS = {
     EXTEND_OPPOSITE_SURFACE_KIND: ('Edit Opposite Edge Extension…', 'edit_extend_opposite'),
     PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
     OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
+    EXTEND_HINGED_SURFACE_KIND: ('Edit Hinged Surface Extension…', 'edit_extend'),
     TOLERANT_OPEN_SHELL_KIND: ('Edit Tolerant Stitch…', 'edit_sew_tolerant'),
     POINT_PATCH_KIND: ('Edit Point Patch…', 'edit_point_patch'),
     TWO_POINT_PATCH_KIND: ('Edit Two-Point Patch…', 'edit_two_point_patch'),
@@ -583,7 +584,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             face = getattr(surface, 'face', None)
             if isinstance(surface, SewnSurfaceBody):
                 entries = [('Inspect Open Shell…', 'inspect_shell')]
-                if surface.operation in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, 'surface_body_pattern'):
+                from UI.model.hinged_surface_extension import hinged_surface_choices
+                try:
+                    hinged_surface_choices(surface)
+                except (ValueError, RuntimeError):
+                    pass
+                else:
+                    entries.insert(0, ('Extend Hinged Surface…', 'extend'))
+                if surface.region_face_ids:
+                    entries.insert(0, ('Select Shell Region…', 'select_region'))
+                elif (len(surface.source_ids) == 2
+                      and surface.operation in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, EXTEND_HINGED_SURFACE_KIND, 'surface_body_pattern')):
                     entries[:0] = [('Select Shell Region…', 'select_region'),
                                    ('Unstitch Faces as Copies…', 'unstitch')]
             elif face is not None and face.geom_type == GeomType.CYLINDER:
@@ -1125,9 +1136,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             context_title = ('Create Assembly Context References…' if eligible_assembly_frames(graph, step.id)
                              else 'Create Assembly Context Point…')
             terminal = graph.features[-1].id == step.id and graph.latest_solid_id == step.id
+            source_actions = [('Open External Source…', 'open'), ('Get Latest from File…', 'update')]
+            source_settings = getattr(self, 'external_source_settings', None)
+            if source_settings is not None:
+                from UI.model.external_source_location import remembered_external_source
+                if remembered_external_source(source_settings, step.parameters) is not None:
+                    source_actions.extend([('Get Latest from Remembered Source…', 'get_latest'),
+                                           ('Forget Remembered Source', 'forget_source')])
+                source_actions.append(('Remember Local Source…', 'remember_source'))
             for caption, action_id in (
-                ('Open External Source…', 'open'), ('Get Latest from File…', 'update'),
-                ('Choose Saved Revision…', 'choose_revision'),
+                *source_actions, ('Choose Saved Revision…', 'choose_revision'),
                 ('Choose From Local Version History…', 'named_revision'),
                 ('Replace External Component…', 'replace'),
                 ('Break Link…', 'break_link'), ('Edit in Place…', 'edit_in_place'),

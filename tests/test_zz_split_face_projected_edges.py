@@ -23,6 +23,10 @@ from UI.model.split_face import split_face
 from UI.model.split_face_analytic_rays import clipped_author_intervals
 from UI.model.split_face_groups import SPLIT_FACE_GROUPS, SPLIT_FACE_GROUPS_VERSION, review_split_face_groups
 from UI.model.split_face_native_edge import native_edge_tool
+from UI.model.split_face_round_curves import (
+    CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT_VERSION,
+    MERIDIAN_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT_VERSION,
+)
 from UI.model.split_face_projected_edges import (
     CLIP_AXIAL_SPLIT, CLIP_AXIAL_SPLIT_VERSION, CLIP_PLANAR_SPLIT, CLIP_PLANAR_SPLIT_VERSION,
     EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, EXTENDED_ROUND_SPLIT_VERSION,
@@ -84,6 +88,178 @@ def grouped_case():
             for face, tool in zip(face_ids, tools, strict=True)]
     rows[1]['split_reverse_vector'] = True
     return graph, block, face_ids, tools, rows
+
+
+def meridian_split_case(kind, azimuth=35., *, short=False):
+    if kind == cad.GeomType.CYLINDER:
+        body = cad.Solid.make_cylinder(10., 8., angle=120.)
+        points = [(15., -2.), (14., 2.), (14., 6.), (15., 11.)]
+        length, edge_kind = 8., cad.GeomType.LINE
+    elif kind == cad.GeomType.CONE:
+        body = cad.Solid.make_cone(10., 8., 8., angle=120.)
+        points = [(15., -2.), (14., 2.), (14., 6.), (15., 11.)]
+        length, edge_kind = math.hypot(8., 2.), cad.GeomType.LINE
+    elif kind == cad.GeomType.SPHERE:
+        body = cad.Solid.make_sphere(10., angle1=-25., angle2=35., angle3=120.)
+        points = [(14., 14. * math.tan(math.radians(v))) for v in (-25., 0., 35.)]
+        length, edge_kind = 10. * math.pi / 3., cad.GeomType.CIRCLE
+    else:
+        body = cad.Solid.make_torus(10., 3., start_angle=-45., end_angle=45., major_angle=120.)
+        points = [(14., -4.), (15., 0.), (14., 2. if short else 4.)]
+        length, edge_kind = 3. * math.pi / 2., cad.GeomType.CIRCLE
+    stock = _frozen(body)
+    angle = math.radians(azimuth)
+    plane = Feature.create('Meridian plane', 'datum_plane', {
+        'normal': [math.sin(angle), -math.cos(angle), 0.],
+        'x_dir': [math.cos(angle), math.sin(angle), 0.],
+    })
+    names = list('abcd')[:len(points)]
+    tool = Feature.create('Divide with spline', 'planar_sketch', {
+        'points': {name: list(p) for name, p in zip(names, points, strict=True)},
+        'entities': [{'type': 'nurbs', 'degree': len(points) - 1, 'points': names,
+                      'knots': [0.] * len(points) + [1.] * len(points), 'weights': [1.] * len(points)}],
+    }, plane.id)
+    graph = FeatureGraph([stock, plane, tool])
+    face = index_of(graph.latest_solid, kind)
+    recipe = {'faces': [target_ref(graph, stock, face)], 'tools': [{'kind': 'sketch', 'feature_id': tool.id}],
+              'split_projection': 'closest', EXACT_SPLIT_PROJECTION: True, MERIDIAN_SPLINE_SPLIT: True}
+    return graph, stock, plane, tool, face, recipe, length, edge_kind
+
+
+def equatorial_split_case(*, sphere=True, torus=True):
+    solids = []
+    if sphere:
+        solids.append(cad.Solid.make_sphere(8., angle1=-35., angle2=40.))
+    if torus:
+        solids.append(cad.Solid.make_torus(10., 3., start_angle=-45., end_angle=45.,
+                                           plane=cad.Plane(origin=(36., 0., 0.))))
+    stock = _frozen(*solids)
+    plane = Feature.create('Equatorial plane', 'datum_plane', {'normal': [0., 0., 1.]})
+    curves = []
+    for center, title in ((0., 'Sphere'), (36., 'Torus')):
+        if (center == 0. and not sphere) or (center != 0. and not torus):
+            continue
+        angles = ((i + .3) * math.tau / 8. for i in range(8))
+        coords = {str(i): [center + 16. * math.cos(a), 16. * math.sin(a)] for i, a in enumerate(angles)}
+        curves.append(Feature.create(title + ' fit spline', 'planar_sketch', {
+            'points': coords,
+            'entities': [{'type': 'fit_spline', 'fit_closed': True, 'points': list(coords)}],
+        }, plane.id))
+    graph = FeatureGraph([stock, plane, *curves])
+    kinds = ((cad.GeomType.SPHERE,) if sphere else ()) + ((cad.GeomType.TORUS,) if torus else ())
+    ids = tuple(index_of(graph.latest_solid, k) for k in kinds)
+    rows = [{'faces': [target_ref(graph, stock, i)], 'tools': [{'kind': 'sketch', 'feature_id': c.id}],
+             'split_projection': 'closest', EXACT_SPLIT_PROJECTION: True, EQUATORIAL_SPLINE_SPLIT: True}
+            for i, c in zip(ids, curves, strict=True)]
+    return graph, stock, curves, ids, rows
+
+
+class EquatorialSplitFaceTest(unittest.TestCase):
+    def test_grouped_closed_native_cuts_conserve_both_solids_and_archive(self):
+        graph, stock, curves, ids, rows = equatorial_split_case()
+        source = graph.latest_solid
+        result, seams = review_split_face_groups(source, stock.id, graph.body_names[stock.id], rows, graph.results)
+        self.assertTrue(result.is_valid)
+        self.assertEqual(len(result.solids()), 2)
+        self.assertEqual(len(result.faces()), len(source.faces()) + 2)
+        self.assertAlmostEqual(result.volume, source.volume, places=6)
+        self.assertEqual({edge.geom_type for edge in seams}, {cad.GeomType.CIRCLE})
+        for radius in (8., 13.):
+            self.assertAlmostEqual(sum(e.length for e in seams if abs(e.radius - radius) < 1.e-6),
+                                   math.tau * radius, places=6)
+
+        cut = Feature.create('Equatorial cuts', 'split_face', {SPLIT_FACE_GROUPS: rows}, stock.id)
+        built = graph.inserting(len(graph.features), [cut])
+        self.assertIn(cut.id, built.results, built.blocked)
+        with TemporaryDirectory() as loc:
+            path, old = Path(loc, 'equator.fcad'), Path(loc, 'downgraded.fcad')
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built)
+            with zipfile.ZipFile(path) as archive, zipfile.ZipFile(old, 'w') as downgrade:
+                manifest = json.loads(archive.read('manifest.json'))
+                self.assertEqual(manifest['version'], EQUATORIAL_SPLINE_SPLIT_VERSION)
+                manifest['version'] -= 1
+                for member in archive.namelist():
+                    downgrade.writestr(member, json.dumps(manifest) if member == 'manifest.json' else archive.read(member))
+            with self.assertRaisesRegex(ValueError, 'equatorial spline Split Face archive'):
+                load_snapshot(old)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(restored.feature_step(cut.id), cut)
+        self.assertAlmostEqual(restored.latest_solid.volume, source.volume, places=6)
+        for curve in curves:
+            self.assertIn(curve.id, restored.results)
+
+    def test_rejects_meridian_with_equatorial_or_an_ineligible_target(self):
+        graph, stock, _, _, rows = equatorial_split_case(torus=False)
+        with self.assertRaisesRegex(ValueError, 'without other projection options'):
+            review_split_face_groups(graph.latest_solid, stock.id, graph.body_names[stock.id],
+                                     [{**rows[0], MERIDIAN_SPLINE_SPLIT: True}], graph.results, draft=True)
+        other, body, _, _, _, recipe, _, _ = meridian_split_case(cad.GeomType.CYLINDER)
+        recipe.pop(MERIDIAN_SPLINE_SPLIT)
+        recipe[EQUATORIAL_SPLINE_SPLIT] = True
+        with self.assertRaisesRegex(ValueError, 'eligible sphere or torus'):
+            review_split_face_groups(other.latest_solid, body.id, other.body_names[body.id],
+                                     [recipe], other.results, draft=True)
+
+
+class MeridianSplitFaceTest(unittest.TestCase):
+    def test_exact_native_spline_split_preserves_four_finite_round_surfaces(self):
+        for kind in (cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE, cad.GeomType.TORUS):
+            with self.subTest(kind=kind):
+                graph, stock, _, _, face, recipe, length, edge_kind = meridian_split_case(kind)
+                source = graph.latest_solid
+                before = _brep(source)
+                result, (seam,) = review_split_face_groups(source, stock.id, graph.body_names[stock.id],
+                                                            [recipe], graph.results, draft=True)
+                self.assertEqual(seam.geom_type, edge_kind)
+                self.assertAlmostEqual(seam.length, length, places=7)
+                self.assertTrue(result.is_valid)
+                self.assertEqual(len(result.solids()), 1)
+                self.assertEqual(len(result.faces()), len(source.faces()) + 1)
+                self.assertEqual(sum(f.geom_type == kind for f in result.faces()), 2)
+                self.assertAlmostEqual(result.volume, source.volume, places=7)
+                self.assertEqual(_brep(graph.latest_solid), before)
+
+    def test_dividing_seam_is_required_and_modes_cannot_be_combined(self):
+        graph, stock, _, _, _, recipe, _, _ = meridian_split_case(cad.GeomType.TORUS, short=True)
+        with self.assertRaisesRegex(ValueError, 'divide|internal seam'):
+            review_split_face_groups(graph.latest_solid, stock.id, graph.body_names[stock.id],
+                                     [recipe], graph.results, draft=True)
+        conflicting = {**recipe, CLOSEST_ROUND_CURVES_SPLIT: True}
+        with self.assertRaisesRegex(ValueError, 'without other projection options'):
+            review_split_face_groups(graph.latest_solid, stock.id, graph.body_names[stock.id],
+                                     [conflicting], graph.results, draft=True)
+
+    def test_exact_meridian_recipe_archives_replays_and_refuses_a_legacy_header(self):
+        graph, stock, datum, tool, face, recipe, _, _ = meridian_split_case(cad.GeomType.TORUS)
+        cut = Feature.create('Meridian split', 'split_face', recipe, stock.id)
+        built = graph.inserting(len(graph.features), [cut])
+        self.assertIn(cut.id, built.results, built.blocked)
+        with TemporaryDirectory() as loc:
+            path = Path(loc, 'meridian-split.fcad')
+            legacy = Path(loc, 'downgraded.fcad')
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built)
+            with zipfile.ZipFile(path) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+                self.assertEqual(manifest['version'], MERIDIAN_SPLINE_SPLIT_VERSION)
+                manifest['version'] = MERIDIAN_SPLINE_SPLIT_VERSION - 1
+                with zipfile.ZipFile(legacy, 'w') as downgrade:
+                    for member in archive.namelist():
+                        downgrade.writestr(member, json.dumps(manifest) if member == 'manifest.json' else archive.read(member))
+            with self.assertRaisesRegex(ValueError, 'meridian spline Split Face archive'):
+                load_snapshot(legacy)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(restored.feature_step(cut.id), cut)
+        self.assertAlmostEqual(restored.latest_solid.volume, built.latest_solid.volume)
+        angle = math.radians(58.)
+        restored.edit(datum.id, parameters={'normal': [math.sin(angle), -math.cos(angle), 0.],
+                                           'x_dir': [math.cos(angle), math.sin(angle), 0.]})
+        self.assertIn(cut.id, restored.results, restored.blocked)
+        source = restored.results[stock.id]
+        result, (seam,) = review_split_face_groups(source, stock.id, restored.body_names[stock.id],
+                                                    [recipe], restored.results, draft=True)
+        middle = seam.position_at(.5)
+        self.assertAlmostEqual(math.atan2(middle.Y, middle.X), angle)
+        self.assertAlmostEqual(result.volume, graph.latest_solid.volume)
 
 
 class GroupedSplitFaceTest(unittest.TestCase):
@@ -658,6 +834,233 @@ class ProjectedSplitFaceViewportTest(unittest.TestCase):
         self.assertTrue(edit.clip_planar.isChecked())
         self.assertIsNotNone(edit.result_shape, edit.message.text())
         edit.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_meridian_spline_dock_previews_and_reopens_a_native_cut_recipe(self):
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, tool_plane, tool, face, _, _, _ = meridian_split_case(cad.GeomType.TORUS)
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        self.assertTrue(dialog.property('anchorUnderCube'))
+        dialog.selected_tools[:] = [{'kind': 'sketch', 'feature_id': tool.id}]
+        dialog.projection.setCurrentIndex(dialog.projection.findData('closest'))
+        dialog.exact_projected.setChecked(True)
+        self.assertIsNone(dialog.result_shape)
+        self.assertFalse(dialog.round_spline_mode.isHidden())
+        dialog.round_spline_mode.setCurrentIndex(dialog.round_spline_mode.findData('meridian'))
+        self.assertFalse(dialog.closest_round_curves.isEnabled())
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertTrue(result.parameters[MERIDIAN_SPLINE_SPLIT])
+        self.assertNotIn(CLOSEST_ROUND_CURVES_SPLIT, result.parameters)
+        self.assertEqual(len(manager.graph_undo), 1)
+        owner.edit_split_face(result.id)
+        edit = owner.active_operation_dialog
+        self.addCleanup(self.close_owned, edit)
+        self.assertEqual(edit.round_spline_mode.currentData(), 'meridian')
+        self.assertIsNotNone(edit.result_shape, edit.message.text())
+        edit.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_equatorial_spline_cut_is_previewed_and_reopened_under_cube(self):
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, (tool,), (face,), _ = equatorial_split_case(torus=False)
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        self.assertTrue(dialog.property('anchorUnderCube'))
+        dialog.selected_tools[:] = [{'kind': 'sketch', 'feature_id': tool.id}]
+        dialog.projection.setCurrentIndex(dialog.projection.findData('closest'))
+        dialog.exact_projected.setChecked(True)
+        self.assertFalse(dialog.round_spline_mode.isHidden())
+        dialog.round_spline_mode.setCurrentIndex(dialog.round_spline_mode.findData('equatorial'))
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertTrue(result.parameters[EQUATORIAL_SPLINE_SPLIT])
+        owner.edit_split_face(result.id)
+        reopened = owner.active_operation_dialog
+        self.addCleanup(self.close_owned, reopened)
+        self.assertEqual(reopened.round_spline_mode.currentData(), 'equatorial')
+        self.assertIsNotNone(reopened.result_shape, reopened.message.text())
+        reopened.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_directed_rational_split_requires_explicit_mode_and_reverse_and_reopens(self):
+        from UI.model.spline_iso_vector import RATIONAL_SPLINE_SPLIT, SPLINE_ISO_SPLIT
+        from test_spline_polynomial_projection import rational_split_graph
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, _, tool, face, expected = rational_split_graph()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        dialog.selected_tools[:] = [{'kind': 'sketch', 'feature_id': tool.id}]
+        dialog.projection.setCurrentIndex(dialog.projection.findData('vector'))
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'Z'}))
+        dialog.exact_projected.setChecked(True)
+        self.assertFalse(dialog.rational_spline_vector.isHidden())
+        dialog.reverse_vector.setChecked(True)
+        self.assertIsNone(dialog.result_shape)
+        dialog.reverse_vector.setChecked(False)
+        dialog.rational_spline_vector.setChecked(True)
+        self.assertIsNone(dialog.result_shape)
+        dialog.reverse_vector.setChecked(True)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.parameters, expected.parameters)
+        self.assertTrue(result.parameters[RATIONAL_SPLINE_SPLIT])
+        self.assertNotIn(SPLINE_ISO_SPLIT, result.parameters)
+        owner.edit_split_face(result.id)
+        reopened = owner.active_operation_dialog
+        self.addCleanup(self.close_owned, reopened)
+        self.assertTrue(reopened.rational_spline_vector.isChecked())
+        self.assertTrue(reopened.reverse_vector.isChecked())
+        self.assertIsNotNone(reopened.result_shape, reopened.message.text())
+        reopened.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_weighted_target_cut_previews_without_fitting_and_reopens_under_viewcube(self):
+        from UI.model.spline_iso_vector import WEIGHTED_SPLINE_SPLIT
+        from test_weighted_spline_projection import weighted_split_fixture
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, tool, face, expected = weighted_split_fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        dialog.selected_tools[:] = [{'kind': 'sketch', 'feature_id': tool.id}]
+        dialog.projection.setCurrentIndex(dialog.projection.findData('vector'))
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'Z'}))
+        dialog.exact_projected.setChecked(True)
+        self.assertFalse(dialog.rational_spline_vector.isHidden())
+        dialog.reverse_vector.setChecked(True)
+        self.assertIsNone(dialog.result_shape)
+        dialog.rational_spline_vector.setChecked(True)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.parameters, expected.parameters)
+        self.assertTrue(result.parameters[WEIGHTED_SPLINE_SPLIT])
+        owner.edit_split_face(result.id)
+        reopened = owner.active_operation_dialog
+        self.addCleanup(self.close_owned, reopened)
+        self.assertTrue(reopened.rational_spline_vector.isChecked())
+        self.assertTrue(reopened.reverse_vector.isChecked())
+        self.assertIsNotNone(reopened.result_shape, reopened.message.text())
+        reopened.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_closed_ellipse_cut_option_previews_commits_and_edits_without_switching_chart(self):
+        from UI.model.spline_iso_vector import CONIC_SPLINE_SPLIT
+        from test_conic_spline_split_face import conic_split_fixture
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, tool, face, expected = conic_split_fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        dialog.selected_tools[:] = [{'kind': 'sketch', 'feature_id': tool.id}]
+        dialog.projection.setCurrentIndex(dialog.projection.findData('vector'))
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'Z'}))
+        dialog.exact_projected.setChecked(True)
+        self.assertFalse(dialog.conic_spline_vector.isHidden())
+        dialog.conic_spline_vector.setChecked(True)
+        self.assertFalse(dialog.rational_spline_vector.isEnabled())
+        self.assertIsNone(dialog.result_shape)
+        dialog.reverse_vector.setChecked(True)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertEqual(sum(len(face.inner_wires()) for face in dialog.result_shape.faces()), 1)
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.parameters, expected.parameters)
+        self.assertEqual(result.parameters[CONIC_SPLINE_SPLIT], 'weighted')
+        owner.edit_split_face(result.id)
+        reopened = owner.active_operation_dialog
+        self.addCleanup(self.close_owned, reopened)
+        self.assertTrue(reopened.conic_spline_vector.isChecked())
+        self.assertIsNotNone(reopened.result_shape, reopened.message.text())
+        reopened.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_conic_split_panel_pins_openings_and_leaves_existing_holes(self):
+        from UI.model.spline_iso_vector import CONIC_SPLINE_SPLIT
+        from test_conic_spline_split_face import opened_conic_split_fixture
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, root, tool, face, expected = opened_conic_split_fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        dialog.selected_tools[:] = [{'kind': 'sketch', 'feature_id': tool.id}]
+        dialog.projection.setCurrentIndex(dialog.projection.findData('vector'))
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'Z'}))
+        dialog.exact_projected.setChecked(True)
+        dialog.reverse_vector.setChecked(True)
+        dialog.conic_spline_vector.setChecked(True)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        recipe = dialog.feature_parameters(graph.body_names[root.id])
+        self.assertEqual(recipe[CONIC_SPLINE_SPLIT], 'weighted_openings')
+        self.assertEqual(recipe, expected.parameters)
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.reject()
+        self.assertEqual(len(manager.parametric_graph.latest_solid.faces()[face].inner_wires()), 2)
+
+    def test_exact_spline_option_keeps_openings_and_reopens_a_mixed_curve_recipe(self):
+        from UI.model.spline_iso_vector import CURVES_SPLINE_OPENINGS_SPLIT
+        from test_curve_split_spline_openings import opened_curve_split_fixture
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, _, _, face, expected = opened_curve_split_fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.selected_face_ids = {face}
+        manager.selected_face_id = face
+        dialog = owner.open_split_face_command()
+        self.addCleanup(self.close_owned, dialog)
+        dialog.selected_tools[:] = expected.parameters['tools']
+        dialog.projection.setCurrentIndex(dialog.projection.findData('vector'))
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'Z'}))
+        dialog.exact_projected.setChecked(True)
+        dialog.reverse_vector.setChecked(True)
+        dialog.rational_spline_vector.setChecked(True)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.parameters[CURVES_SPLINE_OPENINGS_SPLIT], 'weighted')
+        self.assertEqual(result.parameters, expected.parameters)
+        owner.edit_split_face(result.id)
+        reopened = owner.active_operation_dialog
+        self.addCleanup(self.close_owned, reopened)
+        self.assertTrue(reopened.rational_spline_vector.isChecked())
+        self.assertFalse(reopened.conic_spline_vector.isChecked())
+        self.assertIsNotNone(reopened.result_shape, reopened.message.text())
+        reopened.reject()
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
 

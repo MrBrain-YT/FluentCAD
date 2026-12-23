@@ -92,6 +92,15 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
         self.old = tr('Original: {size} {units}').format(
             size=' × '.join(f'{item / self.factor:.8g}' for item in edit.dimensions), units=edit.units)
         layout.addWidget(QtWidgets.QLabel(self.old))
+        guards = []
+        if edit.recipe.sketch_id is not None:
+            guards.append(tr('The original sketch and extrusion direction are kept.'))
+        if edit.recipe.protected_datums:
+            guards.append(tr('Saved assembly context references are kept and are not refreshed by this edit.'))
+        if guards:
+            guard_note = QtWidgets.QLabel(' '.join(guards))
+            guard_note.setWordWrap(True)
+            layout.addWidget(guard_note)
         form = QtWidgets.QFormLayout()
         self.inputs = []
         for index, (caption, value) in enumerate(zip(edit.fields, edit.dimensions, strict=True)):

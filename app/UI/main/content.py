@@ -128,7 +128,7 @@ from UI.model.cylindrical_surface_extend import cylindrical_extend_rims, cylindr
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
                                                SYMMETRIC_CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source)
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
                                    ROUND_THICKEN_KIND, SPHERE_OFFSET_KIND, THICKEN_KIND, TORUS_OFFSET_KIND, TORUS_SECTOR_KIND,
@@ -187,6 +187,7 @@ class LayoutManager:
         self.add_3d_viewport()
         self.mesh_scene = MeshScene(self.plotter)
         self.action_manager.project_selection.mesh_scene = self.mesh_scene
+        self.model_browser.external_source_settings = self.settings
         self.model_browser.enable_body_ownership_drag(allowed=self._direct_model_allowed,
                                                       commit=self.commit_body_ownership_drag)
         self.model_browser.mesh_visibility_requested.connect(self.set_mesh_visibility)
@@ -1413,7 +1414,7 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_tangent_relationship(edit_id=feature.id)
         if feature.kind == 'local_component_mirror':
             return None if from_preview else lambda: self.open_mirror_component(edit_id=feature.id)
-        if feature.kind == EXTEND_SURFACE_KIND:
+        if feature.kind in (EXTEND_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND):
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
         if feature.kind == SOLID_TRIM_SURFACE_KIND:
             return None if from_preview else lambda: self.open_solid_surface_trim(edit_id=feature.id)
@@ -4766,7 +4767,7 @@ class LayoutManager:
         manager = self.action_manager
         graph = manager.parametric_graph
         result = graph.results.get(surface_id) if graph is not None else None
-        if (not isinstance(result, SewnSurfaceBody) or result.operation not in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, 'surface_body_pattern')
+        if (not isinstance(result, SewnSurfaceBody) or result.operation not in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, EXTEND_HINGED_SURFACE_KIND, 'surface_body_pattern')
                 or len(result.source_ids) != 2):
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -5033,11 +5034,13 @@ class LayoutManager:
 
     def open_parametric_surface_range(self, *, surface_id=None, edit_id=None, trim=False):
         from dataclasses import replace
+        from build123d import Compound
 
         from UI.main.parametric_surface_dialog import ParametricSurfaceDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
         from UI.model.parametric_surface_extension import (
-            GENERATED_SURFACE_RANGE,PRESERVE_SPLINE_RANGE_HOLES,is_generated_surface,parametric_extension_edges,parametric_extension_strip,parametric_trim_edges,
+            GENERATED_SURFACE_RANGE, MULTI_SURFACE_EXTENSION, PRESERVE_SPLINE_RANGE_HOLES, is_generated_surface,
+            parametric_extension_edges, parametric_extension_strip, parametric_extension_strips, parametric_trim_edges,
         )
 
         if not self._direct_model_allowed():
@@ -5098,7 +5101,15 @@ class LayoutManager:
             result = draft.results.get(step.id)
             if result is None or draft.blocked.keys() - graph.blocked.keys():
                 raise ValueError(draft.blocked.get(step.id, 'Could not rebuild the spline surface range.'))
-            face = result.face if trim else parametric_extension_strip(source,result,params['side'],generated=generated,preserve_holes=preserve)
+            face = result.face
+            if not trim:
+                if MULTI_SURFACE_EXTENSION in params:
+                    strips = parametric_extension_strips(source, result, params[MULTI_SURFACE_EXTENSION],
+                                                         generated=generated, preserve_holes=preserve)
+                    face = Compound(strips)
+                else:
+                    face = parametric_extension_strip(source, result, params['side'],
+                                                      generated=generated, preserve_holes=preserve)
             return draft, face
 
         plotter = manager.plotter
@@ -5109,7 +5120,8 @@ class LayoutManager:
             nonlocal current_face, current_edge, face_actor, edge_actor
             if (face is not None or edge is not None) and not still_visible():
                 face = edge = None
-            changed = face is not current_face or edge is not current_edge
+            same_edge = edge == current_edge if isinstance(edge, tuple) and isinstance(current_edge, tuple) else edge is current_edge
+            changed = face is not current_face or not same_edge
             if face is not current_face:
                 if face_actor is not None:
                     plotter.remove_actor(face_actor, render=False)
@@ -5123,12 +5135,16 @@ class LayoutManager:
                     mapper.SetResolveCoincidentTopologyToPolygonOffset()
                     mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-5., -5.)
                     current_face = face
-            if edge is not current_edge:
+            if not same_edge:
                 if edge_actor is not None:
                     plotter.remove_actor(edge_actor, render=False)
                 current_edge, edge_actor = None, None
                 if edge is not None:
-                    edge_actor = plotter.add_mesh(manager.sketch_edge_mesh(edge), name='parametric-surface-edge-preview',
+                    parts = edge if isinstance(edge, tuple) else (edge,)
+                    mesh = manager.sketch_edge_mesh(parts[0])
+                    for item in parts[1:]:
+                        mesh = mesh.merge(manager.sketch_edge_mesh(item), merge_points=False)
+                    edge_actor = plotter.add_mesh(mesh, name='parametric-surface-edge-preview',
                                                   color='#faa33a', line_width=5., pickable=False, reset_camera=False,
                                                   render=False, lighting=False)
                     edge_actor.UseBoundsOff()
@@ -5279,7 +5295,10 @@ class LayoutManager:
     def open_extend_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
+        from build123d import Compound
+        from UI.main.offset_surface_dialog import ExtendHingedSurfaceDialog
         from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.hinged_surface_extension import extend_hinged_surface, hinged_surface_choices
         from UI.model.surface_body import rectangular_extension_band
 
         manager = self.action_manager
@@ -5291,7 +5310,7 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind == EXTEND_SURFACE_KIND), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (EXTEND_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
@@ -5301,11 +5320,22 @@ class LayoutManager:
             self.report_status(translate('Show the source surface in the Browser before selecting an edge.'))
             return False
         source = graph.results.get(surface_id)
+        hinged = isinstance(source, SewnSurfaceBody)
+        kind = EXTEND_HINGED_SURFACE_KIND if hinged else EXTEND_SURFACE_KIND
         try:
-            choices = planar_extend_edge_references(source, surface_id)
+            if editing is not None and editing.kind != kind:
+                raise ValueError('The selected hinged sheet edge is no longer available.')
             selected_index = None
-            if editing is not None:
-                _, selected_index = resolve_planar_extend_edge(source, surface_id, editing.parameters['edge'])
+            if hinged:
+                choices = hinged_surface_choices(source)
+                if editing is not None:
+                    selected_index = next((i for i, (_, ref) in enumerate(choices) if ref == editing.parameters['edge']), None)
+                    if selected_index is None:
+                        raise ValueError('The selected hinged sheet edge is no longer available.')
+            else:
+                choices = tuple(((edge,), ref) for edge, ref in planar_extend_edge_references(source, surface_id))
+                if editing is not None:
+                    _, selected_index = resolve_planar_extend_edge(source, surface_id, editing.parameters['edge'])
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
@@ -5315,12 +5345,19 @@ class LayoutManager:
                 raise ValueError('The model changed while editing the surface.')
             params = {'edge': edge, 'distance': distance}
             if editing is not None:
-                feature = Feature(editing.id, editing.name, EXTEND_SURFACE_KIND, params, surface_id, editing.suppressed)
+                feature = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
                 result = graph.replacing(feature)
             else:
-                feature = Feature.create(translate('Extend Rectangular Surface'), EXTEND_SURFACE_KIND, params, surface_id)
+                title = 'Extend Hinged Surface' if hinged else 'Extend Rectangular Surface'
+                feature = Feature.create(translate(title), kind, params, surface_id)
                 result = graph.inserting(len(features), [feature])
-            band = rectangular_extension_band(source, result.results[feature.id], surface_id, edge)
+            if hinged:
+                from UI.model.expressions import evaluate_expression
+                physical = evaluate_expression(str(distance), result.values_for(feature.id), expected='length')
+                _, strips = extend_hinged_surface(source, edge, physical)
+                band = Compound(strips)
+            else:
+                band = rectangular_extension_band(source, result.results[feature.id], surface_id, edge)
             return result, band
 
         edge_actor, band_actor = 'extend-surface-edge-preview', 'extend-surface-band-preview'
@@ -5335,8 +5372,10 @@ class LayoutManager:
         def highlight(index):
             self.plotter.remove_actor(edge_actor, render=False)
             if current() and 0 <= index < len(choices):
-                edge = choices[index][0]
-                line = pv.Line(tuple(edge.position_at(0)), tuple(edge.position_at(1)))
+                primary, *others = choices[index][0]
+                line = manager.sketch_edge_mesh(primary)
+                for edge in others:
+                    line = line.merge(manager.sketch_edge_mesh(edge), merge_points=False)
                 actor = self.plotter.add_mesh(line, name=edge_actor, color='#f4a62a', line_width=6., lighting=False,
                                               pickable=False, reset_camera=False, render=False)
                 mapper = actor.GetMapper()
@@ -5345,11 +5384,18 @@ class LayoutManager:
             self.plotter.render()
 
         scale = LENGTH_UNITS[manager.document_units]
-        labels = [(translate('Edge {index} at ({point})').format(
-                    index=i + 1, point=', '.join(f'{value / scale:.5g}' for value in edge.center())), ref)
-                  for i, (edge, ref) in enumerate(choices)]
+        labels = []
+        for i, (edges, ref) in enumerate(choices):
+            if hinged:
+                label = (translate('Both hinge ends') if ref['side'] == 'both_ends'
+                         else translate('Outer edge of {name}').format(name=graph.feature_name(ref['panel'])))
+            else:
+                label = translate('Edge {index} at ({point})').format(
+                    index=i + 1, point=', '.join(f'{value / scale:.5g}' for value in edges[0].center()))
+            labels.append((label, ref))
         try:
-            dialog = ExtendSurfaceDialog(candidate, manager.document_units, graph.feature_name(surface_id), labels,
+            dialog_type = ExtendHingedSurfaceDialog if hinged else ExtendSurfaceDialog
+            dialog = dialog_type(candidate, manager.document_units, graph.feature_name(surface_id), labels,
                                          selected_index, highlight, editing.parameters['distance'] if editing else 10.,
                                          self.window, preview=preview, translate=translate)
             try:
@@ -5366,7 +5412,8 @@ class LayoutManager:
         finally:
             self.plotter.remove_actor(band_actor, render=False)
             highlight(-1)
-        self.report_status(translate('Exact rectangular extension updated. The original surface was kept.'))
+        self.report_status(translate('Hinged extension updated. The original sheet was kept.' if hinged
+                                     else 'Exact rectangular extension updated. The original surface was kept.'))
         return True
 
     def open_split_trim_surface(self, surface_id):
@@ -10757,26 +10804,33 @@ class LayoutManager:
             popup.deleteLater()
         return True
 
-    def try_edit_press_pull_round(self, index):
+    def try_edit_press_pull_round(self, index, *, additional=()):
         from UI.model.fillet_face_edit import editable_fillet_face, grouped_fillet_face
 
         manager = self.action_manager
-        group = grouped_fillet_face(manager.parametric_graph, manager.current_part, index)
-        if group is not None:
-            step, selection = group
-            if selection is None:
-                tr = getattr(getattr(self, 'shell_language', None), 'text', str)
-                self.report_status(tr('Edit this fillet in the Timeline; its face does not identify one editable radius set.'))
+        graph, shape = manager.parametric_graph, manager.current_part
+        selected = (index, *additional)
+        groups = [grouped_fillet_face(graph, shape, face) for face in selected]
+        if all(group is not None for group in groups):
+            step, selection = groups[0]
+            tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+            if selection is None or any(other_set is None for _other_step, other_set in groups):
+                self.report_status(tr('Edit this fillet in the Timeline; the selected faces do not identify one editable size set.'))
+                return True
+            if any(other_step.id != step.id or other_set != selection for other_step, other_set in groups):
+                self.report_status(tr('Select faces from one fillet set to edit its size with Press Pull.'))
                 return True
             from UI.main.press_pull_radius_dialog import PressPullRadiusDialog
 
             try:
-                dialog = PressPullRadiusDialog(self, step, selection, index)
+                dialog = PressPullRadiusDialog(self, step, selection, index, additional=additional)
                 self.show_scene_operation(dialog, dialog.windowTitle())
             except (ValueError, RuntimeError) as exc:
-                self.report_status(str(exc))
+                self.report_status(tr(str(exc)))
             return True
-        feature = editable_fillet_face(manager.parametric_graph, manager.current_part, index)
+        if additional:
+            return False
+        feature = editable_fillet_face(graph, shape, index)
         if feature is None:
             return False
         self.edit_feature_settings(feature)
@@ -10798,7 +10852,8 @@ class LayoutManager:
             pick = set(manager.selected_face_ids)
             if manager.selected_face_id >= 0:
                 pick.add(manager.selected_face_id)
-            if len(pick) != 1 or not self.try_edit_press_pull_round(next(iter(pick))):
+            focal = manager.selected_face_id if manager.selected_face_id in pick else min(pick)
+            if not self.try_edit_press_pull_round(focal, additional=tuple(sorted(pick - {focal}))):
                 self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window), 'Offset Face')
         else:
             picker = PressPullPicker(manager, self.window)
@@ -12082,15 +12137,16 @@ class LayoutManager:
     def start_sketch_surface_projection(self, *, intersection=False, repair_id=None, sketch_pair=False, face_pair=False):
         from UI.main.sketch_tool_settings import SketchModifierPanel
         from UI.model.project_to_surface import (
-            ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
-            ELLIPTICAL_CYLINDER_CLOSEST,
-            FACE_PAIR_GROUP, INTERSECTION_MODES, SECTION_GROUP_MODES,
-            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, SPLINE_CYLINDER_CLOSEST, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
+            AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
+            ELLIPTICAL_CYLINDER_CLOSEST, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
+            FACE_PAIR_MODES, INTERSECTION_MODES, SECTION_GROUP_MODES, allowed_affine_spline_source,
+            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
 
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
+        from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         title = tr('Intersection Curve from Sketches' if sketch_pair else
@@ -12119,7 +12175,7 @@ class LayoutManager:
                 original_mode = original['direction_mode']
                 intersection = original_mode in INTERSECTION_MODES
                 sketch_pair = original_mode in SKETCH_PAIR_MODES
-                face_pair = original_mode == FACE_PAIR_GROUP
+                face_pair = original_mode in FACE_PAIR_MODES
                 title = tr('Relink Surface Projection')
                 kind = (original_mode.removeprefix('curtain_').removesuffix('_group').upper()
                         if original_mode in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES)
@@ -12129,16 +12185,17 @@ class LayoutManager:
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = section_types if face_pair else ('BEZIER','BSPLINE') if original_mode=='vector_iso_spline' else (kind,)
+                types = (section_types if face_pair else ('BEZIER', 'BSPLINE')
+                         if original_mode in (*AFFINE_SPLINE_VECTOR_MODES, *EXACT_SPLINE_SECTION_MODES) else (kind,))
 
             def usable_sources(sketch):
                 if original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
-                                     *VECTOR_ROUND_MODES):
+                                     *VECTOR_ROUND_MODES, *EXACT_SPLINE_SECTION_MODES):
                     return named_surface_projection_lines(sketch)
                 curves = named_surface_projection_curves(sketch)
-                if original_mode=='vector_iso_spline':
-                    return [(key,edge) for key,edge in curves if edge.geom_type.name in ('LINE','BEZIER','BSPLINE')]
-                if original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST,*PLANAR_SPLINE_ROUND_MODES,SPLINE_CYLINDER_CLOSEST):
+                if original_mode in AFFINE_SPLINE_VECTOR_MODES:
+                    return [(key, edge) for key, edge in curves if allowed_affine_spline_source(original_mode, edge)]
+                if original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
                     kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (PLANAR_CONIC_CONVEX_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
@@ -12157,6 +12214,12 @@ class LayoutManager:
             valid_sources = {item.id for item in manager.sketch_link_sources(source_kind)
                              if (any(face.geom_type.name in section_types for face in projection_support_faces(graph.results[item.id]))
                                  if face_pair else usable_sources(graph.results[item.id]))}
+            exact_roles = {}
+            if original_mode in EXACT_SPLINE_FACE_PAIR_MODES:
+                exact_roles = {key: section_support_roles(projection_support_faces(graph.results[key]), original_mode)
+                               for key in valid_sources}
+                valid_sources = {key for key, roles in exact_roles.items() if any(
+                    key != other and roles_can_pair(roles, candidates) for other, candidates in exact_roles.items())}
             if face_pair and len(valid_sources) < 2:
                 raise ValueError('Choose two different solid or surface features earlier in the Timeline.')
             if sketch_pair:
@@ -12181,6 +12244,9 @@ class LayoutManager:
                 valid_targets = {item.id for item in manager.sketch_link_sources('projection_face')
                                  if item.id != source_id
                                  and any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))}
+                if exact_roles:
+                    valid_targets = {key for key in valid_targets
+                                     if roles_can_pair(exact_roles[source_id], exact_roles.get(key, ()))}
                 if not valid_targets:
                     raise ValueError('No earlier body has a supported target face.')
                 second_title = ('Choose the Second Body' if any(is_independent_surface_support(graph.results[key])
@@ -12199,8 +12265,22 @@ class LayoutManager:
                 note.setWordWrap(True)
                 panel.label_field(tr('Geometry'), note)
 
+                first_types, second_types = (
+                    {face.geom_type.name for face in projection_support_faces(graph.results[key])}
+                    for key in (source_id, target_id))
+                exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
+                                   or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
+                exact = None
+                if original is None and exact_available:
+                    exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
+                    exact.setObjectName('sketchFacePairExactSpline')
+                    exact.setToolTip(tr('Keep native spline branches clipped against a finite straight-edged planar cutter.'))
+                    panel.form.addRow(exact)
+                    exact.toggled.connect(panel.refresh)
+
                 def settings():
-                    return 'intersection_group', None
+                    enabled = original_mode in EXACT_SPLINE_FACE_PAIR_MODES or exact is not None and exact.isChecked()
+                    return ('intersection_exact_spline_pair' if enabled else 'intersection_group'), None
             elif sketch_pair:
                 note = QtWidgets.QLabel(tr('Select one curve in each sketch. The result follows both sketches.'))
                 note.setWordWrap(True)
@@ -12217,7 +12297,8 @@ class LayoutManager:
                     keep_group = (original_mode in SECTION_GROUP_MODES if original else all_segments.isChecked())
                     return 'intersection_group' if keep_group else 'intersection_sketches', None
             elif original:
-                fixed_mode = ('intersection_group' if original_mode in CURTAIN_GROUP_MODES
+                fixed_mode = ('intersection_exact_spline' if original_mode in EXACT_SPLINE_SECTION_MODES
+                              else 'intersection_group' if original_mode in CURTAIN_GROUP_MODES
                               else 'intersection_curtain' if original_mode in CURTAIN_MODES
                               else 'intersection' if intersection else 'closest' if original_mode.startswith('closest')
                               else 'vector' if original_mode in VECTOR_MODES else 'normal')
@@ -12233,6 +12314,9 @@ class LayoutManager:
                 mode_picker.addItem(tr('Automatic (prefer analytic section)'), 'intersection')
                 mode_picker.addItem(tr('Intersect the trimmed face'), 'intersection_curtain')
                 mode_picker.addItem(tr('Keep all intersection curves'), 'intersection_group')
+                if any(face.geom_type.name in ('BEZIER', 'BSPLINE')
+                       for face in projection_support_faces(graph.results[target_id])):
+                    mode_picker.addItem(tr('Exact native spline section'), 'intersection_exact_spline')
                 mode_picker.setToolTip(tr('Use the trimmed-face mode for partial faces or clipped sections.'))
                 panel.label_field(tr('Geometry'), mode_picker)
                 mode_picker.currentIndexChanged.connect(panel.refresh)

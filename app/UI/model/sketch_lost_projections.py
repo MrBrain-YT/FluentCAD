@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph, sketch_profile_index
-from UI.model.project_to_surface import FACE_PAIR_GROUP, SECTION_GROUP_MODES, SKETCH_PAIR_MODES, same_surface_projection, surface_projection_target_id
+from UI.model.project_to_surface import FACE_PAIR_MODES, SECTION_GROUP_MODES, SKETCH_PAIR_MODES, same_surface_projection, surface_projection_target_id
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import restore_sketch_geometry
 from UI.model.sketch_face_relink import rectangular_face_relink_available
@@ -84,7 +84,7 @@ def lost_projections(graph, sketch_id):
                   or not surface_projection and link['kind'] == 'face'
                   and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
         name = source.name if source else 'Missing source'
-        if surface_projection and link['direction_mode'] in (*SKETCH_PAIR_MODES, FACE_PAIR_GROUP):
+        if surface_projection and link['direction_mode'] in (*SKETCH_PAIR_MODES, *FACE_PAIR_MODES):
             other = features.get(parent_ids[1])
             name += ' / ' + (other.name if other else 'Missing source')
         rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink,

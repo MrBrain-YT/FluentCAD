@@ -16,6 +16,8 @@ from UI.model.surface_body import SurfaceBody
 GENERATED_SPLIT_TOOL='generated_split_tool'
 GENERATED_SPLIT_ARCHIVE=384
 SPLINE_RANGE_SPLIT_TOOL='spline_range_split_tool'
+HOLED_SPLINE_SPLIT_TOOL = 'holed_spline_split_tool'
+HOLED_SPLINE_SPLIT_ARCHIVE = 420
 _MAX_EXTENSION=1.e6
 _TOL=2.e-7
 
@@ -28,16 +30,16 @@ def spline_range_split_supported(face):
     return isinstance(face,cad.Face) and face.geom_type in (cad.GeomType.BEZIER,cad.GeomType.BSPLINE)
 
 
-def generated_split_archive_used(manifest):
+def generated_split_archive_used(manifest, *, holed=False):
     from UI.model.snapshot import _feature_records
     found=False
     for args in _feature_records(manifest,'split_body'):
-        flags=[key for key in (GENERATED_SPLIT_TOOL,SPLINE_RANGE_SPLIT_TOOL) if key in args]
+        flags=[key for key in (GENERATED_SPLIT_TOOL, SPLINE_RANGE_SPLIT_TOOL, HOLED_SPLINE_SPLIT_TOOL) if key in args]
         if flags:
             if (len(flags)!=1 or args[flags[0]] is not True or args.get('extend_tool') is not True
                     or 'surface_tool' not in args or 'analytic_tool' in args or 'toroidal_tool' in args):
                 raise ValueError('Invalid generated splitting tool archive settings.')
-            found=True
+            found |= (flags[0] == HOLED_SPLINE_SPLIT_TOOL) == holed
     return found
 
 
@@ -127,12 +129,21 @@ def _complete_revolution(support):
         raise ValueError('The full-turn tool does not have one native seam and two circular rims.')
     return complete
 
-def extend_spline_range_split_tool(face):
-    """Recover only the original finite nonperiodic spline domain."""
+def extend_spline_range_split_tool(face, *, preserve_holes=False):
+    """Recover the original finite nonperiodic spline domain, retaining holes when reviewed."""
     if not spline_range_split_supported(face):
         raise ValueError('Choose a bounded native Bézier or B-spline face.')
     try:
-        support=_support(SurfaceBody(face),generated=False)
+        source = SurfaceBody(face)
+        if preserve_holes:
+            from UI.model.restore_spline_domain import native_spline_outer, restore_spline_domain
+
+            outer = native_spline_outer(source)
+            support = _support(outer, generated=False)
+            if support.domain == support.trim:
+                return face
+            return restore_spline_domain(source).face
+        support = _support(source, generated=False)
         if support.domain == support.trim:
             return face
         return _build_face(support,support.domain,growing=True)

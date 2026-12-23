@@ -14,7 +14,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature
 from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
 from UI.model.split_body_mixed import (
-    MAX_MIXED_TOOLS, MIXED_BODY_SPLIT, pack_mixed_split, pinned_split_face, prepare_mixed_partition,
+    MAX_MIXED_TOOLS, MIXED_BODY_SPLIT, NATIVE_GENERATED_EXTENT_ROW, NATIVE_SPLINE_RANGE_ROW, pack_mixed_split, pinned_split_face, prepare_mixed_partition,
 )
 from UI.model.split_body_mixed_batch import (
     MixedBatch, mixed_batch_used, pack_mixed_batch, prepare_mixed_batch, saved_batch_targets,
@@ -23,6 +23,8 @@ from UI.model.split_body_native_partition import (
     native_piece_volume, native_review_used, pack_native_partition, prepare_native_batch, prepare_native_partition,
 )
 from UI.model.split_body_surface import split_tool_geometry
+from UI.model.generated_split_tool import generated_split_supported, spline_range_split_supported
+from UI.model.hinged_split_tool import HINGED_SHEET_ROW, can_extend_hinged_sheet
 from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 from UI.model.transforms import body_index_for_face
 
@@ -236,15 +238,24 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
             geometry = None
         forced = isinstance(selection, dict) and selection['kind'] == 'plane'
         native = self.finite_mode.isChecked()
-        extendable = isinstance(geometry,cad.Face) and geometry.geom_type in _SUPPORTED
-        compatible = forced or extendable or native and isinstance(geometry,(cad.Face,cad.Shell))
+        analytic = isinstance(geometry, cad.Face) and geometry.geom_type in _SUPPORTED
+        spline_range = native and spline_range_split_supported(geometry)
+        generated = native and generated_split_supported(geometry)
+        hinged = native and isinstance(selection, dict) and selection['kind'] == 'surface' and can_extend_hinged_sheet(geometry)
+        extendable = analytic or spline_range or generated or hinged
+        compatible = forced or extendable or native and isinstance(geometry, (cad.Face, cad.Shell))
         self.extend.setEnabled(extendable and not forced)
+        self.extend.setToolTip(self.text(
+            'Restore the finite outer spline range without closing any original openings.' if spline_range
+            else 'Extend the reviewed spline extrusion or revolution, retaining its original generator.' if generated
+            else 'Extend both planar faces without moving their exact hinge.' if hinged
+            else 'Extend the splitting surface on its original mathematical support.'))
         if forced or geometry is not None and not extendable:
             self.extend.setChecked(forced)
         face_mode = self.catalog.currentData() == _PICK_FACE
         self.pick_face.setVisible(face_mode)
         self.pick_face.setText(self.text('Pick face in scene' if self._picked_face is None else 'Pick another face'))
-        self.offset.setEnabled(forced or extendable and (native or geometry.geom_type == cad.GeomType.PLANE))
+        self.offset.setEnabled(forced or analytic and (native or geometry.geom_type == cad.GeomType.PLANE))
         chosen = 0 <= self.tool_list.currentRow() < len(self.tools)
         self.add.setEnabled(compatible and len(self.tools) < MAX_MIXED_TOOLS)
         self.replace.setEnabled(compatible and chosen)
@@ -311,6 +322,13 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
                 i = self._catalog_index(row['tool'])
                 name = self.catalog.itemText(i) if i >= 0 else self.text('Solid Face')
                 state = self.text('Extended' if row['extend'] else 'Trimmed')
+                if NATIVE_SPLINE_RANGE_ROW in row:
+                    state = self.text('Native spline range · openings kept: {count}').format(count=row[NATIVE_SPLINE_RANGE_ROW])
+                elif NATIVE_GENERATED_EXTENT_ROW in row:
+                    state = self.text('Extended native spline extrusion' if row[NATIVE_GENERATED_EXTENT_ROW] == 'extrusion'
+                                      else 'Extended native spline revolution')
+                elif HINGED_SHEET_ROW in row:
+                    state = self.text('Extended hinged planar sheet')
                 self.tool_list.addItem(f'{name} · {state} · {row["offset"]}')
             self.tool_list.setCurrentRow(index)
         self.sync_controls()
@@ -323,6 +341,18 @@ class MixedSplitBodyDialog(QtWidgets.QDialog):
         value = self.offset.stored_expression()
         offset = (self.offset.value() if value is None else value) if self.offset.isEnabled() else 0.
         row = {'tool': selection, 'extend': self.extend.isChecked(), 'offset': offset}
+        if self.finite_mode.isChecked() and row['extend']:
+            try:
+                geometry = self._geometry(selection)
+            except (ValueError, RuntimeError) as exc:
+                self.note.setText(self.text(str(exc)))
+                return False
+            if spline_range_split_supported(geometry):
+                row[NATIVE_SPLINE_RANGE_ROW] = len(geometry.inner_wires())
+            elif generated_split_supported(geometry):
+                row[NATIVE_GENERATED_EXTENT_ROW] = geometry.geom_type.name.lower()
+            elif selection['kind'] == 'surface' and can_extend_hinged_sheet(geometry):
+                row[HINGED_SHEET_ROW] = True
         i = self.tool_list.currentRow()
         if any(other == row for j, other in enumerate(self.tools) if not replacing or j != i):
             self.note.setText(self.text('This splitting tool is already in the list.'))

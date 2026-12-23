@@ -41,11 +41,19 @@ def extended_cylinder_tool(face, original):
     return face
 
 
-def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False, toroidal_tool=False, generated_tool=False, spline_range_tool=False):
+def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=False, toroidal_tool=False, generated_tool=False, spline_range_tool=False, holed_spline_tool=False, hinged_sheet_tool=False):
     from UI.model.generated_split_tool import (generated_split_supported,extend_generated_split_tool,
         spline_range_split_supported,extend_spline_range_split_tool)
     if type(spline_range_tool) is not bool or spline_range_tool and (not extend or analytic_tool or toroidal_tool or generated_tool or not spline_range_split_supported(tool)):
         raise ValueError('Spline Range Split Body needs one bounded native Bézier or B-spline face.')
+    if (type(holed_spline_tool) is not bool or holed_spline_tool and
+            (not extend or analytic_tool or toroidal_tool or generated_tool or spline_range_tool
+             or not spline_range_split_supported(tool) or not tool.inner_wires())):
+        raise ValueError('Holed spline Split Body needs an extended native spline face with retained openings.')
+    if (type(hinged_sheet_tool) is not bool or hinged_sheet_tool and (
+            not extend or any((analytic_tool, toroidal_tool, generated_tool, spline_range_tool, holed_spline_tool))
+            or not isinstance(tool, cad.Shell))):
+        raise ValueError('Choose an extended sewn planar sheet for hinge splitting.')
     if type(generated_tool) is not bool or generated_tool and (not extend or analytic_tool or toroidal_tool or not generated_split_supported(tool)):
         raise ValueError('Generated Split Body needs an extended native spline extrusion or revolution.')
     if (type(toroidal_tool) is not bool or toroidal_tool and (
@@ -60,10 +68,13 @@ def split_body_with_surface(shape, index, tool, *, extend=False, analytic_tool=F
     if type(index) is not int or not 0 <= index < len(bodies):
         raise ValueError('Select the body to split.')
     original = bodies[index]
-    if generated_tool:
+    if hinged_sheet_tool:
+        from UI.model.hinged_split_tool import extend_hinged_sheet
+        tool = extend_hinged_sheet(tool, original)
+    elif generated_tool:
         tool=extend_generated_split_tool(tool,original)
-    elif spline_range_tool:
-        tool=extend_spline_range_split_tool(tool)
+    elif spline_range_tool or holed_spline_tool:
+        tool = extend_spline_range_split_tool(tool, preserve_holes=holed_spline_tool)
     elif toroidal_tool:
         from UI.model.toroidal_surface_tools import extend_toroidal_split_tool, toroidal_trim
 

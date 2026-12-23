@@ -23,13 +23,22 @@ from UI.model.boundary_fill import MIN_CELL_VOLUME, _corners, _plane_tool
 from UI.model.boundary_fill_tool_options import adjust_sheet, extend_sheets
 from UI.model.operation_geometry import resolve_operation_geometry
 from UI.model.split_body import splitting_plane
-from UI.model.split_body_mixed import MAX_MIXED_CELLS, MIXED_BODY_SPLIT, MixedPartition, _review_rows, _validate_keys
+from UI.model.split_body_mixed import (
+    MAX_MIXED_CELLS, MIXED_BODY_SPLIT, NATIVE_GENERATED_EXTENT_ROW, NATIVE_SPLINE_RANGE_ROW,
+    MixedPartition, _review_rows, _validate_keys,
+)
+from UI.model.generated_split_tool import (
+    extend_generated_split_tool, extend_spline_range_split_tool, generated_split_supported, spline_range_split_supported,
+)
 from UI.model.split_body_mixed_batch import MixedBatch, _check_size, _validate_targets, saved_batch_targets
+from UI.model.hinged_split_tool import HINGED_SHEET_ROW, extend_hinged_sheet
 from UI.model.split_body_surface import split_tool_geometry
 from UI.model.transforms import body_index_for_face
 
 NATIVE_SPLIT_REVIEW = 'finite_native_partition'
 NATIVE_SPLIT_REVIEW_VERSION = 296
+NATIVE_BATCH_SPLINE_RANGE_VERSION = 421
+NATIVE_BATCH_GENERATED_EXTENT_VERSION = 422
 _MAX_TOOL_FACES = 48
 _MAX_SCALE = 1.e6
 _MAX_INTERFACES = 384
@@ -48,6 +57,17 @@ class NativeSplitTool:
 def native_review_used(args):
     record = args.get(MIXED_BODY_SPLIT)
     return isinstance(record, dict) and NATIVE_SPLIT_REVIEW in record
+
+
+def native_batch_extension_used(args, marker):
+    record = args.get(MIXED_BODY_SPLIT)
+    tools = record.get('tools') if isinstance(record, dict) else None
+    if not isinstance(tools, list) or not any(isinstance(row, dict) and marker in row for row in tools):
+        return False
+    if record.get(NATIVE_SPLIT_REVIEW) is not True:
+        raise ValueError('Extended native sheet rows require finite native partition review.')
+    _review_rows(tools, allow_single=True, allow_native_extensions=True)
+    return True
 
 
 def _normal(face, sample=None):
@@ -84,7 +104,20 @@ def _geometry(stock, source_id, names, original, target, rows, results, number):
             raise ValueError('Select a valid native splitting face or sewn shell.')
         if not geometry.faces():
             raise ValueError('A selected tool has no native faces.')
-        surfaces.append((adjust_sheet(geometry, extend, offset), extend))
+        if NATIVE_SPLINE_RANGE_ROW in row:
+            count = row[NATIVE_SPLINE_RANGE_ROW]
+            if not spline_range_split_supported(geometry) or len(geometry.inner_wires()) != count:
+                raise ValueError('The selected spline tool changed its reviewed openings or native support.')
+            extended = extend_spline_range_split_tool(geometry, preserve_holes=count > 0)
+            surfaces.append((extended, False))
+        elif NATIVE_GENERATED_EXTENT_ROW in row:
+            if not generated_split_supported(geometry) or geometry.geom_type.name.lower() != row[NATIVE_GENERATED_EXTENT_ROW]:
+                raise ValueError('The selected tool changed its reviewed generated surface type.')
+            surfaces.append((extend_generated_split_tool(geometry, original), False))
+        elif HINGED_SHEET_ROW in row:
+            surfaces.append((extend_hinged_sheet(geometry, original), False))
+        else:
+            surfaces.append((adjust_sheet(geometry, extend, offset), extend))
     tools = tuple(NativeSplitTool(cutter) for cutter in extend_sheets(solids, plans, surfaces))
     native_faces = [face for tool in tools for face in tool.cutter.faces()]
     if len(native_faces) > _MAX_TOOL_FACES:
@@ -186,7 +219,7 @@ def native_piece_volume(solid):
 
 
 def prepare_native_partition(stock, source_id, names, target, rows, results, number):
-    _review_rows(rows, allow_single=True)
+    _review_rows(rows, allow_single=True, allow_native_extensions=True)
     bodies = tuple(stock.solids()) if stock is not None else ()
     if (type(target) is not int or not 0 <= target < len(bodies) or not bodies[target].is_valid
             or not math.isfinite(bodies[target].volume) or bodies[target].volume <= MIN_CELL_VOLUME
@@ -236,7 +269,7 @@ def prepare_native_batch(stock, source_id, names, targets, rows, results, number
 
 
 def pack_native_partition(partition, rows, names, kept):
-    _review_rows(rows, allow_single=True)
+    _review_rows(rows, allow_single=True, allow_native_extensions=True)
     batch = isinstance(partition, MixedBatch)
     if batch:
         grouped = partition.selected_rows(kept)
@@ -288,7 +321,7 @@ def rebuild_native_split(stock, source_id, names, args, results, number):
     if not isinstance(payload,dict) or payload.get(NATIVE_SPLIT_REVIEW) is not True:
         raise ValueError('Invalid finite native partition settings.')
     keys = {'tools',NATIVE_SPLIT_REVIEW}
-    rows = _review_rows(payload.get('tools'), allow_single=True)
+    rows = _review_rows(payload.get('tools'), allow_single=True, allow_native_extensions=True)
     if set(args) == {MIXED_BODY_SPLIT,'target'} and set(payload) == keys | {'pieces','keep','marks'}:
         target = resolve_solid_body_reference(args['target'], stock.solids(), names)
         partition, kept = _review_one(stock, source_id, names, target, rows, payload, results, number)

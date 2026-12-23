@@ -204,6 +204,81 @@ class RuledLoftModelTest(unittest.TestCase):
                 self.assertEqual(saved.feature_step(step.id), step)
                 self.assertIn(step.id, built.with_suppression([sections[1].id], True).blocked)
 
+    def test_loft_span_bookmarks_track_authored_pairs_and_refuse_changed_correspondence(self):
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.native_surface_selection import SurfaceDisplaySource
+        from UI.model.shell_face_region import OpenShellTopology
+        from UI.model.shell_region_bookmark import (LOFT_SHELL_REGION_ARCHIVE, SHELL_REGION_SET_ARCHIVE_VERSION,
+                                                     SHELL_REGION_SET_KIND, ShellRegionBookmark)
+        from UI.model.surface_body_pattern import SURFACE_PATTERN_KIND
+
+        for curved in (False, True):
+            with self.subTest(curved=curved):
+                root, sections, picks = _profiles(curved=curved)
+                step = Feature.create('Open loft', RULED_LOFT_KIND,
+                                      prepare_ruled_loft(picks, root.results), sections[0].id)
+                copy = Feature.create('Translated loft', SURFACE_PATTERN_KIND, {
+                    'offset': [20., 2., 3.], 'shell_copy': True,
+                }, step.id)
+                graph = root.inserting(len(root.features), [step, copy])
+
+                def topology(graph, feature):
+                    body = graph.results[feature.id]
+                    return OpenShellTopology(SurfaceDisplaySource(feature.id, body, None, b123d_to_pro_mesh(body.shell)))
+
+                source = topology(graph, step)
+                self.assertFalse(source.can_unstitch)
+                body = graph.results[step.id]
+                first, middle, last = body.region_face_ids
+                self.assertEqual(source.loft_spans, {first: 1, middle: 2, last: 3})
+                low, center, high = map(source.face_sources.index, (first, middle, last))
+                interior = source.region_from_faces(center, {low, high})
+                self.assertEqual(interior.source_face_ids, (middle,))
+                self.assertEqual(interior.edges, source.seams)
+                prefix = source.region_from_faces(low, {high})
+                self.assertEqual(set(prefix.source_face_ids), {first, middle})
+                self.assertEqual(len(prefix.edges), 1)
+                with self.assertRaisesRegex(ValueError, 'do not touch'):
+                    source.region_from_faces(low, {center, high})
+
+                copied = topology(graph, copy)
+                chosen = copied.region_from_faces(copied.face_sources.index(middle),
+                                                 {copied.face_sources.index(first), copied.face_sources.index(last)})
+                bookmark = copied.bookmark(chosen)
+                self.assertAlmostEqual(copied.faces[chosen.seed].bounding_box().min.Z, 7., delta=2.e-6)
+                with self.assertRaisesRegex(ValueError, 'span references'):
+                    ShellRegionBookmark.from_payload({**bookmark.to_payload(), 'faces': [middle, 'old-one']})
+                with tempfile.TemporaryDirectory() as loc:
+                    path = Path(loc, 'loft-span-region.fcad')
+                    downgrade = Path(loc, 'legacy-region.fcad')
+                    sets = {'Middle span': [[SHELL_REGION_SET_KIND, bookmark.to_payload()]]}
+                    save_snapshot(path, None, [], [], feature_graph=graph, view={'sets': sets})
+                    with ZipFile(path) as archive:
+                        manifest = json.loads(archive.read('manifest.json'))
+                        self.assertEqual(manifest['version'], LOFT_SHELL_REGION_ARCHIVE)
+                        manifest['version'] = SHELL_REGION_SET_ARCHIVE_VERSION
+                        with ZipFile(downgrade, 'w') as legacy:
+                            for name in archive.namelist():
+                                legacy.writestr(name, json.dumps(manifest) if name == 'manifest.json' else archive.read(name))
+                    with self.assertRaisesRegex(ValueError, 'ruled loft shell selection archive'):
+                        load_snapshot(downgrade)
+                    _, _, _, loaded, view = load_snapshot(path, include_feature_graph=True, include_view=True)
+                recalled = ShellRegionBookmark.from_payload(view['sets']['Middle span'][0][1])
+                self.assertEqual(recalled, bookmark)
+                original = topology(loaded, copy)
+                self.assertEqual(original.restore(recalled).source_face_ids, (middle,))
+
+                lower_plane = loaded.feature_step(sections[1].input_id)
+                moved = loaded.replacing(replace(lower_plane, parameters=lower_plane.parameters | {'origin': [0., 0., 3.]}))
+                updated = topology(moved, copy)
+                result = updated.restore(recalled)
+                self.assertEqual(result.source_face_ids, (middle,))
+                self.assertAlmostEqual(updated.faces[result.seed].bounding_box().min.Z, 6., delta=2.e-6)
+                replaced = loaded.replacing(replace(step, parameters=
+                    prepare_ruled_loft((picks[0], picks[2], picks[3]), loaded.results)))
+                with self.assertRaisesRegex(ValueError, 'same source faces'):
+                    topology(replaced, copy).restore(recalled)
+
     def test_nonmonotonic_and_ambiguous_boundaries_are_rejected(self):
         root, _sections, picks = _profiles(curved=True)
         with self.assertRaisesRegex(ValueError, 'increasing or decreasing'):

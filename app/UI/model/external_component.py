@@ -53,7 +53,7 @@ class ExternalRevision:
 
 
 def validated_selection(path, parent_path=None):
-    """Only a file chosen by the user is read, never a path carried by a project."""
+    """Validate an explicit or explicitly remembered local source, never a model-carried path."""
     raw = os.fspath(path)
     path = Path(raw)
     if (not path.is_absolute() or raw.startswith(_REMOTE_NAMES) or not _is_name(path.name)):
@@ -75,7 +75,7 @@ def validated_selection(path, parent_path=None):
 
 
 def read_external_revision(path, parent_path=None):
-    """Read exactly one explicitly picked file; ignore history/attachments."""
+    """Read one caller-reviewed local source; ignore history and attachments."""
     source = validated_selection(path, parent_path)
     return revision_from_bytes(source.name, read_source_bytes(source))
 

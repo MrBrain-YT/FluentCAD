@@ -19,12 +19,17 @@ import test_sketch_scene_constraints as viewport_fixture
 
 from UI.main.sketch_intersection_review import SketchIntersectionReview
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
+from UI.model.legacy_conversion import encode_body
 from UI.model.project_to_surface import (
     FACE_PAIR_GROUP, SKETCH_PAIR_GROUP, make_face_pair_intersection, make_sketch_curve_intersection,
     make_surface_projection, named_surface_projection_curves,
     same_surface_projection, validate_surface_projection,
 )
-from UI.model.sketch_intersection_groups import group_section_pieces, validate_section_topology, verify_cached_section
+from UI.model.sketch_intersection_groups import (
+    NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE, group_section_pieces,
+    section_topology_record, validate_section_topology,
+    verify_cached_section,
+)
 from UI.model.sketch_links import LinkedSketchGeometry, freeze_sketch_geometry, make_sketch_link, restore_sketch_geometry
 from UI.model.sketch_lost_projections import detach_sketch_links, lost_projections, relink_lost_projection
 from UI.model.sketch_surface_intersections import (
@@ -32,6 +37,7 @@ from UI.model.sketch_surface_intersections import (
 )
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.snapshot import load_snapshot, save_snapshot
+from UI.model.surface_body import PATCH_KIND
 
 
 def assert_point(actual, expected, tolerance=2e-6):
@@ -89,6 +95,37 @@ def make_pair(graph, first, second, *, link_id=None, swap=False):
     return make_face_pair_intersection(*(args2 + args if swap else args + args2), link_id=link_id)
 
 
+def nested_face_pair_graph():
+    plate = round_support('box', [30., 30., 1.], (0., 0., 'plate_z'))
+    ring = Feature.create('Torus', 'frozen_body', {'brep': encode_body(cad.Solid.make_torus(6., 2.))})
+    plane = Feature.create('Drawing plane', 'datum_plane', {})
+    destination = Feature.create('Nested section', 'planar_sketch', {'entities': []}, plane.id)
+    return FeatureGraph([plate, ring, plane, destination], {'plate_z': -.5}), plate, ring, destination
+
+
+def make_nested_pair(graph, plate, ring, *, link_id=None):
+    a, b = graph.results[plate.id], graph.results[ring.id]
+    i = max(range(len(a.faces())), key=lambda index: a.faces()[index].center().Z)
+    j = next(index for index, face in enumerate(b.faces()) if face.geom_type == cad.GeomType.TORUS)
+    return ((i, j), make_face_pair_intersection(
+        plate.id, a, graph.body_names[plate.id], i, ring.id, b, graph.body_names[ring.id], j, link_id=link_id))
+
+
+def tilted_native_pair_graph():
+    ring = Feature.create('Torus', 'frozen_body', {'brep': encode_body(cad.Solid.make_torus(10., 3.))})
+    support = Feature.create('Tilted cross section', 'datum_plane', {
+        'origin': [0., 0., 'height'], 'normal': [.08, 0., 1.]})
+    profile = Feature.create('Section plate outline', 'planar_sketch', {
+        'points': {'a': [-18., -18.], 'b': [18., -18.], 'c': [18., 18.], 'd': [-18., 18.]},
+        'entities': [{'type': 'line', 'points': ['a', 'b', 'c', 'd', 'a']}]}, support.id)
+    graph = FeatureGraph([ring, support, profile], {'height': .15})
+    sheet = Feature.create('Finite tilted surface', PATCH_KIND,
+                           {'profile_key': graph.results[profile.id].profile_keys[0]}, profile.id)
+    drawing = Feature.create('Section sketch frame', 'datum_plane', {})
+    dst = Feature.create('Nested spline cross section', 'planar_sketch', {'entities': []}, drawing.id)
+    return graph.inserting(len(graph.features), [sheet, drawing, dst]), sheet, ring, dst
+
+
 def planar_source_graph():
     plane = Feature.create('Top sketch plane', 'datum_plane', {'origin': [0, 0, 4]})
     circle = Feature.create('Guide', 'planar_sketch', {
@@ -130,6 +167,72 @@ def pair_from_sketches(graph, a, b, **kwargs):
 
 
 class SectionGroupGeometryTest(unittest.TestCase):
+    def test_tilted_torus_returns_two_strictly_nested_native_loops_independent_of_kernel_order(self):
+        ring = side_of(cad.Solid.make_torus(10., 3.), cad.GeomType.TORUS)
+        plane = cad.Plane(origin=(0., 0., .15), z_dir=(.08, 0., 1.))
+        plate = cad.Face.make_rect(35., 35., plane)
+        sections = intersect_trimmed_faces(plate, ring)
+        self.assertEqual(len(sections), 4)
+        group = group_section_pieces(sections, cad.Plane.XY, allow_nested_loops=True)
+        self.assertTrue(group.nested and group.native_planar)
+        self.assertEqual(group.topology, ((True, ('BSPLINE',) * 3), (True, ('BSPLINE',))))
+        self.assertGreater(sum(edge.length for _, edge in group.edges[:3]), group.edges[-1][1].length)
+        for perm in permutations(sections):
+            same = group_section_pieces(perm, cad.Plane.XY, allow_nested_loops=True)
+            assert_same_named_geometry(group.edges, same.edges)
+        for _, curve in group.edges:
+            for t in (0., .19, .45, .8, 1.):
+                point = curve.position_at(t)
+                self.assertAlmostEqual((point - plane.origin).dot(plane.z_dir), 0., places=6)
+                self.assertLess(ring.distance_to(cad.Vertex(*point)), 2.e-6)
+
+    def test_nested_planar_branch_certificate_rejects_nonplanar_and_tangent_entries(self):
+        outer = cad.Wire.make_polygon([(-6., -6.), (6., -6.), (6., 6.), (-6., 6.)], close=True)
+        inner = cad.Edge.make_ellipse(2., 1.)
+        lines = list(outer.edges())
+        grouped = group_section_pieces([*lines, inner], cad.Plane.XY, allow_nested_loops=True)
+        self.assertTrue(grouped.native_planar)
+        self.assertEqual(grouped.topology, ((True, ('LINE',) * 4), (True, ('ELLIPSE',))))
+        recipe = section_topology_record(grouped.topology, nested=True, native_planar=True)
+        broken = deepcopy(recipe)
+        broken[1]['native_planar_loop'] = False
+        with self.assertRaisesRegex(ValueError, 'nesting order'):
+            validate_section_topology(broken)
+        tangent = inner.translate((4., 0., 0.))
+        with self.assertRaises(ValueError):
+            group_section_pieces([*lines, tangent], cad.Plane.XY, allow_nested_loops=True)
+        not_coplanar = inner.rotate(cad.Axis.X, 19.)
+        with self.assertRaisesRegex(ValueError, 'cannot be distinguished'):
+            group_section_pieces([*lines, not_coplanar], cad.Plane.XY, allow_nested_loops=True)
+
+    def test_strictly_nested_complete_conics_use_native_containment_not_local_axes(self):
+        outer = cad.Edge.make_ellipse(8., 6.)
+        middle = cad.Edge.make_circle(3., cad.Plane(origin=(1., .4, 0.)))
+        inner = cad.Edge.make_ellipse(1.2, .8, cad.Plane(origin=(.5, .25, 0.), x_dir=(1., 1., 0.)))
+        expected = [cad.GeomType.ELLIPSE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE]
+        for order in permutations((outer, middle, inner)):
+            for plane in (cad.Plane.XY, cad.Plane(origin=(3., -2., 4.), z_dir=(1., 2., 3.))):
+                group = group_section_pieces(order, plane, allow_nested_loops=True)
+                self.assertTrue(group.nested)
+                self.assertEqual([edge.geom_type for _, edge in group.edges], expected)
+                self.assertTrue(all(named[1] is source for named, source in zip(group.edges, (outer, middle, inner))))
+                rows = section_topology_record(group.topology, nested=True)
+                self.assertEqual([row['nesting_depth'] for row in rows], [0, 1, 2])
+                validate_section_topology(rows)
+        with self.assertRaisesRegex(ValueError, 'cannot be distinguished'):
+            group_section_pieces((outer, middle, inner), cad.Plane.XY)
+
+    def test_nested_order_refuses_kissing_or_unordered_discs_and_different_planes(self):
+        first = cad.Edge.make_circle(1.)
+        for other in (cad.Edge.make_circle(1., cad.Plane(origin=(1.6, 1.6, 0.))),
+                      cad.Edge.make_circle(.5, cad.Plane(origin=(.5, 0., 0.)))):
+            with self.subTest(other=other.center()), self.assertRaises(ValueError):
+                group_section_pieces((first, other), cad.Plane.XY, allow_nested_loops=True)
+        other = cad.Edge.make_circle(.5, cad.Plane(origin=(0., 0., 1.)))
+        regular = group_section_pieces((other, first), cad.Plane.XY, allow_nested_loops=True)
+        self.assertFalse(regular.nested)
+        self.assertEqual([edge.center().Z for _, edge in regular.edges], [0., 1.])
+
     def test_hole_clips_circle_and_keeps_native_seam_parts(self):
         face, source = cap_with_slot(), local_circle()
         with self.assertRaisesRegex(ValueError, 'exactly one connected curve'):
@@ -274,6 +377,95 @@ class SectionGroupGeometryTest(unittest.TestCase):
 
 
 class LinkedSectionTest(unittest.TestCase):
+    def test_tilted_native_loop_link_reopens_preserves_names_and_recovers_after_lost_section(self):
+        graph, sheet, torus, dst = tilted_native_pair_graph()
+        side = next(i for i, f in enumerate(graph.results[torus.id].faces()) if f.geom_type == cad.GeomType.TORUS)
+        link, geometry = make_face_pair_intersection(sheet.id, graph.results[sheet.id], None, 0,
+                                    torus.id, graph.results[torus.id], graph.body_names[torus.id], side)
+        self.assertEqual(link['section_topology'], [
+            {'closed': True, 'types': ['BSPLINE'] * 3, 'nesting_depth': 0, 'native_planar_loop': True},
+            {'closed': True, 'types': ['BSPLINE'], 'nesting_depth': 1, 'native_planar_loop': True},
+        ])
+        verify_cached_section(link, geometry)
+        graph.edit(dst.id, parameters={'entities': [], 'links': [link]})
+        with TemporaryDirectory() as loc:
+            file = Path(loc, 'native-loops.fcad')
+            old = Path(loc, 'old-projection.fcad')
+            save_snapshot(file, graph.latest_solid, [], [], feature_graph=graph)
+            with zipfile.ZipFile(file) as archive, zipfile.ZipFile(old, 'w') as downgrade:
+                manifest = json.loads(archive.read('manifest.json'))
+                self.assertEqual(manifest['version'], NESTED_NATIVE_SECTION_ARCHIVE)
+                manifest['version'] = NESTED_CONIC_SECTION_ARCHIVE
+                for member in archive.namelist():
+                    downgrade.writestr(member, json.dumps(manifest) if member == 'manifest.json' else archive.read(member))
+            with self.assertRaises(ValueError):
+                load_snapshot(old)
+            graph = load_snapshot(file, include_feature_graph=True)[-1]
+        assert_same_named_geometry(geometry.edges, graph.results[dst.id].linked_edges)
+        graph.set_parameters({'height': .24})
+        self.assertFalse(lost_projections(graph, dst.id))
+        altered = graph.results[dst.id].linked_edges
+        self.assertEqual([name for name, _ in altered], [name for name, _ in geometry.edges])
+        self.assertNotEqual(edge_positions(altered[0][1]), edge_positions(geometry.edges[0][1]))
+        graph.set_parameters({'height': 9.})
+        self.assertEqual([row.identifier for row in lost_projections(graph, dst.id)], [link['id']])
+        assert_same_named_geometry(altered, graph.results[dst.id].linked_edges)
+        graph.set_parameters({'height': .15})
+        self.assertFalse(lost_projections(graph, dst.id))
+        assert_same_named_geometry(geometry.edges, graph.results[dst.id].linked_edges)
+
+    def test_plane_sections_of_torus_pin_two_nested_loops_through_motion_and_archive(self):
+        graph, plate, ring, dst = nested_face_pair_graph()
+        _, (link, geometry) = make_nested_pair(graph, plate, ring)
+        self.assertEqual(link['section_topology'], [
+            {'closed': True, 'types': ['CIRCLE'], 'nesting_depth': 0},
+            {'closed': True, 'types': ['CIRCLE'], 'nesting_depth': 1},
+        ])
+        self.assertEqual([edge.radius for _, edge in geometry.edges], [8., 4.])
+        names = [name for name, _ in geometry.edges]
+        self.assertEqual(names, [f"{link['id']}:section:1:1", f"{link['id']}:section:2:1"])
+        spoof = LinkedSketchGeometry(tuple((name, geometry.edges[1 - i][1]) for i, name in enumerate(names)),
+                                    (), spatial=True)
+        with self.assertRaisesRegex(ValueError, 'outer-to-inner'):
+            verify_cached_section(link, spoof)
+        for depth in (False, 1, 3):
+            bad = deepcopy(link)
+            bad['section_topology'][0]['nesting_depth'] = depth
+            with self.assertRaisesRegex(ValueError, 'nesting order'):
+                validate_surface_projection(bad)
+        graph.edit(dst.id, parameters={'entities': [], 'links': [link]})
+        self.assertEqual(feature_dependencies(graph.features[-1]), {plate.id, ring.id, dst.input_id})
+        graph.set_parameters({'plate_z': .5})
+        self.assertFalse(lost_projections(graph, dst.id))
+        altered = graph.results[dst.id].linked_edges
+        self.assertEqual([name for name, _ in altered], names)
+        for (_, edge), radius in zip(altered, (6. + math.sqrt(3.), 6. - math.sqrt(3.))):
+            self.assertAlmostEqual(edge.radius, radius)
+            self.assertAlmostEqual(edge.center().Z, 1.)
+
+        with TemporaryDirectory() as loc:
+            path = Path(loc, 'nested.fcad')
+            old = Path(loc, 'pre-nesting.fcad')
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+            with zipfile.ZipFile(path) as src:
+                manifest = json.loads(src.read('manifest.json'))
+                self.assertEqual(manifest['version'], NESTED_CONIC_SECTION_ARCHIVE)
+                manifest['version'] = 261
+                with zipfile.ZipFile(old, 'w') as legacy:
+                    for member in src.namelist():
+                        legacy.writestr(member, json.dumps(manifest) if member == 'manifest.json' else src.read(member))
+            with self.assertRaisesRegex(ValueError, 'surface projection archive'):
+                load_snapshot(old)
+            graph = load_snapshot(path, include_feature_graph=True)[-1]
+        assert_same_named_geometry(altered, graph.results[dst.id].linked_edges)
+        graph.set_parameters({'plate_z': 1.5})
+        row, = lost_projections(graph, dst.id)
+        self.assertEqual(row.identifier, link['id'])
+        assert_same_named_geometry(altered, graph.results[dst.id].linked_edges)
+        graph.set_parameters({'plate_z': -.5})
+        self.assertFalse(lost_projections(graph, dst.id))
+        assert_same_named_geometry(geometry.edges, graph.results[dst.id].linked_edges)
+
     def test_face_pair_pins_two_trimmed_face_identities_and_detects_reverse_duplicate(self):
         graph, first, second, _, _ = face_pair_graph()
         link, geometry = make_pair(graph, first, second)
@@ -564,15 +756,15 @@ class SectionReviewControlsTest(unittest.TestCase):
             return option
         owner.choose_sketch_link_source = pick
 
-    def face_preview(self, owner, manager, graph, first, second):
-        self.choose(owner, first, second, second_title='Choose the Second Solid')
+    def face_preview(self, owner, manager, graph, first, second, *, indices=None, second_title='Choose the Second Solid'):
+        self.choose(owner, first, second, second_title=second_title)
         self.assertTrue(owner.start_sketch_surface_projection(face_pair=True))
         panel = owner.sketch_modifier_panel
         session = manager.sketch_modifier
         self.assertIsNotNone(session)
         self.assertTrue(session.source_actor.GetPickable())
         self.assertFalse(session.target_actor.GetPickable())
-        _, _, i, j = selections(graph, first, second)
+        i, j = indices if indices is not None else selections(graph, first, second)[2:]
         session._picked_source = lambda: i
         session._picked_target = lambda: j
         manager._on_click()
@@ -614,6 +806,54 @@ class SectionReviewControlsTest(unittest.TestCase):
         self.assertEqual(manager.history_edit_graph.to_data(), old)
         self.assertTrue(manager.redo_solid())
         self.assertEqual(manager.history_edit_graph.to_data(), saved)
+
+    def test_actual_face_pair_review_names_outer_and_inner_torus_loops(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        graph, plate, ring, dst = nested_face_pair_graph()
+        indices, (_, expected) = make_nested_pair(graph, plate, ring)
+        manager, _ = viewport_fixture.SketchSceneConstraintsTest.viewport(self, dst, graph)
+        owner, errors = self.owner(manager)
+        panel, session = self.face_preview(owner, manager, graph, plate, ring, indices=indices)
+        review = panel.findChild(SketchIntersectionReview)
+        self.assertEqual([review.rows.topLevelItem(i).text(0) for i in range(2)],
+                         ['Outer section loop', 'Inner section loop 1'])
+        review.rows.setCurrentItem(review.rows.topLevelItem(1))
+        self.assertEqual(session.highlighted_section, '1:2')
+        self.assertEqual(graph.results[dst.id].linked_edges, ())
+        QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)
+        committed = manager.history_edit_graph.results[dst.id].linked_edges
+        self.assertEqual([edge.radius for _, edge in committed], [edge.radius for _, edge in expected.edges])
+        QtTest.QTest.mouseClick(panel.done_button, QtCore.Qt.LeftButton)
+        self.assertFalse(errors)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.results[dst.id].linked_edges, ())
+
+    def test_tilted_pair_preview_highlights_only_one_reviewed_native_loop(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        graph, sheet, torus, dst = tilted_native_pair_graph()
+        side = next(i for i, face in enumerate(graph.results[torus.id].faces()) if face.geom_type == cad.GeomType.TORUS)
+        manager, _ = viewport_fixture.SketchSceneConstraintsTest.viewport(self, dst, graph)
+        owner, errors = self.owner(manager)
+        panel, session = self.face_preview(owner, manager, graph, sheet, torus, indices=(0, side),
+                                           second_title='Choose the Second Body')
+        review = panel.findChild(SketchIntersectionReview)
+        self.assertEqual([review.rows.topLevelItem(i).text(0) for i in range(2)],
+                         ['Outer section loop', 'Inner section loop 1'])
+        self.assertEqual([(row.pieces, row.closed) for row in session.review_rows],
+                         [(3, True), (1, True)])
+        review.rows.setCurrentItem(review.rows.topLevelItem(1))
+        self.assertEqual(session.highlighted_section, '1:2')
+        self.assertEqual(len(session.section_actors['1:1']), 3)
+        self.assertEqual(len(session.section_actors['1:2']), 1)
+        self.assertEqual(graph.results[dst.id].linked_edges, ())
+        QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)
+        result = manager.history_edit_graph.results[dst.id]
+        self.assertEqual(len(result.linked_edges), 4)
+        self.assertFalse(result.profiles)
+        QtTest.QTest.mouseClick(panel.done_button, QtCore.Qt.LeftButton)
+        self.assertFalse(errors)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.results[dst.id].linked_edges, ())
 
     def test_face_pair_cancel_clears_previews_without_history_change(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

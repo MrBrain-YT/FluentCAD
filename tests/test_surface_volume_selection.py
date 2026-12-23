@@ -305,6 +305,122 @@ class SurfaceVolumeCommandTest(unittest.TestCase):
             topology.region(-1, {seam})
         self.assertEqual(_brep(original.shell), before)
 
+    def test_shell_face_barriers_use_native_seams_and_keep_source_bookmarks(self):
+        self.show(self.shell.id)
+        topology = self.shell_topology()
+        seam, = topology.seams
+        for inside, outside in ((0, 1), (1, 0)):
+            with self.subTest(seed=inside):
+                region = topology.region_from_faces(inside, {outside})
+                self.assertEqual(region.faces, {inside})
+                self.assertEqual(region.edges, {seam})
+                self.assertEqual(region.source_face_ids, (topology.face_sources[inside],))
+                self.assertEqual(topology.restore(topology.bookmark(region)), region)
+                self.assertEqual(topology.region(inside, {seam}), region)
+        for faces in (set(), {0}, {0, 1}):
+            with self.subTest(barriers=faces), self.assertRaisesRegex(ValueError, 'different boundary face'):
+                topology.region_from_faces(0, faces)
+        with self.assertRaisesRegex(ValueError, 'visible shell'):
+            topology.region_from_faces(0, {2})
+        with self.assertRaisesRegex(ValueError, 'seeds the region'):
+            topology.region_from_faces(2, {0})
+
+    def test_shell_face_dialog_keeps_independent_drafts_and_commits_reviewed_faces(self):
+        self.show(self.shell.id)
+        graph, manager = self.graph, self.manager
+        self.owner.select_project_objects([('surface_body', self.shell.id)])
+
+        def inspect(dialog):
+            face, barrier = 0, 1
+            seam, = dialog.topology.seams
+            dialog.seed.setCurrentIndex(dialog.seed.findData(face))
+            dialog.edge_rows[seam].setCheckState(QtCore.Qt.Checked)
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData('faces'))
+            self.assertFalse(dialog.ok.isEnabled())
+            self.assertTrue(dialog.edge_list.isHidden())
+            self.assertFalse(dialog.face_list.isHidden())
+            if dialog.pick is None:
+                dialog.boundaries.button.click()
+            with patch.object(dialog.picker, 'face_at_pointer', return_value=face):
+                dialog.scene_click()
+            self.assertEqual(dialog.barriers, set())
+            with patch.object(dialog.picker, 'face_at_pointer', return_value=barrier):
+                dialog.scene_click()
+            self.assertEqual(dialog.region.faces, {face})
+            self.assertEqual(dialog.region.edges, {seam})
+            self.assertTrue(dialog.ok.isEnabled())
+            self.assertTrue(all(not actor.GetPickable() for actor in dialog.actors))
+            self.assertIsNone(manager.project_selection.shell_region())
+            count = len(dialog.actors)
+            dialog.preview.setChecked(False)
+            self.assertEqual(len(dialog.actors), count - 1)
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.boundaries.clear_button.click()
+            self.assertFalse(dialog.ok.isEnabled())
+            self.assertEqual(dialog.edges, {seam})
+            self.assertEqual(dialog.seed.currentData(), face)
+            dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData('edges'))
+            self.assertTrue(dialog.ok.isEnabled())
+            dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData('faces'))
+            dialog.face_rows[barrier].setCheckState(QtCore.Qt.Checked)
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(ShellSeedBoundaryDialog, 'exec', inspect):
+            self.assertTrue(select_seed_boundary(self.owner))
+        region = manager.project_selection.shell_region(self.shell.id)
+        self.assertEqual(region.faces, {0})
+        self.assertEqual(region.source_face_ids, (self.shell_topology().face_sources[0],))
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+        self.assertFalse(manager.interaction_locked)
+        self.assertIsNone(manager.operation_scene_click)
+
+    def test_browser_selects_middle_of_three_native_loft_spans_without_offering_unstitch(self):
+        from UI.model.ruled_surface_loft import RULED_LOFT_KIND, prepare_ruled_loft
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+        from test_surface_path_extensions import _profiles
+
+        graph, sections, picks = _profiles(curved=True)
+        step = Feature.create('Reviewed loft', RULED_LOFT_KIND, prepare_ruled_loft(picks, graph.results), sections[0].id)
+        graph = graph.inserting(len(graph.features), [step])
+        self.assertIsNot(self.manager.install_parametric_graph(graph, allow_empty=True, record=False), False)
+        self.owner.sync_surface_bodies()
+        self.browser.refresh(self.manager)
+        row = self.item(step.id)
+        menu = self.browser._object_menu(row)
+        self.addCleanup(dispose_viewport_test_widget, menu)
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertIn('Select Shell Region…', actions)
+        self.assertNotIn('Unstitch Faces as Copies…', actions)
+        self.browser.command_requested.connect(self.owner.run_browser_command)
+        selected = self.manager.project_selection
+
+        def inspect(dialog):
+            topology = dialog.topology
+            keys = graph.results[step.id].region_face_ids
+            low, middle, high = map(topology.face_sources.index, keys)
+            dialog.seed.setCurrentIndex(dialog.seed.findData(middle))
+            self.assertEqual(dialog.seed.currentText(), 'Loft span 2')
+            dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData('faces'))
+            dialog.face_rows[low].setCheckState(QtCore.Qt.Checked)
+            self.assertEqual(set(dialog.region.source_face_ids), set(keys[1:]))
+            dialog.face_rows[high].setCheckState(QtCore.Qt.Checked)
+            self.assertEqual(dialog.region.source_face_ids, (keys[1],))
+            self.assertEqual(dialog.region.edges, topology.seams)
+            self.assertIsNone(selected.shell_region())
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(ShellSeedBoundaryDialog, 'exec', inspect):
+            actions['Select Shell Region…'].trigger()
+        self.assertEqual(selected.shell_region(step.id).source_face_ids, (graph.results[step.id].region_face_ids[1],))
+        self.assertIs(self.manager.parametric_graph, graph)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertFalse(self.manager.interaction_locked)
+        self.owner.report_status.assert_called_with('Selected 1 ruled loft face(s).')
+
     def test_shell_region_refuses_stale_or_incomplete_tessellation_provenance(self):
         self.show(self.shell.id)
         topology = self.shell_topology()
@@ -537,15 +653,24 @@ class SurfaceVolumeCommandTest(unittest.TestCase):
         self.assertEqual(self.manager.project_selection.keys(), {('surface_body', self.panels[2].id)})
 
     def test_region_command_runs_in_actual_docked_panel_and_then_releases_navigation(self):
+        self._docked_region_case('_check_region_panel')
+
+    def test_face_boundaries_run_in_actual_docked_panel_and_release_navigation(self):
+        self._docked_region_case('_check_docked_face_boundaries')
+
+    def _docked_region_case(self, test_method):
         root = Path(__file__).resolve().parents[1]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(str(part) for part in (root / 'app', root / 'tests')))
         finished = subprocess.run(
             [sys.executable, '-X', 'faulthandler', '-m', 'unittest',
-             'test_surface_volume_selection.SurfaceVolumeCommandTest._check_region_panel'],
+             f'test_surface_volume_selection.SurfaceVolumeCommandTest.{test_method}'],
             cwd=root, env=env, capture_output=True, text=True, timeout=40)
         self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
 
-    def _check_region_panel(self):
+    def _check_docked_face_boundaries(self):
+        self._check_region_panel('faces')
+
+    def _check_region_panel(self, mode='edges'):
         from test_parts_list import host_viewport_forms
         from test_sketch_scene_constraints import dispose_viewport_test_widget
 
@@ -574,8 +699,15 @@ class SurfaceVolumeCommandTest(unittest.TestCase):
                 self.assertTrue(self.manager.interaction_locked)
                 face = dialog.topology.face_sources.index(expected)
                 dialog.seed.setCurrentIndex(dialog.seed.findData(face))
-                seam, = dialog.topology.seams
-                dialog.edge_rows[seam].setCheckState(QtCore.Qt.Checked)
+                dialog.boundary_kind.setCurrentIndex(dialog.boundary_kind.findData(mode))
+                if mode == 'faces':
+                    barrier, = set(dialog.face_rows) - {face}
+                    self.assertTrue(dialog.edge_list.isHidden())
+                    dialog.face_rows[barrier].setCheckState(QtCore.Qt.Checked)
+                else:
+                    seam, = dialog.topology.seams
+                    dialog.edge_rows[seam].setCheckState(QtCore.Qt.Checked)
+                self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
                 dialog.ok.click()
                 reached.append(dialog.result())
             except Exception as exc:
