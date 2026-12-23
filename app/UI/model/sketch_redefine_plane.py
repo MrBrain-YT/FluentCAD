@@ -31,6 +31,7 @@ class SketchRedefinition:
     fixed_curves: tuple = ()
     reprojected_links: tuple = ()
     resized_extrusions: tuple = ()
+    retained_moves: tuple = ()
 
 
 class SketchFrameChange:
@@ -123,7 +124,9 @@ def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False):
     return tuple(choices)
 
 
-def _isolated_extrusions(steps, graph, sketch_id):
+def _isolated_extrusions(steps, graph, sketch_id, *, allow_moves=False):
+    from UI.model.sketch_reprojected_moves import placement_chain
+
     affected = []
     for step in steps:
         if sketch_id not in feature_dependencies(step):
@@ -135,9 +138,8 @@ def _isolated_extrusions(steps, graph, sketch_id):
                 or p.get('second_extent') not in (None, 'distance') or any(p.get(key) is not None for key in incompatible)
                 or feature_dependencies(step) != {sketch_id}):
             raise ValueError(f'“{step.name}” is not an isolated closed-profile, fixed-distance New Body extrusion.')
-        if consumer := next((item for item in steps if step.id in feature_dependencies(item)), None):
-            raise ValueError(f'“{consumer.name}” shares or references the extruded result of “{step.name}”.')
-        affected.append(step)
+        chain = placement_chain(steps, graph, step, enabled=allow_moves)
+        affected.append((step, chain))
     return tuple(affected)
 
 
@@ -265,7 +267,8 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         bounds = target.to_local_coords(edge).bounding_box()
         if max(abs(bounds.min.Z), abs(bounds.max.Z)) <= 1.e-6:
             raise ValueError('The new plane would turn a fixed 3D curve into a planar profile boundary.')
-    extrusions = _isolated_extrusions(steps, graph, sketch_id)
+    extrusions = _isolated_extrusions(steps, graph, sketch_id,
+                                    allow_moves=allow_reproject and bool(sketch.parameters.get('links')))
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, input_id=plane_id)
     if (graph.latest_solid_id != candidate.latest_solid_id or candidate.blocked.keys() - graph.blocked.keys()
@@ -284,8 +287,8 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         if original.linked_edges or original.linked_points:
             raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
         raise ValueError('Cannot preserve local coordinates, constraints, or exact profile identities on this plane.')
-    resized = []
-    for step in extrusions:
+    resized, moves = [], []
+    for step, chain in extrusions:
         pairs = []
         selectors = step.parameters.get('profiles', [step.parameters])
         for selector in selectors:
@@ -297,14 +300,19 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                 raise ValueError(f'Cannot preserve the selected profile identity for “{step.name}”.')
         old, new = graph.results[step.id].solids(), candidate.results[step.id].solids()
         if review is not None and any(key in review.profile_keys for key, _, _ in pairs):
-            if len(pairs) != 1 or graph.body_names[step.id] != candidate.body_names[step.id]:
+            if graph.body_names[step.id] != candidate.body_names[step.id]:
                 raise ValueError(f'Cannot preserve the extruded body identity for “{step.name}”.')
-            _, old_profile, new_profile = pairs[0]
-            resized.append(review_resized_extrusion(step, old, new, old_profile, new_profile, source, changed.plane))
+            resized.append(review_resized_extrusion(step, old, new, pairs, source, changed.plane, _overlap,
+                                                     variables=graph.values_for(step.id, typed=True)))
+            if chain:
+                from UI.model.sketch_reprojected_moves import review_placement
+                moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
             continue
+        if chain:
+            raise ValueError('The downstream placement can only be reviewed with a genuinely resized linked extrusion.')
         if (not old or len(old) != len(new) or graph.body_names[step.id] != candidate.body_names[step.id]
                 or any(not _same_moved_geometry(a, b, transform, 'volume') for a, b in zip(old, new))):
             raise ValueError(f'“{step.name}” did not rebuild as the same exact body on the new plane.')
-    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step in extrusions),
+    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step, _ in extrusions),
                               transform.rotation, transform.tilt, tuple(fixed),
-                              () if review is None else review.link_ids, tuple(resized))
+                              () if review is None else review.link_ids, tuple(resized), tuple(moves))

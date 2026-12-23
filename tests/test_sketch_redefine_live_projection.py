@@ -82,7 +82,7 @@ class RedefineLiveProjectionTest(TestCase):
         self.assertEqual(graph.to_data(), before)
         graph, sketch, target, _, _ = projected_ring(tapered=True)
         before = graph.to_data()
-        with self.assertRaisesRegex(ValueError, 'single-profile straight extrusion'):
+        with self.assertRaisesRegex(ValueError, 'straight fixed-distance extrusion'):
             redefine_sketch_plane(graph, sketch.id, target.id, allow_reorient=True, allow_reproject=True)
         self.assertEqual(graph.to_data(), before)
 

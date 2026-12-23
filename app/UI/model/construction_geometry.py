@@ -8,6 +8,9 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, revolution_axis
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMAL_FACES, axis_normal_on_native_spline
+from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_EDGES, point_at_native_spline_and_plane
+from UI.model.spline_line_point import POINT_LINE_SPLINE, point_through_line_and_native_spline
 
 
 def _spatial_points(sketch):
@@ -644,13 +647,13 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(edge_ref, shape, source, body_names=names.get(source))
         return perpendicular_plane_through_edge(plane_from_selection(support_ref, results, names),
                                                 list(shape.edges())[index])
-    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS):
+    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS, POINT_LINE_SPLINE):
         from UI.model.joint_edge_intersection import finite_edge_intersection
 
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs)):
             raise ValueError('Select two model edges with one intersection.')
-        if method == POINT_TWO_CONICS and any(ref.get('version') != 3 or ref.get('body_frame') is not True
+        if method in (POINT_TWO_CONICS,POINT_LINE_SPLINE) and any(ref.get('version') != 3 or ref.get('body_frame') is not True
                                                for ref in refs):
             raise ValueError('Each edge needs a unique stable body identity.')
         edges = []
@@ -662,7 +665,7 @@ def build_construction(kind, args, results, names, number):
             index = resolve_reference(ref, shape, source, body_names=names.get(source))
             edges.append(list(shape.edges())[index])
         intersect = {POINT_LINE_CONIC: point_through_line_and_conic, POINT_TWO_CIRCLES: point_through_circular_edges,
-                     POINT_TWO_CONICS: point_through_conic_edges}
+                     POINT_TWO_CONICS: point_through_conic_edges, POINT_LINE_SPLINE: point_through_line_and_native_spline}
         return intersect.get(method, finite_edge_intersection)(*edges)
     if method == 'point_three_planes':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 3
@@ -681,7 +684,7 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(reference, shape, source, body_names=names.get(source))
         geometry = list(shape.edges() if reference['kind'] == 'edge' else shape.faces())[index]
         return analytic_center(geometry)
-    if method in ('point_edge_plane', POINT_CONIC_PLANE):
+    if method in ('point_edge_plane', POINT_CONIC_PLANE, POINT_SPLINE_PLANE):
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)):
             raise ValueError('Select one edge and one planar face or reference plane.')
@@ -694,10 +697,69 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('The selected edge is unavailable.')
         index = resolve_reference(edge_ref, shape, ref_id, body_names=names.get(ref_id))
         edge = list(shape.edges())[index]
-        allowed = CONIC_POINT_EDGES if method == POINT_CONIC_PLANE else (cad.GeomType.LINE,)
+        allowed = {'point_edge_plane': (cad.GeomType.LINE,), POINT_CONIC_PLANE: CONIC_POINT_EDGES,
+                   POINT_SPLINE_PLANE: SPLINE_POINT_EDGES}[method]
         if edge.geom_type not in allowed:
             raise ValueError('The selected edge no longer has the original intersection type.')
-        return point_at_edge_and_plane(edge, plane_from_selection(plane_ref, results, names))
+        solver = point_at_native_spline_and_plane if method == POINT_SPLINE_PLANE else point_at_edge_and_plane
+        return solver(edge,plane_from_selection(plane_ref,results,names))
+    from UI.model.closed_conic_path import PLANE_CLOSED_PATH,POINT_CLOSED_PATH
+    from UI.model.closed_spline_path import PLANE_CLOSED_SPLINE, POINT_CLOSED_SPLINE
+    from UI.model.closed_fit_path import PLANE_CLOSED_FIT, POINT_CLOSED_FIT
+    from UI.model.closed_mixed_path import PLANE_CLOSED_MIXED, POINT_CLOSED_MIXED
+    from UI.model.closed_solid_path import PLANE_CLOSED_SOLID, POINT_CLOSED_SOLID
+    if method in (POINT_CLOSED_PATH,PLANE_CLOSED_PATH,POINT_CLOSED_SPLINE,PLANE_CLOSED_SPLINE,
+                  POINT_CLOSED_FIT,PLANE_CLOSED_FIT,POINT_CLOSED_MIXED,PLANE_CLOSED_MIXED,
+                  POINT_CLOSED_SOLID,PLANE_CLOSED_SOLID):
+        from UI.model.closed_conic_path import (
+            CLOSED_PATH_START_KINDS,plane_along_closed_conic,point_along_closed_conic,resolve_closed_path,
+        )
+
+        modes = set(args) & {'relative','distance'}
+        is_plane = method in (PLANE_CLOSED_PATH, PLANE_CLOSED_SPLINE, PLANE_CLOSED_FIT, PLANE_CLOSED_MIXED, PLANE_CLOSED_SOLID)
+        spline = method in (POINT_CLOSED_SPLINE, PLANE_CLOSED_SPLINE)
+        if spline:
+            from UI.model.closed_spline_path import plane_along_closed_spline, point_along_closed_spline
+
+        expected = 'datum_plane' if is_plane else 'datum_point'
+        allowed = {'method','references','reverse',*modes}
+        if is_plane:
+            allowed.add('roll')
+        if (kind!=expected or len(modes)!=1 or set(args)-allowed
+                or not isinstance(refs,(list,tuple)) or len(refs)!=2 or not isinstance(refs[1],dict)
+                or refs[1].get('kind') not in CLOSED_PATH_START_KINDS
+                or not isinstance(refs[1].get('feature_id'),str)
+                or refs[1].get('kind')=='vertex'
+                and (refs[1].get('version')!=3 or refs[1].get('body_frame') is not True)):
+            raise ValueError('Choose a closed path and a stable start point on the edge.')
+        mode, = modes
+        if method in (POINT_CLOSED_FIT, PLANE_CLOSED_FIT, POINT_CLOSED_MIXED, PLANE_CLOSED_MIXED,
+                      POINT_CLOSED_SOLID, PLANE_CLOSED_SOLID):
+            from UI.model.closed_fit_path import plane_along_closed_fit, point_along_closed_fit, resolve_closed_fit_path
+
+            if method in (POINT_CLOSED_MIXED, PLANE_CLOSED_MIXED):
+                from UI.model.closed_mixed_path import resolve_closed_mixed_path
+
+                edge = resolve_closed_mixed_path(refs[0],results)
+            elif method in (POINT_CLOSED_SOLID, PLANE_CLOSED_SOLID):
+                from UI.model.closed_solid_path import resolve_closed_solid_path
+
+                edge = resolve_closed_solid_path(refs[0],results,names,plane=is_plane)
+            else:
+                edge = resolve_closed_fit_path(refs[0],results)
+            plane_solver, point_solver = plane_along_closed_fit, point_along_closed_fit
+        else:
+            edge = resolve_closed_path(refs[0],results,names,spline=spline)
+            if spline:
+                plane_solver, point_solver = plane_along_closed_spline, point_along_closed_spline
+            else:
+                plane_solver, point_solver = plane_along_closed_conic, point_along_closed_conic
+        start = point_from_selection(refs[1],results,names)
+        value = number(args[mode],'length' if mode=='distance' else 'scalar')
+        reverse = args.get('reverse',False)
+        if is_plane:
+            return plane_solver(edge,start,mode,value,reverse=reverse,roll=number(args.get('roll',0.),'angle'))
+        return point_solver(edge,start,mode,value,reverse=reverse)
     if method in ('plane_along_path', 'point_along_path'):
         from UI.model.plane_along_path import (
             PATH_CHAIN, chain_object_station, object_station, path_chain_station, plane_along_edge, point_along_edge,
@@ -747,7 +809,7 @@ def build_construction(kind, args, results, names, number):
         return plane_along_edge(edge, start, mode, value, body_frame=frame, extended=version2)
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
-    if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS):
+    if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_SPLINE):
         if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
                 or refs[0].get('kind') != 'face' or refs[1].get('kind') not in ('vertex', 'datum_point')):
@@ -755,10 +817,15 @@ def build_construction(kind, args, results, names, number):
         ref = refs[0]
         source_id = ref.get('reference', {}).get('feature_id')
         _, face = resolve_operation_geometry(ref, results.get(source_id), source_id, names.get(source_id))
-        allowed = CONE_TORUS_NORMAL_FACES if method == AXIS_NORMAL_CONE_TORUS else LEGACY_CURVED_NORMAL_FACES
+        allowed = {
+            AXIS_NORMAL_CURVED: LEGACY_CURVED_NORMAL_FACES,
+            AXIS_NORMAL_CONE_TORUS: CONE_TORUS_NORMAL_FACES,
+            AXIS_NORMAL_SPLINE: SPLINE_NORMAL_FACES,
+        }[method]
         if face.geom_type not in allowed:
             raise ValueError('The selected face no longer has the original curved normal support.')
-        return axis_normal_on_curved_face(face, point_from_selection(refs[1], results, names))
+        solver = axis_normal_on_native_spline if method == AXIS_NORMAL_SPLINE else axis_normal_on_curved_face
+        return solver(face, point_from_selection(refs[1], results, names))
     if method == 'axis_normal_through_point':
         if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
@@ -903,7 +970,7 @@ def selected_construction_references(manager, *, body_local_planes=False, body_l
                 planes.append({'kind': 'face', 'reference': reference})
             else:
                 planes.append(manager.operation_geometry_selection('face', i))
-        elif curved_normal_faces and face.geom_type in CURVED_NORMAL_FACES:
+        elif curved_normal_faces and face.geom_type in (CURVED_NORMAL_FACES | SPLINE_NORMAL_FACES):
             ref = make_reference(source_id, manager.current_part, 'face', i, graph.body_names.get(source_id),
                                  body_frame=True)
             planes.append({'kind': 'face', 'reference': ref})

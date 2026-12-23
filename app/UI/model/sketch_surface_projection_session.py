@@ -6,6 +6,7 @@ import build123d as cad
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.exact_spline_plane_section import roles_can_pair, section_support_role, section_support_roles
+from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.sketch_trimmed_round_closest import ROUND_PATCH_PROJECTION_MODES
@@ -13,10 +14,13 @@ from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_CLOSES
 from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_CLOSEST
 from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_CLOSEST
 from UI.model.sketch_piecewise_torus_closest import PIECEWISE_TORUS_ARC_CLOSEST, PIECEWISE_TORUS_CLOSEST
+from UI.model.sketch_eccentric_planar_region import (
+    ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_PLANAR_MODES, ECCENTRIC_SEGMENT_CLOSEST, ECCENTRIC_SPLINE_CLOSEST,
+)
 from UI.model.project_to_surface import (
     AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
     EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
-    LINEAR_CLOSEST_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES,
+    LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
     named_surface_projection_lines, allowed_affine_spline_source, same_surface_projection,
 )
@@ -42,6 +46,18 @@ class SectionPreviewRow:
     details: tuple[SectionPreviewPiece, ...] = ()
 
 
+def ordered_opening_roles(roles):
+    return tuple(sorted({role for role in roles if role.startswith('opening:')},
+                        key=lambda role: tuple(map(int, role.split(':')[1:]))))
+
+
+def _planar_role_colors(roles):
+    palette = ('#49d1bb', '#ba95ec', '#a6cf63', '#ef92b1')
+    opening = ordered_opening_roles(roles)
+    colors = {role: palette[i % len(palette)] for i, role in enumerate(opening)}
+    return {**colors, 'outer': '#f0a74c', 'projected': '#73aaf2', 'polygon': '#ecc668'}
+
+
 from UI.model.sketch_projection_support import projection_support_faces, projection_support_shape
 
 
@@ -61,14 +77,17 @@ class SketchSurfaceProjectionSession:
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
         self.original_mode = None
         self.original_round_recipe = None
+        self.original_polygon_topology = None
         if repair_id is not None:
             feature = next((item for item in graph.features if item.id == manager.history_edit_id), None)
             original = next((link for link in feature.parameters.get('links', []) if link['id'] == repair_id), None)
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
-            if self.original_mode in PIECEWISE_ROUND_CLOSEST_MODES:
+            if self.original_mode in (*PIECEWISE_ROUND_CLOSEST_MODES, *CIRCULAR_BOUNDARY_ROLE_MODES):
                 self.original_round_recipe = deepcopy((original['section_topology'],original['section_roles']))
+            if self.original_mode in (*ECCENTRIC_PLANAR_MODES, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST):
+                self.original_polygon_topology = deepcopy(original['section_topology'])
         straight_only = self.original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
                                                *VECTOR_ROUND_MODES, *EXACT_SPLINE_SECTION_MODES)
         named = named_surface_projection_lines if straight_only else named_surface_projection_curves
@@ -80,10 +99,10 @@ class SketchSurfaceProjectionSession:
             self.lines = {name: edge for name, edge in self.lines.items()
                           if allowed_affine_spline_source(self.original_mode, edge)}
         if self.original_mode in CIRCULAR_CLOSEST_MODES:
-            curve_types = ('CIRCLE','ELLIPSE') if self.original_mode in (PLANAR_CONIC_CONVEX_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
+            curve_types = ('CIRCLE','ELLIPSE') if self.original_mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
                 'ELLIPSE',) if self.original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)
             self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name in curve_types}
-        if self.original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+        if self.original_mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
             self.lines={name:edge for name,edge in self.lines.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
         if self.original_mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
             self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name != 'LINE'}
@@ -134,7 +153,7 @@ class SketchSurfaceProjectionSession:
         if self.review_callback is not None:
             self.review_callback(self.review_rows)
 
-    def highlight_section(self, key):
+    def highlight_section(self, key, *, render=True):
         selected_actors = self.section_actors.get(key) or self.section_piece_actors.get(key)
         selected = key if selected_actors else None
         if selected == self.highlighted_section:
@@ -145,10 +164,10 @@ class SketchSurfaceProjectionSession:
                 emphasized = selected_actors is None or any(actor is item for item in selected_actors)
                 actor.GetProperty().SetLineWidth(5 if emphasized else 3)
                 actor.GetProperty().SetOpacity(1. if emphasized else .24)
-        if self.section_actors:
+        if render and self.section_actors:
             self.manager.plotter.render()
 
-    def clear_preview(self, render=True):
+    def clear_preview(self, render=True, *, notify_review=True):
         for actor in self.preview:
             self.manager.plotter.remove_actor(actor, render=False)
         changed = bool(self.preview)
@@ -156,7 +175,8 @@ class SketchSurfaceProjectionSession:
         self.section_actors.clear()
         self.section_piece_actors.clear()
         self.highlighted_section = None
-        self._review(())
+        if notify_review:
+            self._review(())
         self.preview_key = self.preview_link = None
         self.preview_links = ()
         if render and changed:
@@ -208,7 +228,8 @@ class SketchSurfaceProjectionSession:
                 self.target_id, graph.results[self.target_id], graph.body_names.get(self.target_id), face,
                 link_id=self.repair_id, exact_spline=mode == 'intersection_exact_spline_pair',
                 exact_extruded=mode == 'intersection_exact_extruded_pair',
-                exact_spline_spline=mode == 'intersection_exact_spline_spline',
+                exact_spline_spline=mode in SPLINE_SPLINE_SECTION_MODES,
+                preserve_spline_spline=self.original_mode if self.original_mode in SPLINE_SPLINE_SECTION_MODES else None,
                 preserve_exact_pair=self.original_mode if self.original_mode in EXACT_SPLINE_FACE_PAIR_MODES else None)
         if self.sketch_pair:
             return make_sketch_curve_intersection(
@@ -237,18 +258,32 @@ class SketchSurfaceProjectionSession:
             preserve_disk=self.original_mode == PLANAR_DISK_CLOSEST,
             preserve_convex=self.original_mode == PLANAR_CONVEX_CLOSEST,
             preserve_conic_convex=self.original_mode==PLANAR_CONIC_CONVEX_CLOSEST,
+            preserve_conic_region=self.original_mode==PLANAR_CONIC_REGION_CLOSEST,
+            preserve_conic_pierced=self.original_mode==PLANAR_CONIC_PIERCED_CLOSEST,
             preserve_conic_round=self.original_mode if self.original_mode in PLANAR_CONIC_ROUND_MODES else None,
             preserve_spline_convex=self.original_mode==PLANAR_SPLINE_CONVEX_CLOSEST,
+            preserve_spline_region=self.original_mode==PLANAR_SPLINE_REGION_CLOSEST,
+            preserve_spline_pierced=self.original_mode==PLANAR_SPLINE_PIERCED_CLOSEST,
             preserve_spline_round=self.original_mode if self.original_mode in PLANAR_SPLINE_ROUND_MODES else None,
             preserve_round_spline=self.original_mode if self.original_mode in ROUND_SPLINE_MODES else None,
             preserve_affine_spline=self.original_mode if self.original_mode in AFFINE_SPLINE_VECTOR_MODES else None,
             preserve_polygon=self.original_mode == PLANAR_POLYGON_CLOSEST,
-            preserve_annulus=self.original_mode == PLANAR_ANNULUS_CLOSEST)
+            preserve_annulus=self.original_mode == PLANAR_ANNULUS_CLOSEST,
+            preserve_segment_pierced=self.original_mode == PLANAR_SEGMENT_PIERCED_CLOSEST,
+            preserve_eccentric_planar=self.original_mode if self.original_mode in ECCENTRIC_PLANAR_MODES else None)
         if self.original_mode is not None and link['direction_mode'] != self.original_mode:
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         if (self.original_round_recipe is not None
                 and self.original_round_recipe != (link.get('section_topology'),link.get('section_roles'))):
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
+        if (self.original_polygon_topology is not None
+                and self.original_polygon_topology != link.get('section_topology')):
+            message = ('Relink must keep the original nearest conic curve types.'
+                       if self.original_mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST)
+                       else 'Relink must keep the original nearest spline curve types.')
+            if self.original_mode in (ECCENTRIC_SEGMENT_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST):
+                message = 'Relink must keep the original nearest segment curve types.'
+            raise ValueError(message)
         return link, geometry
 
     def _preview_faces(self, faces):
@@ -266,7 +301,10 @@ class SketchSurfaceProjectionSession:
         if key == self.preview_key:
             return
         had_preview = bool(self.preview)
-        self.clear_preview(render=False)
+        same_path = self.preview_key is not None and self.preview_key[:-1] == key[:-1]
+        saved_rows = self.review_rows if same_path else ()
+        selected = self.highlighted_section if same_path else None
+        self.clear_preview(render=False, notify_review=not same_path)
         self.preview_key = key
         if self.face_pair and self.source is not None:
             self.preview.extend(self._outline_source(self.source))
@@ -279,14 +317,19 @@ class SketchSurfaceProjectionSession:
                 rows, circular_results = [], []
                 for support, (link, geometry) in enumerate(pairs, 1):
                     topology = link.get('section_topology', ())
-                    if self.closest_guides and link['direction_mode'] in (*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                    if self.closest_guides and link['direction_mode'] in (*ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
                         self._closest_path_guides(self.lines[self.source], geometry.edges)
                     by_branch = {}
-                    for name, edge in geometry.edges:
+                    roles = link.get('section_roles', ())
+                    colors = (_planar_role_colors(roles) if link['direction_mode'] in CIRCULAR_BOUNDARY_ROLE_MODES
+                              else {})
+                    for piece_index, (name, edge) in enumerate(geometry.edges):
                         color = '#d77a22'
                         if topology:
                             branch = int(name.split(':')[-2])
                             color = ('#d77a22', '#39b5ab', '#bc85de', '#90b557')[(branch - 1) % 4]
+                        if colors:
+                            color = colors.get(roles[piece_index], color)
                         actor = manager.draw_sketch_edge(edge, color, 5, pickable=False)
                         self.preview.append(actor)
                         if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
@@ -299,7 +342,6 @@ class SketchSurfaceProjectionSession:
                         for branch, certificate in enumerate(topology, 1):
                             group = by_branch[branch]
                             key = f'{support}:{branch}'
-                            roles = link.get('section_roles', ())
                             details = ()
                             if len(topology) == 1 and len(roles) == len(group):
                                 details = tuple(
@@ -313,6 +355,8 @@ class SketchSurfaceProjectionSession:
                                                           certificate.get('nesting_depth'), details))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
+                if selected is not None and tuple(rows) == saved_rows:
+                    self.highlight_section(selected, render=False)
                 if groups:
                     pieces = sum(len(chain['types']) for group in groups for chain in group)
                     chains = sum(map(len, groups))
@@ -406,11 +450,11 @@ class SketchSurfaceProjectionSession:
 
     def _accept_exact_pair_pick(self, index, *, first):
         mode = self.settings()[0]
-        if self.face_pair and mode == 'intersection_exact_spline_spline':
+        if self.face_pair and mode in SPLINE_SPLINE_SECTION_MODES:
             graph=self.manager.history_edit_graph
             faces=projection_support_faces(graph.results[self.source_id] if first else self.target_shape)
             if faces[index].geom_type.name not in ('BEZIER','BSPLINE'):
-                self.status('Choose a native polynomial spline face for the exact pair.')
+                self.status('Choose a native spline face for the exact pair.')
                 return False
             return True
         if not self.face_pair or mode != 'intersection_exact_spline_pair':

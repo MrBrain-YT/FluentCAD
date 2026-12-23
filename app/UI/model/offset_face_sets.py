@@ -15,6 +15,10 @@ from UI.model.advanced_solid_offsets import (
 )
 
 
+from UI.model.offset_cylindrical_passages import (
+    CYLINDRICAL_BORE_CAP_OFFSET, CYLINDRICAL_PASSAGE_OFFSET,
+    offset_cylindrical_bores_and_caps, offset_cylindrical_passages,
+)
 from UI.model.offset_tapered_passages import TAPERED_PASSAGE_OFFSET, TAPERED_PASSAGE_WALL_OFFSET, offset_caps_with_tapered_passages
 from UI.model.stepped_round_offsets import STEPPED_ROUND_PROFILE,offset_stepped_round_stock
 
@@ -64,11 +68,11 @@ def _planar_sets(body, moves):
     return replace_planar_support_sets(body, jobs).solids()[0]
 
 
-def offset_face_sets(shape, rows, *, advanced=False, prismatic=False, stepped_round=False, tapered_passages=False, tapered_walls=False):
+def offset_face_sets(shape, rows, *, advanced=False, prismatic=False, stepped_round=False, tapered_passages=False, tapered_walls=False, cylindrical_passages=False, bore_caps=False):
     """Resolve all reviewed supports against the same original solid state."""
     if shape is None or not hasattr(shape, 'solids') or not shape.is_valid:
         raise ValueError('Offsets need valid solid bodies.')
-    if sum(bool(mode) for mode in (stepped_round, prismatic, tapered_passages, tapered_walls)) > 1:
+    if sum(bool(mode) for mode in (stepped_round, prismatic, tapered_passages, tapered_walls, cylindrical_passages, bore_caps)) > 1:
         raise ValueError('Choose only one exact face offset preservation mode.')
     topology = TangentFaceGraph(shape)
     assignments = {}
@@ -88,13 +92,21 @@ def offset_face_sets(shape, rows, *, advanced=False, prismatic=False, stepped_ro
         if len(owners) != 1:
             raise ValueError('Every offset face must have one unambiguous solid owner.')
         jobs[owners[0]].append((face, distance))
+    if bore_caps and not any(face.geom_type==cad.GeomType.PLANE for group in jobs for face,_ in group):
+        raise ValueError('Choose cylindrical bore walls and one or both stock end caps.')
     output, touched = [], []
     for i, (body, moves) in enumerate(zip(topology.bodies, jobs, strict=True)):
         if not moves:
             output.append(body)
             continue
         face, value = moves[0]
-        if tapered_passages or tapered_walls:
+        if bore_caps:
+            result = (offset_cylindrical_bores_and_caps(body,moves)
+                      if any(selected.geom_type==cad.GeomType.PLANE for selected,_ in moves)
+                      else offset_cylindrical_passages(body,moves))
+        elif cylindrical_passages:
+            result = offset_cylindrical_passages(body, moves)
+        elif tapered_passages or tapered_walls:
             result = offset_caps_with_tapered_passages(body, moves, walls=tapered_walls)
         elif stepped_round:
             result=offset_stepped_round_stock(body,moves)
@@ -141,7 +153,7 @@ def offset_face_sets(shape, rows, *, advanced=False, prismatic=False, stepped_ro
     return result, tuple(touched)
 
 
-def pack_offset_sets(shape, source_id, names, rows, *, advanced=False, prismatic=False, stepped_round=False, tapered_passages=False, tapered_walls=False):
+def pack_offset_sets(shape, source_id, names, rows, *, advanced=False, prismatic=False, stepped_round=False, tapered_passages=False, tapered_walls=False, cylindrical_passages=False, bore_caps=False):
     """Record both seeds and included faces: a later chain cannot alter ownership."""
     topology = TangentFaceGraph(shape)
     cache = {}
@@ -163,11 +175,13 @@ def pack_offset_sets(shape, source_id, names, rows, *, advanced=False, prismatic
             raise ValueError(f'Select at most {MAX_REPLACE_FACES} faces across all offset sets.')
         result.append({'seeds': [reference(i) for i in seeds], 'members': [reference(i) for i in members],
                        'distance': distance, 'chain': chain})
-    return {OFFSET_FACE_SETS:result,**({ADVANCED_SOLID_OFFSETS:True} if advanced or prismatic or stepped_round or tapered_passages or tapered_walls else {}),
+    return {OFFSET_FACE_SETS:result,**({ADVANCED_SOLID_OFFSETS:True} if advanced or prismatic or stepped_round or tapered_passages or tapered_walls or cylindrical_passages or bore_caps else {}),
             **({PRISMATIC_OFFSET_PROFILE:True} if prismatic else {}),
             **({STEPPED_ROUND_PROFILE:True} if stepped_round else {}),
             **({TAPERED_PASSAGE_OFFSET: True} if tapered_passages else {}),
-            **({TAPERED_PASSAGE_WALL_OFFSET: True} if tapered_walls else {})}
+            **({TAPERED_PASSAGE_WALL_OFFSET: True} if tapered_walls else {}),
+            **({CYLINDRICAL_PASSAGE_OFFSET: True} if cylindrical_passages else {}),
+            **({CYLINDRICAL_BORE_CAP_OFFSET: True} if bore_caps else {})}
 
 
 def _resolve(reference, shape, source_id, names):
@@ -179,7 +193,8 @@ def _resolve(reference, shape, source_id, names):
 
 
 def load_offset_sets(args, shape, source_id, names):
-    modes = {PRISMATIC_OFFSET_PROFILE, STEPPED_ROUND_PROFILE, TAPERED_PASSAGE_OFFSET, TAPERED_PASSAGE_WALL_OFFSET}
+    modes = {PRISMATIC_OFFSET_PROFILE, STEPPED_ROUND_PROFILE, TAPERED_PASSAGE_OFFSET,
+             TAPERED_PASSAGE_WALL_OFFSET, CYLINDRICAL_PASSAGE_OFFSET, CYLINDRICAL_BORE_CAP_OFFSET}
     allowed = {OFFSET_FACE_SETS, ADVANCED_SOLID_OFFSETS, *modes}
     if (OFFSET_FACE_SETS not in args or args.keys() - allowed
             or any(args[flag] is not True for flag in (allowed - {OFFSET_FACE_SETS}) & args.keys())
@@ -213,4 +228,6 @@ def rebuild_offset_sets(shape, args, source_id, names, number):
     rows = load_offset_sets(args, shape, source_id, names)
     return offset_face_sets(shape, [(members, number(distance, 'length')) for _, members, distance, _ in rows],
                             advanced=ADVANCED_SOLID_OFFSETS in args, prismatic=PRISMATIC_OFFSET_PROFILE in args,
-                            stepped_round=STEPPED_ROUND_PROFILE in args, tapered_passages=TAPERED_PASSAGE_OFFSET in args, tapered_walls=TAPERED_PASSAGE_WALL_OFFSET in args)
+                            stepped_round=STEPPED_ROUND_PROFILE in args, tapered_passages=TAPERED_PASSAGE_OFFSET in args, tapered_walls=TAPERED_PASSAGE_WALL_OFFSET in args,
+                            cylindrical_passages=CYLINDRICAL_PASSAGE_OFFSET in args,
+                            bore_caps=CYLINDRICAL_BORE_CAP_OFFSET in args)

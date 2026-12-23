@@ -352,6 +352,7 @@ class ExtrudeHandle:
             self.anchor, self.normal = frame
         self.drag_start = None
         self.updating = False
+        self._background_render_timer = None
         self.value_editors = {}
         if hasattr(self.plotter, 'devicePixelRatioF'):
             from UI.main.scene_value_editor import SceneValueEditor
@@ -434,6 +435,20 @@ class ExtrudeHandle:
         if render:
             self.plotter.render()
 
+    def _pause_background_render(self):
+        # The distance handle owns frame updates during its gesture. QtInteractor's
+        # idle render timer otherwise refills the software renderer even between
+        # these updates. Explicit renders and native Qt paint events are unchanged.
+        timer = getattr(self.plotter, 'render_timer', None)
+        if self._background_render_timer is None and isinstance(timer, QtCore.QTimer) and timer.isActive():
+            timer.stop()
+            self._background_render_timer = timer
+
+    def _restore_background_render(self):
+        timer, self._background_render_timer = self._background_render_timer, None
+        if timer is not None and isValid(timer) and not timer.isActive():
+            timer.start()
+
     def start_drag(self, key='primary'):
         for editor in self.value_editors.values():
             editor.finish_edit(commit=True)
@@ -445,6 +460,7 @@ class ExtrudeHandle:
         self.drag_start = (key, tuple(cursor if cursor is not None else cursor_position(self)), field.value(), axis_drag_projection(self.plotter, point, direction))
         if hasattr(self.dialog, 'begin_distance_drag'):
             self.dialog.begin_distance_drag()
+            self._pause_background_render()
 
     def drag(self, key='primary'):
         if self.drag_start is None or self.drag_start[0] != key:
@@ -460,11 +476,15 @@ class ExtrudeHandle:
         for editor in self.value_editors.values():
             editor.set_dragging(False)
         stop_handle_sync(self)
-        if not hasattr(self.dialog, 'end_distance_drag') or not self.dialog.end_distance_drag():
-            finish_handle_drag(self)
+        try:
+            if not hasattr(self.dialog, 'end_distance_drag') or not self.dialog.end_distance_drag():
+                finish_handle_drag(self)
+        finally:
+            self._restore_background_render()
 
     def close(self):
         stop_handle_sync(self)
+        self._restore_background_render()
         if self.hit_filter is not None: self.hit_filter.dispose()
         self._camera_timer.stop()
         self.plotter.camera.RemoveObserver(self._camera_observer)

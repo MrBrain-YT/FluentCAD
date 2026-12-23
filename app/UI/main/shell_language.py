@@ -2045,6 +2045,19 @@ _RU = {
     'The weighted chart is not affine transverse to the selected vector.': 'В выбранном направлении взвешенная сплайн-поверхность не имеет однозначной аффинной проекции.',
     'Choose a finite nonperiodic weighted spline chart.': 'Выберите конечную непериодическую сплайн-поверхность с весами.',
     'The weighted spline projection exceeds the exact degree budget of 12.': 'Степень точной проекции на взвешенную поверхность превышает допустимую (12).',
+    'Resize cylindrical through bores': 'Изменить размеры сквозных цилиндрических отверстий',
+    'Select whole bore walls and optional end caps. A positive wall offset reduces the radius.':
+        'Выберите целые стенки отверстий и при необходимости торцы. Положительное смещение стенки уменьшает радиус.',
+    'Choose cylindrical bore walls and one or both stock end caps.':
+        'Выберите стенки цилиндрических отверстий и один или оба торца.',
+    'Select one complete cylindrical bore open on both opposed planar caps.':
+        'Выберите целую цилиндрическую стенку сквозного отверстия между двумя торцами.',
+    'An adjusted bore would touch another passage or break through the exterior.':
+        'Изменённое отверстие касается соседнего отверстия или выходит через наружную стенку.',
+    'All adjusted bores in one body must share the same two stock caps.':
+        'Все изменяемые отверстия в одном теле должны выходить на одну пару торцов.',
+    'The normal offset would close the selected cylindrical bore.':
+        'Смещение по нормали закроет выбранное цилиндрическое отверстие.',
     'Preserve tapered cap passages': 'Сохранить конические каналы в торцах',
     'Offset planar caps while retaining exact cylindrical, conical and stepped passage walls.': 'Сместить плоские торцы, сохранив цилиндрические, конические и ступенчатые стенки каналов.',
     'Select one or both opposed planar caps of the pierced stock.': 'Выберите один или оба противоположных плоских торца детали с отверстиями.',
@@ -3184,6 +3197,10 @@ _RU = {
     'Import Sketch DXF': 'Импорт эскиза DXF', 'XY at origin': 'XY в начале координат',
     'Placement plane': 'Плоскость вставки', 'From DXF ({unit})': 'Из DXF ({unit})',
     'DXF source units': 'Исходные единицы DXF', 'DXF layers to import': 'Импортируемые слои DXF',
+    'DXF contains a circular block reference.': 'В DXF обнаружена циклическая ссылка на блок.',
+    'A DXF block reference has no local definition.': 'Для блока DXF нет определения в этом файле.',
+    'A DXF block placement has a singular or non-finite transform.': 'Блок DXF имеет вырожденное или некорректное преобразование.',
+    'A selected DXF curve cannot retain its geometry under the block placement.': 'При размещении блока невозможно сохранить геометрию выбранной кривой DXF.',
     'Rotation pivot': 'Центр вращения', 'Set Pivot…': 'Выбрать центр…',
     'Change Pivot…': 'Изменить центр…', 'Cancel pivot pick': 'Отменить выбор центра',
     'Pick a vertex on the original shape to set the pivot.': 'Выберите вершину исходной формы как центр вращения.',
@@ -3265,6 +3282,23 @@ _RU = {
     'Create Selection Set': 'Создать набор выделения',
     'Geometry': 'Геометрия', 'Display': 'Отображение',
     '3D Sketch': '3D-эскиз', 'Drawing plane': 'Плоскость рисования', '3D View': 'Вид 3D',
+    'Look at Plane': 'Взгляд на плоскость',
+    'Link XYZ to parameters': 'Связать XYZ с параметрами',
+    'Keep expressions that use user parameters. Other coordinates remain fixed.':
+        'Сохранять формулы с пользовательскими параметрами. Остальные координаты не меняются.',
+    'A linked 3D coordinate needs a numeric user parameter from this document.':
+        'Для связанной 3D-координаты нужен числовой пользовательский параметр этого документа.',
+    'XYZ in {unit} unless a unit is specified.': 'XYZ в единицах {unit}, если не указано иначе.',
+    'You can enter arithmetic or a project parameter. The calculated coordinate is stored.':
+        'Можно ввести выражение или параметр проекта. Сохраняется вычисленная координата.',
+    'Check coordinate {axis}: {reason}': 'Проверьте координату {axis}: {reason}',
+    'The coordinate is outside the supported 3D sketch range.': 'Координата выходит за пределы 3D-эскиза.',
+    'Expression must evaluate to length units.': 'Результат выражения должен иметь единицы длины.',
+    'Invalid arithmetic expression.': 'Некорректное арифметическое выражение.',
+    'Align the view with the current 3D drawing plane without moving sketch geometry.':
+        'Направить взгляд перпендикулярно текущей плоскости 3D-эскиза, не меняя геометрию.',
+    'Rotate the view, use Look at Plane, or enter XYZ to continue the 3D curve.':
+        'Поверните вид, выберите «Взгляд на плоскость» или введите XYZ, чтобы продолжить 3D-кривую.',
     'Start 3D curve': 'Начать 3D-кривую', 'Add point': 'Добавить точку',
     'Finish curve': 'Завершить кривую', 'Remove curve': 'Удалить кривую', 'Set point': 'Изменить точку',
     'To Adjacent Faces': 'До соседних граней', 'To Selected Face': 'До выбранной грани',
@@ -3288,6 +3322,10 @@ _RU = {
     'Redefine': 'Переопределить',
     'Choose an earlier datum plane…': 'Выберите более раннюю опорную плоскость…',
     'Rebuilds: {features}': 'Перестроятся: {features}',
+    'Body {position}: {old:.6g} → {new:.6g} {unit}³': 'Тело {position}: {old:.6g} → {new:.6g} {unit}³',
+    'The selected profiles no longer map to separate exact extrusion bodies.': 'Каждому выбранному профилю должно соответствовать отдельное тело выдавливания.',
+    'A changed projection needs one separate valid solid per selected profile (up to 12).': 'Изменённая проекция должна образовать отдельное корректное тело для каждого из выбранных профилей (до 12).',
+    'A reprojected profile would move to a different extrusion body identity.': 'Перепроецированный профиль оказался бы связан с другим телом выдавливания.',
     'No dependent extrusions.': 'Зависимых выдавливаний нет.',
     'Frame rotation: {rotation:.6g}°; plane tilt: {tilt:.6g}°.':
         'Поворот системы координат: {rotation:.6g}°; наклон плоскости: {tilt:.6g}°.',
@@ -3302,6 +3340,64 @@ _RU = {
     'Reproject linked geometry onto the new plane': 'Перепроецировать связанную геометрию на новую плоскость',
     'Keep live links. Affected profiles and extrusions may change size; review the preview before applying.':
         'Сохранить связи. Размеры затронутых профилей и выдавливаний могут измениться. Проверьте предпросмотр.',
+    'Draft preserved: {angle:.6g}°.': 'Уклон сохранён: {angle:.6g}°.',
+    'Through openings preserved: {count}.': 'Сквозных отверстий сохранено: {count}.',
+    '{name}: world translation {shift} {unit}, bodies: {count}.':
+        '{name}: смещение по мировым осям {shift} {unit}, тел: {count}.',
+    'Circular opening {index}': 'Круглое отверстие {index}',
+    'Circular openings used: {count}. Select a piece to highlight its edge.':
+        'Задействовано круглых отверстий: {count}. Выберите участок, чтобы подсветить кромку.',
+    'Outer circular boundary used. Select a piece to highlight its edge.':
+        'Задействована внешняя круглая кромка. Выберите участок, чтобы подсветить его.',
+    'Straight boundary': 'Прямая кромка',
+    'Outer circular boundary': 'Внешняя круглая кромка',
+    'Projected source curve': 'Проекция исходной кривой',
+    'The nearest path moved to a different circular boundary.':
+        'Ближайшая проекция перешла на другую круглую кромку.',
+    'Blue shows the final positioned bodies.': 'Синим показано новое положение тел.',
+    '{name}: translation along {support}, {shift} {unit}, bodies: {count}.':
+        '{name}: смещение по осям {support}, {shift} {unit}, тел: {count}.',
+    '{name}: rotation about {support}, {angle:+.6g}°, bodies: {count}.':
+        '{name}: поворот вокруг {support}, {angle:+.6g}°, тел: {count}.',
+    'The downstream Move needs an unchanged named coordinate system.':
+        'Для следующего перемещения нужна неизменная именованная система координат.',
+    'The downstream Move needs an unchanged construction axis.':
+        'Для следующего перемещения нужна неизменная построенная ось.',
+    'The downstream Move value is outside the reviewed range.':
+        'Значение следующего перемещения выходит за диапазон проверки.',
+    '{name}: reflected across {datum}, offset {offset:+.6g} {unit}, bodies: {count}.':
+        '{name}: отражение относительно {datum}, смещение {offset:+.6g} {unit}, тел: {count}.',
+    '{name}: uniform scale ×{factor:.6g}, center {center} {unit}, bodies: {count}.':
+        '{name}: равномерный масштаб ×{factor:.6g}, центр {center} {unit}, тел: {count}.',
+    '{name}: scale X, Y, Z ×{factors}, center {center} {unit}, bodies: {count}.':
+        '{name}: масштаб X, Y, Z ×{factors}, центр {center} {unit}, тел: {count}.',
+    'Nonuniform replay needs one straight-edged planar solid with finite closed boundaries.':
+        'Для проверки разных масштабов по осям нужно одно замкнутое тело с плоскими гранями и прямыми рёбрами.',
+    'A reviewed Scale needs a factor between 0.001 and 1000.':
+        'Для проверки масштаба нужен коэффициент от 0,001 до 1000.',
+    'Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.': 'Поворот X, Y, Z: {angles}; центр {pivot} {unit}.',
+    'Live reprojection only reviews one chain of up to four world placements per extrusion.':
+        'Для каждого выдавливания можно проверить одну цепочку до четырёх перемещений по мировым осям.',
+    'A reviewed placement requires a bounded rotation.':
+        'Слишком большой угол для проверки этого перемещения.',
+    'Reprojecting would change the number of openings in one extrusion profile.':
+        'При перепроецировании изменится количество отверстий в одном из профилей выдавливания.',
+    'Draft preserved: first side {first:.6g}°, opposite side {second:.6g}°.':
+        'Уклон сохранён: первая сторона {first:.6g}°, противоположная {second:.6g}°.',
+    'A changed projection needs a straight fixed-distance extrusion or a supported fixed-distance convex polygon draft or circular draft.':
+        'Для изменённой проекции требуется выдавливание на фиксированную длину без уклона, либо с уклоном выпуклого многоугольника или круга.',
+    'The downstream placement must retain every original body slot.':
+        'Следующее перемещение должно сохранить все исходные позиции тел в операции.',
+    'The downstream result is not the exact placement of the same selected body.':
+        'Результат следующего перемещения не совпадает с точным положением выбранного тела.',
+    'Reprojection would change the placement or selected body.':
+        'Перепроецирование изменит размещение или выбранное тело.',
+    'The downstream placement can only be reviewed with a genuinely resized linked extrusion.':
+        'Следующее перемещение можно проверить, только если связанное выдавливание меняет размеры.',
+    'The reprojected polygon draft would lose a complete cap or side wall.':
+        'После перепроецирования уклон потеряет торец или боковую грань.',
+    'The reprojected draft openings would touch, collapse, or cross the outer wall.':
+        'После перепроецирования отверстия соприкоснутся, схлопнутся или выйдут за внешнюю стенку.',
     'Native geometry and constraints are retained; live links were reprojected.':
         'Собственная геометрия и ограничения сохранены; связанные элементы перепроецированы.',
     'Sketch plane redefined. Live geometry was reprojected.':
@@ -3815,6 +3911,19 @@ _RU = {
     'Select a straight edge or construction axis.': 'Выберите прямое ребро или вспомогательную ось.',
     'Components picks assigned bodies only. Switch to Bodies to select unassigned solids.':
         'В режиме компонентов выбираются только тела в компонентах. Для остальных тел выберите режим «Тела».',
+    'Start point on loop': 'Начальная точка контура',
+    'Roll about tangent': 'Поворот вокруг касательной',
+    'Rotate the plane about the path tangent without moving its origin.':
+        'Повернуть плоскость вокруг касательной, не смещая её начало.',
+    'The closed path plane roll must be between −360° and 360°.':
+        'Угол поворота плоскости должен быть от −360° до 360°.',
+    'Reverse around loop': 'Обратное направление по контуру',
+    'Select one complete closed circular or elliptical edge.':
+        'Выберите одно полное круговое или эллиптическое ребро.',
+    'The selected start point must lie on the closed conic path.':
+        'Начальная точка должна лежать на замкнутом контуре.',
+    'The selected distance must stay within one full loop.':
+        'Расстояние не должно выходить за пределы одного обхода контура.',
     'Point Along Path': 'Точка вдоль траектории', 'Edit Point Along Path': 'Изменить точку вдоль траектории',
     'Plane Along Path': 'Плоскость вдоль траектории', 'Edit Plane Along Path': 'Изменить плоскость вдоль траектории',
     'Distance type': 'Тип расстояния', 'Relative position': 'Относительная позиция',
@@ -3822,6 +3931,14 @@ _RU = {
     'Select one open straight edge or circular arc for the path.': 'Выберите одно прямое ребро или незамкнутую дугу.',
     'Relative position must be between 0 and 1.': 'Относительная позиция должна быть от 0 до 1.',
     'Distance must lie within the selected path.': 'Расстояние должно быть в пределах выбранной траектории.',
+    'Select one straight edge and one finite Bézier or B-spline edge.':
+        'Выберите одно прямое ребро и одно ограниченное ребро Безье или B-сплайн.',
+    'The selected straight and spline edges overlap along a finite interval.':
+        'Прямое и сплайновое рёбра совпадают на участке, а не в одной точке.',
+    'The selected straight and spline edges do not meet on their finite lengths.':
+        'Прямое и сплайновое рёбра не пересекаются в их границах.',
+    'The selected straight and spline edges meet at more than one station.':
+        'У прямого и сплайнового рёбер несколько точек пересечения.',
     'Point Through Two Edges': 'Точка пересечения двух рёбер',
     'Ctrl-click two straight model edges that meet.': 'Выберите два пересекающихся прямых ребра модели с помощью Ctrl.',
     'Each edge needs a unique stable body identity.': 'Каждое ребро должно однозначно принадлежать стабильному телу.',
@@ -3838,6 +3955,14 @@ _RU = {
         'Выберите полное круглое ребро, диск, сферическую или тороидальную грань.',
     'The selected edge must be a full circle, not a circular arc.': 'Выбранное ребро должно быть полной окружностью, а не дугой.',
     'The planar face must be a disk with one full circular boundary.': 'Плоская грань должна быть диском с одной круглой границей.',
+    'Select one finite native Bézier or B-spline model edge.':
+        'Выберите ограниченное ребро Безье или B-сплайн.',
+    'The plane does not meet the selected finite spline edge.':
+        'Плоскость не пересекает выбранное сплайновое ребро.',
+    'A finite span of the selected spline lies in the plane.':
+        'Участок выбранного сплайна лежит в плоскости.',
+    'The selected spline edge meets the plane at more than one station.':
+        'У выбранного сплайна несколько пересечений с плоскостью.',
     'Point At Edge and Plane': 'Точка пересечения ребра и плоскости',
     'Ctrl-click one straight edge and one reference plane or planar face.':
         'Выберите прямое ребро и опорную плоскость или плоскую грань с помощью Ctrl.',
@@ -3845,6 +3970,14 @@ _RU = {
     'The edge is parallel to the plane.': 'Ребро параллельно плоскости.',
     'The plane intersects the supporting line outside the selected edge.': 'Плоскость пересекает продолжение ребра за его пределами.',
     'Axis Perpendicular To Face': 'Ось перпендикулярно грани',
+    'Select a finite native spline face for the normal axis.':
+        'Выберите ограниченную сплайновую грань для построения оси по нормали.',
+    'The selected point must lie on the finite trimmed spline face.':
+        'Выбранная точка должна лежать на сплайновой грани внутри её границ.',
+    'The selected spline point is on an internal knot without a unique smooth normal.':
+        'В выбранной точке на внутреннем узле сплайна нет единственной нормали.',
+    'The native spline face needs a unique affine transverse chart for a normal axis.':
+        'На этой сплайновой грани нельзя однозначно определить нормаль в выбранной точке.',
     'Ctrl-click one planar face or reference plane and one model vertex or construction point.':
         'Выберите плоскую грань или опорную плоскость и вершину модели или опорную точку с помощью Ctrl.',
     'The axis passes through the selected point along the plane normal, even off the face.':
@@ -6050,6 +6183,26 @@ _RU = {
     'Tool Body': 'Тело-инструмент',
     'Path source': 'Источник траектории',
     'Path curves': 'Кривые траектории',
+    'Full closed Fit Point Spline: {count} segments': 'Весь замкнутый сплайн по точкам: сегментов {count}',
+    'Selected closed sketch chain: {count} segments': 'Выбранный замкнутый контур эскиза: сегментов {count}',
+    'Selected closed solid chain: {count} edges': 'Выбранный замкнутый контур тела: рёбер {count}',
+    'Select one closed edge chain from a single named solid without branches.':
+        'Выберите один замкнутый контур рёбер одного тела без ответвлений.',
+    'The saved solid loop edges changed identity, order, or orientation.':
+        'Рёбра сохранённого контура тела, их порядок или направление изменились.',
+    'A closed solid path plane requires native edges lying in one plane.':
+        'Для построения плоскости все рёбра замкнутого контура должны лежать в одной плоскости.',
+    'The selected start point must lie on the closed path.': 'Начальная точка должна лежать на замкнутом контуре.',
+    'The selected sketch curves must form one finite closed chain without branches.':
+        'Выбранные кривые должны образовать один замкнутый контур без ответвлений.',
+    'The saved closed sketch chain order or orientation changed.':
+        'Порядок или направление сегментов сохранённого контура изменились.',
+    'The saved full closed Fit Point Spline is missing, trimmed, or changed segment order.':
+        'Замкнутый сплайн по точкам недоступен, обрезан или порядок сегментов изменился.',
+    'The closed fit spline has a gap or an ambiguous join.': 'В замкнутом сплайне есть разрыв или неоднозначный стык.',
+    'The selected start point must lie on the closed fit spline.': 'Начальная точка должна лежать на замкнутом сплайне.',
+    'The closed fit spline has a corner instead of one continuous tangent.':
+        'На замкнутом сплайне есть излом: касательная должна быть непрерывной.',
     'Target Body': 'Целевое тело',
     'Choose a saved sketch or preselected model edges. Spheres can follow tangent arcs and lines.': 'Выберите сохранённый эскиз или заранее выделенные рёбра модели. Траектория сферы может состоять из касательных дуг и отрезков.',
     'The source model changed. Reopen the Solid Sweep tool.': 'Исходная модель изменилась. Откройте «Протяжку тела» заново.',
@@ -6535,8 +6688,8 @@ _RU = {
     'Exact intersection of two native spline faces': 'Точное пересечение двух сплайновых граней',
     'Keep each native crossing inside the common finite Bézier chart.':
         'Сохранять каждую точную ветвь внутри общей конечной области двух граней Безье.',
-    'Choose a native polynomial spline face for the exact pair.':
-        'Для точного пересечения выберите полиномиальную сплайновую грань.',
+    'Choose a native spline face for the exact pair.':
+        'Для точного пересечения выберите сплайновую грань.',
     'Exact Synchronized Rail': 'Точные согласованные направляющие',
     'Synchronized Scale': 'Согласованное масштабирование',
     'Synchronized Stretch': 'Согласованное растяжение',

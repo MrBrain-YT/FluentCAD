@@ -942,7 +942,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Create Local X/Y/Z Axes', 'axes_from_user_frame')
             if datum is not None and datum.id in graph.results and method in (
                     'offset', 'offset_to_object', 'angle', 'native_angle_plane', 'tangent', 'native_tangent_plane',
-                    'plane_along_path', 'point_along_path'):
+                    'plane_along_path', 'point_along_path', 'point_along_closed_conic', 'plane_along_closed_conic',
+                    'point_along_closed_spline', 'plane_along_closed_spline',
+                    'point_along_closed_fit_loop', 'plane_along_closed_fit_loop',
+                    'point_along_closed_sketch_chain', 'plane_along_closed_sketch_chain',
+                    'point_along_closed_solid_chain', 'plane_along_closed_solid_chain'):
                 command('Edit Feature', 'edit_construction_feature')
             if (datum is not None and datum.id in graph.results and method != 'user_coordinate_system'
                     and datum.kind in ('datum_plane', 'datum_axis')):

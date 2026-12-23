@@ -7,8 +7,10 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.inline_spatial_geometry import (CURVE_MINIMUM, MAX_SPATIAL_POINTS, MAX_SPATIAL_CURVES,
-                                              spatial_curve_edges)
-from UI.model.feature_graph import FeatureGraph
+                                              choose_coordinate_link_mode, spatial_curve_edges)
+from UI.model.document_units import LENGTH_UNITS
+from UI.model.feature_graph import FeatureGraph, resolve_parameters
+from UI.main.spatial_coordinate_field import SpatialCoordinateField
 from UI.main.spatial_sketch_manipulator import PLANE_AXES, SpatialSketchManipulator, handle_hint
 
 
@@ -24,6 +26,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.manager = owner.action_manager
         self.kind = self.identity = None
         self.points = []
+        self.coordinate_links = {}
         self.pending_preview = None
         self.manipulator = None
         self._display_record_ids = ()
@@ -44,11 +47,18 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.plane.currentTextChanged.connect(self.change_plane)
         plane_controls = QtWidgets.QHBoxLayout()
         plane_controls.addWidget(self.plane, 1)
+        self.look_plane = QtWidgets.QPushButton('Look at Plane')
+        self.look_plane.setObjectName('lookAtSpatialSketchPlane')
+        self.look_plane.setToolTip('Align the view with the current 3D drawing plane without moving sketch geometry.')
+        self.look_plane.clicked.connect(self.look_at_plane)
+        form.addRow('Drawing plane', plane_controls)
+        view_controls = QtWidgets.QHBoxLayout()
+        view_controls.addWidget(self.look_plane)
         self.look_3d = QtWidgets.QPushButton('3D View')
         self.look_3d.setToolTip('Inspect this sketch from an isometric direction')
         self.look_3d.clicked.connect(self.inspect_view)
-        plane_controls.addWidget(self.look_3d)
-        form.addRow('Drawing plane', plane_controls)
+        view_controls.addWidget(self.look_3d)
+        form.addRow(view_controls)
         self.axis_lock = QtWidgets.QComboBox()
         self.axis_lock.setAccessibleName('Scene axis lock')
         self.axis_lock.setToolTip('Lock the next scene point to a local axis through the last point. Typed XYZ is unchanged.')
@@ -64,15 +74,21 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.draw.clicked.connect(lambda: self.owner.start_inline_spatial(self.types.currentData()))
         form.addRow(self.types, self.draw)
         self.coordinates = []
+        self.coordinate_units = QtWidgets.QLabel()
+        self.coordinate_units.setObjectName('spatialCoordinateUnits')
+        self.coordinate_units.setWordWrap(True)
+        form.addRow(self.coordinate_units)
         for label in ('X', 'Y', 'Z'):
-            field = QtWidgets.QDoubleSpinBox()
-            field.setRange(-1e7, 1e7)
-            field.setDecimals(4)
-            field.setSuffix(' mm')
-            field.setKeyboardTracking(False)
-            field.setAccessibleName('3D point ' + label)
+            field = SpatialCoordinateField(label)
+            field.returnPressed.connect(self._coordinate_returned)
             self.coordinates.append(field)
             form.addRow(label, field)
+        self.live_coordinates = QtWidgets.QCheckBox('Link XYZ to parameters')
+        self.live_coordinates.setObjectName('linkSpatialCoordinates')
+        self.live_coordinates.setToolTip(
+            'Keep expressions that use user parameters. Other coordinates remain fixed.')
+        form.addRow(self.live_coordinates)
+        self.refresh_coordinate_units()
         self.add = QtWidgets.QPushButton('Add point')
         self.add.clicked.connect(self.add_typed_point)
         self.done = QtWidgets.QPushButton('Finish curve')
@@ -113,6 +129,9 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self.checkbox.setChecked(False)
         with QtCore.QSignalBlocker(self.plane):
             self.plane.setCurrentIndex(0)
+        for field in self.coordinates:
+            field.setValue(0.)
+        self.live_coordinates.setChecked(False)
         self.controls.hide()
 
     def _feature(self):
@@ -155,6 +174,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.load_point()
         for field in (self.point_index, self.update_point):
             field.setEnabled(record is not None and not self.active)
+        self.live_coordinates.setEnabled(self.active or record is not None)
         for field in self.coordinates:
             field.setEnabled(self.active or record is not None)
 
@@ -163,12 +183,31 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             return
         index = self.point_index.currentIndex()
         if 0 <= index < len(record['points']):
-            for field, value in zip(self.coordinates, record['points'][index]):
-                field.setValue(value)
+            point = record['points'][index]
+            self.live_coordinates.setChecked(any(isinstance(value,str) for value in point))
+            for field,value in zip(self.coordinates,point,strict=True):
+                if isinstance(value,str):
+                    field.setText(value)
+                else:
+                    field.setValue(value)
+
+    def _translate(self, text):
+        return getattr(getattr(self.owner, 'shell_language', None), 'text', str)(text)
+
+    def refresh_coordinate_units(self):
+        unit = getattr(self.manager, 'document_units', 'mm')
+        if not isinstance(unit,str) or unit not in LENGTH_UNITS:
+            unit = 'mm'
+        for field in self.coordinates:
+            field.change_unit(unit)
+        self.coordinate_units.setText(self._translate('XYZ in {unit} unless a unit is specified.').format(unit=unit))
+        self.coordinate_units.setToolTip(self._translate(
+            'You can enter arithmetic or a project parameter. The calculated coordinate is stored.'))
 
     def refresh(self):
         if not self.enabled:
             return
+        self.refresh_coordinate_units()
         records = self._records()
         keys = tuple((item['id'], item['kind']) for item in records)
         if self._display_record_ids != keys:
@@ -189,6 +228,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.curves.setEnabled(bool(records) and not self.active)
         for field in (self.point_index, self.update_point):
             field.setEnabled(bool(records) and not self.active)
+        self.live_coordinates.setEnabled(self.active or bool(records))
         for field in self.coordinates:
             field.setEnabled(self.active or bool(records))
 
@@ -203,6 +243,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         if len(self._records()) >= MAX_SPATIAL_CURVES:
             raise ValueError('This sketch already contains 100 embedded 3D curves.')
         self.kind, self.identity, self.points = kind, uuid4().hex, []
+        self.coordinate_links = {}
+        self.live_coordinates.setChecked(False)
         manager.inline_spatial_session = self
         manager.clear_scene_hover(render=False)
         self.refresh()
@@ -254,10 +296,18 @@ class InlineSpatialSketch(QtWidgets.QWidget):
 
     def change_plane(self, name):
         self._sync_axis_lock()
+        if not self.active or not self.enabled or not self.manager.sketch_editing:
+            return
+        if self.manipulator is not None:
+            self.manipulator.set_hover(None)
+        self._update_preview(None)
+        self._show_anchor()
+
+    def look_at_plane(self):
         if not self.enabled or not self.manager.sketch_editing:
             return
         _, axes = self.basis()
-        i, j, _ = PLANE_AXES[name]
+        i, j, _ = PLANE_AXES[self.plane.currentText()]
         self._orient(np.cross(axes[i], axes[j]), axes[j])
 
     def inspect_view(self):
@@ -393,19 +443,55 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                 return self._choose_handle(target)
             return self.add_point(self._point_at_cursor())
         except (ValueError, RuntimeError) as exc:
-            self.manager.status_callback(str(exc))
+            message = str(exc)
+            if message == 'View is parallel to the sketch plane.':
+                self._update_preview(None)
+                message = 'Rotate the view, use Look at Plane, or enter XYZ to continue the 3D curve.'
+            translate = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            self.manager.status_callback(translate(message))
             return False
 
+    def _typed_coordinates(self):
+        self.refresh_coordinate_units()
+        graph = self.manager.history_edit_graph
+        variables = resolve_parameters(graph.parameters, quantities=True) if graph is not None else {}
+        values, entry = [], []
+        linked = self.live_coordinates.isChecked()
+        for field in self.coordinates:
+            try:
+                value = field.resolve(variables)
+                expression = field.authored_link() if linked else None
+                values.append(value)
+                entry.append(expression if expression is not None else value)
+            except ValueError as exc:
+                field.setFocus()
+                field.selectAll()
+                message = self._translate('Check coordinate {axis}: {reason}').format(
+                    axis=field.axis,reason=self._translate(str(exc)))
+                raise ValueError(message) from exc
+        return tuple(values), entry
+
+    def _coordinate_returned(self):
+        if self.active:
+            self.add_typed_point()
+        else:
+            self.edit_selected_point()
+
     def add_typed_point(self):
+        if not self.active:
+            return False
         try:
-            for field in self.coordinates:
-                field.interpretText()
-            self.add_point(tuple(field.value() for field in self.coordinates))
+            point, entry = self._typed_coordinates()
+            # Preserve the ordinary point-placement path for fixed coordinates.
+            added = self.add_point(point,entry=entry) if any(isinstance(v,str) for v in entry) else self.add_point(point)
         except (ValueError, RuntimeError) as exc:
             self.manager.status_callback(str(exc))
-        self.owner.plotter.setFocus()
+            return False
+        if added:
+            self.owner.plotter.setFocus()
+        return added
 
-    def add_point(self, point):
+    def add_point(self, point, *, entry=None):
         if not self.active:
             return False
         if len(self.points) >= MAX_SPATIAL_POINTS:
@@ -414,8 +500,12 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         if self.points and np.linalg.norm(np.asarray(point) - self.anchor) <= 1e-7:
             raise ValueError('Pick a point different from the last 3D point.')
         pending = [*self.points, point]
+        authored = dict(self.coordinate_links)
+        if entry is not None:
+            authored[len(self.points)] = entry
         if (self.kind == 'line' and len(pending) >= 2) or (self.kind == 'arc' and len(pending) == 3):
-            self._save_curve(pending)
+            self._save_curve(pending,authored)
+        self.coordinate_links = authored
         self.points = pending
         if self.kind == 'arc' and len(self.points) == 3:
             self.stop()
@@ -431,9 +521,11 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self.manager.status_callback(message)
         return True
 
-    def _save_curve(self, points):
+    def _save_curve(self, points, authored):
         records = deepcopy(self._records())
-        entry = {'id': self.identity, 'kind': self.kind, 'points': points}
+        entry = {'id': self.identity, 'kind': self.kind,
+                 'points': [authored.get(i,point) for i,point in enumerate(points)]}
+        choose_coordinate_link_mode(entry)
         old = next((i for i, record in enumerate(records) if record['id'] == self.identity), None)
         if old is None:
             records.append(entry)
@@ -449,7 +541,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                 self.manager.status_callback('Add at least three points or press Esc to cancel the unfinished 3D curve.')
                 return False
             try:
-                self._save_curve(self.points)
+                self._save_curve(self.points,self.coordinate_links)
             except (ValueError, RuntimeError) as exc:
                 self.manager.status_callback(str(exc))
                 return False
@@ -462,6 +554,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             return False
         self.kind = self.identity = None
         self.points = []
+        self.coordinate_links.clear()
         self.manager.inline_spatial_session = None
         if self.pending_preview is not None:
             self.manager.plotter.remove_actor(self.pending_preview[1], render=False)
@@ -485,13 +578,15 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         index = self.point_index.currentIndex()
         if record is None or self.active or not 0 <= index < len(record['points']):
             return
-        for field in self.coordinates:
-            field.interpretText()
-        records = deepcopy(self._records())
-        editable = next(row for row in records if row['id'] == record['id'])
-        editable['points'][index] = [field.value() for field in self.coordinates]
         try:
+            _, entry = self._typed_coordinates()
+            records = deepcopy(self._records())
+            editable = next(row for row in records if row['id'] == record['id'])
+            editable['points'][index] = entry
+            choose_coordinate_link_mode(editable)
             self._replace_records(records)
         except (ValueError, RuntimeError) as exc:
             self.manager.status_callback(str(exc))
+            return False
         self.sync_points()
+        return True

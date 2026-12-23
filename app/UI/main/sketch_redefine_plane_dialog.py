@@ -4,6 +4,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.sketch_redefine_plane import compatible_redefine_planes, redefine_sketch_plane
 from UI.model.sketch_plane_reprojection import can_reproject_live_links
+from UI.model.sketch_reprojected_moves import ReprojectedMirror, ReprojectedScale, ReprojectedSupportMove
 
 
 class SketchRedefinePlaneDialog(QtWidgets.QDialog):
@@ -16,6 +17,8 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.plan = None
         self.units = units
         self.preview = preview
+        if self.preview is not None:
+            self.finished.connect(lambda _result: self.preview(None))
         self.choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=True)
         if not self.choices:
             raise ValueError('No earlier datum plane with a different origin or orientation is available.')
@@ -88,6 +91,65 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     for row in self.plan.resized_extrusions:
                         summary += ('\n' + self.translate('{name}: {old:.6g} → {new:.6g} {unit}³').format(
                             name=row.name, old=row.old_volume / factor, new=row.new_volume / factor, unit=self.units))
+                        if len(row.draft_angles) == 1:
+                            summary += ' ' + self.translate('Draft preserved: {angle:.6g}°.').format(
+                                angle=row.draft_angles[0])
+                        elif len(row.draft_angles) == 2:
+                            summary += ' ' + self.translate(
+                                'Draft preserved: first side {first:.6g}°, opposite side {second:.6g}°.').format(
+                                    first=row.draft_angles[0], second=row.draft_angles[1])
+                        openings = sum(body.openings for body in row.bodies)
+                        if openings:
+                            summary += ' ' + self.translate('Through openings preserved: {count}.').format(count=openings)
+                        if len(row.bodies) > 1:
+                            for body in row.bodies:
+                                summary += ('\n' + self.translate('Body {position}: {old:.6g} → {new:.6g} {unit}³').format(
+                                    position=body.position, old=body.old_volume / factor,
+                                    new=body.new_volume / factor, unit=self.units))
+                    for move in self.plan.retained_moves:
+                        if isinstance(move, ReprojectedSupportMove):
+                            motion = move.motion
+                            if motion.angle is None:
+                                travel = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}'
+                                                   for value in motion.components)
+                                summary += ('\n' + self.translate(
+                                    '{name}: translation along {support}, {shift} {unit}, bodies: {count}.').format(
+                                        name=move.name, support=motion.support, shift=travel,
+                                        unit=self.units, count=len(move.targets)))
+                            else:
+                                summary += ('\n' + self.translate(
+                                    '{name}: rotation about {support}, {angle:+.6g}°, bodies: {count}.').format(
+                                        name=move.name, support=motion.support,
+                                        angle=motion.angle, count=len(move.targets)))
+                            continue
+                        if isinstance(move, ReprojectedMirror):
+                            summary += ('\n' + self.translate(
+                                '{name}: reflected across {datum}, offset {offset:+.6g} {unit}, bodies: {count}.').format(
+                                    name=move.name, datum=move.datum, offset=move.offset / LENGTH_UNITS[self.units],
+                                    unit=self.units, count=len(move.targets)))
+                            continue
+                        if isinstance(move, ReprojectedScale):
+                            center = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in move.center)
+                            if isinstance(move.factor, tuple):
+                                factors = ', '.join(f'{value:.6g}' for value in move.factor)
+                                label = self.translate('{name}: scale X, Y, Z ×{factors}, center {center} {unit}, bodies: {count}.')
+                            else:
+                                factors = f'{move.factor:.6g}'
+                                label = self.translate('{name}: uniform scale ×{factor:.6g}, center {center} {unit}, bodies: {count}.')
+                            summary += '\n' + label.format(name=move.name, factor=move.factor, factors=factors, center=center,
+                                                          unit=self.units, count=len(move.targets))
+                            continue
+                        travel = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in move.translation)
+                        summary += ('\n' + self.translate(
+                            '{name}: world translation {shift} {unit}, bodies: {count}.').format(
+                                name=move.name, shift=travel, unit=self.units, count=len(move.targets)))
+                        if any(move.rotation):
+                            angles = ', '.join(f'{value:+.6g}°' for value in move.rotation)
+                            pivot = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in move.pivot)
+                            summary += ' ' + self.translate('Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.').format(
+                                angles=angles, pivot=pivot, unit=self.units)
+                    if self.plan.retained_moves:
+                        summary += ' ' + self.translate('Blue shows the final positioned bodies.')
                 else:
                     summary = self.translate('Local geometry and constraints are retained.')
                 offset = self.translate('Origin shift X, Y, Z: {shift} {unit}.').format(shift=shift, unit=self.units)

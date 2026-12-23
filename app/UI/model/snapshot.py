@@ -100,8 +100,14 @@ from UI.model.sketch_rectangle_closest import PLANAR_RECTANGLE_CLOSEST, PLANAR_R
 from UI.model.sketch_disk_closest import PLANAR_DISK_CLOSEST, PLANAR_DISK_CLOSEST_ARCHIVE
 from UI.model.sketch_convex_closest import PLANAR_CONVEX_CLOSEST, PLANAR_CONVEX_CLOSEST_ARCHIVE
 from UI.model.sketch_conic_polygon_closest import PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_ARCHIVE
+from UI.model.sketch_conic_pierced_region import PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_PIERCED_ARCHIVE
+from UI.model.sketch_conic_region_closest import PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_REGION_ARCHIVE
 from UI.model.sketch_conic_round_closest import PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_ROUND_ARCHIVE
 from UI.model.sketch_spline_polygon_closest import PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_CONVEX_ARCHIVE
+from UI.model.sketch_eccentric_planar_region import ECCENTRIC_PLANAR_ARCHIVE, ECCENTRIC_PLANAR_MODES
+from UI.model.sketch_segment_pierced_region import PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_ARCHIVE
+from UI.model.sketch_spline_pierced_region import PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SPLINE_PIERCED_ARCHIVE
+from UI.model.sketch_spline_region_closest import PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_REGION_ARCHIVE
 from UI.model.sketch_spline_cylinder_closest import SPLINE_CYLINDER_CLOSEST,SPLINE_CYLINDER_ARCHIVE
 from UI.model.sketch_spline_round_closest import PLANAR_SPLINE_ROUND_MODES,PLANAR_SPLINE_ROUND_ARCHIVE
 from UI.model.sketch_polygon_closest import PLANAR_POLYGON_CLOSEST, PLANAR_POLYGON_CLOSEST_ARCHIVE
@@ -972,7 +978,13 @@ from UI.model.exact_spline_plane_section import (
     EXACT_SPLINE_REGION_PAIR_MODES,
 )
 from UI.model.exact_spline_section_openings import EXACT_OPENED_CURTAIN_ARCHIVE, EXACT_OPENED_CURTAIN_MODES
-from UI.model.exact_spline_spline_section import EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_SECTION_ARCHIVE
+from UI.model.exact_spline_spline_section import (
+    EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_SECTION_ARCHIVE,
+    EXACT_SPLINE_SPLINE_V_SECTION, EXACT_SPLINE_SPLINE_V_ARCHIVE,
+    EXACT_SPLINE_SPLINE_SEAM_ARCHIVE, SPLINE_SPLINE_SEAM_MODES,
+    EXACT_SPLINE_SPLINE_MIXED, EXACT_SPLINE_SPLINE_MIXED_ARCHIVE,
+    EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE, WEIGHTED_SPLINE_SPLINE_MODES,
+)
 from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_ARCHIVE, PIECEWISE_CYLINDER_CLOSEST
 from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_ARCHIVE, PIECEWISE_CONE_CLOSEST
 from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_ARCHIVE, PIECEWISE_SPHERE_CLOSEST
@@ -1005,7 +1017,13 @@ _PROJECTION_ARCHIVE_MODES = (
     (PLANAR_DISK_CLOSEST_ARCHIVE, (PLANAR_DISK_CLOSEST,)),
     (PLANAR_CONVEX_CLOSEST_ARCHIVE, (PLANAR_CONVEX_CLOSEST,)),
     (PLANAR_CONIC_CONVEX_ARCHIVE,(PLANAR_CONIC_CONVEX_CLOSEST,)),
+    (PLANAR_CONIC_REGION_ARCHIVE,(PLANAR_CONIC_REGION_CLOSEST,)),
+    (PLANAR_CONIC_PIERCED_ARCHIVE,(PLANAR_CONIC_PIERCED_CLOSEST,)),
     (PLANAR_SPLINE_CONVEX_ARCHIVE,(PLANAR_SPLINE_CONVEX_CLOSEST,)),
+    (PLANAR_SPLINE_REGION_ARCHIVE,(PLANAR_SPLINE_REGION_CLOSEST,)),
+    (PLANAR_SPLINE_PIERCED_ARCHIVE,(PLANAR_SPLINE_PIERCED_CLOSEST,)),
+    (PLANAR_SEGMENT_PIERCED_ARCHIVE,(PLANAR_SEGMENT_PIERCED_CLOSEST,)),
+    (ECCENTRIC_PLANAR_ARCHIVE, ECCENTRIC_PLANAR_MODES),
     (PLANAR_CONIC_ROUND_ARCHIVE,PLANAR_CONIC_ROUND_MODES),
     (PLANAR_SPLINE_ROUND_ARCHIVE,PLANAR_SPLINE_ROUND_MODES),
     (SPLINE_CYLINDER_ARCHIVE,(SPLINE_CYLINDER_CLOSEST,)),
@@ -1027,6 +1045,10 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_AFFINE_SKETCH_SECTION_ARCHIVE, (EXACT_AFFINE_SKETCH_SECTION,)),
     (EXACT_EXTRUDED_FACE_SECTION_ARCHIVE, (EXACT_EXTRUDED_FACE_SECTION,)),
     (EXACT_SPLINE_SPLINE_SECTION_ARCHIVE, (EXACT_SPLINE_SPLINE_SECTION,)),
+    (EXACT_SPLINE_SPLINE_V_ARCHIVE, (EXACT_SPLINE_SPLINE_V_SECTION,)),
+    (EXACT_SPLINE_SPLINE_SEAM_ARCHIVE, SPLINE_SPLINE_SEAM_MODES),
+    (EXACT_SPLINE_SPLINE_MIXED_ARCHIVE, (EXACT_SPLINE_SPLINE_MIXED,)),
+    (EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE, WEIGHTED_SPLINE_SPLINE_MODES),
     (PIECEWISE_CYLINDER_ARCHIVE, (PIECEWISE_CYLINDER_CLOSEST,)),
     (PIECEWISE_CONE_ARCHIVE, (PIECEWISE_CONE_CLOSEST,)),
     (PIECEWISE_SPHERE_ARCHIVE, (PIECEWISE_SPHERE_CLOSEST,)),
@@ -1119,7 +1141,21 @@ def _advanced_projection_archive_version(manifest):
     return version
 
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207)
+from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMAL_ARCHIVE
+from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_ARCHIVE
+from UI.model.spline_line_point import LINE_SPLINE_POINT_ARCHIVE, POINT_LINE_SPLINE
+from UI.model.closed_conic_path import (
+    CLOSED_PATH_PLANE_ARCHIVE,CLOSED_PATH_POINT_ARCHIVE,PLANE_CLOSED_PATH,POINT_CLOSED_PATH,
+)
+
+
+from UI.model.closed_fit_path import CLOSED_FIT_ARCHIVE, PLANE_CLOSED_FIT, POINT_CLOSED_FIT
+from UI.model.closed_mixed_path import CLOSED_MIXED_ARCHIVE, PLANE_CLOSED_MIXED, POINT_CLOSED_MIXED
+from UI.model.closed_solid_path import CLOSED_SOLID_CHAIN_ARCHIVE, PLANE_CLOSED_SOLID, POINT_CLOSED_SOLID
+from UI.model.closed_spline_path import CLOSED_SPLINE_ARCHIVE, PLANE_CLOSED_SPLINE, POINT_CLOSED_SPLINE
+
+
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
 
 
 def _sketch_construction_archive_version(manifest):
@@ -1135,8 +1171,21 @@ def _sketch_construction_archive_version(manifest):
         ('datum_plane', PERPENDICULAR_PLANE_AXIS): 115,
         ('datum_axis', AXIS_NORMAL_CURVED): 173,
         ('datum_axis', AXIS_NORMAL_CONE_TORUS): 179,
+        ('datum_axis', AXIS_NORMAL_SPLINE): SPLINE_NORMAL_ARCHIVE,
         ('datum_point', POINT_CONIC_PLANE): 177,
+        ('datum_point', POINT_SPLINE_PLANE): SPLINE_POINT_ARCHIVE,
         ('datum_point', POINT_LINE_CONIC): 178,
+        ('datum_point', POINT_LINE_SPLINE): LINE_SPLINE_POINT_ARCHIVE,
+        ('datum_point', POINT_CLOSED_PATH): CLOSED_PATH_POINT_ARCHIVE,
+        ('datum_plane', PLANE_CLOSED_PATH): CLOSED_PATH_PLANE_ARCHIVE,
+        ('datum_point', POINT_CLOSED_SPLINE): CLOSED_SPLINE_ARCHIVE,
+        ('datum_plane', PLANE_CLOSED_SPLINE): CLOSED_SPLINE_ARCHIVE,
+        ('datum_point', POINT_CLOSED_FIT): CLOSED_FIT_ARCHIVE,
+        ('datum_plane', PLANE_CLOSED_FIT): CLOSED_FIT_ARCHIVE,
+        ('datum_point', POINT_CLOSED_MIXED): CLOSED_MIXED_ARCHIVE,
+        ('datum_plane', PLANE_CLOSED_MIXED): CLOSED_MIXED_ARCHIVE,
+        ('datum_point', POINT_CLOSED_SOLID): CLOSED_SOLID_CHAIN_ARCHIVE,
+        ('datum_plane', PLANE_CLOSED_SOLID): CLOSED_SOLID_CHAIN_ARCHIVE,
         ('datum_point', POINT_TWO_CIRCLES): 185,
         ('datum_point', POINT_TWO_CONICS): 204,
         ('datum_plane', CONTEXT_PLANE_METHOD): CONTEXT_PLANE_ARCHIVE,
@@ -1606,6 +1655,11 @@ from UI.model.external_component import PRESERVED_EXTERNAL_ARCHIVE,preserved_ext
 from UI.model.replace_round_prism_cap import ROUND_PRISMATIC_CAP,ROUND_PRISMATIC_CAP_ARCHIVE
 from UI.model.replace_spline_cap import SPLINE_CAP_REPLACEMENT,SPLINE_CAP_REPLACEMENT_ARCHIVE
 from UI.model.replace_round_support import SPHERICAL_BAND_TRANSITION,SPHERICAL_BAND_TRANSITION_ARCHIVE
+from UI.model.inline_spatial_geometry import SPATIAL_COORDINATE_LINK_ARCHIVE, SPATIAL_COORDINATE_LINKS
+from UI.model.offset_cylindrical_passages import (
+    CYLINDRICAL_BORE_CAP_OFFSET, CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE,
+    CYLINDRICAL_PASSAGE_OFFSET, CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE,
+)
 from UI.model.offset_tapered_passages import (
     TAPERED_PASSAGE_OFFSET, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE,
     TAPERED_PASSAGE_WALL_OFFSET, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE,
@@ -1652,6 +1706,22 @@ def _uses_tapered_passage_replacement(manifest):
 
 def _uses_stepped_round_replacement(manifest):
     return any(STEPPED_ROUND_REPLACEMENT in args for args in _feature_records(manifest,'replace_face'))
+
+def _uses_spatial_coordinate_links(manifest):
+    for args in _feature_records(manifest, 'planar_sketch'):
+        rows = args.get('inline_spatial_curves')
+        if isinstance(rows,list) and any(isinstance(row,dict) and SPATIAL_COORDINATE_LINKS in row for row in rows):
+            return True
+    return False
+
+
+def _uses_cylindrical_bore_cap_offset(manifest):
+    return any(CYLINDRICAL_BORE_CAP_OFFSET in args for args in _feature_records(manifest, 'press_pull'))
+
+
+def _uses_cylindrical_passage_offset(manifest):
+    return any(CYLINDRICAL_PASSAGE_OFFSET in args for args in _feature_records(manifest, 'press_pull'))
+
 
 def _uses_tapered_passage_wall_offset(manifest):
     return any(TAPERED_PASSAGE_WALL_OFFSET in args for args in _feature_records(manifest, 'press_pull'))
@@ -2503,6 +2573,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               CURVES_SPLINE_OPENINGS_ARCHIVE if _uses_spline_iso_split(manifest, CURVES_SPLINE_OPENINGS_SPLIT) else 0,
                               COMPONENT_DATUM_ARCHIVE if component_datum_archive_used(manifest) else 0,
                               STEPPED_ROUND_ARCHIVE if _uses_stepped_round_offsets(manifest) else 0,
+                              SPATIAL_COORDINATE_LINK_ARCHIVE if _uses_spatial_coordinate_links(manifest) else 0,
+                              CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE if _uses_cylindrical_bore_cap_offset(manifest) else 0,
+                              CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE if _uses_cylindrical_passage_offset(manifest) else 0,
                               TAPERED_PASSAGE_OFFSET_ARCHIVE if _uses_tapered_passage_offset(manifest) else 0,
                               TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE if _uses_tapered_passage_wall_offset(manifest) else 0,
                               TAPERED_PASSAGE_REPLACEMENT_ARCHIVE if _uses_tapered_passage_replacement(manifest) else 0,
@@ -3015,7 +3088,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          DRAFT_FACE_ANGLES_VERSION, ROUND_SHELL_WALLS_VERSION,
                                                                          ROUND_PAIR_ANGLES_VERSION, BOUNDARY_FILL_GROUPS_VERSION,
                                                                          HEAL_CURVED_MOUTHS_VERSION, HEAL_PARTITIONED_MOUTHS_ARCHIVE, SPLIT_FACE_TOOL_OPTIONS_VERSION,
-                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, MERIDIAN_SPLINE_SPLIT_VERSION, EQUATORIAL_SPLINE_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, SYNCHRONIZED_CURVED_RAIL_ARCHIVE, ROUND_GUIDE_PATH_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, HOLED_SPLINE_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, RATIONAL_SPLINE_SPLIT_ARCHIVE, WEIGHTED_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE, TAPERED_PASSAGE_WALL_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_STOCK_MOVE_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
+                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, MERIDIAN_SPLINE_SPLIT_VERSION, EQUATORIAL_SPLINE_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, SYNCHRONIZED_CURVED_RAIL_ARCHIVE, ROUND_GUIDE_PATH_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, HOLED_SPLINE_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, RATIONAL_SPLINE_SPLIT_ARCHIVE, WEIGHTED_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, SPATIAL_COORDINATE_LINK_ARCHIVE, CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE, CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE, TAPERED_PASSAGE_WALL_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_STOCK_MOVE_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
                                                                          CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
                                                                          DESIGN_INTENT_ARCHIVE_VERSION,
                                                                          COMPONENT_OPACITY_ARCHIVE_VERSION,
@@ -3125,6 +3198,51 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SPLINE_SURFACE_REVOLVE_ARCHIVE
                     and _uses_spline_surface_revolve(manifest) != (version == SPLINE_SURFACE_REVOLVE_ARCHIVE)):
                 raise ValueError('Unsupported spline Surface Revolve archive.')
+            construction_version = _sketch_construction_archive_version(manifest)
+            if version < CLOSED_SOLID_CHAIN_ARCHIVE and construction_version == CLOSED_SOLID_CHAIN_ARCHIVE:
+                raise ValueError('Unsupported closed solid chain construction archive.')
+            if version < CLOSED_MIXED_ARCHIVE and construction_version == CLOSED_MIXED_ARCHIVE:
+                raise ValueError('Unsupported closed sketch chain construction archive.')
+            if version < CLOSED_FIT_ARCHIVE and construction_version == CLOSED_FIT_ARCHIVE:
+                raise ValueError('Unsupported closed fit path construction archive.')
+            if version < CLOSED_SPLINE_ARCHIVE and construction_version == CLOSED_SPLINE_ARCHIVE:
+                raise ValueError('Unsupported closed spline path construction archive.')
+            if version < CLOSED_PATH_PLANE_ARCHIVE and construction_version == CLOSED_PATH_PLANE_ARCHIVE:
+                raise ValueError('Unsupported closed conic path plane archive.')
+            if version < CLOSED_PATH_POINT_ARCHIVE and construction_version == CLOSED_PATH_POINT_ARCHIVE:
+                raise ValueError('Unsupported closed conic path point archive.')
+            if version < LINE_SPLINE_POINT_ARCHIVE and construction_version == LINE_SPLINE_POINT_ARCHIVE:
+                raise ValueError('Unsupported native straight-spline point archive.')
+            if version < SPLINE_POINT_ARCHIVE and construction_version == SPLINE_POINT_ARCHIVE:
+                raise ValueError('Unsupported native spline edge-plane point archive.')
+            if version < SPLINE_NORMAL_ARCHIVE and construction_version == SPLINE_NORMAL_ARCHIVE:
+                raise ValueError('Unsupported native spline normal axis archive.')
+            if (version <= SPATIAL_COORDINATE_LINK_ARCHIVE
+                    and _uses_spatial_coordinate_links(manifest) != (version == SPATIAL_COORDINATE_LINK_ARCHIVE)):
+                raise ValueError('Unsupported linked 3D coordinates archive.')
+            if (version <= CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE
+                    and _uses_cylindrical_bore_cap_offset(manifest) != (version == CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE)):
+                raise ValueError('Unsupported exact cylindrical bore-and-cap offset archive.')
+            if (version <= CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE
+                    and _uses_cylindrical_passage_offset(manifest) != (version == CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE)):
+                raise ValueError('Unsupported exact cylindrical passage offset archive.')
+            if (version <= EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE
+                    and any(has_sketch_surface_projection_manifest(manifest, mode)
+                            for mode in WEIGHTED_SPLINE_SPLINE_MODES)
+                    != (version == EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE)):
+                raise ValueError('Unsupported weighted native spline-pair archive.')
+            if (version <= EXACT_SPLINE_SPLINE_MIXED_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest, EXACT_SPLINE_SPLINE_MIXED)
+                    != (version == EXACT_SPLINE_SPLINE_MIXED_ARCHIVE)):
+                raise ValueError('Unsupported mixed-axis exact spline-pair archive.')
+            if (version <= EXACT_SPLINE_SPLINE_SEAM_ARCHIVE
+                    and any(has_sketch_surface_projection_manifest(manifest, mode) for mode in SPLINE_SPLINE_SEAM_MODES)
+                    != (version == EXACT_SPLINE_SPLINE_SEAM_ARCHIVE)):
+                raise ValueError('Unsupported native seam exact spline-pair archive.')
+            if (version <= EXACT_SPLINE_SPLINE_V_ARCHIVE
+                    and has_sketch_surface_projection_manifest(manifest, EXACT_SPLINE_SPLINE_V_SECTION)
+                    != (version == EXACT_SPLINE_SPLINE_V_ARCHIVE)):
+                raise ValueError('Unsupported transverse V exact spline-pair archive.')
             if (version <= PIECEWISE_TORUS_ARC_ARCHIVE
                     and has_sketch_surface_projection_manifest(manifest, PIECEWISE_TORUS_ARC_CLOSEST)
                     != (version == PIECEWISE_TORUS_ARC_ARCHIVE)):
@@ -3812,7 +3930,6 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version < projection_version or
                     (version in _PROJECTION_ARCHIVE_VERSIONS and version != projection_version)):
                 raise ValueError('Unsupported surface projection archive data.')
-            construction_version = _sketch_construction_archive_version(manifest)
             if (version < construction_version or
                     (version in _CONSTRUCTION_ARCHIVE_VERSIONS and version != construction_version)):
                 raise ValueError('Unsupported construction archive data.')

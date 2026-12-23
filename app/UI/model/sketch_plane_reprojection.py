@@ -25,6 +25,17 @@ class ReprojectedExtrusion:
     name: str
     old_volume: float
     new_volume: float
+    bodies: tuple = ()
+    draft_angles: tuple = ()
+
+
+@dataclass(frozen=True)
+class ReprojectedPrism:
+    position: int
+    old_volume: float
+    new_volume: float
+    span: tuple
+    openings: int = 0
 
 
 def can_reproject_live_links(parameters):
@@ -137,20 +148,105 @@ def review_live_reprojection(original, changed, old_step, new_step, transform, s
     return ReprojectedSketch(links, profiles)
 
 
-def review_resized_extrusion(step, old, new, old_profile, new_profile, old_plane, new_plane):
-    """Check that the only changed body still has its original axial extent."""
-    args = step.parameters
-    if (args.get('profiles') is not None and len(args['profiles']) != 1
-            or args.get('second_extent') is not None or args.get('taper', 0.) not in (0., '0')
-            or args.get('second_taper', 0.) not in (0., '0')
-            or args.get('tangent_chain')):
-        raise ValueError(f'“{step.name}” must be a single-profile straight extrusion to accept a changed projection.')
-    if len(old) != 1 or len(new) != 1 or not new[0].is_valid:
-        raise ValueError(f'“{step.name}” did not rebuild as one valid body.')
-    first, last = old_plane.to_local_coords(old[0]).bounding_box(), new_plane.to_local_coords(new[0]).bounding_box()
-    extent = first.max.Z - first.min.Z
-    if (extent <= _TOL or abs(first.min.Z - last.min.Z) > _TOL or abs(first.max.Z - last.max.Z) > _TOL
-            or not math.isclose(old[0].volume, old_profile.area * extent, rel_tol=1.e-7, abs_tol=_TOL)
-            or not math.isclose(new[0].volume, new_profile.area * extent, rel_tol=1.e-7, abs_tol=_TOL)):
-        raise ValueError(f'“{step.name}” did not retain the exact extrusion extent of the resized profile.')
-    return ReprojectedExtrusion(step.name, old[0].volume, new[0].volume)
+def _span(body, plane):
+    bounds = plane.to_local_coords(body).bounding_box()
+    return bounds.min.Z, bounds.max.Z
+
+
+def _matching_prisms(bodies, profiles, plane, overlap):
+    """Match complete prisms, not profile area, bounding box, or list order."""
+    assigned = {}
+    local = [(_span(body, plane), body.center()) for body in bodies]
+    for key, profile in profiles:
+        candidates = []
+        for i, body in enumerate(bodies):
+            interval, center = local[i]
+            lo, hi = interval
+            extent = hi-lo
+            if (not all(map(math.isfinite, (lo, hi, body.volume))) or extent <= _TOL
+                    or not math.isclose(body.volume, profile.area*extent, rel_tol=1.e-7, abs_tol=_TOL)
+                    or (profile.center()+plane.z_dir*((lo+hi)*.5)-center).length > _TOL):
+                continue
+            reference = cad.Solid.extrude(profile.translate(plane.z_dir*lo), plane.z_dir*extent)
+            if (reference.is_valid and
+                    math.isclose(overlap(reference, body, 'volume'), body.volume, rel_tol=1.e-8, abs_tol=_TOL)):
+                candidates.append(i)
+        if len(candidates) != 1 or candidates[0] in assigned:
+            raise ValueError('The selected profiles no longer map to separate exact extrusion bodies.')
+        index = candidates[0]
+        assigned[index] = (key, local[index][0])
+    if len(assigned) != len(bodies):
+        raise ValueError('The selected profiles no longer map to separate exact extrusion bodies.')
+    return assigned
+
+
+def _matching_drafts(bodies, profiles, plane, recipe, overlap):
+    from UI.model.reprojected_polygon_draft import drafted_reference
+
+    assigned = {}
+    def body_geometry(body):
+        axial = [plane.to_local_coords(vertex.center()).Z for vertex in body.vertices()]
+        if not axial or not all(math.isfinite(z) for z in axial):
+            raise ValueError('The reviewed draft has no finite cap endpoints.')
+        # The planar cap vertices give the signed endpoints, including
+        # native circular seams, without tessellation or BRep
+        # bounding boxes inflated by the stored edge tolerances.
+        span = min(axial), max(axial)
+        counts = len(axial), len(body.edges()), len(body.faces())
+        return span, counts, body.center()
+
+    local = [body_geometry(body) for body in bodies]
+    for key, profile in profiles:
+        expected = drafted_reference(profile, plane, recipe)
+        volume = expected.volume
+        reference_span, reference_counts, center = body_geometry(expected)
+        if any(abs(a - b) > _TOL for a, b in zip(recipe.span, reference_span, strict=True)):
+            raise ValueError('The reviewed draft did not retain the exact extrusion extent.')
+        candidates = [i for i, body in enumerate(bodies)
+                      if local[i][1] == reference_counts
+                      and all(abs(a - b) <= _TOL for a, b in zip(local[i][0], reference_span, strict=True))
+                      and (local[i][2] - center).length <= _TOL
+                      and math.isclose(body.volume, volume, rel_tol=1.e-8, abs_tol=_TOL)
+                      and math.isclose(overlap(expected, body, 'volume'), volume, rel_tol=1.e-8, abs_tol=_TOL)]
+        if len(candidates) != 1 or candidates[0] in assigned:
+            raise ValueError('The selected profiles no longer map to separate exact extrusion bodies.')
+        index = candidates[0]
+        assigned[index] = (key, local[index][0])
+    if len(assigned) != len(bodies):
+        raise ValueError('The selected profiles no longer map to separate exact extrusion bodies.')
+    return assigned
+
+
+def review_resized_extrusion(step, old, new, pairs, old_plane, new_plane, overlap, *, variables=None):
+    """Certify each old and regenerated isolated tool and its stable body slot."""
+    from UI.model.reprojected_polygon_draft import PolygonDraft
+
+    if step.parameters.get('tangent_chain'):
+        raise ValueError(f'“{step.name}” must be a straight fixed-distance extrusion to accept a changed projection.')
+    draft = PolygonDraft.from_feature(step, variables)
+    if (not 1 <= len(pairs) <= 12 or len(old) != len(pairs) or len(new) != len(pairs)
+            or len({key for key, _, _ in pairs}) != len(pairs)
+            or any(not body.is_valid for body in (*old, *new))):
+        raise ValueError('A changed projection needs one separate valid solid per selected profile (up to 12).')
+    previous = [(key, face) for key, face, _ in pairs]
+    projected = [(key, face) for key, _, face in pairs]
+    opening_counts = {key: len(before.inner_wires()) for key, before, _ in pairs}
+    if any(opening_counts[key] != len(face.inner_wires()) for key, face in projected):
+        raise ValueError('Reprojecting would change the number of openings in one extrusion profile.')
+    if draft is None:
+        before = _matching_prisms(old, previous, old_plane, overlap)
+        after = _matching_prisms(new, projected, new_plane, overlap)
+    else:
+        before = _matching_drafts(old, previous, old_plane, draft, overlap)
+        after = _matching_drafts(new, projected, new_plane, draft, overlap)
+    rows = []
+    for i, previous in enumerate(old):
+        old_key, span = before[i]
+        new_key, last = after[i]
+        if old_key != new_key:
+            raise ValueError('A reprojected profile would move to a different extrusion body identity.')
+        if any(abs(a-b) > _TOL for a,b in zip(span,last,strict=True)):
+            raise ValueError(f'“{step.name}” did not retain the exact extrusion extent of the resized profile.')
+        rows.append(ReprojectedPrism(i+1, previous.volume, new[i].volume, last, opening_counts[old_key]))
+    return ReprojectedExtrusion(step.name, sum(body.volume for body in old),
+                                sum(body.volume for body in new), tuple(rows), () if draft is None else draft.angles)

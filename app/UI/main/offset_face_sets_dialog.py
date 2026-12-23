@@ -12,6 +12,7 @@ from UI.main.timeline_preview import TimelinePreview
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import Feature
+from UI.model.offset_cylindrical_passages import CYLINDRICAL_BORE_CAP_OFFSET, CYLINDRICAL_PASSAGE_OFFSET
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.offset_face_sets import MAX_OFFSET_SETS, load_offset_sets, pack_offset_sets, set_members
 from UI.model.round_surface_support import ROUND_SUPPORT_TYPES
@@ -119,6 +120,12 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.tapered_passages.setChecked(bool(editing and any(
             flag in editing.parameters for flag in (TAPERED_PASSAGE_OFFSET, TAPERED_PASSAGE_WALL_OFFSET))))
         form.addRow('', self.tapered_passages)
+        self.cylindrical_passages = QtWidgets.QCheckBox(tr('Resize cylindrical through bores'))
+        self.cylindrical_passages.setObjectName('offsetCylindricalPassages')
+        self.cylindrical_passages.setToolTip(tr('Select whole bore walls and optional end caps. A positive wall offset reduces the radius.'))
+        self.cylindrical_passages.setChecked(bool(editing and any(
+            flag in editing.parameters for flag in (CYLINDRICAL_PASSAGE_OFFSET, CYLINDRICAL_BORE_CAP_OFFSET))))
+        form.addRow('', self.cylindrical_passages)
         self.show_result = QtWidgets.QCheckBox(tr('Preview Result'))
         self.show_result.setChecked(True)
         form.addRow('', self.show_result)
@@ -144,13 +151,14 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self.advanced.toggled.connect(self.change_profile_mode)
         self.stepped_round.toggled.connect(self.change_profile_mode)
         self.tapered_passages.toggled.connect(self.change_profile_mode)
+        self.cylindrical_passages.toggled.connect(self.change_profile_mode)
         self.show_result.toggled.connect(self.preview_toggled)
         self._load_set()
         self.review()
 
     def change_profile_mode(self,checked):
         if checked:
-            for other in (self.advanced, self.stepped_round, self.tapered_passages):
+            for other in (self.advanced, self.stepped_round, self.tapered_passages, self.cylindrical_passages):
                 if other is not self.sender():
                     with QtCore.QSignalBlocker(other):
                         other.setChecked(False)
@@ -330,9 +338,14 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
                     self.highlights.append(self.manager._highlight_geometry(mesh, tint, opacity=opacity))
             walls = self.tapered_passages.isChecked() and any(
                 not self.topology.faces[i].inner_wires() for group in self.groups for i in group.seeds)
+            bore_caps = self.cylindrical_passages.isChecked() and any(
+                self.topology.faces[i].geom_type==cad.GeomType.PLANE
+                for group in self.groups for i in self._members(group))
             args = pack_offset_sets(self.source, self.source_id, self.names,
                                     [(sorted(g.seeds),g.distance,g.chain) for g in self.groups],
                                     prismatic=self.advanced.isChecked(), stepped_round=self.stepped_round.isChecked(),
+                                    cylindrical_passages=self.cylindrical_passages.isChecked() and not bore_caps,
+                                    bore_caps=bore_caps,
                                     tapered_passages=self.tapered_passages.isChecked() and not walls, tapered_walls=walls, advanced=any(
                                         self.topology.faces[i].geom_type==cad.GeomType.TORUS
                                         for group in self.groups for i in group.seeds))
@@ -358,7 +371,9 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         self._render()
 
     def _records(self):
-        return self.advanced.isChecked(),self.stepped_round.isChecked(),self.tapered_passages.isChecked(),tuple((tuple(sorted(group.seeds)),group.distance,group.chain) for group in self.groups)
+        modes = tuple(widget.isChecked() for widget in (
+            self.advanced,self.stepped_round,self.tapered_passages,self.cylindrical_passages))
+        return modes, tuple((tuple(sorted(g.seeds)),g.distance,g.chain) for g in self.groups)
 
     def accept(self):
         self.distance.interpretText()

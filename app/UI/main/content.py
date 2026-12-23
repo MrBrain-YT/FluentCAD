@@ -98,7 +98,9 @@ from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.path_pattern_dialog import PathPatternDialog
 from UI.main.isocurve_dialog import IsocurveDialog
 from UI.model.path_pattern import PATH_PATTERN_KINDS
-from UI.main.plane_along_path_dialog import PlaneAlongPathDialog, PointAlongPathDialog
+from UI.main.plane_along_path_dialog import (
+    PlaneAlongClosedPathDialog,PlaneAlongPathDialog,PointAlongClosedPathDialog,PointAlongPathDialog,
+)
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
 from UI.main.sketch_trim_gesture import SketchTrimGesture
 from UI.main.sketch_line_gesture import SketchLineGesture
@@ -2795,9 +2797,9 @@ class LayoutManager:
             return self.open_user_coordinate_system(editing=feature)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('offset', 'offset_to_object'):
             return self.open_offset_plane(editing=feature)
-        if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'plane_along_path':
+        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('plane_along_path','plane_along_closed_conic','plane_along_closed_spline','plane_along_closed_fit_loop','plane_along_closed_sketch_chain','plane_along_closed_solid_chain'):
             return self.open_plane_along_path(editing=feature)
-        if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
+        if feature.kind == 'datum_point' and feature.parameters.get('method') in ('point_along_path','point_along_closed_conic','point_along_closed_spline','point_along_closed_fit_loop','point_along_closed_sketch_chain','point_along_closed_solid_chain'):
             return self.open_point_along_path(editing=feature)
         if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', 'thicken_polygonal_native_spline', *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
@@ -6472,6 +6474,8 @@ class LayoutManager:
                                              units.index(manager.document_units), False)
         if ok:
             manager.document_units = unit
+            if (palette := getattr(self,'sketch_palette',None)) is not None:
+                palette.spatial_editor.refresh_coordinate_units()
             self.report_status(f'Document length unit set to {unit}.')
 
     def invert_view_selection(self):
@@ -6878,7 +6882,8 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
             from UI.model.construction_geometry import (
-                AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_CURVED, CONE_TORUS_NORMAL_FACES, LEGACY_CURVED_NORMAL_FACES,
+                AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_CURVED, AXIS_NORMAL_SPLINE,
+                CONE_TORUS_NORMAL_FACES, LEGACY_CURVED_NORMAL_FACES, SPLINE_NORMAL_FACES,
                 build_construction, selected_construction_references,
             )
             from UI.model.operation_geometry import resolve_operation_geometry
@@ -6898,11 +6903,13 @@ class LayoutManager:
                     method = AXIS_NORMAL_CONE_TORUS
                 elif face.geom_type in LEGACY_CURVED_NORMAL_FACES:
                     method = AXIS_NORMAL_CURVED
+                elif face.geom_type in SPLINE_NORMAL_FACES:
+                    method = AXIS_NORMAL_SPLINE
             params = {'method': method, 'references': [support, points[0]]}
             build_construction('datum_axis', params, graph.results, graph.body_names, float)
             self.add_construction_feature(Feature.create('Axis Perpendicular To Face', 'datum_axis', params))
             self.report_status(translate('The axis passes through the point along the curved face normal.'
-                                         if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS) else
+                                         if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_SPLINE) else
                                          'The axis passes through the selected point along the plane normal, even off the face.'))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
@@ -6916,8 +6923,9 @@ class LayoutManager:
             from build123d import GeomType
 
             from UI.model.construction_geometry import (
-                CONIC_POINT_EDGES, POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS,
+                CONIC_POINT_EDGES, POINT_LINE_CONIC, POINT_LINE_SPLINE, POINT_TWO_CIRCLES, POINT_TWO_CONICS, SPLINE_POINT_EDGES,
                 point_through_circular_edges, point_through_conic_edges, point_through_line_and_conic,
+                point_through_line_and_native_spline,
             )
             from UI.model.geometry_references import make_reference
             from UI.model.joint_edge_intersection import finite_edge_intersection
@@ -6940,6 +6948,9 @@ class LayoutManager:
             elif all(edge.geom_type in CONIC_POINT_EDGES for edge in selected):
                 point_through_conic_edges(*selected)
                 method = POINT_TWO_CONICS
+            elif any(edge.geom_type in SPLINE_POINT_EDGES for edge in selected):
+                point_through_line_and_native_spline(*selected)
+                method = POINT_LINE_SPLINE
             else:
                 point_through_line_and_conic(*selected)
                 method = POINT_LINE_CONIC
@@ -7005,7 +7016,8 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
             from UI.model.construction_geometry import (
-                CONIC_POINT_EDGES, POINT_CONIC_PLANE, plane_from_selection, point_at_edge_and_plane,
+                CONIC_POINT_EDGES, POINT_CONIC_PLANE, POINT_SPLINE_PLANE, SPLINE_POINT_EDGES,
+                plane_from_selection, point_at_edge_and_plane, point_at_native_spline_and_plane,
                 selected_construction_references,
             )
             from UI.model.geometry_references import make_reference
@@ -7021,9 +7033,14 @@ class LayoutManager:
                 raise ValueError('Ctrl-click one model edge and one reference plane or planar face.')
             plane_ref = planes[0]
             plane = plane_from_selection(plane_ref, graph.results, graph.body_names)
-            point_at_edge_and_plane(edges[index], plane)
+            edge = edges[index]
+            if edge.geom_type in SPLINE_POINT_EDGES:
+                point_at_native_spline_and_plane(edge,plane)
+                method = POINT_SPLINE_PLANE
+            else:
+                point_at_edge_and_plane(edge,plane)
+                method = POINT_CONIC_PLANE if edge.geom_type in CONIC_POINT_EDGES else 'point_edge_plane'
             edge_ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
-            method = POINT_CONIC_PLANE if edges[index].geom_type in CONIC_POINT_EDGES else 'point_edge_plane'
             self.add_construction_feature(Feature.create('Point At Edge and Plane', 'datum_point',
                                                          {'method': method, 'references': [edge_ref, plane_ref]}))
         except (ValueError, RuntimeError) as exc:
@@ -7211,10 +7228,40 @@ class LayoutManager:
         return True
 
     def open_plane_along_path(self, *, editing=None):
-        return self.open_path_datum(PlaneAlongPathDialog, editing=editing)
+        from UI.model.closed_conic_path import PLANE_CLOSED_PATH
+        from UI.model.closed_fit_path import PLANE_CLOSED_FIT
+        from UI.model.closed_mixed_path import PLANE_CLOSED_MIXED
+        from UI.model.closed_solid_path import PLANE_CLOSED_SOLID
+        from UI.model.closed_spline_path import PLANE_CLOSED_SPLINE
+        from UI.main.plane_along_path_dialog import (
+            PlaneAlongClosedFitDialog, PlaneAlongClosedMixedDialog, PlaneAlongClosedSolidDialog, PlaneAlongClosedSplineDialog,
+        )
+
+        method = editing.parameters.get('method') if editing else None
+        dialog = {PLANE_CLOSED_PATH: PlaneAlongClosedPathDialog,
+                  PLANE_CLOSED_FIT: PlaneAlongClosedFitDialog,
+                  PLANE_CLOSED_MIXED: PlaneAlongClosedMixedDialog,
+                  PLANE_CLOSED_SOLID: PlaneAlongClosedSolidDialog,
+                  PLANE_CLOSED_SPLINE: PlaneAlongClosedSplineDialog}.get(method, PlaneAlongPathDialog)
+        return self.open_path_datum(dialog, editing=editing)
 
     def open_point_along_path(self, *, editing=None):
-        return self.open_path_datum(PointAlongPathDialog, editing=editing)
+        from UI.model.closed_conic_path import POINT_CLOSED_PATH
+        from UI.model.closed_fit_path import POINT_CLOSED_FIT
+        from UI.model.closed_mixed_path import POINT_CLOSED_MIXED
+        from UI.model.closed_solid_path import POINT_CLOSED_SOLID
+        from UI.model.closed_spline_path import POINT_CLOSED_SPLINE
+        from UI.main.plane_along_path_dialog import (
+            PointAlongClosedFitDialog, PointAlongClosedMixedDialog, PointAlongClosedSolidDialog, PointAlongClosedSplineDialog,
+        )
+
+        method = editing.parameters.get('method') if editing else None
+        dialog = {POINT_CLOSED_PATH: PointAlongClosedPathDialog,
+                  POINT_CLOSED_FIT: PointAlongClosedFitDialog,
+                  POINT_CLOSED_MIXED: PointAlongClosedMixedDialog,
+                  POINT_CLOSED_SOLID: PointAlongClosedSolidDialog,
+                  POINT_CLOSED_SPLINE: PointAlongClosedSplineDialog}.get(method, PointAlongPathDialog)
+        return self.open_path_datum(dialog, editing=editing)
 
     def open_path_datum(self, dialog_class, *, editing=None):
         manager = self.action_manager
@@ -7226,39 +7273,100 @@ class LayoutManager:
         try:
             refs, extended, chain = (), False, False
             if editing is None:
+                from UI.model.closed_conic_path import closed_body_conic_reference,closed_named_conic_reference
+                from UI.main.plane_along_path_dialog import (
+                    PlaneAlongClosedFitDialog, PlaneAlongClosedSplineDialog,
+                    PointAlongClosedFitDialog, PointAlongClosedSplineDialog,
+                )
+                from UI.model.closed_fit_path import closed_fit_reference
+                from UI.model.closed_spline_path import is_closed_spline
                 from UI.model.plane_along_path import (
                     OLD_PATH_TYPES, path_plane_references, sketch_chain_references, sketch_path_references, solid_chain_references,
                 )
 
+                closed_dialog = {PointAlongPathDialog:PointAlongClosedPathDialog,
+                                 PlaneAlongPathDialog:PlaneAlongClosedPathDialog}.get(dialog_class)
+                spline_dialog = {PointAlongPathDialog: PointAlongClosedSplineDialog,
+                                 PlaneAlongPathDialog: PlaneAlongClosedSplineDialog}.get(dialog_class)
+
+                def closed_model(reference, *context):
+                    if closed_dialog is None:
+                        return None, None
+                    if conic := reference(*context):
+                        return conic, closed_dialog
+                    if spline := reference(*context, accepts=is_closed_spline):
+                        return spline, spline_dialog
+                    return None, None
+
                 _, sketch_curves = manager.selected_sketch_operation_inputs()
                 solid_curves = manager.selected_edge_indices
-                if 2 <= len(sketch_curves) <= 32 and not solid_curves:
+                fit_ref = None
+                if sketch_curves and not solid_curves:
+                    source_ids = {source for source, _ in sketch_curves}
+                    if len(source_ids) == 1:
+                        source_id, = source_ids
+                        fit_ref = closed_fit_reference(graph.results.get(source_id), source_id,
+                                                       [token for _, token in sketch_curves])
+                if fit_ref is not None:
+                    fit_dialog = {PointAlongPathDialog: PointAlongClosedFitDialog,
+                                  PlaneAlongPathDialog: PlaneAlongClosedFitDialog}
+                    refs, dialog_class = [fit_ref], fit_dialog[dialog_class]
+                elif 2 <= len(sketch_curves) <= 64 and not solid_curves:
                     source_ids = {source for source, _ in sketch_curves}
                     if len(source_ids) != 1:
                         raise ValueError('Select all path chain curves in one planar sketch.')
                     source_id, = source_ids
-                    refs = sketch_chain_references(graph.results.get(source_id), source_id,
-                                                   [token for _, token in sketch_curves])
-                    chain = True
-                elif 2 <= len(solid_curves) <= 32 and not sketch_curves:
+                    from UI.main.plane_along_path_dialog import PlaneAlongClosedMixedDialog, PointAlongClosedMixedDialog
+                    from UI.model.closed_mixed_path import closed_mixed_reference
+
+                    selected = [token for _, token in sketch_curves]
+                    source = graph.results.get(source_id)
+                    cycle = closed_mixed_reference(source, source_id, selected)
+                    if cycle is None:
+                        refs = sketch_chain_references(source, source_id, selected)
+                        chain = True
+                    else:
+                        mixed_dialog = {PointAlongPathDialog: PointAlongClosedMixedDialog,
+                                        PlaneAlongPathDialog: PlaneAlongClosedMixedDialog}
+                        refs, dialog_class = [cycle], mixed_dialog[dialog_class]
+                elif 2 <= len(solid_curves) <= 64 and not sketch_curves:
                     source_id, shape = graph.latest_solid_id, graph.latest_solid
                     if shape is None or shape is not manager.current_part:
                         raise ValueError('Select a solid path chain in the current model.')
-                    refs = solid_chain_references(shape, source_id, graph.body_names.get(source_id), solid_curves)
-                    chain = True
+                    from UI.main.plane_along_path_dialog import PlaneAlongClosedSolidDialog, PointAlongClosedSolidDialog
+                    from UI.model.closed_solid_path import closed_solid_chain_reference
+
+                    names = graph.body_names.get(source_id)
+                    cycle = closed_solid_chain_reference(shape, source_id, names, solid_curves)
+                    if cycle is None:
+                        refs = solid_chain_references(shape, source_id, names, solid_curves)
+                        chain = True
+                    else:
+                        solid_dialog = {PointAlongPathDialog: PointAlongClosedSolidDialog,
+                                        PlaneAlongPathDialog: PlaneAlongClosedSolidDialog}
+                        refs, dialog_class = [cycle], solid_dialog[dialog_class]
                 elif len(sketch_curves) + len(solid_curves) != 1:
-                    raise ValueError('Select one finite open curve or a single connected planar chain.')
+                    raise ValueError('Select one finite curve or a single connected planar chain.')
                 elif sketch_curves:
                     source_id, token = sketch_curves[0]
-                    refs = sketch_path_references(graph.results.get(source_id), source_id, token)
-                    extended = True
+                    sketch = graph.results.get(source_id)
+                    closed,selected_dialog = closed_model(closed_named_conic_reference, sketch, source_id, token)
+                    if closed is not None:
+                        refs,dialog_class = [closed],selected_dialog
+                    else:
+                        refs,extended = sketch_path_references(sketch,source_id,token),True
                 else:
                     source_id, shape = graph.latest_solid_id, graph.latest_solid
                     if shape is None or shape is not manager.current_part:
                         raise ValueError('Select one finite open line, arc, ellipse or spline path.')
                     index, = solid_curves
-                    refs = path_plane_references(shape, source_id, graph.body_names.get(source_id), index, extended=True)
-                    extended = shape.edges()[index].geom_type not in OLD_PATH_TYPES
+                    names = graph.body_names.get(source_id)
+                    closed,selected_dialog = closed_model(closed_body_conic_reference, shape, source_id, names, index)
+                    if closed is not None:
+                        refs,dialog_class = [closed],selected_dialog
+                    else:
+                        refs = path_plane_references(shape,source_id,names,index,extended=True)
+                        extended = shape.edges()[index].geom_type not in OLD_PATH_TYPES
             dialog = dialog_class(manager, self.window, references=refs, extended=extended, chain=chain,
                                   editing=editing, translate=translate)
             self.show_scene_operation(dialog, dialog.windowTitle())
@@ -12539,7 +12647,7 @@ class LayoutManager:
             AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
             ELLIPTICAL_CYLINDER_CLOSEST, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
             FACE_PAIR_MODES, INTERSECTION_MODES, SECTION_GROUP_MODES, allowed_affine_spline_source,
-            LINEAR_CLOSEST_MODES, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
+            LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
@@ -12547,7 +12655,7 @@ class LayoutManager:
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
         from UI.model.exact_affine_sketch_section import EXACT_AFFINE_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION
-        from UI.model.exact_spline_spline_section import EXACT_SPLINE_SPLINE_SECTION
+        from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         title = tr('Intersection Curve from Sketches' if sketch_pair else
@@ -12586,7 +12694,7 @@ class LayoutManager:
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = (('BEZIER', 'BSPLINE') if original_mode == EXACT_SPLINE_SPLINE_SECTION else section_types if face_pair else ('BEZIER', 'BSPLINE')
+                types = (('BEZIER', 'BSPLINE') if original_mode in SPLINE_SPLINE_SECTION_MODES else section_types if face_pair else ('BEZIER', 'BSPLINE')
                          if original_mode in (*AFFINE_SPLINE_VECTOR_MODES, *EXACT_SPLINE_SECTION_MODES) else (kind,))
 
             def usable_sources(sketch):
@@ -12596,10 +12704,10 @@ class LayoutManager:
                 curves = named_surface_projection_curves(sketch)
                 if original_mode in AFFINE_SPLINE_VECTOR_MODES:
                     return [(key, edge) for key, edge in curves if allowed_affine_spline_source(original_mode, edge)]
-                if original_mode in (PLANAR_SPLINE_CONVEX_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
-                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (PLANAR_CONIC_CONVEX_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
+                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
                              else ('ELLIPSE',) if original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',))
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in kinds]
                 if original_mode is not None and original_mode not in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *SKETCH_PAIR_MODES):
@@ -12699,7 +12807,7 @@ class LayoutManager:
                     exact_both.toggled.connect(panel.refresh)
 
                 def settings():
-                    if original_mode == EXACT_SPLINE_SPLINE_SECTION or exact_both is not None and exact_both.isChecked():
+                    if original_mode in SPLINE_SPLINE_SECTION_MODES or exact_both is not None and exact_both.isChecked():
                         return 'intersection_exact_spline_spline', None
                     if original_mode == EXACT_EXTRUDED_FACE_SECTION or exact_extruded is not None and exact_extruded.isChecked():
                         return 'intersection_exact_extruded_pair', None

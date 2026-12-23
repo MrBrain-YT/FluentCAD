@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 import build123d as cad
 import ezdxf
 from ezdxf import units, zoom
+from ezdxf.entities import Ellipse
+from ezdxf.math import NonUniformScalingError
 from OCP.BRep import BRep_Tool
 from OCP.Geom import Geom_TrimmedCurve
 from OCP.GeomAbs import GeomAbs_C1
@@ -133,28 +135,112 @@ def export_sketch_dxf(sketch, path):
         staged.replace(path)
 
 
+_MAX_BLOCK_DEPTH = 48
+_MAX_EXPANDED_ENTITIES = 20_000
+_SKETCH_DXF_LEAVES = frozenset({'POINT', 'LINE', 'CIRCLE', 'ARC', 'ELLIPSE', 'SPLINE'})
+
+
+def _effective_layer(entity, inherited):
+    layer = entity.dxf.layer
+    return inherited if layer == '0' and inherited is not None else layer
+
+
+def _insert_definition(drawing, entity, ancestors):
+    if len(ancestors) >= _MAX_BLOCK_DEPTH:
+        raise ValueError('DXF block nesting is too deep.')
+    block_name = entity.dxf.name
+    key = block_name.casefold()
+    if key in ancestors:
+        raise ValueError('DXF contains a circular block reference.')
+    if (block := drawing.blocks.get(block_name)) is None:
+        raise ValueError('A DXF block reference has no local definition.')
+    return block, (*ancestors, key)
+
+
 def dxf_layer_names(drawing):
     """Return effective layers in model space, respecting layer-0 block inheritance."""
     names, visited = {}, set()
 
-    def scan(entities, inherited=None, depth=0):
-        if depth > 48:
-            raise ValueError('DXF block nesting is too deep.')
+    def scan(entities, inherited=None, ancestors=()):
         for entity in entities:
-            layer = entity.dxf.layer
-            if layer == '0' and inherited is not None:
-                layer = inherited
+            layer = _effective_layer(entity, inherited)
             if entity.dxftype() != 'INSERT':
                 names.setdefault(layer.casefold(), layer)
                 continue
-            block_name = entity.dxf.name
-            key = block_name.casefold(), layer.casefold()
-            if key not in visited and (block := drawing.blocks.get(block_name)) is not None:
+            block, stack = _insert_definition(drawing, entity, ancestors)
+            key = stack[-1], layer.casefold()
+            if key not in visited:
+                scan(block, layer, stack)
+                # Record only fully traversed definitions: a partly visited
+                # definition is not proof that the reference is acyclic.
                 visited.add(key)
-                scan(block, layer, depth + 1)
 
     scan(drawing.modelspace())
     return tuple(names[key] for key in sorted(names))
+
+
+def _compose_insert(insert, parent):
+    # DXF Matrix44 applies row vectors. Do not transform an intermediate
+    # INSERT entity: composed rotating/nonuniform scales need not be representable
+    # as another INSERT even when a library accepts its decomposed placement.
+    local = insert.matrix44()
+    transform = local if parent is None else local @ parent
+    determinant = transform.determinant()
+    if not all(map(math.isfinite, transform)) or not math.isfinite(determinant) or determinant == 0.:
+        raise ValueError('A DXF block placement has a singular or non-finite transform.')
+    return transform
+
+
+def _place_dxf_leaf(entity, transform):
+    if transform is None:
+        return entity
+    placed = entity.copy()
+    try:
+        return placed.transform(transform)
+    except NonUniformScalingError as exc:
+        if entity.dxftype() not in ('CIRCLE', 'ARC'):
+            raise ValueError('A selected DXF curve cannot retain its geometry under the block placement.') from exc
+        # A nonuniform affine image of a circle or circular arc is an exact
+        # conic, not a polyline. Construct it from the unmodified source.
+        return Ellipse.from_arc(entity).transform(transform)
+
+
+def _expanded_sketch_entities(drawing, visible):
+    visited = 0
+
+    def reserve():
+        nonlocal visited
+        visited += 1
+        if visited > _MAX_EXPANDED_ENTITIES:
+            raise ValueError('The expanded DXF contains too many entities for sketch import.')
+
+    def expand(entities, inherited=None, parent=None, ancestors=()):
+        for entity in entities:
+            reserve()
+            layer = _effective_layer(entity, inherited)
+            kind = entity.dxftype()
+            if kind == 'INSERT':
+                block, stack = _insert_definition(drawing, entity, ancestors)
+                count = max(1, entity.dxf.row_count) * max(1, entity.dxf.column_count)
+                if count > _MAX_EXPANDED_ENTITIES-visited:
+                    raise ValueError('The expanded DXF contains too many entities for sketch import.')
+                instances = entity.multi_insert() if entity.mcount > 1 else (entity,)
+                for insert in instances:
+                    reserve()
+                    yield from expand(block, layer, _compose_insert(insert, parent), stack)
+            elif visible is None or layer.casefold() in visible:
+                if kind in ('LWPOLYLINE', 'POLYLINE'):
+                    # Resolve bulged segments in their original OCS before
+                    # the parent matrix deforms their circular arcs.
+                    for child in entity.virtual_entities():
+                        reserve()
+                        yield layer, _place_dxf_leaf(child, parent)
+                elif kind in _SKETCH_DXF_LEAVES:
+                    yield layer, _place_dxf_leaf(entity, parent)
+                else:
+                    raise ValueError(f'DXF entity {kind} is not supported in a sketch.')
+
+    yield from expand(drawing.modelspace())
 
 
 def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None, separate_layers=False):
@@ -168,7 +254,6 @@ def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None, se
         raise ValueError('Choose a valid source unit for this DXF file.')
     visible = {layer.casefold() for layer in layers} if layers is not None else None
     buckets = {}
-    visited = 0
 
     def bucket(layer):
         key = layer.casefold() if separate_layers else None
@@ -191,27 +276,8 @@ def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None, se
             points[name] = [x, y]
         return known[key]
 
-    def read(entity, inherited=None, depth=0):
-        nonlocal visited
-        visited += 1
-        if depth > 48:
-            raise ValueError('DXF block nesting is too deep.')
-        if visited > 20_000:
-            raise ValueError('The expanded DXF contains too many entities for sketch import.')
+    def read(layer, entity):
         data, kind = entity.dxf, entity.dxftype()
-        layer = inherited if data.layer == '0' and inherited is not None else data.layer
-        if kind == 'INSERT':
-            inserts = entity.multi_insert() if entity.mcount > 1 else (entity,)
-            for insert in inserts:
-                for segment in insert.virtual_entities():
-                    read(segment, layer, depth + 1)
-            return
-        if visible is not None and layer.casefold() not in visible:
-            return
-        if kind in ('LWPOLYLINE', 'POLYLINE'):
-            for segment in entity.virtual_entities():
-                read(segment, layer, depth)
-            return
         _, points, entities, known = bucket(layer)
 
         def point(vec):
@@ -259,8 +325,8 @@ def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None, se
             raise ValueError('A DXF sketch cannot have more than 1000 curves.')
         entities.append(record)
 
-    for entity in drawing.modelspace():
-        read(entity)
+    for layer, entity in _expanded_sketch_entities(drawing, visible):
+        read(layer, entity)
     if not buckets:
         raise ValueError('The selected DXF layers have no sketch geometry.' if visible is not None
                          else 'The DXF file has no sketch geometry.')

@@ -645,13 +645,15 @@ class FeatureGraph:
                 and self._features == previous._features
                 and self.latest_solid is previous.latest_solid)
 
-    def values_for(self, feature_id=None):
+    def values_for(self, feature_id=None, *, typed=False):
         """Return document parameters and reference measurements available before a step."""
-        values = resolve_parameters(self._parameters)
+        values = {} if typed else resolve_parameters(self._parameters)
         for feature in self._features:
             if feature.id == feature_id:
                 break
             values.update(self.measurements.get(feature.id, {}))
+        if typed:
+            values.update(_resolve_parameter_quantities(self._parameters))
         return values
 
     def model_dimensions_for(self, feature_id=None):
@@ -2201,7 +2203,7 @@ class FeatureGraph:
                                           text_parameters=text_parameters)
                     if 'inline_spatial_curves' in args:
                         from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
-                        result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
+                        result = with_inline_spatial_geometry(result, args['inline_spatial_curves'], variables=quantities)
                 elif feature.kind == 'loft':
                     from UI.model.component_loft_scope import COMPONENT_LOFT_TARGET,validate_component_loft,reviewed_loft_index,apply_owned_loft
                     from UI.model.closed_rotating_ellipse_loft import ROTATING_ELLIPSE_RING

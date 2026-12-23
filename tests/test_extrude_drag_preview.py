@@ -8,7 +8,7 @@ from unittest.mock import patch
 import build123d as cad
 import numpy as np
 import pyvista as pv
-from PySide6 import QtTest, QtWidgets
+from PySide6 import QtCore, QtTest, QtWidgets
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
@@ -173,6 +173,46 @@ class ExtrudeDragPreviewTest(unittest.TestCase):
         self.assertNotIn('extrude_preview', dialog.manager.plotter.actors)
         self.assertTrue(body.GetVisibility())
         self.assertAlmostEqual(body.GetProperty().GetOpacity(), .84)
+
+    def test_distance_gesture_suspends_only_active_idle_render_timer(self):
+        dialog, _ = self.dialog()
+        handle = dialog.handle
+        timer = QtCore.QTimer(dialog)
+        timer.setInterval(37)
+        pv.set_new_attribute(dialog.manager.plotter, "render_timer", timer)
+        timer.start()
+        handle.start_drag()
+        self.assertFalse(timer.isActive())
+        handle.start_drag()  # A repeated start must not forget the original timer.
+        self.assertFalse(timer.isActive())
+        with patch.object(dialog.manager.plotter, 'render') as render:
+            apply_handle_drag(handle, dialog.distance, 0., 4.)
+            QtTest.QTest.qWait(70)
+            self.assertTrue(render.called, 'Explicit handle redraw must still run')
+            self.assertFalse(timer.isActive())
+        handle.end_drag()
+        self.assertTrue(timer.isActive())
+        self.assertEqual(timer.interval(), 37)
+        timer.stop()
+        handle.start_drag()
+        handle.end_drag()
+        self.assertFalse(timer.isActive(), 'An opted-out idle renderer was started')
+
+    def test_cancel_restores_idle_renderer_without_leaking_a_delayed_update(self):
+        dialog, _ = self.dialog()
+        handle = dialog.handle
+        timer = QtCore.QTimer(dialog)
+        timer.start(50)
+        pv.set_new_attribute(dialog.manager.plotter, "render_timer", timer)
+        handle.start_drag()
+        self.assertFalse(timer.isActive())
+        apply_handle_drag(handle, dialog.distance, 0., 3.)
+        with patch.object(dialog.manager, 'build_extrusion', wraps=dialog.manager.build_extrusion) as builds:
+            dialog.reject()
+            self.assertTrue(timer.isActive())
+            QtTest.QTest.qWait(60)
+            builds.assert_not_called()
+        self.assertNotIn(ExtrudeDragPreview.name, dialog.manager.plotter.actors)
 
     def test_guide_caps_follow_an_oblique_profile_without_reflection(self):
         plotter = self.viewport()

@@ -2,6 +2,8 @@
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.model.sketch_surface_projection_session import ordered_opening_roles
+
 
 _SIDE_LABELS = {
     'start': 'Start side boundary', 'end': 'End side boundary',
@@ -10,16 +12,37 @@ _END_LABELS = {
     'bottom': 'Lower boundary', 'top': 'Upper boundary',
 }
 _TYPE_LABELS = {
-    'LINE': 'Line', 'CIRCLE': 'Circular arc', 'BEZIER': 'Bézier curve', 'BSPLINE': 'Spline',
+    'LINE': 'Line', 'CIRCLE': 'Circular arc', 'ELLIPSE': 'Ellipse', 'BEZIER': 'Bézier curve', 'BSPLINE': 'Spline',
 }
 
 
-def _piece_label(translate, index, piece):
-    side, _, end = piece.role.partition('-')
-    restrictions = [translate(label) for label in (_SIDE_LABELS.get(side), _END_LABELS.get(end)) if label]
-    where = ' / '.join(restrictions) if restrictions else translate('Face interior')
+def _piece_label(translate, index, piece, openings):
+    if piece.role in openings:
+        where = translate('Circular opening {index}').format(index=openings[piece.role])
+    elif piece.role == 'outer':
+        where = translate('Outer circular boundary')
+    elif piece.role == 'polygon':
+        where = translate('Straight boundary')
+    elif piece.role == 'projected':
+        where = translate('Projected source curve')
+    else:
+        side, _, end = piece.role.partition('-')
+        restrictions = [translate(label) for label in (_SIDE_LABELS.get(side), _END_LABELS.get(end)) if label]
+        where = ' / '.join(restrictions) if restrictions else translate('Face interior')
     native = translate(_TYPE_LABELS.get(piece.native_type, piece.native_type))
-    return translate('Piece {index}: {type} · {where}').format(index=index,type=native,where=where)
+    return translate('Piece {index}: {type} · {where}').format(index=index, type=native, where=where)
+
+
+def _reviewed_openings(rows):
+    # The same arc can read as two pieces at an authored seam; identifiers
+    # are face-local, so equivalent stations on different supports differ.
+    keys = {(row.support, piece.role) for row in rows for piece in row.details
+            if piece.role.startswith('opening:')}
+    return len(keys)
+
+
+def _has_circular_boundary(row):
+    return any(piece.role == 'outer' or piece.role.startswith('opening:') for piece in row.details)
 
 
 class SketchIntersectionReview(QtWidgets.QWidget):
@@ -45,6 +68,8 @@ class SketchIntersectionReview(QtWidgets.QWidget):
 
         self.base_note = translate('Choose a row to highlight a curve. Apply keeps every listed curve.')
         self.details_note = translate('Expand a path to highlight individual pieces. Apply keeps the whole path.')
+        self.circle_note = translate('Circular openings used: {count}. Select a piece to highlight its edge.')
+        self.outer_note = translate('Outer circular boundary used. Select a piece to highlight its edge.')
         self.note = QtWidgets.QLabel(self.base_note)
         self.note.setWordWrap(True)
         self.note.setTextFormat(QtCore.Qt.PlainText)
@@ -70,9 +95,9 @@ class SketchIntersectionReview(QtWidgets.QWidget):
         rows = tuple(rows)
         if rows == self._data:
             return
-        previously_expanded = {item.data(0, QtCore.Qt.UserRole)
-                               for i in range(self.rows.topLevelItemCount())
-                               if (item := self.rows.topLevelItem(i)).isExpanded()}
+        expansion = {item.data(0, QtCore.Qt.UserRole): item.isExpanded()
+                     for i in range(self.rows.topLevelItemCount())
+                     if (item := self.rows.topLevelItem(i)) is not None}
         self._data = rows
         details_visible = any(row.details for row in rows)
         with QtCore.QSignalBlocker(self.rows):
@@ -98,16 +123,24 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 item.setToolTip(0, tr('Native edge count: {count}').format(count=row.pieces))
                 item.setToolTip(1, tr('{length} mm').format(length=length))
                 self.rows.addTopLevelItem(item)
+                opening_roles = ordered_opening_roles(piece.role for piece in row.details)
+                openings = {role: i for i, role in enumerate(opening_roles, 1)}
                 for i, piece in enumerate(row.details, 1):
-                    text = _piece_label(tr, i, piece)
+                    text = _piece_label(tr, i, piece, openings)
                     child = QtWidgets.QTreeWidgetItem([text, locale.toString(piece.length, 'f', 3)])
                     child.setData(0, QtCore.Qt.UserRole, piece.key)
                     child.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                     child.setToolTip(0, text)
                     item.addChild(child)
-                if row.details and row.key in previously_expanded:
+                if row.details and expansion.get(row.key, len(rows) == 1 and _has_circular_boundary(row)):
                     item.setExpanded(True)
-        self.note.setText(self.details_note if details_visible else self.base_note)
+        count = _reviewed_openings(rows)
+        if count:
+            self.note.setText(self.circle_note.format(count=count))
+        elif any(_has_circular_boundary(row) for row in rows):
+            self.note.setText(self.outer_note)
+        else:
+            self.note.setText(self.details_note if details_visible else self.base_note)
         self.clear.setEnabled(False)
         self.setVisible(bool(rows))
 

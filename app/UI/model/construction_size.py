@@ -20,6 +20,21 @@ def _reference_shape(graph, ref):
 
         edges = [edge for key, edge in projectable_sketch_curves(shape) if key == ref.get('curve')]
         return edges[0] if len(edges) == 1 else None
+    if kind == 'sketch_fit_loop':
+        from UI.model.closed_fit_path import resolve_closed_fit_path
+
+        reviewed = resolve_closed_fit_path(ref, graph.results)
+        return cad.Compound(reviewed.edges)
+    if kind == 'sketch_closed_chain':
+        from UI.model.closed_mixed_path import resolve_closed_mixed_path
+
+        reviewed = resolve_closed_mixed_path(ref, graph.results)
+        return cad.Compound(reviewed.edges)
+    if kind == 'solid_closed_chain':
+        from UI.model.closed_solid_path import resolve_closed_solid_path
+
+        reviewed = resolve_closed_solid_path(ref, graph.results, graph.body_names)
+        return cad.Compound(reviewed.edges)
     if kind in ('vertex', 'sketch_point', 'spatial_point', 'datum_point', 'coordinates'):
         return point_from_selection(ref, graph.results, graph.body_names)
     return None

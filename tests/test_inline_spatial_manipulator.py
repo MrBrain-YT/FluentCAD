@@ -128,6 +128,51 @@ class SpatialManipulatorSessionTest(TestCase):
         self.assertTrue(self.session.click())
         np.testing.assert_allclose(self.session.add_point.call_args.args[0], [8., 4., 9.])
 
+    def test_start_and_palette_plane_change_keep_camera_while_look_is_explicit(self):
+        manager=self.manager
+        manager.history_edit_id='sketch'
+        manager.get_current_sketch_data.return_value={'sketch_func':[]}
+        self.session.checkbox.setChecked(True)
+        self.session.kind = None
+        self.session.points = []
+        with patch.object(self.session,'_orient') as orient:
+            self.assertTrue(self.session.start('fit_spline'))
+            orient.assert_not_called()
+            self.assertIs(manager.inline_spatial_session,self.session)
+            self.assertEqual(self.session.manipulator.configure.call_args.args[2],'XY')
+            self.session.points=[[2.,4.,6.]]
+            self.session._sync_axis_lock()
+            self.session.axis_lock.setCurrentIndex(self.session.axis_lock.findData(1))
+            self.session.plane.setCurrentText('XZ')
+            orient.assert_not_called()
+            self.assertEqual(self.session.axis_lock.currentData(),-1)
+            self.assertEqual(self.session.manipulator.configure.call_args.args[2],'XZ')
+            self.assertEqual(self.session.points,[[2.,4.,6.]])
+            self.session._update_preview.assert_called_with(None)
+            self.session.look_plane.click()
+            normal,up=orient.call_args.args
+            np.testing.assert_array_equal(normal,[1.,0.,0.])
+            np.testing.assert_array_equal(up,[0.,0.,1.])
+            self.session.look_3d.click()
+            normal,_=orient.call_args.args
+            self.assertAlmostEqual(np.linalg.norm(normal),1.)
+            self.assertEqual(orient.call_count,2)
+            self.assertEqual(self.session.points,[[2.,4.,6.]])
+
+    def test_edge_on_scene_pick_preserves_points_and_precise_input_can_continue(self):
+        self.session.manipulator.hit.return_value=None
+        self.manager._screen_to_drawing_plane.side_effect=ValueError('View is parallel to the sketch plane.')
+        points=self.session.points.copy()
+        self.assertFalse(self.session.click())
+        self.session.add_point.assert_not_called()
+        self.session._update_preview.assert_called_with(None)
+        self.assertEqual(self.session.points,points)
+        self.assertIn('Look at Plane',self.manager.status_callback.call_args.args[0])
+        for field,value in zip(self.session.coordinates,(3.,4.,5.),strict=True):
+            field.setValue(value)
+        self.session.add_typed_point()
+        self.session.add_point.assert_called_once_with((3.,4.,5.))
+
     def test_axis_controls_canvas_placement_but_never_override_typed_coordinates(self):
         self.session.manipulator.hit.return_value = AXIS_Z
         self.session.manipulator.axis_plane.return_value = 'YZ'

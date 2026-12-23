@@ -11,12 +11,10 @@ def _sample_limit(records, limit):
     return (records[index * len(records) // limit] for index in range(limit))
 
 
-def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
-    """Sample display wires, while the actual transaction keeps exact CAD geometry."""
-    curves = tuple((name, edge) for name, edge in projectable_sketch_curves(sketch) if name not in omit_ids)
+def _wire_preview(curves):
     budget = max(4, min(96, 80_000 // max(1, len(curves))))
     vertices, connectivity = [], []
-    for _, curve in _sample_limit(curves, 16_000):
+    for curve in _sample_limit(curves, 16_000):
         count = 2 if curve.geom_type.name == 'LINE' else min(budget, max(24, int(min(curve.length, 100.) * 6)))
         start = len(vertices)
         if count == 2:
@@ -24,10 +22,23 @@ def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
         else:
             vertices.extend(tuple(curve.position_at(float(station))) for station in np.linspace(0., 1., count))
         connectivity.extend((count, *range(start, start + count)))
-    mesh = None
-    if vertices:
-        mesh = pv.PolyData(np.asarray(vertices))
-        mesh.lines = np.asarray(connectivity, dtype=np.int64)
+    if not vertices:
+        return None
+    mesh = pv.PolyData(np.asarray(vertices))
+    mesh.lines = np.asarray(connectivity, dtype=np.int64)
+    return mesh
+
+
+def _terminal_placement_geometry(plan):
+    parents = {move.input_id for move in plan.retained_moves}
+    last = tuple(move.identifier for move in plan.retained_moves if move.identifier not in parents)
+    return _wire_preview(tuple(edge for identifier in last for edge in plan.graph.results[identifier].edges()))
+
+
+def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
+    """Sample display wires, while the actual transaction keeps exact CAD geometry."""
+    curves = tuple(edge for name, edge in projectable_sketch_curves(sketch) if name not in omit_ids)
+    mesh = _wire_preview(curves)
     points = [tuple(point) for point in (*sketch.linked_points, *sketch.detached_points,
                                        *(point for _, point in (*sketch.mirror_points, *sketch.pattern_points)))]
     state = sketch.constraint_status
@@ -42,6 +53,7 @@ class SketchPlanePreview:
         self.original = None
         self.actors = []
         self.pending = None
+        self.moved_geometry = None
         self.plan = None
 
     def _add(self, mesh, *, color, lines=False):
@@ -85,6 +97,7 @@ class SketchPlanePreview:
         had_actors = self._clear()
         self.plan = plan
         self.pending = None
+        self.moved_geometry = None
         if plan is not None:
             try:
                 if self.original is None:
@@ -96,11 +109,15 @@ class SketchPlanePreview:
                 self._draw(self.original, '#d6a64f')
                 self._draw(self.pending, '#48cdbb')
                 self._draw_axes(sketch, self.pending)
+                if plan.retained_moves:
+                    self.moved_geometry = _terminal_placement_geometry(plan)
+                    self._add(self.moved_geometry, color='#75b5ff', lines=True)
             except (ValueError, RuntimeError):
                 # Failure to draw a review overlay cannot change an approved
                 # CAD candidate or leave half of its preview visible.
                 had_actors = self._clear() or had_actors
                 self.pending = None
+                self.moved_geometry = None
         if had_actors or self.actors:
             self.plotter.render()
 

@@ -17,10 +17,37 @@ from UI.model.parallel_sweep_native import BezierSpan
 from UI.model.spline_iso_vector import _affine_chart, _stations as _native_stations
 from UI.model.spline_polynomial_projection import _basis, _homogeneous_basis, _powers, _product
 from UI.model.sweep_curved_rail import _casteljau
+from UI.model.weighted_spline_chart import _net, certified_weighted_chart, is_weighted_spline
 
 
 EXACT_SPLINE_SPLINE_SECTION = 'intersection_exact_spline_spline'
 EXACT_SPLINE_SPLINE_SECTION_ARCHIVE = 518
+EXACT_SPLINE_SPLINE_V_SECTION = 'intersection_exact_spline_spline_v'
+EXACT_SPLINE_SPLINE_V_ARCHIVE = 539
+EXACT_SPLINE_SPLINE_U_SEAM = 'intersection_exact_spline_spline_u_seam'
+EXACT_SPLINE_SPLINE_V_SEAM = 'intersection_exact_spline_spline_v_seam'
+EXACT_SPLINE_SPLINE_SEAM_ARCHIVE = 540
+EXACT_SPLINE_SPLINE_MIXED = 'intersection_exact_spline_spline_mixed'
+EXACT_SPLINE_SPLINE_MIXED_ARCHIVE = 541
+EXACT_WEIGHTED_SPLINE_SPLINE_U = 'intersection_exact_weighted_spline_spline_u'
+EXACT_WEIGHTED_SPLINE_SPLINE_V = 'intersection_exact_weighted_spline_spline_v'
+EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE = 542
+WEIGHTED_SPLINE_SPLINE_MODES = (EXACT_WEIGHTED_SPLINE_SPLINE_U, EXACT_WEIGHTED_SPLINE_SPLINE_V)
+SPLINE_SPLINE_SEAM_MODES = (EXACT_SPLINE_SPLINE_U_SEAM, EXACT_SPLINE_SPLINE_V_SEAM)
+SPLINE_SPLINE_SECTION_MODES = (EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_V_SECTION,
+                             *SPLINE_SPLINE_SEAM_MODES, EXACT_SPLINE_SPLINE_MIXED,
+                             *WEIGHTED_SPLINE_SPLINE_MODES)
+
+
+
+class SplineSectionAxisError(ValueError):
+    """The selected transverse chart parameter has no globally affine difference."""
+
+
+class SplineSectionSeamError(ValueError):
+    """An intersection coincides with a native tile side and requires paired verification."""
+
+
 _TOL = 1.e-7
 
 
@@ -69,9 +96,10 @@ def _normalized_cut(surface,trim):
     return bounded
 
 
-def _chart(face, normal):
+def _chart(face, normal, weighted=False):
     native=_native_surface(face)
-    _coordinates,transverse=_affine_chart(native,normal)
+    certify = certified_weighted_chart if weighted else _affine_chart
+    _coordinates,transverse=certify(native,normal)
     u0,u1,v0,v1=BRepTools.UVBounds_s(face.wrapped)
     if not all(map(math.isfinite,(u0,u1,v0,v1))) or min(u1-u0,v1-v0)<=1.e-8:
         raise ValueError('The exact spline intersection needs a nondegenerate finite chart.')
@@ -101,9 +129,9 @@ def _chart(face, normal):
     if sorted(boundaries)!=[0,1,2,3]:
         raise ValueError('The exact spline face needs four complete native rectangular UV sides.')
     bounded=_normalized_cut(native,(u0,u1,v0,v1))
-    origin=cad.Vector(bounded.Pole(1,1).Coord())
-    u=transverse(cad.Vector(bounded.Pole(bounded.NbUPoles(),1).Coord())-origin)
-    v=transverse(cad.Vector(bounded.Pole(1,bounded.NbVPoles()).Coord())-origin)
+    origin=cad.Vector(bounded.Value(0.,0.).Coord())
+    u=transverse(cad.Vector(bounded.Value(1.,0.).Coord())-origin)
+    v=transverse(cad.Vector(bounded.Value(0.,1.).Coord())-origin)
     return _Chart(bounded,transverse(origin),u,v,(u0,u1,v0,v1),tuple(native.Bounds()))
 
 
@@ -212,16 +240,22 @@ def _elevated_height(surface, normal, origin, m, n):
     return np.array(tuple(zip(*cols,strict=True)))
 
 
-def _coefficients(a,b,normal):
-    m,n=max(a.UDegree(),b.UDegree()),max(a.VDegree(),b.VDegree())
-    origin=cad.Vector(a.Pole(1,1).Coord())
-    delta=_elevated_height(a,normal,origin,m,n)-_elevated_height(b,normal,origin,m,n)
+def _coefficients(a,b,normal,weighted=False):
+    if weighted:
+        from UI.model.weighted_spline_pair_section import common_weight_height_difference
+
+        delta = common_weight_height_difference(a,b,normal)
+        m = delta.shape[0]-1
+    else:
+        m,n=max(a.UDegree(),b.UDegree()),max(a.VDegree(),b.VDegree())
+        origin=cad.Vector(a.Pole(1,1).Coord())
+        delta=_elevated_height(a,normal,origin,m,n)-_elevated_height(b,normal,origin,m,n)
     numerator=-delta[0]
     denominator=delta[-1]-delta[0]
     if np.max(np.abs(delta-(delta[0]+np.linspace(0.,1.,m+1)[:,None]*denominator)))>_TOL:
-        raise ValueError('The two native spline surfaces are not affine-different in their shared transverse station.')
+        raise SplineSectionAxisError('The two native spline surfaces are not affine-different in their shared transverse station.')
     if max(map(abs,denominator))<=_TOL:
-        raise ValueError('The two spline sheets must cross transversely, not coincide in the chart.')
+        raise SplineSectionAxisError('The two spline sheets must cross transversely, not coincide in the chart.')
     return np.column_stack((numerator,denominator))
 
 
@@ -229,7 +263,7 @@ def _windows(data):
     numerator,denominator=data.T
     margins=(numerator,denominator-numerator,denominator)
     if any(max(map(abs,row))<=_TOL for row in margins[:2]):
-        raise ValueError('The exact spline intersection coincides with a finite native spline tile boundary.')
+        raise SplineSectionSeamError('The exact spline intersection coincides with a finite native spline tile boundary.')
     events=_unique((0.,1.,*(r for values in margins for r in _stations(values))))
     for t in events:
         u,w=_casteljau(data,t)
@@ -261,14 +295,21 @@ def _native_section(surface, data, a, b):
     world_origin=cad.Vector(surface.Pole(1,1).Coord())
     ubase=_homogeneous_basis(tuple(nu),tuple(w),m)
     vbase=_basis((a,b),n)
-    denom=_product(_powers(tuple(w),m)[m],(1.,)*(n+1))
+    weights=_net(surface) if is_weighted_spline(surface) else None
+    denom=([0.]*(degree+1) if weights else
+           _product(_powers(tuple(w),m)[m],(1.,)*(n+1)))
     native=[cad.Vector() for _ in denom]
     for i,ui in enumerate(ubase,1):
         for j,vj in enumerate(vbase,1):
             offset=cad.Vector(surface.Pole(i,j).Coord())-world_origin
             for k,coefficient in enumerate(_product(ui,vj)):
+                if weights:
+                    coefficient *= weights[i-1][j-1]
+                    denom[k] += coefficient
                 native[k]+=offset*coefficient
     weight=max(denom)
+    if not math.isfinite(weight) or min(denom)<=max(1.e-12,weight*1.e-8):
+        raise ValueError('The exact spline intersection does not have positive rational weights on this interval.')
     return BezierSpan(tuple(world_origin+p/wt for p,wt in zip(native,denom,strict=True)),
                       tuple(wt/weight for wt in denom)).edge()
 
@@ -353,47 +394,174 @@ def _join_tile_branches(edges):
     return tuple(result)
 
 
-def exact_spline_spline_sections(first, second, normal=None):
+@dataclass(frozen=True)
+class _SectionTile:
+    bounds: tuple
+    first: object
+    second: object
+    coefficients: object
+    native_charts: tuple
+
+    @property
+    def seam(self):
+        numerator, denominator = self.coefficients.T
+        sides = tuple(side for side, margin in enumerate((numerator, denominator - numerator))
+                      if max(map(abs, margin)) <= _TOL)
+        if len(sides) > 1:
+            raise ValueError('The native spline tile has no distinguishable transverse seam.')
+        return sides[0] if sides else None
+
+
+def _seam_controls(surface, side, degree):
+    index = 1 if side == 0 else surface.NbUPoles()
+    points = [surface.Pole(index, i).Coord() for i in range(1, surface.NbVPoles() + 1)]
+    elevate = (1.,) * (1 + degree - surface.VDegree())
+    return np.array(tuple(zip(*(_product(axis, elevate) for axis in zip(*points, strict=True)), strict=True)))
+
+
+def _one_native_seam(first, last):
+    low, high = first.first, last.first
+    surfaces = (low, high, first.second, last.second)
+    degree = max(surface.VDegree() for surface in surfaces)
+    rows = (_seam_controls(low, 1, degree), _seam_controls(high, 0, degree),
+            _seam_controls(first.second, 1, degree), _seam_controls(last.second, 0, degree))
+    # Control equality proves the complete shared locus, including its
+    # orientation in the longitudinal parameter. No sampled join.
+    return all(np.max(np.linalg.norm(row - rows[0], axis=1)) <= _TOL for row in rows[1:])
+
+
+def _seam_owners(tiles):
+    pairs = {}
+    for index, tile in enumerate(tiles):
+        side = tile.seam
+        if side is None:
+            continue
+        lo, hi, start, end = tile.bounds
+        key = (lo if side == 0 else hi), start, end
+        slots = pairs.setdefault(key, {})
+        if side in slots:
+            raise ValueError('The spline section has more than one owner on a native tile seam.')
+        slots[side] = index
+    if not pairs:
+        raise ValueError('The saved spline section no longer follows a native internal tile seam.')
+    owners = set()
+    for slots in pairs.values():
+        if set(slots) != {0, 1}:
+            raise ValueError('A coincident curve must have two adjacent tiles, not an outer trim boundary.')
+        left, right = tiles[slots[1]], tiles[slots[0]]
+        slope = np.concatenate((left.coefficients[:, 1], right.coefficients[:, 1]))
+        if not (np.all(slope > _TOL) or np.all(slope < -_TOL)):
+            raise ValueError('The two spline sheets touch or fold at their native tile seam.')
+        if not _one_native_seam(left, right):
+            raise ValueError('Adjacent native tiles disagree on their shared exact spline seam.')
+        owners.add(slots[1])
+    return owners
+
+
+def _bounded_iso_seam(surface, side, lo, hi):
+    # The curve object itself must be bounded, not just its edge. The exact
+    # native concatenator consumes the Bezier supports of adjacent pieces.
+    curve = surface.UIso(float(side))
+    if lo > 0. or hi < 1.:
+        curve.Segment(lo, hi)
+    return make_curve_edge(curve)
+
+
+def _make_section_tile(cell, a_surface, b_surface, chart, other, first, second,
+                       a_bounds, b_bounds, alignment, normal, exchange, weighted=False):
+    aa, bb = _bezier_cell(a_surface, cell), _bezier_cell(b_surface, cell)
+    if exchange:
+        aa.ExchangeUV()
+        bb.ExchangeUV()
+    coefficients = _coefficients(aa, bb, normal, weighted)
+    identity = (False, False, False)
+    swap, reverse_u, reverse_v = alignment
+    first_uv = (True, False, False) if exchange else identity
+    second_uv = (not swap, reverse_v, reverse_u) if exchange else alignment
+    native_charts = (
+        (first, _original_overlap(chart.trim, _subinterval(a_bounds, cell), identity),
+         chart.trim, chart.domain, first_uv),
+        (second, _original_overlap(other.trim, _subinterval(b_bounds, cell), alignment),
+         other.trim, other.domain, second_uv),
+    )
+    bounds = (*cell[2:], *cell[:2]) if exchange else cell
+    return _SectionTile(bounds, aa, bb, coefficients, native_charts)
+
+
+def _oriented_section(section, first, second):
+    signs = []
+    for t in (.15, .45, .8):
+        point = section.position_at(t)
+        orientation = first.normal_at(point).cross(second.normal_at(point)).dot(section.tangent_at(t))
+        if abs(orientation) <= 1.e-7:
+            raise ValueError('The native spline intersection is tangent instead of transverse.')
+        signs.append(orientation > 0.)
+    if len(set(signs)) != 1:
+        raise ValueError('The native spline intersection reverses its signed orientation.')
+    return section if signs[0] else section.reversed(), not signs[0]
+
+
+def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis='u', allow_internal_seams=False, weighted=False):
     """Return all disjoint finite rational branches without a sampled BRep section."""
     if not isinstance(first,cad.Face) or not isinstance(second,cad.Face) or first.is_same(second):
         raise ValueError('Choose two distinct native spline support faces.')
-    normal=intrinsic_spline_height(first,second) if normal is None else cad.Vector(normal)
+    if (transverse_axis not in ('u', 'v', 'mixed') or type(allow_internal_seams) is not bool
+            or transverse_axis == 'mixed' and allow_internal_seams):
+        raise ValueError('Choose a supported transverse spline axis.')
+    if type(weighted) is not bool or weighted and (allow_internal_seams or transverse_axis == 'mixed'):
+        raise ValueError('The weighted spline section needs a single strict interior direction.')
+    if weighted:
+        from UI.model.weighted_spline_pair_section import intrinsic_weighted_height
+
+        a, b = _native_surface(first), _native_surface(second)
+        if not is_weighted_spline(a) or not is_weighted_spline(b):
+            raise ValueError('The saved weighted spline section needs two weighted charts.')
+        normal=intrinsic_weighted_height(a,b) if normal is None else cad.Vector(normal)
+    else:
+        normal=intrinsic_spline_height(first,second) if normal is None else cad.Vector(normal)
     if not math.isfinite(normal.length) or normal.length<=1.e-9:
         raise ValueError('Choose a finite sketch normal for the exact spline section.')
     normal=normal.normalized()
-    chart,other=_chart(first,normal),_chart(second,normal)
+    chart,other=_chart(first,normal,weighted),_chart(second,normal,weighted)
     from UI.model.spline_spline_openings import clip_section_openings
 
     a_surface,b_surface,alignment,a_bounds,b_bounds=_aligned_overlapping_charts(chart,other)
-    identity=(False,False,False)
+    def tile(cell, exchange):
+        return _make_section_tile(cell, a_surface, b_surface, chart, other, first, second,
+                                  a_bounds, b_bounds, alignment, normal, exchange, weighted)
+
+    cells = _grid(a_surface, b_surface)
+    if transverse_axis == 'mixed':
+        from UI.model.spline_mixed_tile_section import mixed_native_branches
+
+        return mixed_native_branches(cells, tile, first, second)
+    # Certify one shared axis on every native tile before building curves.
+    charts = [tile(cell, transverse_axis == 'v') for cell in cells]
+    owners = _seam_owners(charts) if allow_internal_seams else set()
     pieces=[]
-    for cell in _grid(a_surface,b_surface):
-        aa,bb=_bezier_cell(a_surface,cell),_bezier_cell(b_surface,cell)
-        coefficients=_coefficients(aa,bb,normal)
-        native_charts=((first,_original_overlap(chart.trim,_subinterval(a_bounds,cell),identity),
-                        chart.trim,chart.domain,identity),
-                       (second,_original_overlap(other.trim,_subinterval(b_bounds,cell),alignment),
-                        other.trim,other.domain,alignment))
-        for a,b in _windows(coefficients):
-            for lo,hi in clip_section_openings(coefficients,a,b,native_charts):
-                section=_join(_conditioned_sections(aa,coefficients,lo,hi))
+    for index, tile in enumerate(charts):
+        coefficients = tile.coefficients
+        seam = tile.seam if allow_internal_seams else None
+        if seam is not None:
+            if index not in owners:
+                continue
+            # The exact boundary is u=0 or u=1, not a division of
+            # nearly cancelling controls. Retain the proven native iso.
+            weights = coefficients[:, 1]
+            coefficients = np.column_stack((seam * weights, weights))
+            windows = ((0., 1.),)
+        else:
+            windows = _windows(coefficients)
+        for a,b in windows:
+            for lo,hi in clip_section_openings(coefficients,a,b,tile.native_charts):
+                section = (_bounded_iso_seam(tile.first, seam, lo, hi) if seam is not None
+                           else _join(_conditioned_sections(tile.first, coefficients, lo, hi)))
                 if not section.is_valid or section.length<=_TOL:
                     raise ValueError('The exact spline section produced a degenerate branch.')
                 pieces.append(section)
                 if len(pieces)>128:
                     raise ValueError('The exact spline intersection exceeds its native branch span budget.')
-    branches=[]
-    for section in _join_tile_branches(pieces):
-        sense=[]
-        for t in (.15,.45,.8):
-            point=section.position_at(t)
-            orientation=first.normal_at(point).cross(second.normal_at(point)).dot(section.tangent_at(t))
-            if abs(orientation)<=1.e-7:
-                raise ValueError('The native spline intersection is tangent instead of transverse.')
-            sense.append(orientation>0.)
-        if len(set(sense))!=1:
-            raise ValueError('The native spline intersection reverses its signed orientation.')
-        branches.append(section if sense[0] else section.reversed())
+    branches = [_oriented_section(section, first, second)[0] for section in _join_tile_branches(pieces)]
     if not branches:
         raise ValueError('The two spline faces have no transverse intersection inside their common finite trim.')
     return tuple(branches)

@@ -133,6 +133,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.drop_surfaces = {}
         self.previous_highlights = []
         self.face_outline = None
+        self.drop_outline = None
+        self.drop_outline_faces = frozenset()
         self.texture_placement = TexturePlacementSession(self)
         self.selected_color = DEFAULT_BODY_COLOR
         self.selected_swatch = None
@@ -264,6 +266,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.search.setAccessibleName('Search appearance library')
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter_library)
+        self.search.textEdited.connect(self._queue_library_result_visibility)
         library_heading.addWidget(self.search, 1)
         layout.addLayout(library_heading)
         self.library = SwatchList('Appearance library', self)
@@ -329,6 +332,30 @@ class AppearanceDialog(QtWidgets.QDialog):
             'No favorite appearances yet.' if self.library_source.currentIndex() == 1 and not self.library.count()
             else 'No colors match your search.'))
         self.empty_library.setVisible(not visible)
+
+    def _queue_library_result_visibility(self, value):
+        if value.strip():
+            QtCore.QTimer.singleShot(0, self, self._show_first_library_result)
+
+    def _show_first_library_result(self):
+        # The library is inside the operation panel's scroll area. On a
+        # short viewport the search box can be visible while every matching
+        # drag target is below the clipped area. Scroll only for live user
+        # search, not when rebuilding previews or opening a saved appearance.
+        if not (self.search.hasFocus() and self.search.text().strip() and self.library.isVisible()):
+            return
+        first = next((self.library.item(i) for i in range(self.library.count())
+                      if not self.library.item(i).isHidden()), None)
+        if first is None:
+            return
+        scroll = getattr(self.owner, 'operation_scroll', None)
+        contents = scroll.widget() if isinstance(scroll, QtWidgets.QScrollArea) else None
+        if contents is None or not contents.isAncestorOf(self.library):
+            return
+        self.library.scrollToItem(first, QtWidgets.QAbstractItemView.EnsureVisible)
+        row_end = self.library.visualItemRect(first).bottomLeft()
+        position = self.library.viewport().mapTo(contents, row_end)
+        scroll.ensureVisible(position.x(), position.y(), 0, 4)
 
     def _update_design(self):
         self.in_design.clear()
@@ -780,17 +807,33 @@ class AppearanceDialog(QtWidgets.QDialog):
             self.manager.highlight_renderer.RemoveActor(self.face_outline)
             self.face_outline = None
 
+    def _outline_faces(self, targets, color, width):
+        if not targets or self.manager.plotter.actors.get('main_part') is None:
+            return None
+        edges = sorted({edge for face in targets for edge in self.manager._body_face_geometry(face)[0]})
+        if not edges:
+            return None
+        outline = pv.merge([self.manager._edge_mesh(edge) for edge in edges], merge_points=False)
+        return self.manager._highlight_geometry(outline, color, width=width)
+
     def _sync_face_outline(self):
         self._clear_face_outline()
         if not self._current_scene():
             return
         targets = {face for face in self.targets if self._body_from_face(face) is not None} if self._face_mode else ()
-        if targets and self.manager.plotter.actors.get('main_part') is not None:
-            edges = sorted({edge for face in targets for edge in self.manager._body_face_geometry(face)[0]})
-            if edges:
-                outline = pv.merge([self.manager._edge_mesh(edge) for edge in edges], merge_points=False)
-                self.face_outline = self.manager._highlight_geometry(outline, self.manager.selection_color, width=2.)
+        self.face_outline = self._outline_faces(targets, self.manager.selection_color, 2.)
         self.manager.plotter.render()
+
+    def _show_drop_faces(self, faces=(), *, render=True):
+        targets = frozenset(faces)
+        if targets == self.drop_outline_faces:
+            return
+        if self.drop_outline is not None:
+            self.manager.highlight_renderer.RemoveActor(self.drop_outline)
+        self.drop_outline_faces = targets
+        self.drop_outline = self._outline_faces(targets, '#f1b85a', 3.)
+        if render:
+            self.manager.plotter.render()
 
     def _status(self, message):
         self.message.setText(self.translate(message))
@@ -932,20 +975,31 @@ class AppearanceDialog(QtWidgets.QDialog):
             return None
 
     def eventFilter(self, watched, event):
-        if watched not in self.drop_surfaces or event.type() not in (
-                QtCore.QEvent.DragEnter, QtCore.QEvent.DragMove, QtCore.QEvent.Drop):
+        kind = event.type()
+        if watched not in self.drop_surfaces:
+            return super().eventFilter(watched, event)
+        if kind == QtCore.QEvent.DragLeave:
+            self._show_drop_faces()
+            return super().eventFilter(watched, event)
+        if kind not in (QtCore.QEvent.DragEnter, QtCore.QEvent.DragMove, QtCore.QEvent.Drop):
             return super().eventFilter(watched, event)
         color = self._drop_color(event)
         if color is None or not self._current_scene():
+            self._show_drop_faces()
             return super().eventFilter(watched, event)
-        if event.type() != QtCore.QEvent.DragEnter:
+        if kind != QtCore.QEvent.DragEnter:
             target = self._drop_target(watched, event.position().toPoint())
             if target is None:
+                self._show_drop_faces()
                 event.ignore()
                 return True
-            if event.type() == QtCore.QEvent.Drop:
-                targets = self.targets if target in self.targets else {target}
+            targets = self.targets if target in self.targets else {target}
+            if kind == QtCore.QEvent.DragMove:
+                self._show_drop_faces(targets if self._face_mode else ())
+            elif kind == QtCore.QEvent.Drop:
+                self._show_drop_faces(render=False)
                 if not self._paint(targets, color[0], identity=color[1], finish=color[2] if len(color) > 2 else None):
+                    self.manager.plotter.render()
                     event.ignore()
                     return True
                 self.targets = targets
@@ -975,6 +1029,7 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def finish_preview(self, result):
         self.texture_placement.cancel()
+        self._show_drop_faces(render=False)
         self._clear_face_outline()
         self.browser.body_target_picker = None
         for widget, previous in self.drop_surfaces.items():
