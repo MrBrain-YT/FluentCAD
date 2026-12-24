@@ -135,9 +135,21 @@ class AdvancedOffsetViewportTest(unittest.TestCase):
         manager.selected_face_id=i
         panel=owner.open_offset_face_sets()
         self.addCleanup(self.close_owned,panel)
+        before_source=_brep(source)
         panel.distance.setValue(2.)
         panel.review()
-        self.assertFalse(panel.ok.isEnabled())
+        # With the original outward orientation retained on the copied face,
+        # ordinary offset also proves this wall as a finite axial end.
+        # It must preserve the bore and must not silently enable profile mode.
+        self.assertTrue(panel.ok.isEnabled(),panel.message.text())
+        standard=panel.candidate.features[-1]
+        self.assertNotIn(PRISMATIC_OFFSET_PROFILE,standard.parameters)
+        self.assertNotIn(ADVANCED_SOLID_OFFSETS,standard.parameters)
+        self.assertAlmostEqual(panel.result_shape.bounding_box().max.X,10.)
+        self.assertAlmostEqual(panel.result_shape.volume,(208.-math.pi)*10.,places=6)
+        self.assertFalse(panel.result_shape.is_inside((-4.,-4.,4.)))
+        self.assertTrue(panel.result_shape.is_inside((9.,-4.,4.)))
+        self.assertEqual(_brep(source),before_source)
         panel.advanced.setChecked(True)
         panel.review()
         self.assertTrue(panel.ok.isEnabled(),panel.message.text())
