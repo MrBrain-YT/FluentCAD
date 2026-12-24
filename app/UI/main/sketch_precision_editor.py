@@ -7,6 +7,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.document_units import LENGTH_UNITS, canonical_sketch_input, length_expression
 from UI.main.icons import tool_icon
 from UI.model.scene_constraint_rules import SCENE_CONSTRAINTS
+from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT
 
 
 def viewport_position(view, world):
@@ -23,13 +24,15 @@ def viewport_position(view, world):
 
 class SketchSnapHint(QtWidgets.QLabel):
     labels = {'coincident': 'Endpoint', 'midpoint': 'Midpoint',
+              PROJECTED_ORIGIN_COINCIDENT: 'Linked component origin',
               'horizontal': 'Horizontal', 'vertical': 'Vertical',
               'parallel': 'Parallel', 'perpendicular': 'Perpendicular',
               'tangent_line_circle': 'Tangent', 'tangent_line_arc': 'Tangent', 'tangent_arc_arc': 'Tangent',
               'tangent_conic_line': 'Tangent'}
 
-    def __init__(self, view):
+    def __init__(self, view, translate=None):
         super().__init__(view)
+        self.translate = translate
         self.setObjectName('sketchSnapHint')
         self.setAccessibleName('Sketch snap hint')
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
@@ -45,7 +48,9 @@ class SketchSnapHint(QtWidgets.QLabel):
         if position is None:
             self.hide()
             return
-        appearance = kind, self.devicePixelRatioF()
+        if self.translate is not None and kind == PROJECTED_ORIGIN_COINCIDENT:
+            name = self.translate(name)
+        appearance = kind, self.devicePixelRatioF(), name
         if self._appearance != appearance:
             if mode:
                 self.setPixmap(tool_icon(kind).pixmap(QtCore.QSize(18, 18), appearance[1]))

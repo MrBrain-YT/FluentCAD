@@ -72,7 +72,17 @@ class HistorySketchDXFTest(unittest.TestCase):
         self.assertIsNone(action(4))
         export = action(3)
         self.assertIsNotNone(export)
-        with TemporaryDirectory() as directory:
+
+        def approve(_owner, dialog):
+            self.assertEqual(dialog.objectName(), 'sketchDXFExportReview')
+            self.assertTrue(dialog.include_construction.isChecked())
+            self.assertEqual(dialog.variant().entity_count, 4)
+            self.assertEqual(dict(dialog.variant().construction), {'SPLINE': 1})
+            dialog.accept()
+            return dialog.result()
+
+        with TemporaryDirectory() as directory, \
+                patch('UI.main.sketch_dxf_export.run_viewport_tool', side_effect=approve):
             path, stale = [Path(directory) / name for name in ('exact.dxf', 'stale.dxf')]
             with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=('', '')):
                 export.trigger()
@@ -101,7 +111,7 @@ class HistorySketchDXFTest(unittest.TestCase):
             points = [tuple(entity.dxf.location) for entity in space.query('POINT')]
             np.testing.assert_allclose(points, [(23, 7, 0)], atol=1e-10)
 
-            def invalidate(*_args):
+            def invalidate(*_args, **_kwargs):
                 owner.move_history_marker(2)
                 return str(stale), 'DXF'
 

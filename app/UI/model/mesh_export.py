@@ -12,7 +12,7 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.StlAPI import StlAPI_Writer
-from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
@@ -37,6 +37,23 @@ class MeshGeometry:
 
 
 @dataclass(frozen=True)
+class MeshPreviewBody:
+    body_index: int
+    geometry_slot: int
+    first_facet: int
+    facet_count: int
+    source_face_count: int
+
+    def isolate(self, preview):
+        geometry = preview[self.geometry_slot]
+        if self.first_facet == 0 and self.facet_count == len(geometry.facets):
+            return geometry
+        facets = geometry.facets[self.first_facet:self.first_facet + self.facet_count]
+        first, last = int(facets.min()), int(facets.max())
+        return _geometry(geometry.points[first:last + 1], facets - first, dtype=geometry.points.dtype)
+
+
+@dataclass(frozen=True)
 class PreparedMesh:
     part: object
     key: tuple
@@ -46,6 +63,7 @@ class PreparedMesh:
     preview: tuple = ()
     triangle_count: int = 0
     source_face_count: int = 0
+    preview_bodies: tuple[MeshPreviewBody, ...] = ()
 
 
 def mesh_output_paths(path, body_indices, *, separate=False, format_name='stl-binary'):
@@ -122,7 +140,8 @@ def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False
     bodies, key = _request(part, body_indices, format_name, separate, deviation, normal_angle,
                            max_edge_length, max_aspect_ratio)
     indices = key[0]
-    source_faces = sum(len(bodies[index].faces()) for index in indices) if include_preview else 0
+    faces_by_body = {index: len(bodies[index].faces()) for index in indices} if include_preview else {}
+    source_faces = sum(faces_by_body.values())
     angle = normal_angle * pi / 180
     constrained = max_edge_length is not None or max_aspect_ratio is not None
     if format_name == '3mf' or constrained:
@@ -173,24 +192,46 @@ def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False
         return PreparedMesh(part, key, stl_meshes=meshes if format_name != '3mf' else (),
                             meshes_3mf=meshes if format_name == '3mf' else (),
                             preview=meshes if include_preview else (), triangle_count=count,
-                            source_face_count=source_faces)
+                            source_face_count=source_faces,
+                            preview_bodies=tuple(MeshPreviewBody(index, slot, 0, len(mesh.facets), faces_by_body[index])
+                                                 for slot, (index, mesh) in enumerate(zip(indices, meshes, strict=True)))
+                            if include_preview else ())
 
-    shapes, preview, count = [], [], 0
+    shapes, preview, witnesses, count = [], [], [], 0
     for group in _groups(indices, separate):
         exact = bodies[group[0]] if len(group) == 1 else cad.Compound([bodies[index] for index in group])
-        copy = BRepBuilderAPI_Copy(exact.wrapped, True, False).Shape()
+        copier = BRepBuilderAPI_Copy(exact.wrapped, True, False)
+        copy = copier.Shape()
         tessellation = BRepMesh_IncrementalMesh(copy, deviation, False, angle, True)
         if not tessellation.IsDone():
             raise ValueError('Could not mesh the selected solids.')
         shapes.append(copy)
         if include_preview:
-            meshes = tuple(_stl_triangulations(copy))
-            count += sum(mesh.NbTriangles() for mesh, _, _ in meshes)
-            if count > MAX_PREVIEW_TRIANGLES:
-                raise ValueError('Too many triangles for the interactive preview. You can still save the mesh.')
-            preview.append(_stl_geometry(meshes, np.float32 if format_name == 'stl-binary' else np.float64))
+            slot = len(preview)
+            combined = []
+            offset = 0
+            explorer = TopExp_Explorer(copy, TopAbs_SOLID)
+            for index in group:
+                # The copy history witnesses the exact prepared occurrence, not
+                # a label, bounding box, or another independent tessellation.
+                if not explorer.More() or not explorer.Current().IsEqual(copier.ModifiedShape(bodies[index].wrapped)):
+                    raise ValueError('Could not identify the prepared body for mesh inspection.')
+                meshes = tuple(_stl_triangulations(explorer.Current()))
+                explorer.Next()
+                size = sum(mesh.NbTriangles() for mesh, _, _ in meshes)
+                if not size:
+                    raise ValueError('A selected body has no export triangles.')
+                count += size
+                if count > MAX_PREVIEW_TRIANGLES:
+                    raise ValueError('Too many triangles for the interactive preview. You can still save the mesh.')
+                witnesses.append(MeshPreviewBody(index, slot, offset, size, faces_by_body[index]))
+                offset += size
+                combined.extend(meshes)
+            if explorer.More():
+                raise ValueError('Could not identify the prepared body for mesh inspection.')
+            preview.append(_stl_geometry(combined, np.float32 if format_name == 'stl-binary' else np.float64))
     return PreparedMesh(part, key, stl_shapes=tuple(shapes), preview=tuple(preview), triangle_count=count,
-                        source_face_count=source_faces)
+                        source_face_count=source_faces, preview_bodies=tuple(witnesses))
 
 
 def _write_constrained_stl(target, meshes, *, ascii_mode):

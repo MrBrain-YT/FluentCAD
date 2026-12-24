@@ -5,6 +5,7 @@ import build123d as cad
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.history_shortcut_context import draft_history_sequences, route_focused_editor_history
 from UI.model.base_feature import BASE_FEATURE, BaseFeatureDraft, finalize_base_feature
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -81,12 +82,21 @@ class BaseFeatureDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
         self.finished.connect(self._cleanup)
         self._shortcuts = []
-        for key, action in ((QtGui.QKeySequence.Undo, self._undo_draft), (QtGui.QKeySequence.Redo, self._redo_draft)):
-            shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self)
-            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(action)
-            self._shortcuts.append(shortcut)
+        for redo in (False, True):
+            for key in draft_history_sequences(redo):
+                shortcut = QtGui.QShortcut(key, self)
+                shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+                shortcut.setAutoRepeat(False)
+                shortcut.activated.connect(lambda redo=redo: self._history_from_shortcut(redo))
+                self._shortcuts.append(shortcut)
         self._refresh()
+
+    def _history_from_shortcut(self, redo):
+        if not route_focused_editor_history(redo=redo):
+            if redo:
+                self._redo_draft()
+            else:
+                self._undo_draft()
 
     def _button(self, name, callback):
         button = QtWidgets.QPushButton(name)

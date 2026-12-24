@@ -1,5 +1,6 @@
 """Editable tensor-topology operations on a certified shared-volume Form Box."""
 from copy import deepcopy
+from dataclasses import dataclass, replace
 from bisect import bisect_right
 import math
 
@@ -7,9 +8,10 @@ import numpy as np
 from scipy.interpolate import BSpline
 
 from UI.model.form_box import FORM_BOX_AXIS_KNOTS,FACE_AXES,FACE_AXIS_SIGNS
-from UI.model.form_plane import DEGREE,MAX_SPANS,MIN_KNOT_GAP,_greville
+from UI.model.form_plane import DEGREE,MAX_SPANS,MIN_KNOT_GAP,_greville,_knots
 from UI.model.form_shared_box import (
     SHARED_VOLUME_CAGE,SHARED_EXTENDED_CAGE,shared_box_chart,shared_box_volume,insert_shared_volume_knot,_face_knots,
+    shared_box_edge_loop,shared_box_selection,shared_face_indices,SHARED_CREASE_CAGE,shared_crease_record,
 )
 
 
@@ -55,6 +57,249 @@ def simple_shared_station(args,axis,at):
     return _with_net(args,knots,points)
 
 
+def _shared_ring_section(ring):
+    axis, = [index for index in range(3) if len({pole[index] for pole in ring}) == 1]
+    return axis, ring[0][axis]
+
+
+def shared_loop_insertion_station(chart, side, row, col, mode, direction, *, fraction=None):
+    """Choose a free global knot between the clicked ring and its neighbor."""
+    if type(direction) is not int or direction not in (-1, 1):
+        raise ValueError('Choose a direction relative to the selected cage loop.')
+    ring = shared_box_edge_loop(chart, side, row, col, mode)
+    transverse, current = _shared_ring_section(ring)
+    axis = 2 - transverse
+    knots = chart.knots[axis]
+    controls = _greville(knots)
+    neighbor = current + direction
+    if not 0 <= neighbor < len(controls):
+        raise ValueError('There is no neighboring cage loop in this direction.')
+    if chart.spans[axis] >= MAX_SPANS:
+        raise ValueError('The selected cage direction cannot take another span.')
+    lower, upper = sorted((controls[current], controls[neighbor]))
+    if fraction is not None:
+        if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0. < fraction < 1.:
+            raise ValueError('Enter an insertion location strictly between 0% and 100%.')
+        start, stop = controls[current], controls[neighbor]
+        station = float(start + fraction * (stop - start))
+        if (min(abs(station - value) for value in knots) <= MIN_KNOT_GAP
+                or min(station - lower, upper - station) <= MIN_KNOT_GAP):
+            raise ValueError('The requested location is too close to an existing knot or row.')
+        return axis, station, lower, upper
+    interior = sorted({float(value) for value in knots if lower < value < upper})
+    bounds = [lower, *interior, upper]
+    gaps = [(right - left, left, right) for left, right in zip(bounds, bounds[1:])]
+    width, left, right = max(gaps, key=lambda gap: (gap[0], -gap[1]))
+    station = float((left + right) * .5)
+    if (width <= 2 * MIN_KNOT_GAP or not MIN_KNOT_GAP < station < 1. - MIN_KNOT_GAP
+            or min(abs(station - value) for value in knots) <= MIN_KNOT_GAP):
+        raise ValueError('No new shared knot fits between those cage loops.')
+    return axis, station, lower, upper
+
+
+@dataclass(frozen=True)
+class SharedLoopInsertion:
+    axis: int
+    stations: tuple
+    parameters: dict
+    anchor: tuple
+    preview_rings: tuple
+
+
+def plan_shared_loop_insertion(args, side, row, col, mode, directions, *, exact, fraction=None):
+    """Plan all knots against the original cage; return a certified atomic draft."""
+    if type(exact) is not bool:
+        raise ValueError('Choose Exact or Simple insertion.')
+    if directions not in ((-1,), (1,), (-1, 1)):
+        raise ValueError('Choose one side or both sides of the selected cage loop.')
+    chart = shared_box_chart(args)
+    brackets = tuple(shared_loop_insertion_station(chart, side, row, col, mode, direction, fraction=fraction)
+                     for direction in directions)
+    axis = brackets[0][0]
+    stations = tuple(station for _, station, _, _ in brackets)
+    if chart.spans[axis] + len(stations) > MAX_SPANS:
+        raise ValueError('The selected cage direction cannot take another span.')
+    if len(stations) == 2 and stations[1] - stations[0] <= MIN_KNOT_GAP:
+        raise ValueError('The requested insertion locations are too close to each other.')
+    builder = insert_shared_volume_knot if exact else simple_shared_station
+    result = args
+    for station in stations:
+        result = builder(result, axis, station)
+    refined = shared_box_chart(result)
+    controls = _greville(refined.knots[axis])
+    lattice = list(shared_face_indices(chart, side)[row][col])
+    transverse = 2 - axis
+    original_parameter = _greville(chart.knots[axis])[lattice[transverse]]
+    reverse_indices = {key: (j, i) for j, values in enumerate(shared_face_indices(refined, side))
+                       for i, key in enumerate(values)}
+
+    def anchor_for(new_index):
+        lattice[transverse] = new_index
+        return reverse_indices[tuple(lattice)]
+
+    anchors, previews, used = [], [], set()
+    scale, offset = np.asarray(refined.size), np.asarray(refined.origin)
+    for _, station, lower, upper in brackets:
+        candidates = [i for i, t in enumerate(controls) if lower < t < upper and i not in used]
+        if not candidates:
+            raise ValueError('No new cage loop fits inside the selected span.')
+        new_index = min(candidates, key=lambda i: (abs(controls[i] - station), i))
+        used.add(new_index)
+        anchor = anchor_for(new_index)
+        anchors.append(anchor)
+        ring = shared_box_edge_loop(refined, side, *anchor, mode)
+        previews.append(tuple(tuple(refined.points[key] * scale + offset) for key in ring))
+    if len(stations) == 1:
+        anchor = anchors[0]
+    else:
+        between = [i for i, t in enumerate(controls) if stations[0] < t < stations[1] and i not in used]
+        any_unused = [i for i in range(len(controls)) if i not in used]
+        indices = between or any_unused
+        index = min(indices, key=lambda i: (abs(controls[i] - original_parameter), i))
+        anchor = anchor_for(index)
+        shared_box_edge_loop(refined, side, *anchor, mode)
+    return SharedLoopInsertion(axis, stations, result, anchor, tuple(previews))
+
+
+def insert_shared_loop_station(args, side, row, col, mode, direction, *, exact):
+    plan = plan_shared_loop_insertion(args, side, row, col, mode, (direction,), exact=exact)
+    return plan.parameters, plan.anchor
+
+
+def _crease_hinge(knots, axis, at, strength):
+    """Polynomial X/Y/Z reference envelope, zero before the chosen section."""
+    z,y,x=np.meshgrid(*(_greville(k) for k in knots[::-1]),indexing='ij')
+    coords=(x,y,z)
+    bend=strength*np.maximum(0.,coords[axis]-at)
+    zeros=np.zeros_like(bend)
+    return np.stack(tuple(zeros if i==axis else bend*(value-.5)
+                          for i,value in enumerate(coords)),axis=-1)
+
+
+def shared_loop_crease_location(chart, side, row, col, mode):
+    ring=shared_box_edge_loop(chart,side,row,col,mode)
+    transverse,station=_shared_ring_section(ring)
+    axis=2-transverse
+    controls=_greville(chart.knots[axis])
+    if not 0<station<len(controls)-1:
+        raise ValueError('Choose an interior cage loop for Crease.')
+    value=float(controls[station])
+    knots=chart.knots[axis]
+    exact=next((knot for knot in knots[DEGREE+1:-DEGREE-1] if abs(knot-value)<=1.e-14),None)
+    if exact is not None:
+        value=exact
+    missing=DEGREE-knots.count(value)
+    if (missing<=0 or chart.spans[axis]+missing>MAX_SPANS
+            or any(0.<abs(knot-value)<=MIN_KNOT_GAP for knot in knots)):
+        raise ValueError('This cage section cannot take one cubic crease.')
+    return axis,value
+
+
+def crease_shared_loop(args,side,row,col,mode,strength):
+    """Create one sharp closed section on the four intersecting native faces."""
+    if SHARED_CREASE_CAGE in args or SHARED_EXTENDED_CAGE in args:
+        raise ValueError('Crease currently requires an unextended cage with no existing crease.')
+    if type(strength) not in (int,float) or not math.isfinite(strength) or not .001<=abs(strength)<=.35:
+        raise ValueError('Enter a nonzero signed crease strength up to 35%.')
+    chart=shared_box_chart(args)
+    axis,at=shared_loop_crease_location(chart,side,row,col,mode)
+    vector=chart.knots[axis]
+    multiplicity=vector.count(at)
+    transverse=2-axis
+    rows=np.moveaxis(chart.points,transverse,0)
+    spline=BSpline(vector,rows,DEGREE,extrapolate=False).insert_knot(at,DEGREE-multiplicity)
+    knots=list(chart.knots)
+    knots[axis]=tuple(map(float,spline.t))
+    points=np.moveaxis(spline.c,0,transverse)
+    result={**args,SHARED_CREASE_CAGE:{
+        'axis':axis,'at':at,'strength':float(strength),'original_multiplicity':multiplicity,
+    }}
+    return _with_net(result,knots,points+_crease_hinge(knots,axis,at,strength))
+
+
+def shared_crease_anchor(original, amended, side, row, col, mode):
+    """Keep the original directional edge and select the native C0 station."""
+    record=amended[SHARED_CREASE_CAGE]
+    before,after=shared_box_chart(original),shared_box_chart(amended)
+    axis,at=record['axis'],record['at']
+    stations=_greville(after.knots[axis])
+    matches=[i for i,value in enumerate(stations) if abs(value-at)<=1.e-14]
+    if len(matches)!=1:
+        raise ValueError('Cannot identify the exact creased cage loop.')
+    lattice=list(shared_face_indices(before,side)[row][col])
+    lattice[2-axis]=matches[0]
+    anchor=next((j,i) for j,values in enumerate(shared_face_indices(after,side))
+                for i,key in enumerate(values) if key==tuple(lattice))
+    shared_box_edge_loop(after,side,*anchor,mode)
+    return anchor
+
+
+def uncrease_shared_loop(args):
+    """Remove only the recorded hinge and prove the remaining spline is smooth."""
+    record=shared_crease_record(args)
+    if record is None:
+        raise ValueError('This Form Box has no shared crease to remove.')
+    chart=shared_box_chart(args)
+    axis,at=record['axis'],record['at']
+    transverse=2-axis
+    original=record['original_multiplicity']
+    vector=chart.knots[axis]
+    at_index=vector.index(at)
+    repeats=DEGREE-original
+    reduced=(*vector[:at_index],*vector[at_index+repeats:])
+    controls=len(reduced)-DEGREE-1
+    matrix=BSpline(reduced,np.eye(controls),DEGREE,extrapolate=False).insert_knot(at,repeats).c
+    fail='Uncrease cannot keep the later cage edits exactly; undo those edits first.'
+    if not np.all(np.isfinite(matrix)) or np.linalg.cond(matrix)>1.e5:
+        raise ValueError(fail)
+    retained=chart.points-_crease_hinge(chart.knots,axis,at,record['strength'])
+    rows=np.moveaxis(retained,transverse,0)
+    target=rows.reshape(rows.shape[0],-1)
+    restored,_,rank,_=np.linalg.lstsq(matrix,target,rcond=1.e-12)
+    replayed=(matrix@restored).reshape(rows.shape)
+    if (rank!=controls or not np.all(np.isfinite(restored))
+            or np.max(np.abs(replayed-rows)*np.asarray(chart.size))>1.e-8):
+        raise ValueError(fail)
+    points=np.moveaxis(restored.reshape((controls,*rows.shape[1:])),0,transverse)
+    knots=list(chart.knots)
+    knots[axis]=reduced
+    params={key:value for key,value in args.items() if key!=SHARED_CREASE_CAGE}
+    result=_with_net(params,knots,points)
+    amended=shared_box_chart(result)
+    if not math.isclose(shared_box_volume(replace(chart,points=retained)),shared_box_volume(amended),
+                        rel_tol=1.e-10,abs_tol=1.e-8):
+        raise ValueError(fail)
+    if all(tuple(_knots(n))==knot for n,knot in zip(amended.spans,amended.knots,strict=True)):
+        result.pop(FORM_BOX_AXIS_KNOTS)
+    return result
+
+
+def uncreased_loop_anchor(original, amended, side, row, col, mode):
+    """Rebind the active crease selection to its closest remaining interior row."""
+    if mode not in ('u_loop','v_loop'):
+        return None
+    record=shared_crease_record(original)
+    if record is None:
+        return None
+    before,after=shared_box_chart(original),shared_box_chart(amended)
+    try:
+        ring=shared_box_edge_loop(before,side,row,col,mode)
+    except ValueError:
+        return None  # An unrelated invalid selection must not block removal.
+    transverse,station=_shared_ring_section(ring)
+    at=record['at']
+    if 2-transverse!=record['axis'] or abs(_greville(before.knots[2-transverse])[station]-at)>1.e-14:
+        return None
+    locations=_greville(after.knots[2-transverse])
+    index=min(range(1,len(locations)-1),key=lambda i:(abs(locations[i]-at),i))
+    lattice=list(ring[0])
+    lattice[transverse]=index
+    anchor=next((j,i) for j,values in enumerate(shared_face_indices(after,side))
+                for i,key in enumerate(values) if key==tuple(lattice))
+    shared_box_edge_loop(after,side,*anchor,mode)
+    return anchor
+
+
 def remove_shared_station_exact(args,axis,at):
     """Inverse of exact cubic knot insertion, only when all poles agree."""
     chart=shared_box_chart(args)
@@ -88,6 +333,59 @@ def remove_shared_station_exact(args,axis,at):
     if not math.isclose(shared_box_volume(amended),shared_box_volume(chart),rel_tol=1.e-10,abs_tol=1.e-8):
         raise ValueError('Removing this shared station would change the solid.')
     return result
+
+
+def shared_loop_slide_target(chart, ring):
+    """Return the XYZ axis and interior section of an already checked ring."""
+    axis, station = _shared_ring_section(ring)
+    if not 0 < station < chart.points.shape[axis] - 1:
+        raise ValueError('Slide Edge needs an interior cage loop, not an outer boundary.')
+    return 2 - axis, station
+
+
+def shared_single_edge_slide_target(chart, side, row, col, mode):
+    """Resolve the clicked edge and its same-face transverse neighbor direction."""
+    if mode not in ('u_edge', 'v_edge'):
+        raise ValueError('Choose one U or V cage edge to slide.')
+    edge = shared_box_selection(chart, side, row, col, mode)
+    first, last = edge
+    axis = FACE_AXES[side][1 if mode == 'u_edge' else 0]
+    transverse = 2 - axis
+    station = first[transverse]
+    if last[transverse] != station or not 0 < station < chart.points.shape[transverse] - 1:
+        raise ValueError('Slide Edge needs an interior cage edge, not an outer boundary.')
+    return axis, station, edge
+
+
+def _slide_shared_poles(args, chart, poles, global_axis, station, fraction):
+    if type(fraction) not in (int, float) or not math.isfinite(fraction) or not -.45 <= fraction <= .45:
+        raise ValueError('Slide Edge needs a relative distance between −45% and 45%.')
+    axis = 2 - global_axis
+    if not fraction:
+        return deepcopy(args)
+    direction = 1 if fraction > 0 else -1
+    points = chart.points.copy()
+    for pole in poles:
+        neighbor = list(pole)
+        neighbor[axis] = station + direction
+        adjacent = chart.points[tuple(neighbor)]
+        points[pole] = chart.points[pole] + abs(fraction) * (adjacent - chart.points[pole])
+    return _with_net(args, chart.knots, points)
+
+
+def slide_shared_edge_loop(args, side, row, col, mode, fraction):
+    """Interpolate matching perimeter poles; do not slide the interior slice."""
+    chart = shared_box_chart(args)
+    ring = shared_box_edge_loop(chart, side, row, col, mode)
+    global_axis, station = shared_loop_slide_target(chart, ring)
+    return _slide_shared_poles(args, chart, ring, global_axis, station, fraction)
+
+
+def slide_shared_single_edge(args, side, row, col, mode, fraction):
+    """Slide just the two selected shared poles without moving the surrounding loop."""
+    chart = shared_box_chart(args)
+    global_axis, station, edge = shared_single_edge_slide_target(chart, side, row, col, mode)
+    return _slide_shared_poles(args, chart, edge, global_axis, station, fraction)
 
 
 def slide_shared_volume_slice(args,axis,index,fraction):
@@ -152,6 +450,8 @@ def extend_shared_box_face(args,side,distance):
     boundary control-row derivative. The explicit multiplicity-three join
     permits exact concatenation; the physical first derivatives match.
     """
+    if SHARED_CREASE_CAGE in args:
+        raise ValueError('Extending a cage with a shared crease is not supported.')
     chart=shared_box_chart(args)
     if type(side) is not int or not 0<=side<6:
         raise ValueError('Choose a shared Form Box face.')

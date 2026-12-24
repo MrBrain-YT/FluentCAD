@@ -10,6 +10,7 @@ MAX_EDGE_LENGTH_MM = 1_000_000.
 MIN_ASPECT_RATIO = 2. / sqrt(3.)
 MAX_ASPECT_RATIO = 1_000_000.
 MAX_CONSTRAINED_TRIANGLES = 1_000_000
+MAX_PLANAR_DIAGONAL_TRIANGLES = 30_000
 
 
 def quality_options(max_edge_length, max_aspect_ratio):
@@ -105,9 +106,9 @@ def _split_long_edges(points, encoded, facets, max_edge, format_name, budget):
     return all_points, refined
 
 
-def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge, *, eligible=None, cancelled=None):
+def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge, *, eligible=None, labels=None, cancelled=None):
     """Flip only same-index coplanar convex pairs, preserving their covered region."""
-    if len(facets) > 30_000:
+    if len(facets) > MAX_PLANAR_DIAGONAL_TRIANGLES:
         return facets
     floating = points.astype(np.float64, copy=False)
     pairs = {}
@@ -134,6 +135,7 @@ def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge, *, 
             continue
         (first, a, b, c), (second, d, e, f) = entries
         if (eligible is not None and (not eligible[first] or not eligible[second])
+                or labels is not None and labels[first]!=labels[second]
                 or first in changed or second in changed or a != e or b != d or c == f
                 or max(aspects[first], aspects[second]) <= max_aspect or (min(c, f), max(c, f)) in pairs
                 or (min(c, f), max(c, f)) in new_edges):

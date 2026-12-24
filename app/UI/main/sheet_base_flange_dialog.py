@@ -6,12 +6,12 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature
-from UI.model.sheet_base_flange import BASE_FLANGE_KIND, SHEET_RULE_PRESETS, flange_parameters
+from UI.model.sheet_base_flange import BASE_FLANGE_KIND, RULE_BEND_RELIEF, SHEET_RULE_PRESETS, SheetRule, earlier_sheet_rules, flange_parameters
 
 
 class SheetBaseFlangeDialog(QtWidgets.QDialog):
     def __init__(self, source_name, unit, build_candidate, preview, *, parent=None,
-                 initial=None, translate=lambda value: value):
+                 initial=None, saved_rules=(), translate=lambda value: value):
         super().__init__(parent)
         self.unit, self.translate = unit, translate
         self.build_candidate, self.preview = build_candidate, preview
@@ -27,6 +27,27 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
         for name, thickness in SHEET_RULE_PRESETS:
             self.preset.addItem(translate(name), (name, thickness))
         layout.addRow(translate('Sheet Metal Rule'), self.preset)
+        self.existing_rule=QtWidgets.QComboBox(self)
+        self.existing_rule.setObjectName('sheetRuleFromDesign')
+        self.existing_rule.addItem(translate('Choose a rule from this design'),None)
+        self._existing_rules={}
+        for identity,number,name,rule in saved_rules:
+            self._existing_rules[identity]=SheetRule.load(rule).data()
+            self.existing_rule.addItem(f'{number}. {name} · {rule["name"]}',identity)
+        self.load_rule=QtWidgets.QPushButton(translate('Copy rule'),self)
+        self.load_rule.setObjectName('sheetCopyRuleFromDesign')
+        self.load_rule.setEnabled(False)
+        self.load_rule.clicked.connect(self.copy_design_rule)
+        self.existing_rule.currentIndexChanged.connect(lambda _:self.load_rule.setEnabled(
+            self.existing_rule.currentData() in self._existing_rules))
+        chooser=QtWidgets.QHBoxLayout()
+        chooser.addWidget(self.existing_rule,1)
+        chooser.addWidget(self.load_rule)
+        if self._existing_rules:
+            layout.addRow(translate('Earlier sheet rule'),chooser)
+        else:
+            self.existing_rule.hide()
+            self.load_rule.hide()
         self.rule_name = QtWidgets.QLineEdit()
         self.rule_name.setMaxLength(80)
         layout.addRow(translate('Rule name'), self.rule_name)
@@ -43,6 +64,22 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
         self.k_factor.setMaxLength(32)
         self.k_factor.setPlaceholderText(translate('Optional'))
         layout.addRow(translate('Default K-factor'), self.k_factor)
+        self.relief_mode=QtWidgets.QComboBox()
+        self.relief_mode.setObjectName('sheetRuleBendRelief')
+        for label,key in (('None','none'),('Straight','straight'),('Rounded','rounded')):
+            self.relief_mode.addItem(translate(label),key)
+        self.relief_mode.setToolTip(translate('New edge flanges copy this default. Existing bends keep their settings.'))
+        layout.addRow(translate('Default bend-end relief'),self.relief_mode)
+        self.relief_fields={}
+        for key,label in (('width','Relief width'),('depth','Relief depth')):
+            entry=QtWidgets.QLineEdit()
+            entry.setObjectName('sheetRuleRelief'+key.title())
+            entry.setMaxLength(256)
+            layout.addRow(f"{translate(label)} ({unit})",entry)
+            self.relief_fields[key]=entry
+
+        self.rule_form=layout
+
         self.orientation = QtWidgets.QComboBox()
         for label, key in (('Side 1', 'normal'), ('Side 2', 'reverse'), ('Center', 'center')):
             self.orientation.addItem(translate(label), key)
@@ -62,15 +99,11 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
         layout.addRow(self.buttons)
         self.resize(430, self.sizeHint().height())
 
-        self._raw_thickness = initial['rule']['thickness'] if initial else SHEET_RULE_PRESETS[0][1]
-        self._display_thickness = self.format_thickness(self._raw_thickness)
-        self.thickness.setText(self._display_thickness)
-        rule = initial['rule'] if initial else {}
-        self._raw_radius = rule.get('bend_radius')
-        self._display_radius = self.format_thickness(self._raw_radius) if self._raw_radius is not None else ''
-        self.bend_radius.setText(self._display_radius)
-        self.k_factor.setText(f"{rule['k_factor']:.12g}" if 'k_factor' in rule else '')
-        self.rule_name.setText(initial['rule']['name'] if initial else SHEET_RULE_PRESETS[0][0])
+        rule=initial['rule'] if initial else {'name':SHEET_RULE_PRESETS[0][0],'thickness':SHEET_RULE_PRESETS[0][1]}
+        self.set_rule_controls(rule)
+        for field in self.relief_fields.values():
+            field.textChanged.connect(self.invalidate)
+        self.relief_mode.currentIndexChanged.connect(self.update_relief)
         self.orientation.setCurrentIndex(self.orientation.findData(initial['orientation'] if initial else 'normal'))
         self.preset.setCurrentIndex(0 if initial else 1)
         self.preset.currentIndexChanged.connect(self._select_preset)
@@ -79,6 +112,42 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
         self.bend_radius.textChanged.connect(self.invalidate)
         self.k_factor.textChanged.connect(self.invalidate)
         self.orientation.currentIndexChanged.connect(self.invalidate)
+
+    def update_relief(self,*_):
+        for field in self.relief_fields.values():
+            self.rule_form.setRowVisible(field,self.relief_mode.currentData()!='none')
+        self.invalidate()
+
+    def set_rule_controls(self,data):
+        rule=SheetRule.load(data).data()
+        controls=(self.rule_name,self.thickness,self.bend_radius,self.k_factor,self.relief_mode,*self.relief_fields.values())
+        blockers=[QtCore.QSignalBlocker(widget) for widget in controls]
+        try:
+            self._raw_thickness=rule['thickness']
+            self._display_thickness=self.format_thickness(self._raw_thickness)
+            self.thickness.setText(self._display_thickness)
+            self.rule_name.setText(rule['name'])
+            self._raw_radius=rule.get('bend_radius')
+            self._display_radius=self.format_thickness(self._raw_radius) if self._raw_radius is not None else ''
+            self.bend_radius.setText(self._display_radius)
+            self.k_factor.setText(f"{rule['k_factor']:.12g}" if 'k_factor' in rule else '')
+            recipe=rule.get(RULE_BEND_RELIEF,{})
+            self.relief_mode.setCurrentIndex(self.relief_mode.findData(recipe.get('mode','none')))
+            self._raw_relief={key:recipe.get(key,2.) for key in self.relief_fields}
+            self._display_relief={key:self.format_thickness(value) for key,value in self._raw_relief.items()}
+            for key,field in self.relief_fields.items():
+                field.setText(self._display_relief[key])
+        finally:
+            for blocker in blockers:
+                blocker.unblock()
+        self.update_relief()
+
+    def copy_design_rule(self):
+        if (rule:=self._existing_rules.get(self.existing_rule.currentData())) is None:
+            return
+        with QtCore.QSignalBlocker(self.preset):
+            self.preset.setCurrentIndex(0)
+        self.set_rule_controls(rule)
 
     def format_thickness(self, value):
         if type(value) in (float, int):
@@ -131,6 +200,20 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
                     rule['k_factor'] = float(factor.replace(',', '.'))
                 except ValueError as exc:
                     raise ValueError('K-factor must be between 0 and 1.') from exc
+            mode=self.relief_mode.currentData()
+            if mode!='none':
+                recipe={'mode':mode}
+                for key,field in self.relief_fields.items():
+                    value=field.text().strip()
+                    if value==self._display_relief[key]:
+                        recipe[key]=self._raw_relief[key]
+                        continue
+                    try:
+                        value=str(float(value.replace(',','.')))
+                    except ValueError:
+                        pass
+                    recipe[key]=length_expression(value,self.unit)
+                rule[RULE_BEND_RELIEF]=recipe
             values = (rule, self.orientation.currentData())
             if self.candidate is not None and values == self._accepted_values:
                 return True
@@ -217,8 +300,9 @@ def open_sheet_base_flange(owner, *, edit_id=None):
             preview_actor.UseBoundsOff()
         plotter.render()
 
-    dialog = SheetBaseFlangeDialog(source.name, manager.document_units, candidate, preview,
-                                  parent=owner.window, initial=initial, translate=translate)
+    prior_rules=earlier_sheet_rules(graph,graph.features.index(editing) if editing is not None else None)
+    dialog=SheetBaseFlangeDialog(source.name,manager.document_units,candidate,preview,
+                                parent=owner.window,initial=initial,saved_rules=prior_rules,translate=translate)
     try:
         if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
             return False

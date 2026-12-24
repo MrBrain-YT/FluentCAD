@@ -78,6 +78,7 @@ class SketchRedefinition:
     origin_plane: str | None = None
     in_plane_shift: bool = False
     advanced_datum: AdvancedDatum | None = None
+    reprojected_origin_guides: int = 0
 
 
 class SketchFrameChange:
@@ -579,7 +580,8 @@ def _match_profiles(before, after):
     return ((face, profiles[key]) for key, face in zip(old_keys, before.profiles))
 
 
-def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
+def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False,
+                       moved_points=frozenset(), moved_guides=frozenset()):
     from UI.model.sketch_curve_identity import same_native_planar_curve
 
     stationary = {name: edge for name, edge in new.spatial_edges}
@@ -594,14 +596,17 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
         if (a.points.keys() != b.points.keys() or a.radii != b.radii
                 or a.degrees_of_freedom != b.degrees_of_freedom or a.status != b.status
                 or a.movable_points != b.movable_points or a.movable_radii != b.movable_radii
-                or any(not np.allclose(point, b.points[name], rtol=0., atol=1.e-9) for name, point in a.points.items())):
+                or any(not np.allclose(point, b.points[name], rtol=0., atol=1.e-9)
+                       for name, point in a.points.items() if name not in moved_points)):
             return False
     for group in ('projectable_curves', 'linked_edges', 'detached_edges', 'offset_edges', 'corner_edges',
                   'mirror_edges', 'pattern_edges', 'inline_spatial_edges'):
         if reprojecting and group == 'linked_edges':
             continue
         original, moved = (tuple((name, edge) for name, edge in getattr(sketch, group)
-                                 if group != 'detached_edges' or name not in fixed) for sketch in (old, new))
+                                 if (group != 'detached_edges' or name not in fixed)
+                                 and (group != 'projectable_curves' or name not in moved_guides))
+                           for sketch in (old, new))
         if not _same_curves(original, moved, transform):
             return False
     for group in ('linked_points', 'detached_points'):
@@ -629,7 +634,9 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
 
 def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, allow_reproject=False,
                           allow_placements=False, allow_coplanar=False):
-    from UI.model.sketch_plane_reprojection import review_live_reprojection, review_resized_extrusion
+    from UI.model.sketch_plane_reprojection import (
+        review_live_reprojection, review_projected_origin_guides, review_resized_extrusion,
+    )
     from UI.model.sketch_reprojected_moves import review_placement
     steps, _, sketch, source = _named_sketch(graph, sketch_id)
     choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient, allow_coplanar=allow_coplanar)
@@ -656,9 +663,12 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
     changed = candidate.results[sketch_id]
     transform = SketchFrameChange(source, changed.plane)
     review = None
+    moved_guides = frozenset()
     strict = _same_local_sketch(original, changed, transform, fixed)
     if not strict and allow_reproject and (original.linked_edges or original.linked_points):
-        if not _same_local_sketch(original, changed, transform, fixed, reprojecting=True):
+        moved_points, moved_guides = review_projected_origin_guides(original, changed, sketch.parameters)
+        if not _same_local_sketch(original, changed, transform, fixed, reprojecting=True,
+                                  moved_points=moved_points, moved_guides=moved_guides):
             raise ValueError('Reprojecting would change native sketch geometry, constraints, or profile identities.')
         review = review_live_reprojection(original, changed, sketch, candidate.feature_step(sketch_id),
                                           transform, _same_curves, _same_moved_geometry)
@@ -716,4 +726,4 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                               () if review is None else review.link_ids, tuple(resized), tuple(moves),spatial,
                               tuple(step.name for step in sweeps),tuple(step.name for step in revolutions),
                               tuple(step.name for step in pipes),tuple(step.id for step in (*sweeps,*revolutions,*pipes)),
-                              in_plane_shift=transform.in_plane_shift)
+                              in_plane_shift=transform.in_plane_shift, reprojected_origin_guides=len(moved_guides))

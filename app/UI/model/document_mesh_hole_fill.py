@@ -95,30 +95,57 @@ def reduce_planar_mesh_group_copy(source, group, *, cancelled=None):
 
 
 def _retriangulate_group(source, group, *, flatten, cancelled):
+    if type(group) is not int or not 0 <= group < source.group_count:
+        raise ValueError('Choose one existing face group.')
+    if source.geometry.triangle_count > MAX_FILL_TRIANGLES:
+        raise ValueError('Erase and Fill supports up to 25,000 mesh triangles.')
+    if cancelled is not None and cancelled():
+        return None
+    mask = source.group_labels == group
+    if flatten and mask.all():
+        raise ValueError('Select fewer than all face groups.')
+    return _retriangulate_region(source, mask, group, flatten=flatten, cancelled=cancelled)
+
+
+def erase_fill_mesh_faces_copy(source, face_ids, *, cancelled=None):
+    """Replace only the selected indexed disk; leave source and exterior faces intact."""
+    if cancelled is not None and cancelled():
+        return None
+    size = source.geometry.triangle_count
+    if size > MAX_FILL_TRIANGLES:
+        raise ValueError('Erase and Fill supports up to 25,000 mesh triangles.')
+    if (type(face_ids) is not tuple or not 0 < len(face_ids) < size
+            or any(type(index) is not int or not 0 <= index < size for index in face_ids)
+            or len(set(face_ids)) != len(face_ids)):
+        raise ValueError('Choose distinct mesh faces, but not the entire mesh.')
+    mask = np.zeros(size, dtype=bool)
+    mask[np.asarray(face_ids, dtype=np.intp)] = True
+    group = None
+    if source.face_groups:
+        selected = np.unique(source.group_labels[mask])
+        group = int(selected[0]) if len(selected) == 1 else source.group_count
+    return _retriangulate_region(source, mask, group, flatten=True, cancelled=cancelled, explicit=True)
+
+
+def _retriangulate_region(source, mask, cap_group, *, flatten, cancelled, explicit=False):
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from UI.model.document_mesh_groups import _paired_faces
 
-    if type(group) is not int or not 0 <= group < source.group_count:
-        raise ValueError('Choose one existing face group.')
     original = source.geometry
-    if original.triangle_count > MAX_FILL_TRIANGLES:
-        raise ValueError('Erase and Fill supports up to 25,000 mesh triangles.')
     if cancelled is not None and cancelled():
         return None
     report = diagnose_mesh(original)
     if (report.non_manifold_edges or report.inconsistent_edges or report.degenerate_faces
             or report.duplicate_faces or report.coincident_vertices):
         raise ValueError('Repair invalid edges, winding, or faces before filling mesh openings.')
-    mask = source.group_labels == group
-    if flatten and mask.all():
-        raise ValueError('Select fewer than all face groups.')
     selected, retained = original.faces[mask], original.faces[~mask]
     count = len(selected)
     left, right = _paired_faces(selected, original.point_count)
     links = coo_matrix((np.ones(len(left)), (left, right)), shape=(count, count)).tocsr()
     if connected_components(links, directed=False, return_labels=False) != 1:
-        raise ValueError('Erase and Fill needs a single connected face group.')
+        raise ValueError('Select a single edge-connected mesh patch.' if explicit
+                         else 'Erase and Fill needs a single connected face group.')
 
     from UI.model.document_mesh_cap import _one_loop
 
@@ -188,5 +215,13 @@ def _retriangulate_group(source, group, *, flatten, cancelled):
     if (final_boundary != original_edges or after.non_manifold_edges or after.inconsistent_edges
             or after.degenerate_faces or after.duplicate_faces):
         raise ValueError('The new cap did not preserve the exact boundary seams.')
-    labels = np.r_[source.group_labels[~mask], np.full(len(cap), group, dtype='<u4')]
-    return None if cancelled is not None and cancelled() else (geometry, labels.astype('<u4', copy=False).tobytes())
+    if cancelled is not None and cancelled():
+        return None
+    if cap_group is None:
+        return geometry, b''
+    labels = np.r_[source.group_labels[~mask], np.full(len(cap), cap_group, dtype='<u4')]
+    if explicit:
+        # Completely erased labels disappear; preserve the relative order and
+        # exact partition of every surviving label, with a mixed cap last.
+        _, labels = np.unique(labels, return_inverse=True)
+    return geometry, labels.astype('<u4', copy=False).tobytes()

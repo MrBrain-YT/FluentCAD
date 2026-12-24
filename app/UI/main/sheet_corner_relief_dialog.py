@@ -5,7 +5,8 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.external_component_commands import _document_context
 from UI.main.move_display_preview import MoveDisplayPreview
-from UI.main.panel_inputs import run_viewport_tool
+from UI.main.panel_inputs import PanelInputs,run_viewport_tool
+from UI.main.sheet_corner_scene_pick import SheetCornerScenePick
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature, RebuildError
@@ -57,7 +58,25 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     for key in CORNER_RELIEF_CORNERS:
         corner.addItem(key.replace('/', ' / '), key)
     corner.setCurrentIndex(corner.findData(args.get('corner', 'x-max/y-max')))
-    layout.addRow(tr('Corner in sketch coordinates'), corner)
+    picker_button=QtWidgets.QPushButton(tr('Pick two outside edges'))
+    picker_button.setObjectName('sheetCornerPickEdges')
+    picker_button.setCheckable(True)
+    hosted=getattr(owner,'panel_inputs',None)
+    view=manager.plotter
+    main_actor=view.actors.get('main_part') if view is not None else None
+    can_pick=(editing is None and isinstance(hosted,PanelInputs) and isinstance(view,QtWidgets.QWidget)
+              and main_actor is not None and main_actor.GetVisibility()
+              and getattr(manager,'operation_scene_click',None) is None)
+    if can_pick:
+        corner_row=QtWidgets.QHBoxLayout()
+        corner_row.addWidget(corner,1)
+        corner_row.addWidget(picker_button)
+        layout.addRow(tr('Corner in sketch coordinates'),corner_row)
+    else:
+        picker_button.setParent(dialog)
+        picker_button.hide()
+        layout.addRow(tr('Corner in sketch coordinates'),corner)
+
     direction = QtWidgets.QComboBox()
     direction.setObjectName('sheetCornerReliefDirection')
     for key in ('positive', 'negative'):
@@ -191,8 +210,54 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
             manager.refresh_camera_clipping()
             manager.plotter.render()
 
+    corner_pick=None
+    if can_pick:
+        target=manager.current_part.solids()[prefix.body_names[base.id].index(target_id)]
+        corner_pick=SheetCornerScenePick(manager,target,prefix.results[base.input_id],base.parameters)
+
+    def arm_picker(checked):
+        if corner_pick is None:
+            return
+        if checked:
+            invalidate()
+            message.setText(tr('Pick the first visible outside edge of the flat sheet.'))
+        else:
+            corner_pick.clear()
+            message.clear()
+
+    def pick_scene_corner():
+        if hosted.active_dialog is not dialog or not picker_button.isChecked():
+            return False
+        if not intact():
+            dialog.reject()
+            return True
+        meshes=getattr(owner,'mesh_scene',None)
+        surfaces=getattr(owner,'surface_body_scene',None)
+        occluders=tuple(actor for scene in (meshes,surfaces) if scene is not None for actor in scene.actors.values())
+        hit=corner_pick.hit(occluders)
+        if hit is None:
+            message.setText(tr('Choose one visible full straight outside edge of the selected sheet.'))
+            return True
+        try:
+            key=corner_pick.choose(*hit)
+        except ValueError as error:
+            message.setText(tr(str(error)))
+            return True
+        if key is None:
+            message.setText(tr('Pick the second outside edge, perpendicular to the first.'))
+        else:
+            picker_button.setChecked(False)
+            corner.setCurrentIndex(corner.findData(key))
+        return True
+
+    picker_button.toggled.connect(arm_picker)
+    corner.currentIndexChanged.connect(lambda _:picker_button.setChecked(False))
+
     def build(show):
-        nonlocal candidate, preview_active
+        nonlocal candidate,preview_active
+        if picker_button.isChecked():
+            message.setText(tr('Finish choosing both outside edges or turn off edge picking.'))
+            return False
         invalidate()
         try:
             if not intact():
@@ -266,9 +331,18 @@ def open_sheet_corner_relief(owner, *, edit_id=None):
     preview_button.clicked.connect(lambda: build(True))
     buttons.accepted.connect(lambda: dialog.accept() if build(False) else None)
     buttons.rejected.connect(dialog.reject)
+    was_locked=manager.interaction_locked
     try:
-        approved = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+        if can_pick:
+            manager.interaction_locked=True
+            manager.operation_scene_click=pick_scene_corner
+        approved=run_viewport_tool(owner,dialog)==QtWidgets.QDialog.Accepted
     finally:
+        if can_pick and manager.operation_scene_click is pick_scene_corner:
+            manager.operation_scene_click=None
+            manager.interaction_locked=was_locked
+        if corner_pick is not None:
+            corner_pick.clear()
         if preview_active:
             clear()
             manager.refresh_camera_clipping()

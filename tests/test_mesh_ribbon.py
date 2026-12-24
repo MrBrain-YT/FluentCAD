@@ -731,7 +731,13 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
                          ['Create', 'Inspect', 'Prepare', 'Modify', 'Export'])
         exposed = [key for group in groups for key in group.buttons]
         self.assertEqual(len(exposed), len(set(exposed)))
-        self.assertEqual(len(exposed), 41)
+        self.assertEqual(len(exposed), 44)
+        self.assertIn('mesh_convert_faceted_surface', groups[3].buttons)
+        self.assertIn('mesh_smooth_faces', groups[3].buttons)
+        self.assertFalse(groups[3].buttons['mesh_smooth_faces'].isEnabled())
+        self.assertIn('mesh_erase_fill_faces', groups[3].buttons)
+        self.assertIn('mesh_erase_fill_group', groups[3].buttons)
+        self.assertFalse(groups[3].buttons['mesh_erase_fill_faces'].isEnabled())
         self.assertTrue({'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_fit_analytic_tube',
                          'mesh_erase_fill_group', 'mesh_export_obj', 'mesh_export_native_stl', 'mesh_convert_prismatic',
                          'mesh_display_groups', 'mesh_inspect_groups', 'mesh_batch_repair', 'mesh_boolean', 'mesh_export_native_3mf', 'mesh_compare', 'mesh_thickness', 'mesh_section_stack', 'mesh_reconstruct_batch', 'mesh_footprint'} <= set(exposed))

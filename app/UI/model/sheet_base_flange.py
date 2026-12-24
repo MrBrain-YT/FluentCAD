@@ -6,10 +6,14 @@ import math
 import build123d as cad
 
 from UI.model.solid_operations import combine_solid
+from UI.model.sheet_bend_relief import RELIEF_DEPTH,RELIEF_MODE,RELIEF_WIDTH
 from UI.model.surface_body import patch_planar_profile
 
 
 BASE_FLANGE_KIND = 'sheet_base_flange'
+RULE_BEND_RELIEF='bend_relief'
+RULE_BEND_RELIEF_ARCHIVE=610
+_RELIEF_DIMENSION_ERROR='Default relief width and depth must be between 0.00001 and 10000 mm.'
 # Nominal examples, not recommendations for a fabrication job.
 SHEET_RULE_PRESETS = (
     ('Steel · 1 mm', 1.),
@@ -21,16 +25,48 @@ SHEET_ORIENTATIONS = ('normal', 'reverse', 'center')
 
 
 @dataclass(frozen=True)
+class SheetReliefRecipe:
+    mode: str
+    width: str | float
+    depth: str | float
+
+    @classmethod
+    def load(cls,data):
+        if not isinstance(data,dict) or set(data)!={'mode','width','depth'} or data['mode'] not in ('straight','rounded'):
+            raise ValueError('Choose a straight or rounded default bend relief with width and depth.')
+        for value in (data['width'],data['depth']):
+            if (type(value) not in (int,float,str)
+                    or type(value) is str and (not value.strip() or len(value)>256 or not value.isprintable())
+                    or type(value) in (int,float) and not 1.e-5<=value<=10000.):
+                raise ValueError(_RELIEF_DIMENSION_ERROR)
+        return cls(data['mode'],data['width'],data['depth'])
+
+    def data(self):
+        return {'mode':self.mode,'width':self.width,'depth':self.depth}
+
+    def check_lengths(self,number):
+        if any(not 1.e-5<=number(value)<=10000. for value in (self.width,self.depth)):
+            raise ValueError(_RELIEF_DIMENSION_ERROR)
+
+    def edge_defaults(self):
+        values={RELIEF_WIDTH:self.width,RELIEF_DEPTH:self.depth}
+        if self.mode=='rounded':
+            values[RELIEF_MODE]=self.mode
+        return values
+
+
+@dataclass(frozen=True)
 class SheetRule:
     name: str
     thickness: str | float
     bend_radius: str | float | None = None
     k_factor: float | None = None
+    relief: SheetReliefRecipe | None = None
 
     @classmethod
     def load(cls, data):
         required = {'name', 'thickness'}
-        if not isinstance(data, dict) or not required <= data.keys() <= required | {'bend_radius', 'k_factor'}:
+        if not isinstance(data, dict) or not required <= data.keys() <= required | {'bend_radius','k_factor',RULE_BEND_RELIEF}:
             raise ValueError('A sheet metal rule needs a name and a thickness.')
         name, thickness = data['name'], data['thickness']
         if (not isinstance(name, str) or not name.strip() or len(name) > 80
@@ -47,7 +83,8 @@ class SheetRule:
             raise ValueError('Enter a default bend radius between 0.00001 and 10000 mm.')
         if 'k_factor' in data and (type(factor) not in (int, float) or not 0. <= factor <= 1.):
             raise ValueError('K-factor must be between 0 and 1.')
-        return cls(name.strip(), thickness, radius, float(factor) if factor is not None else None)
+        relief=SheetReliefRecipe.load(data[RULE_BEND_RELIEF]) if RULE_BEND_RELIEF in data else None
+        return cls(name.strip(),thickness,radius,float(factor) if factor is not None else None,relief)
 
     def data(self):
         data = {'name': self.name, 'thickness': self.thickness}
@@ -55,7 +92,29 @@ class SheetRule:
             data['bend_radius'] = self.bend_radius
         if self.k_factor is not None:
             data['k_factor'] = self.k_factor
+        if self.relief is not None:
+            data[RULE_BEND_RELIEF]=self.relief.data()
         return data
+
+
+def sheet_rule_flange_defaults(data,*,include_relief=True):
+    rule=SheetRule.load(data)
+    initial={'radius':rule.bend_radius} if rule.bend_radius is not None else {}
+    if include_relief and rule.relief is not None:
+        initial.update(rule.relief.edge_defaults())
+    return initial
+
+
+def earlier_sheet_rules(graph,step=None):
+    """Reusable independent snapshots from evaluated Base Flanges before this edit."""
+    prefix=graph.features if step is None else graph.features[:step]
+    rules=[]
+    for number,feature in enumerate(prefix,1):
+        if feature.kind!=BASE_FLANGE_KIND or feature.suppressed or feature.id not in graph.results:
+            continue
+        rule=SheetRule.load(feature.parameters['rule']).data()
+        rules.append((feature.id,number,feature.name,rule))
+    return tuple(reversed(rules))
 
 
 def flange_parameters(profile_key, base_id, rule, orientation):
@@ -75,6 +134,8 @@ def build_base_flange(source, args, base, number):
     rule = settings['rule']
     if 'bend_radius' in rule and not 1.e-5 <= number(rule['bend_radius']) <= 10000.:
         raise ValueError('Enter a default bend radius between 0.00001 and 10000 mm.')
+    if RULE_BEND_RELIEF in rule:
+        SheetReliefRecipe.load(rule[RULE_BEND_RELIEF]).check_lengths(number)
     thickness = number(rule['thickness'])
     if not 1e-5 <= thickness <= 1000.:
         raise ValueError('Sheet thickness must be between 0.00001 and 1000 mm.')

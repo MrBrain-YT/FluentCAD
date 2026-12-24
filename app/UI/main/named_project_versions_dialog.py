@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.document_tabs import Document
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.panel_inputs import run_viewport_tool
+from UI.model.named_version_comparison import compare_named_version
 from UI.model.named_project_versions import (
     list_named_versions, load_named_version, project_revision, promote_named_version as promote_local,
     save_named_version as archive_version,
@@ -67,13 +68,14 @@ def save_named_version(owner):
 
 class NamedVersionPicker(QtWidgets.QDialog):
     """A read-only local history display. Selection never opens a file."""
-    def __init__(self, path, versions, title, prompt, tr, parent=None):
+    def __init__(self, path, versions, title, prompt, tr, parent=None, *, compare=None):
         super().__init__(parent)
         self.setObjectName('localProjectVersionHistory')
         self.setProperty('anchorUnderCube', True)
         self.setWindowTitle(tr(title))
         self.versions = tuple(versions)
         self.tr_text = tr
+        self.compare = compare
         layout = QtWidgets.QVBoxLayout(self)
         heading = QtWidgets.QLabel(tr(prompt))
         heading.setWordWrap(True)
@@ -100,8 +102,26 @@ class NamedVersionPicker(QtWidgets.QDialog):
         self.details.setTextFormat(QtCore.Qt.PlainText)
         self.details.setWordWrap(True)
         layout.addWidget(self.details)
+        self.comparison_summary = QtWidgets.QLabel()
+        self.comparison_summary.setObjectName('localVersionComparisonSummary')
+        self.comparison_summary.setTextFormat(QtCore.Qt.PlainText)
+        self.comparison_summary.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.comparison_summary.setWordWrap(True)
+        self.comparison_summary.hide()
+        layout.addWidget(self.comparison_summary)
+        self.comparison_rows = QtWidgets.QListWidget()
+        self.comparison_rows.setObjectName('localVersionComparisonRows')
+        self.comparison_rows.setAccessibleName(tr('Changed Timeline steps'))
+        self.comparison_rows.setMaximumHeight(150)
+        self.comparison_rows.hide()
+        layout.addWidget(self.comparison_rows)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.use = buttons.addButton(tr('Select Version'), QtWidgets.QDialogButtonBox.AcceptRole)
+        self.compare_button = None
+        if self.compare is not None:
+            self.compare_button = buttons.addButton(tr('Compare with saved project'), QtWidgets.QDialogButtonBox.ActionRole)
+            self.compare_button.setObjectName('compareNamedProjectVersion')
+            self.compare_button.clicked.connect(self.show_comparison)
         self.use.setAutoDefault(False)
         cancel = buttons.button(QtWidgets.QDialogButtonBox.Cancel)
         cancel.setDefault(True)
@@ -139,12 +159,62 @@ class NamedVersionPicker(QtWidgets.QDialog):
     def update_details(self, *_):
         version = self.selection
         self.use.setEnabled(version is not None)
+        if self.compare_button is not None:
+            self.compare_button.setEnabled(version is not None)
+        self.comparison_summary.clear()
+        self.comparison_summary.hide()
+        self.comparison_rows.clear()
+        self.comparison_rows.hide()
         if version is None:
             self.details.setText(self.tr_text('Select a version to see its size.') if self.rows.count()
                                  else self.tr_text('No matching versions.'))
             return
         size = QtCore.QLocale().formattedDataSize(version.stamp[2])
         self.details.setText(self.tr_text('Saved snapshot · {size}').format(size=size))
+
+    def show_comparison(self):
+        version = self.selection
+        if self.compare is None or version is None:
+            return
+        tr = self.tr_text
+        self.comparison_rows.clear()
+        self.comparison_rows.hide()
+        try:
+            difference = self.compare(version)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.comparison_summary.setText(tr(str(exc)))
+            self.comparison_summary.show()
+            return
+        summary = [tr('Compared with the project saved on disk, not unsaved edits.')]
+        if difference.steps is not None:
+            counts = {key: sum(row.state == key for row in difference.steps) for key in ('added', 'removed', 'edited')}
+            summary.append(tr('Since this version: {added} added, {removed} removed, {edited} edited.').format(**counts))
+            if difference.order_changed:
+                summary.append(tr('The order of shared Timeline steps changed.'))
+            summary.append(tr('Changed parameter records: {count}').format(count=difference.parameter_count))
+            labels = {'added': 'Added', 'edited': 'Edited', 'removed': 'Removed'}
+            for row in difference.steps[:50]:
+                def label(step):
+                    return tr('Not present') if step is None else f'{step.position}. {step.name}'
+                self.comparison_rows.addItem(tr('{change}: {old} → {current}').format(
+                    change=tr(labels[row.state]), old=label(row.old), current=label(row.current)))
+            if len(difference.steps) > 50:
+                summary.append(tr('Showing the first 50 changed steps.'))
+            self.comparison_rows.setVisible(bool(difference.steps))
+        else:
+            summary.append(tr('A saved parametric Timeline is unavailable on one or both sides.'))
+        summary.append(tr({'same': 'Stored solid data matches byte for byte.',
+                           'different': 'Stored solid data differs.',
+                           'absent': 'Neither snapshot has a stored solid.',
+                           'not_compared': 'Stored solid data exceeds the comparison limit.'}[difference.shape]))
+        categories = [tr(label) for changed, label in ((difference.display_changed, 'View and display settings'),
+                      (difference.mesh_records_changed, 'Embedded mesh records'),
+                      (difference.references_changed, 'Saved planes or canvas'),
+                      (difference.materials_changed, 'Body material assignments')) if changed]
+        if categories:
+            summary.append(tr('Other changed records: {categories}').format(categories=', '.join(categories)))
+        self.comparison_summary.setText('\n'.join(summary))
+        self.comparison_summary.show()
 
     def accept(self):
         if self.selection is not None:
@@ -159,7 +229,27 @@ def _pick_version(owner, active, title, prompt):
     if not versions:
         owner.report_status(tr('This project has no local named versions.'))
         return None
-    picker = NamedVersionPicker(path, versions, title, prompt, tr, owner.window)
+    manager = getattr(owner, 'action_manager', None)
+
+    def comparison_context_current():
+        panel = getattr(owner.panel_inputs, 'active_dialog', None)
+        if panel is None:
+            return _unchanged(owner, docs, document, path, fingerprint)
+        # A hosted read-only picker intentionally blocks other document actions.
+        # It is valid here only when this picker still owns that exact panel.
+        return (panel is picker and owner.documents is docs and docs.current is document
+                and getattr(owner, 'action_manager', None) is manager and document.path == str(path)
+                and owner.document_fingerprint() == fingerprint)
+
+    def compare(version):
+        if not comparison_context_current():
+            raise ValueError('The project or version changed; reopen Named Versions.')
+        result = compare_named_version(path, version, stamp)
+        if not comparison_context_current():
+            raise ValueError('The project or version changed; reopen Named Versions.')
+        return result
+
+    picker = NamedVersionPicker(path, versions, title, prompt, tr, owner.window, compare=compare)
     try:
         version = picker.selection if run_viewport_tool(owner, picker) == QtWidgets.QDialog.Accepted else None
     finally:

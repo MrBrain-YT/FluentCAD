@@ -9,6 +9,7 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_mesh_axial import MeshFitDeviationError, fit_axial_mesh
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES
 from UI.model.document_mesh_cone import fit_conical_mesh
+from UI.model.document_mesh_reconstruction import AutomaticMeshFit,fit_automatic_mesh
 from UI.model.document_mesh_prism_fit import fit_prism_mesh
 from UI.model.document_mesh_polygonal_prism import fit_polygonal_prism
 from UI.model.document_mesh_planar_regions import fit_planar_regions
@@ -46,6 +47,7 @@ class MeshPrismaticOptions(QtWidgets.QDialog):
         self.mode.addItem(translate('Orthogonal regions (fit within tolerance)'), 'orthogonal_regions')
         self.mode.addItem(translate('Planar regions by mesh face groups'), 'grouped_planar_regions')
         self.mode.addItem(translate('Fit planar face groups within tolerance'), 'fit_group_planes')
+        self.mode.addItem(translate('Automatic (verified fit)'), 'automatic')
         layout.addRow(translate('Analytic shape'), self.mode)
         info = QtWidgets.QLabel(self)
         info.setTextFormat(QtCore.Qt.PlainText)
@@ -62,6 +64,7 @@ class MeshPrismaticOptions(QtWidgets.QDialog):
             'Fit near-orthogonal planar supports with at most two degrees of normal deviation. Review the maximum vertex displacement before creating a solid.',
             'Preserve authored mesh face-group boundaries as native face boundaries. Physical creases and disconnected regions remain separate.',
             'Fit each connected source group to one near-planar surface, with arbitrary stable crease angles and a verified displacement limit.',
+            'Try supported analytic shapes and review the first verified fit. Does not convert to a faceted solid.',
         )
         if source.geometry.triangle_count > MAX_FACETED_TRIANGLES:
             for index in range(self.mode.count()):
@@ -217,7 +220,8 @@ def convert_prismatic_mesh(commands):
         fit = {'axial': fit_axial_mesh, 'prism': fit_prism_mesh,
                'sphere': fit_spherical_mesh, 'cone': fit_conical_mesh, 'torus': fit_toroidal_mesh,
                'polygonal': fit_polygonal_prism, 'planar_regions': fit_planar_regions, 'orthogonal_regions': fit_orthogonal_regions,
-               'grouped_planar_regions':fit_grouped_planar_regions,'fit_group_planes':fit_group_planes}[mode]
+               'grouped_planar_regions':fit_grouped_planar_regions,'fit_group_planes':fit_group_planes,
+               'automatic':fit_automatic_mesh}[mode]
         def calculate(cancelled):
             try:
                 return fit(world_source, limit, cancelled=cancelled)
@@ -234,9 +238,17 @@ def convert_prismatic_mesh(commands):
             owner.report_status(text('Deviation bound {bound:.6g} {unit} exceeds tolerance {limit:.6g} {unit}.').format(
                 bound=candidate.bound / divisor, limit=candidate.limit / divisor, unit=units))
             return False
+        automatic=isinstance(candidate,AutomaticMeshFit)
+        if automatic:
+            mode,candidate=candidate.mode,candidate.fit
         summary = text('Verified surface deviation bound: {value:.6g} {unit}.').format(
             value=candidate.surface_bound / divisor, unit=units)
         details = _review_details(candidate, mode, text, units)
+        if automatic:
+            shape={'axial':'Axial solid or tube','prism':'Straight prism with optional round bores',
+                   'sphere':'Closed sphere','cone':'Cone with an apex','torus':'Closed ring torus',
+                   'polygonal':'Concave polygonal prism','planar_regions':'Planar regions (polyhedral solid)'}[mode]
+            summary=text('Automatic fit: {shape}.').format(shape=text(shape))+' '+summary
         geometry = b123d_to_pro_mesh(candidate.solid, .04, .15)
         preview = plotter.add_mesh(geometry, name=preview_name, color='#53c5c7', opacity=.62,
                                    pickable=False, reset_camera=False, render=False)

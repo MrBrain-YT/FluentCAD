@@ -4,6 +4,7 @@ from PySide6 import QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh_remesh import MAX_REMESH_TRIANGLES, MAX_SUBDIVISION_LEVEL
+from UI.model.mesh_export_quality import MAX_PLANAR_DIAGONAL_TRIANGLES
 
 
 class RemeshMeshCopyDialog(QtWidgets.QDialog):
@@ -33,6 +34,17 @@ class RemeshMeshCopyDialog(QtWidgets.QDialog):
         first = source.geometry.points
         self.limit.setValue(float(np.linalg.norm(np.ptp(first, axis=0))) / (4. * self.scale))
         layout.addRow(translate('Maximum edge length'), self.limit)
+        self.planar_quality=QtWidgets.QCheckBox(translate('Improve planar triangles'))
+        self.planar_quality.setObjectName('meshRemeshPlanarQuality')
+        self.planar_quality.setEnabled(source.geometry.triangle_count<=MAX_PLANAR_DIAGONAL_TRIANGLES)
+        layout.addRow(self.planar_quality)
+        budget=translate('The planar pass runs only if the result has at most 30,000 triangles.')
+        self.planar_quality.setToolTip(budget)
+        quality_note=QtWidgets.QLabel(translate('Replaces diagonals on flat areas without moving vertices or crossing face-group seams.')+' '+budget)
+        quality_note.setWordWrap(True)
+        quality_note.hide()
+        self.planar_quality.toggled.connect(quality_note.setVisible)
+        layout.addRow(quality_note)
         note = QtWidgets.QLabel(translate('Splits long edges without smoothing. Shared edges stay joined, and the original mesh is kept.'))
         note.setWordWrap(True)
         layout.addRow(note)

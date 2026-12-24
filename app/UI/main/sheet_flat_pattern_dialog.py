@@ -17,6 +17,7 @@ from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pa
                                          bend_table_destination_stamp, export_bend_table_csv,
                                          export_split_flat_pattern_dxf, split_flat_pattern_dxf_paths)
 
+from UI.model.sheet_flat_pattern_refresh import prepare_flat_pattern_refresh
 
 class FlatPatternView(QtWidgets.QWidget):
     def __init__(self, parent=None):
@@ -117,7 +118,7 @@ class FlatPatternView(QtWidgets.QWidget):
 
 
 class FlatPatternDialog(QtWidgets.QDialog):
-    def __init__(self, owner, spec, unit, translate, *, saved=None):
+    def __init__(self, owner, spec, unit, translate, *, saved=None, source_name=None, historical=False):
         super().__init__(owner.window)
         self.spec, self.unit, self.translate = spec, unit, translate
         self.action = 'export'
@@ -125,6 +126,16 @@ class FlatPatternDialog(QtWidgets.QDialog):
         self.setWindowTitle(translate('Flat Pattern Preview'))
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
+        if source_name is not None:
+            source = QtWidgets.QLabel(source_name)
+            source.setObjectName('sheetFlatPatternSource')
+            source.setTextFormat(QtCore.Qt.PlainText)
+            source.setWordWrap(True)
+            form.addRow(translate('Source sheet operation'), source)
+        if historical:
+            pinned = QtWidgets.QLabel(translate('This pattern follows the selected Timeline step, not the latest folded model.'))
+            pinned.setWordWrap(True)
+            form.addRow(pinned)
         self.k = QtWidgets.QDoubleSpinBox()
         self.k.setRange(0., 1.)
         self.k.setDecimals(4)
@@ -188,6 +199,7 @@ class FlatPatternDialog(QtWidgets.QDialog):
         self.accept()
 
     def save_pattern(self):
+        self.k.interpretText()
         self.action = 'save'
         self.accept()
 
@@ -261,8 +273,50 @@ def confirm_split_flat_export(owner, paths, tr):
         dialog.deleteLater()
 
 
+class FlatPatternRefreshDialog(QtWidgets.QDialog):
+    def __init__(self, owner, rows, tr, *, blocked=False):
+        super().__init__(owner.window)
+        self.setObjectName('sheetFlatPatternRefresh')
+        self.setWindowTitle(tr('Review Flat Pattern Update'))
+        self.setProperty('anchorUnderCube', True)
+        layout = QtWidgets.QVBoxLayout(self)
+        heading = QtWidgets.QLabel(tr(
+            'No patterns can be updated while a saved source is unavailable.' if blocked
+            else 'Only changed manufacturing results will be replaced. The folded model and exported files stay unchanged.'))
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        table = QtWidgets.QTableWidget(len(rows), 3)
+        table.setObjectName('sheetFlatPatternRefreshRows')
+        table.setHorizontalHeaderLabels([tr('Flat Pattern'), tr('Source sheet operation'), tr('Result')])
+        table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        table.setWordWrap(True)
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        for index, row in enumerate(rows):
+            source = (f'{row.source_timeline}. {row.source_name}' if row.source_timeline is not None
+                      else tr('The source sheet is unavailable.'))
+            if row.error is not None:
+                status = tr('Blocked: {error}').format(error=tr(row.error))
+            elif not row.delta.changed:
+                status = tr('Already current')
+            else:
+                types = [tr(label) for changed, label in ((row.delta.cut, 'Cut geometry'),
+                         (row.delta.bends, 'Bend guides'), (row.delta.manufacturing, 'Manufacturing dimensions')) if changed]
+                status = tr('Changed: {details}').format(details=', '.join(types))
+            for column, value in enumerate((f'{row.timeline}. {row.name}', source, status)):
+                table.setItem(index, column, QtWidgets.QTableWidgetItem(value))
+        table.resizeRowsToContents()
+        table.setMinimumSize(420, 160)
+        layout.addWidget(table)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close if blocked else
+                                            QtWidgets.QDialogButtonBox.Cancel | QtWidgets.QDialogButtonBox.Ok)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
 def update_saved_flat_patterns(owner):
-    """Refresh active developments atomically, without changing folded solids or history."""
+    """Compare all pinned blanks before replacing only changed cached results."""
     from UI.main.external_component_commands import _document_context, _translate
 
     tr = _translate(owner)
@@ -277,27 +331,40 @@ def update_saved_flat_patterns(owner):
         return False
     original = graph.to_data()
     results = graph.results
-    pending = {}
-    try:
-        for step in graph.features:
-            if step.kind != SHEET_FLAT_PATTERN_KIND or step.suppressed:
-                continue
-            if step.id not in results:
-                raise ValueError(graph.blocked.get(step.id, 'The source sheet is unavailable.'))
-            options = flat_pattern_parameters(**step.parameters)
-            pending[step.id] = flat_pattern_input(graph, step.input_id).develop(options['k'])
-        if not pending:
-            raise ValueError('There are no active saved flat patterns to update.')
-        if (owner.action_manager is not manager or not owner._direct_model_allowed()
-                or getattr(manager, 'active_component_occurrence', None) is not None
-                or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))
-                or graph.to_data() != original or graph.results is not results):
-            raise ValueError('The sheet changed. Reopen Update Flat Pattern.')
-        graph.results = {**results, **pending}
-    except (TypeError, ValueError, RuntimeError) as exc:
-        owner.report_status(tr('Flat pattern update failed: {error}').format(error=tr(str(exc))))
+    original_results = results.copy()
+    unit = manager.document_units
+    rows = prepare_flat_pattern_refresh(graph, flat_pattern_input)
+    changed = tuple(row for row in rows if row.delta is not None and row.delta.changed)
+    blocked = tuple(row for row in rows if row.error is not None)
+    if not rows:
+        owner.report_status(tr('There are no active saved flat patterns to update.'))
         return False
-    owner.report_status(tr('Flat patterns updated: {count}').format(count=len(pending)))
+    if not blocked and not changed:
+        owner.report_status(tr('Flat patterns already current: {count}').format(count=len(rows)))
+        return False
+    dialog = FlatPatternRefreshDialog(owner, rows, tr, blocked=bool(blocked))
+    try:
+        confirmed = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+    finally:
+        dialog.deleteLater()
+    if blocked:
+        first = blocked[0]
+        owner.report_status(tr('No flat patterns updated. Blocked ({count}): {pattern} · {error}').format(
+            count=len(blocked), pattern=f'{first.timeline}. {first.name}', error=tr(first.error)))
+        return False
+    if not confirmed:
+        return False
+    if (owner.action_manager is not manager or not owner._direct_model_allowed()
+            or getattr(manager, 'active_component_occurrence', None) is not None or unit != manager.document_units
+            or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))
+            or graph.to_data() != original or graph.results is not results
+            or results.keys() != original_results.keys()
+            or any(results[key] is not value for key, value in original_results.items())):
+        owner.report_status(tr('The sheet changed. Reopen Update Flat Pattern.'))
+        return False
+    graph.results = {**results, **{row.feature_id: row.rebuilt for row in changed}}
+    owner.report_status(tr('Flat patterns updated: {count} · Already current: {unchanged}').format(
+        count=len(changed), unchanged=len(rows)-len(changed)))
     return True
 
 
@@ -309,15 +376,25 @@ def open_flat_pattern(owner, *, edit_id=None):
     manager = owner.action_manager
     graph = manager.parametric_graph
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
-    feature = next((item for item in reversed(graph.features) if item.id == graph.latest_solid_id), None) if graph else None
-    if (getattr(manager, 'active_component_occurrence', None) is not None
-            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, *STRIP_SHEET_KINDS, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
+    if (graph is None or getattr(manager, 'active_component_occurrence', None) is not None
+            or graph.latest_solid is None or graph.latest_solid is not manager.current_part):
         owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
         return False
-    existing = next((item for item in reversed(graph.features)
-                     if item.input_id == feature.id and item.kind == SHEET_FLAT_PATTERN_KIND
-                     and not item.suppressed), None)
-    if edit_id is not None and (existing is None or existing.id != edit_id):
+
+    if edit_id is not None:
+        existing = graph.feature_step(edit_id)
+        if (existing is None or existing.kind != SHEET_FLAT_PATTERN_KIND or existing.suppressed
+                or existing.id not in graph.results):
+            owner.report_status(translate('The selected saved flat pattern is unavailable.'))
+            return False
+        feature = graph.feature_step(existing.input_id)
+    else:
+        feature = graph.feature_step(graph.latest_solid_id)
+        existing = next((item for item in reversed(graph.features)
+                         if item.input_id == graph.latest_solid_id and item.kind == SHEET_FLAT_PATTERN_KIND
+                         and not item.suppressed), None)
+    if (feature is None or feature.id not in graph.results or feature.suppressed
+            or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, *STRIP_SHEET_KINDS, REFOLD_KIND)):
         owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
         return False
     try:
@@ -327,15 +404,20 @@ def open_flat_pattern(owner, *, edit_id=None):
         return False
     original = graph.to_data()
     pin = _document_context(owner)
-    dialog = FlatPatternDialog(owner, spec, manager.document_units, translate,
-                               saved=existing.parameters if existing else None)
+    unit = manager.document_units
+    source_number = graph.features.index(feature) + 1
+    dialog = FlatPatternDialog(owner, spec, unit, translate, saved=existing.parameters if existing else None,
+                               source_name=f'{source_number}. {feature.name}',
+                               historical=feature.id != graph.latest_solid_id)
     try:
         if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
             return False
 
         def check_sheet():
             if (owner.action_manager is not manager or not owner._direct_model_allowed()
-                    or manager.current_part is not graph.latest_solid or graph.to_data() != original
+                    or getattr(manager, 'active_component_occurrence', None) is not None
+                    or manager.document_units != unit or manager.current_part is not graph.latest_solid
+                    or graph.to_data() != original
                     or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))):
                 raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
 
@@ -348,11 +430,14 @@ def open_flat_pattern(owner, *, edit_id=None):
                 saved = Feature.create(translate('Flat Pattern'), SHEET_FLAT_PATTERN_KIND, params, feature.id)
                 updated = graph.inserting(len(graph.features), [saved])
             else:
-                saved = Feature(existing.id, existing.name, existing.kind, params, existing.input_id)
-                updated = graph.replacing(saved)
+                saved = existing
+                updated = graph.with_flat_pattern_settings(existing.id, params)
             if updated.latest_solid is not manager.current_part:
                 raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
-            manager.install_parametric_graph(updated, allow_empty=True, preserve_camera=True)
+            if saved.id not in updated.results or graph.results.keys() - updated.results.keys():
+                raise ValueError('This change would break a later sheet operation.')
+            if manager.install_parametric_graph(updated, allow_empty=True, preserve_camera=True) is False:
+                return False
             owner.report_status(translate('Flat pattern saved and linked to its bend.'))
             return True
         as_table, split = dialog.action == 'bend_table', dialog.action == 'split'

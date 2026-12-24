@@ -4,7 +4,8 @@ from dataclasses import replace
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.move_display_preview import MoveDisplayPreview
-from UI.main.panel_inputs import run_viewport_tool
+from UI.main.mesh_cut_face_picker import mesh_cut_face_at_cursor
+from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
@@ -13,7 +14,8 @@ from UI.model.sheet_line_bend import LINE_BEND_KIND
 from UI.model.sheet_parallel_bends import (MIN_LEG, STRIP_SHEET_KINDS, bend_for_face, capture_strip_punch, parallel_spec_from_history,
                                            resolve_strip_punch, stationary_panel_for_face, strip_fold_frame)
 from UI.model.sheet_sketch_punch import CUT_SKETCH, fully_unfolded
-from UI.model.sheet_unfold import REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND
+from UI.model.sheet_unfold import (REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND, sheet_source_frame,
+                                   stationary_leg_for_face)
 
 TITLES = {UNFOLD_KIND: 'Unfold', UNFOLD_HOLE_KIND: 'Cut Unfolded Sheet', REFOLD_KIND: 'Refold'}
 
@@ -93,6 +95,8 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
 
     toggles = []
     picker = None
+    station_picker = None
+    station_witness = None
     if kind == UNFOLD_KIND:
         base = graph.feature_step(source.input_id)
         rule = base.parameters.get('rule', {}) if base is not None and base.kind == 'sheet_base_flange' else {}
@@ -142,6 +146,9 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
                 toggle.setObjectName(f'selectParallelBend_{index}')
                 toggles.append(toggle)
                 form.addRow(toggle)
+            def station_witness(face):
+                return stationary_panel_for_face(spec, face)
+
             info('Only checked bends unfold; the chosen panel stays in place.')
             info('You can preselect a broad panel face and cylindrical bend faces.')
 
@@ -155,6 +162,14 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
             stationary.setCurrentIndex(max(0, stationary.findData(initial.get('stationary', 'base'))))
             form.addRow(tr('Stationary leg'), stationary)
             info('Supported: one bend or hem on a rectangular sheet.')
+            if not editing and base is not None:
+                try:
+                    folded_frame = sheet_source_frame(base, source, graph.results, graph.values_for, .5)
+                except ValueError:
+                    folded_frame = None
+                if folded_frame is not None:
+                    def station_witness(face):
+                        return stationary_leg_for_face(folded_frame, face)
 
             def arguments():
                 return {'k': k.value(), 'stationary': stationary.currentData()}
@@ -254,9 +269,19 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
     def intact():
         return (owner.action_manager is manager and manager.parametric_graph is graph and manager.current_part is part
                 and getattr(owner, 'documents', None) is tabs and getattr(tabs, 'current', None) is tab
-                and manager.active_component_occurrence is None and graph.to_data() == revision)
+                and manager.active_component_occurrence is None and manager.document_units == unit
+                and graph.to_data() == revision)
 
     plotter = getattr(manager, 'plotter', None)
+    hosted = getattr(owner, 'panel_inputs', None)
+    actor = plotter.actors.get('main_part') if isinstance(plotter, QtWidgets.QWidget) else None
+    if (station_witness is not None and not editing and isinstance(hosted, PanelInputs)
+            and actor is not None and actor.GetVisibility() and manager.operation_scene_click is None):
+        target_faces = tuple(part.solids()[-1].faces())
+        station_picker = QtWidgets.QPushButton(tr('Pick stationary face in view'))
+        station_picker.setObjectName('sheetUnfoldPickStationary')
+        station_picker.setCheckable(True)
+        form.insertRow(form.getWidgetPosition(stationary)[0] + 1, station_picker)
     comparison = None
     preview_name = 'sheet-development-preview'
 
@@ -268,6 +293,44 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
             comparison = None
             if intact():
                 plotter.render()
+
+    station_prompt = 'Choose a visible broad face on a straight panel of this sheet.'
+
+    def arm_station(checked):
+        if checked:
+            clear_preview()
+            message.setText(tr(station_prompt))
+        else:
+            message.clear()
+
+    def pick_station():
+        if hosted.active_dialog is not dialog or not station_picker.isChecked():
+            return False
+        if not intact() or manager.plotter is not plotter:
+            dialog.reject()
+            return True
+        scenes = (getattr(owner, 'mesh_scene', None), getattr(owner, 'surface_body_scene', None))
+        occluders = tuple(actor for scene in scenes if scene is not None for actor in scene.actors.values())
+        try:
+            witness = mesh_cut_face_at_cursor(manager, occluders)
+            if witness.actor is not actor:
+                raise ValueError(station_prompt)
+            face = part.faces()[witness.index]
+            if not any(face.is_same(target_face) for target_face in target_faces):
+                raise ValueError(station_prompt)
+            index = stationary.findData(station_witness(face))
+            if index < 0:
+                raise ValueError(station_prompt)
+        except ValueError:
+            message.setText(tr(station_prompt))
+            return True
+        station_picker.setChecked(False)
+        stationary.setCurrentIndex(index)
+        return True
+
+    if station_picker is not None:
+        station_picker.toggled.connect(arm_station)
+        stationary.currentIndexChanged.connect(lambda _: station_picker.setChecked(False))
 
     def preview(new):
         nonlocal comparison
@@ -295,6 +358,8 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
 
     def build(show=False):
         nonlocal candidate
+        if station_picker is not None:
+            station_picker.setChecked(False)
         clear_preview()
         message.clear()
         try:
@@ -336,7 +401,17 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
     buttons.rejected.connect(dialog.reject)
     form.addRow(buttons)
     try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or not intact() or candidate is None:
+        try:
+            if station_picker is not None:
+                was_locked = manager.interaction_locked
+                manager.interaction_locked = True
+                manager.operation_scene_click = pick_station
+            accepted = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+        finally:
+            if station_picker is not None and manager.operation_scene_click is pick_station:
+                manager.operation_scene_click = None
+                manager.interaction_locked = was_locked
+        if not accepted or not intact() or candidate is None:
             return False
         if not owner._direct_model_allowed() or candidate.to_data() == revision:
             return False

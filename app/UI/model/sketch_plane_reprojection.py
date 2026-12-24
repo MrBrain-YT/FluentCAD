@@ -5,6 +5,9 @@ import math
 
 import build123d as cad
 
+from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT
+from UI.model.sketch_projection_curves import sketch_curve_name
+
 
 _SUPPORTED_LINKS = frozenset({'edge', 'vertex', 'sketch_curve', 'component_origin'})
 _CONICS = frozenset({cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE})
@@ -100,6 +103,65 @@ def _linked_review(old, new, old_links, new_links, transform, same_curves):
         if changed:
             changed_links.append(previous['id'])
     return tuple(changed_links), frozenset(changed_curves)
+
+
+def _mentions_point(value, point):
+    if isinstance(value, str):
+        return value == point
+    if isinstance(value, (tuple, list, dict)):
+        return any(_mentions_point(item, point) for item in
+                   (value.values() if isinstance(value, dict) else value))
+    return False
+
+
+def review_projected_origin_guides(old, new, params):
+    """Certify changes confined to independent construction line endpoints."""
+    before, after = old.constraint_status, new.constraint_status
+    if before is None or after is None or before.points.keys() != after.points.keys():
+        return frozenset(), frozenset()
+    changed = {name for name, pos in before.points.items() if math.dist(pos, after.points[name]) > 1.e-9}
+    if not changed:
+        return frozenset(), frozenset()
+    failure = 'Only independent construction lines may move with reprojected component origins.'
+    if any(params.get(group) for group in ('offsets', 'corners', 'mirrors', 'patterns')):
+        raise ValueError(failure)
+    source = dict(old.origin_snap_points)
+    target = dict(new.origin_snap_points)
+    old_curves, new_curves = dict(old.projectable_curves), dict(new.projectable_curves)
+    constraints = params.get('constraints', ())
+    entities = params['entities']
+    guides = set()
+    for endpoint in sorted(changed):
+        mentions = [entry for entry in constraints if _mentions_point(entry['entities'], endpoint)]
+        if (len(mentions) != 1 or mentions[0]['kind'] != PROJECTED_ORIGIN_COINCIDENT
+                or mentions[0]['entities'][0] != endpoint):
+            raise ValueError(failure)
+        identifier = mentions[0]['entities'][1]
+        if identifier not in source or identifier not in target:
+            raise ValueError('A construction endpoint cannot reproject from an unresolved component origin.')
+        indices = [index for index, entity in enumerate(entities) if _mentions_point(entity, endpoint)]
+        if len(indices) != 1:
+            raise ValueError(failure)
+        entity = entities[indices[0]]
+        endpoints = entity.get('points', ())
+        if (entity.get('type') != 'line' or entity.get('construction') is not True
+                or len(endpoints) != 2 or endpoint not in endpoints or any(name not in before.points for name in endpoints)
+                or set(entity) != {'type', 'points', 'construction'}):
+            raise ValueError(failure)
+        guide = sketch_curve_name(entity, 0)
+        for sketch, state, world, curves in ((old, before, source[identifier], old_curves),
+                                             (new, after, target[identifier], new_curves)):
+            projected = tuple(sketch.plane.to_local_coords(cad.Vector(world)))
+            edge = curves.get(guide)
+            if (abs(projected[2]) > _TOL or math.dist(projected[:2], state.points[endpoint]) > _TOL
+                    or edge is None or edge.geom_type != cad.GeomType.LINE or not _planar_result(edge, sketch.plane)):
+                raise ValueError(failure)
+            for station, name in enumerate(endpoints):
+                local = tuple(sketch.plane.to_local_coords(edge.position_at(station)))
+                if math.dist(local, (*state.points[name], 0.)) > _TOL:
+                    raise ValueError(failure)
+        guides.add(guide)
+    return frozenset(changed), frozenset(guides)
 
 
 def _boundary_tokens(profile_key):

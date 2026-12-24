@@ -182,6 +182,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                               if self.plan.fixed_curves else '')
                 if self.plan.reprojected_links:
                     summary = self.translate('Native geometry and constraints are retained; live links were reprojected.')
+                    if self.plan.reprojected_origin_guides:
+                        summary = self.translate(
+                            'Constraints retained. Construction lines following reprojected component origins: {count}.'
+                        ).format(count=self.plan.reprojected_origin_guides)
                     factor = LENGTH_UNITS[self.units] ** 3
                     for row in self.plan.resized_extrusions:
                         summary += ('\n' + self.translate('{name}: {old:.6g} → {new:.6g} {unit}³').format(

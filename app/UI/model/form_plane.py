@@ -316,6 +316,38 @@ def insert_local_knot(args, row, at, *, mode='exact'):
     return result
 
 
+def insert_form_local_edge(args, row, col, mode, fraction, *, insertion='exact'):
+    """Refine the clicked U segment using its original control-parameter interval."""
+    if mode != 'u_edge':
+        raise ValueError('Choose a single U cage edge for relative local insertion.')
+    if (type(fraction) not in (int,float) or not 0. < fraction < 1.
+            or {'local_row','global_knots','interior_point',*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys()):
+        raise ValueError('Relative local insertion needs a regular cage and a location between 0% and 100%.')
+    if insertion not in ('exact','simple'):
+        raise ValueError('Choose Exact or Simple insertion.')
+    original=form_chart(args)
+    (j,i),(other_j,other_i)=cage_selection(original,row,col,mode)
+    start,stop=(original.control_u_positions[j][i],original.control_u_positions[other_j][other_i])
+    at=float(start+fraction*(stop-start))
+    if (min(at-start,stop-at)<=MIN_KNOT_GAP
+            or min(abs(at-value) for value in original.u_knots)<=MIN_KNOT_GAP):
+        raise ValueError('The requested location is too close to an existing knot or row.')
+    result=insert_local_knot(args,j,at,mode=insertion)
+    chart=form_chart(result)
+    positions=chart.control_u_positions[j]
+    allowed=[index for index,value in enumerate(positions)
+             if 0<index<len(positions)-1 and start<value<stop]
+    if not allowed:
+        raise ValueError('No new local cage pole fits inside the selected edge interval.')
+    near=min(allowed,key=lambda index:abs(positions[index]-at))
+    equal=[index for index in allowed if abs(abs(positions[index]-at)-abs(positions[near]-at))<=1.e-12]
+    if len(equal)>1:
+        if i+1 not in equal:
+            raise ValueError('The new local cage pole is ambiguous in the selected interval.')
+        near=i+1
+    return result,(j,near)
+
+
 def slide_local_knot(args, at):
     from copy import deepcopy
 
@@ -450,24 +482,31 @@ def refine_form_cell(args,row,column,at_u=None,at_v=None):
     return result,(anchor[1],anchor[0])
 
 
-def slide_regular_form_edge(args, axis, index, fraction):
-    """Slide an interior cage row toward an adjacent row without changing knots."""
-    from copy import deepcopy
-
-    if (axis not in ('u', 'v') or type(fraction) not in (float, int) or not -.45 <= fraction <= .45
+def _regular_cage_for_slide(args, fraction):
+    if (type(fraction) not in (float, int) or not -.45 <= fraction <= .45
             or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys()):
         raise ValueError('Slide Edge needs a regular cage and a relative distance between −45% and 45%.')
-    chart = form_chart(args)
-    nv, nu = len(chart.native_rows), len(chart.native_rows[0])
-    if type(index) is not int or not 0 < index < (nu if axis == 'u' else nv) - 1:
+    return form_chart(args)
+
+
+def _require_interior_slide_row(chart, axis, index):
+    count = len(chart.native_rows[0]) if axis == 'u' else len(chart.native_rows)
+    if axis not in ('u', 'v') or type(index) is not int or not 0 < index < count-1:
         raise ValueError('Select an interior control row, not a boundary.')
-    sign, amount = (-1 if fraction < 0. else 1), abs(fraction)
+
+
+def _slide_regular_form_poles(args, chart, axis, selection, fraction):
+    from copy import deepcopy
+
     moved = deepcopy(args)
+    if not fraction:
+        return moved
     heights = list(moved['heights'])
     uv = [list(pair) for pair in moved.get('offsets_uv', ((0., 0.),) * len(heights))]
-    coordinates = (((j, index), (j, index + sign)) for j in range(nv)) if axis == 'u' else (
-        ((index, i), (index + sign, i)) for i in range(nu))
-    for (j, i), (a, b) in coordinates:
+    nu = len(chart.native_rows[0])
+    sign, amount = (-1 if fraction < 0. else 1), abs(fraction)
+    for j,i in selection:
+        a,b = (j,i+sign) if axis == 'u' else (j+sign,i)
         point, adjacent = chart.native_rows[j][i], chart.native_rows[a][b]
         dx, dy, dz = (amount * (n - p) for n, p in zip(adjacent, point, strict=True))
         key = j * nu + i
@@ -479,6 +518,32 @@ def slide_regular_form_edge(args, axis, index, fraction):
         moved['offsets_uv'] = uv
     form_chart(moved)
     return moved
+
+
+def slide_regular_form_edge(args, axis, index, fraction):
+    """Slide an interior cage row toward an adjacent row without changing knots."""
+    chart = _regular_cage_for_slide(args, fraction)
+    _require_interior_slide_row(chart, axis, index)
+    selection = (tuple((j,index) for j in range(len(chart.native_rows))) if axis == 'u' else
+                 tuple((index,i) for i in range(len(chart.native_rows[0]))))
+    return _slide_regular_form_poles(args,chart,axis,selection,fraction)
+
+
+def regular_form_single_edge_slide_target(chart, row, col, mode):
+    """Resolve the selected two poles and the in-plane transverse axis."""
+    if mode not in ('u_edge','v_edge'):
+        raise ValueError('Choose one U or V cage edge to slide.')
+    selection = cage_selection(chart,row,col,mode)
+    axis,index = ('v',row) if mode=='u_edge' else ('u',col)
+    _require_interior_slide_row(chart,axis,index)
+    return axis,selection
+
+
+def slide_regular_form_single_edge(args, row, col, mode, fraction):
+    """Move only the selected edge poles toward their native adjacent row."""
+    chart = _regular_cage_for_slide(args,fraction)
+    axis,selection = regular_form_single_edge_slide_target(chart,row,col,mode)
+    return _slide_regular_form_poles(args,chart,axis,selection,fraction)
 
 
 def cage_selection(chart, row, point, mode):

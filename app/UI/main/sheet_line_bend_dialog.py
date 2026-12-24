@@ -1,8 +1,10 @@
 """One reviewed sketch-line sheet bend in the hosted viewport panel."""
+import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.external_component_commands import _document_context
-from UI.main.panel_inputs import run_viewport_tool
+from UI.main.panel_inputs import PanelInputs, run_viewport_tool
+from UI.main.sheet_line_scene_pick import BendLineScenePicker
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature
 from UI.model.sheet_line_bend import LINE_BEND_KIND, line_bend_bounds, line_bend_station
@@ -39,6 +41,7 @@ def open_sheet_line_bend(owner, *, edit_id=None):
     layout = QtWidgets.QFormLayout(dialog)
     line = QtWidgets.QComboBox()
     line.setObjectName('sheetLineBendReference')
+    rows = []
     for index, step in enumerate(prefix.features, 1):
         if line.count() >= 256:
             break
@@ -54,6 +57,7 @@ def open_sheet_line_bend(owner, *, edit_id=None):
                 continue
             line.addItem(tr('{timeline}. {name} · line {number}').format(timeline=index, name=step.name,
                                                                         number=position), (step.id, key))
+            rows.append(((step.id, key), *(np.asarray(tuple(edge.position_at(t))) for t in (0., 1.))))
     if not line.count():
         dialog.deleteLater()
         owner.report_status(tr('Create a separate saved sketch with a straight line between opposite sheet edges.'))
@@ -61,7 +65,27 @@ def open_sheet_line_bend(owner, *, edit_id=None):
     if args:
         selected = args.get('line_sketch'), args.get('line_edge')
         line.setCurrentIndex(next((i for i in range(line.count()) if tuple(line.itemData(i)) == selected), -1))
-    layout.addRow(tr('Bend line'), line)
+    hosted = getattr(owner, 'panel_inputs', None)
+    view = getattr(manager, 'plotter', None)
+    source_actor = view.actors.get('main_part') if isinstance(view, QtWidgets.QWidget) else None
+    scene_picker = None
+    if (editing is None and isinstance(hosted, PanelInputs) and source_actor is not None
+            and source_actor.GetVisibility() and manager.operation_scene_click is None
+            and manager.current_part is prefix.latest_solid):
+        scene_picker = BendLineScenePicker(manager, manager.current_part, sheet.plane, rows)
+        if not scene_picker.available:
+            scene_picker = None
+    pick_line = None
+    if scene_picker is not None:
+        pick_line = QtWidgets.QPushButton(tr('Pick bend line on sheet'))
+        pick_line.setObjectName('sheetLineBendPickReference')
+        pick_line.setCheckable(True)
+        field = QtWidgets.QHBoxLayout()
+        field.addWidget(line, 1)
+        field.addWidget(pick_line)
+        layout.addRow(tr('Bend line'), field)
+    else:
+        layout.addRow(tr('Bend line'), line)
     toward = QtWidgets.QComboBox()
     for label, key in (('Higher coordinate side', 'max'), ('Lower coordinate side', 'min')):
         toward.addItem(tr(label), key)
@@ -113,8 +137,44 @@ def open_sheet_line_bend(owner, *, edit_id=None):
         clear()
         message.clear()
 
+    reference_prompt = 'Choose one highlighted bend line on the visible sheet.'
+    ref_indices = {identity: i for i, (identity, _, _) in enumerate(rows)}
+
+    def arm_reference(checked):
+        invalidate()
+        if checked:
+            if not intact() or manager.plotter is not view or view.actors.get('main_part') is not source_actor:
+                dialog.reject()
+                return
+            scene_picker.show()
+            message.setText(tr(reference_prompt))
+        else:
+            scene_picker.clear()
+
+    def pick_reference():
+        if hosted.active_dialog is not dialog or not pick_line.isChecked():
+            return False
+        if not intact() or manager.plotter is not view or view.actors.get('main_part') is not source_actor:
+            dialog.reject()
+            return True
+        scenes = (getattr(owner, 'mesh_scene', None), getattr(owner, 'surface_body_scene', None))
+        occluders = tuple(actor for scene in scenes if scene is not None for actor in scene.actors.values())
+        identity = scene_picker.hit(occluders)
+        if identity is not None:
+            pick_line.setChecked(False)
+            line.setCurrentIndex(ref_indices[identity])
+        else:
+            message.setText(tr(reference_prompt))
+        return True
+
+    if pick_line is not None:
+        pick_line.toggled.connect(arm_reference)
+        line.currentIndexChanged.connect(lambda _: pick_line.setChecked(False))
+
     def build(*, preview):
         nonlocal candidate, actor
+        if pick_line is not None:
+            pick_line.setChecked(False)
         invalidate()
         try:
             if not intact():
@@ -152,7 +212,19 @@ def open_sheet_line_bend(owner, *, edit_id=None):
     buttons.accepted.connect(lambda: dialog.accept() if build(preview=False) else None)
     buttons.rejected.connect(dialog.reject)
     try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or candidate is None:
+        try:
+            if scene_picker is not None:
+                was_locked = manager.interaction_locked
+                manager.interaction_locked = True
+                manager.operation_scene_click = pick_reference
+            accepted = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+        finally:
+            if scene_picker is not None:
+                scene_picker.clear()
+                if manager.operation_scene_click is pick_reference:
+                    manager.operation_scene_click = None
+                    manager.interaction_locked = was_locked
+        if not accepted or candidate is None:
             return False
         if not intact() or not owner._direct_model_allowed() or candidate.to_data() == original:
             return False

@@ -32,6 +32,8 @@ SHARED_VOLUME_CAGE='shared_volume_cage'
 SHARED_BOX_ARCHIVE=348
 SHARED_EXTENDED_CAGE='shared_extended_cage'
 SHARED_EXTENDED_ARCHIVE=354
+SHARED_CREASE_CAGE='shared_loop_crease'
+SHARED_CREASE_ARCHIVE=608
 _MAX_CONTRACTION=.85
 
 
@@ -74,7 +76,22 @@ class SharedCageFoldError(ValueError):
         self.review=review
 
 
+def shared_crease_record(args):
+    record=args.get(SHARED_CREASE_CAGE)
+    if SHARED_CREASE_CAGE not in args:
+        return None
+    if (not isinstance(record,dict) or set(record)!={'axis','at','strength','original_multiplicity'}
+            or type(record['axis']) is not int or not 0<=record['axis']<3
+            or type(record['at']) not in (int,float) or not MIN_KNOT_GAP<record['at']<1.-MIN_KNOT_GAP
+            or type(record['strength']) not in (int,float) or not .001<=abs(record['strength'])<=.35
+            or type(record['original_multiplicity']) is not int or record['original_multiplicity'] not in (0,1)
+            or FORM_BOX_AXIS_KNOTS not in args or SHARED_EXTENDED_CAGE in args):
+        raise ValueError('Invalid shared Form Box crease recipe.')
+    return record
+
+
 def _shared_knots(args,spans):
+    crease=shared_crease_record(args)
     if FORM_BOX_AXIS_KNOTS not in args:
         return tuple(_knots(n) for n in spans)
     raw=args[FORM_BOX_AXIS_KNOTS]
@@ -82,7 +99,7 @@ def _shared_knots(args,spans):
         raise ValueError('Enter the three shared Form Box internal knot vectors.')
     result=[]
     extended=args.get(SHARED_EXTENDED_CAGE,False)
-    for n,stations in zip(spans,raw,strict=True):
+    for axis,(n,stations) in enumerate(zip(spans,raw,strict=True)):
         inner=_numbers(stations,n-1,1.,'shared internal knots')
         bounds=(0.,*inner,1.)
         gaps=tuple(b-a for a,b in zip(bounds,bounds[1:]))
@@ -92,6 +109,13 @@ def _shared_knots(args,spans):
                     or any(gap<0. or 0.<gap<MIN_KNOT_GAP for gap in gaps)
                     or any(count>3 for count in Counter(inner).values())):
                 raise ValueError('Shared extension knots must be ordered with multiplicity at most three.')
+        elif crease and crease['axis']==axis:
+            at=crease['at']
+            distinct=tuple(dict.fromkeys(bounds))
+            if (inner.count(at)!=DEGREE or any(inner.count(value)>1 for value in inner if value!=at)
+                    or any(b-a<MIN_KNOT_GAP for a,b in zip(distinct,distinct[1:]))
+                    or any(gap<0. for gap in gaps)):
+                raise ValueError('A shared crease needs exactly one ordered cubic C0 knot.')
         elif any(gap<MIN_KNOT_GAP for gap in gaps):
             raise ValueError('The shared internal knots must be ordered and separated.')
         result.append((0.,)*4+inner+(1.,)*4)
@@ -136,7 +160,7 @@ def _review_chart(offsets,knots,points,size,origin):
 def _parse_shared_box(args):
     if (not isinstance(args,dict) or
             not {'origin','size','spans',SHARED_VOLUME_CAGE}<=set(args)<=
-                {'origin','size','spans',SHARED_VOLUME_CAGE,FORM_BOX_AXIS_KNOTS,SHARED_EXTENDED_CAGE}):
+                {'origin','size','spans',SHARED_VOLUME_CAGE,FORM_BOX_AXIS_KNOTS,SHARED_EXTENDED_CAGE,SHARED_CREASE_CAGE}):
         raise ValueError('Enter a shared Form Box origin, size, spans and one 3D offset per control pole.')
     if SHARED_EXTENDED_CAGE in args and (args[SHARED_EXTENDED_CAGE] is not True or FORM_BOX_AXIS_KNOTS not in args):
         raise ValueError('Invalid extended shared cage settings.')
@@ -285,16 +309,131 @@ def build_shared_form_box(args):
     return result
 
 
+SHARED_EDGE_LOOP_MODES = {'u_loop': 'u_edge', 'v_loop': 'v_edge'}
+
+
+def shared_box_edge_loop(chart, side, row, col, mode):
+    """Trace one closed boundary loop in lattice coordinates, across seams."""
+    edge_mode = SHARED_EDGE_LOOP_MODES.get(mode)
+    if edge_mode is None:
+        raise ValueError('Choose a U or V control edge for a closed cage loop.')
+    face = shared_face_chart(chart, side)
+    edge = cage_selection(face, row, col, edge_mode)
+    indices = shared_face_indices(chart, side)
+    first, second = (indices[j][i] for j, i in edge)
+    # Choose the cross-section station from the selected edge's constant
+    # in-face coordinate. The stored lattice uses Z, Y, X order.
+    along = 2 - FACE_AXES[side][0 if mode == 'u_loop' else 1]
+    normal = 2 - side // 2
+    station_axis, = set(range(3)) - {along, normal}
+    station = first[station_axis]
+    dims = chart.points.shape[:3]
+    height, width = dims[normal], dims[along]
+    perimeter = (
+        *((0, x) for x in range(width)),
+        *((y, width - 1) for y in range(1, height)),
+        *((height - 1, x) for x in range(width - 2, -1, -1)),
+        *((y, 0) for y in range(height - 2, 0, -1)),
+    )
+
+    def pole(y, x):
+        key = [0, 0, 0]
+        key[normal], key[along], key[station_axis] = y, x, station
+        return tuple(key)
+
+    cycle = tuple(pole(y, x) for y, x in perimeter)
+    start = cycle.index(first)
+    ordered = cycle[start:] + cycle[:start]
+    if ordered[1] == second:
+        return ordered
+    if ordered[-1] == second:
+        return (first, *reversed(ordered[1:]))
+    raise ValueError('The selected edge does not belong to one closed cage loop.')
+
+
+SHARED_FACE_STRIP_MODES = {'faces_u_loop': 'u_loop', 'faces_v_loop': 'v_loop'}
+
+
+def shared_box_face_strip(chart, side, row, col, mode):
+    """Connect homologous boundary rings into one closed row of cage faces."""
+    loop_mode = SHARED_FACE_STRIP_MODES.get(mode)
+    if loop_mode is None:
+        raise ValueError('Choose a U or V strip of shared cage faces.')
+    face = shared_face_chart(chart, side)
+    cage_selection(face, row, col, 'face')
+    next_row, next_col = (row + 1, col) if loop_mode == 'u_loop' else (row, col + 1)
+    first = shared_box_edge_loop(chart, side, row, col, loop_mode)
+    neighbor = shared_box_edge_loop(chart, side, next_row, next_col, loop_mode)
+    paired = tuple(zip(first, neighbor, strict=True))
+    delta = tuple(b - a for a, b in zip(*paired[0], strict=True))
+    if (sum(map(abs, delta)) != 1
+            or any(tuple(b - a for a, b in zip(before, after, strict=True)) != delta
+                   for before, after in paired)):
+        raise ValueError('The selected cage faces do not form one closed strip.')
+    return first, neighbor
+
+
+def shared_adjacent_face_strip(chart, first, second):
+    """Infer the path direction from the two actual cage cells' shared edge."""
+    def quad(key):
+        if not isinstance(key, (list, tuple)) or len(key) != 3:
+            return None
+        side, row, col = key
+        try:
+            face = shared_face_chart(chart, side)
+            points = cage_selection(face, row, col, 'face')
+            indices = shared_face_indices(chart, side)
+        except ValueError:
+            return None
+        return {indices[j][i] for j, i in points}
+
+    a, b = quad(first), quad(second)
+    if a is None or b is None:
+        return None
+    share = a & b
+    if len(share) != 2:
+        return None
+    one, two = share
+    changed = [2-k for k, (p, q) in enumerate(zip(one, two, strict=True)) if p != q]
+    if len(changed) != 1 or sum(abs(p-q) for p,q in zip(one,two,strict=True)) != 1:
+        return None
+    side, row, col = second
+    u, v = FACE_AXES[side]
+    if changed[0] == u:
+        mode = 'faces_v_loop'
+    elif changed[0] == v:
+        mode = 'faces_u_loop'
+    else:
+        return None
+    first_ring, second_ring = shared_box_face_strip(chart,side,row,col,mode)
+    for i, pole in enumerate(first_ring):
+        j = (i+1) % len(first_ring)
+        if a == {pole,first_ring[j],second_ring[i],second_ring[j]}:
+            return mode
+    return None
+
+
+def shared_box_selection(chart, side, row, col, mode):
+    if mode in SHARED_EDGE_LOOP_MODES:
+        return shared_box_edge_loop(chart, side, row, col, mode)
+    if mode in SHARED_FACE_STRIP_MODES:
+        first, neighbor = shared_box_face_strip(chart, side, row, col, mode)
+        return first + neighbor
+    face = shared_face_chart(chart, side)
+    selection = cage_selection(face, row, col, mode)
+    indices = shared_face_indices(chart, side)
+    return tuple(dict.fromkeys(indices[j][i] for j, i in selection))
+
+
 def transform_shared_box_cage(args,side,row,col,mode,*,translation,rotation_axis,degrees,factor):
     chart=shared_box_chart(args)
-    face=shared_face_chart(chart,side)
-    selection=cage_selection(face,row,col,mode)
-    indices=shared_face_indices(chart,side)
-    keys=tuple(dict.fromkeys(indices[j][i] for j,i in selection))
+    keys=shared_box_selection(chart,side,row,col,mode)
     translations=np.asarray(_numbers(translation,3,100000.,'translation'))
     if (rotation_axis not in ('x','y','z') or type(degrees) not in (int,float) or
             type(factor) not in (int,float) or not -360.<=degrees<=360. or not .1<=factor<=4.):
         raise ValueError('Enter a valid rotation and a scale between 0.1 and 4.')
+    if not np.any(translations) and degrees == 0. and factor == 1.:
+        return deepcopy(args)
     size=np.asarray(chart.size)
     positions=np.array([chart.points[key]*size for key in keys])
     center=positions.mean(axis=0)

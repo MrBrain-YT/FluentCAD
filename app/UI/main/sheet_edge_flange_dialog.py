@@ -1,13 +1,18 @@
 """Transactional Edge Flange command for a rectangular sheet."""
 import build123d as cad
+import numpy as np
+import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature
-from UI.model.sheet_base_flange import BASE_FLANGE_KIND
+from UI.model.sheet_base_flange import BASE_FLANGE_KIND,sheet_rule_flange_defaults
 from UI.model.sheet_bend_relief import RELIEF_DEPTH, RELIEF_MODE, RELIEF_WIDTH
-from UI.main.panel_inputs import run_viewport_tool
+from UI.model.sheet_flange_preview import flange_preview_section
+from UI.main.panel_inputs import PanelInputs,run_viewport_tool
+from UI.main.sheet_corner_scene_pick import SheetOuterEdgePicker
+from UI.main.external_component_commands import _document_context
 from UI.model.sheet_edge_flange import (EDGE_FLANGE_KIND, FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT,
                                        FLANGE_TARGET_PLANE,
                                        edge_flange_parameters, flat_edge_side, has_base_cutouts,
@@ -15,15 +20,23 @@ from UI.model.sheet_edge_flange import (EDGE_FLANGE_KIND, FLANGE_HEIGHT_DATUM, F
                                        closed_hem_parameters,CLOSED_HEM)
 
 
+FLANGE_BEND_GUIDE = 'sheet-edge-flange-angle-guide'
+FLANGE_STRAIGHT_GUIDE = 'sheet-edge-flange-length-guide'
+FLANGE_HEIGHT_GUIDE = 'sheet-edge-flange-height-guide'
+FLANGE_HEIGHT_PROJECTION = 'sheet-edge-flange-height-projection'
+
+
 _DEFAULTS = {'side': 'x-max', 'direction': 'positive', 'radius': 1., 'length': 10., 'angle': 90.}
 
 
 class EdgeFlangeDialog(QtWidgets.QDialog):
-    def __init__(self, owner, name, unit, original, rebuild, preview, translate, *, target_planes=()):
+    def __init__(self, owner, name, unit, original, rebuild, preview, translate, *, target_planes=(), can_pick_side=False, preview_section=None):
         super().__init__(owner.window)
+        self.setObjectName('sheetEdgeFlange')
         self.setWindowTitle(translate('Edge Flange'))
         self.translate = translate
         self.rebuild, self.preview, self.unit = rebuild, preview, unit
+        self.preview_section = preview_section
         self.candidate, self.accepted_values = None, None
         self.original = original or _DEFAULTS
         form = QtWidgets.QFormLayout(self)
@@ -42,7 +55,17 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                            ('Sketch Y minimum', 'y-min'), ('Sketch Y maximum', 'y-max')):
             self.side.addItem(translate(label), key)
         self.side.setCurrentIndex(self.side.findData(self.original['side']))
-        form.addRow(translate('Outside edge'), self.side)
+        self.pick_side=QtWidgets.QPushButton(translate('Pick outside edge'),self)
+        self.pick_side.setObjectName('sheetEdgeFlangePickSide')
+        self.pick_side.setCheckable(True)
+        if can_pick_side:
+            side_controls=QtWidgets.QHBoxLayout()
+            side_controls.addWidget(self.side,1)
+            side_controls.addWidget(self.pick_side)
+            form.addRow(translate('Outside edge'),side_controls)
+        else:
+            self.pick_side.hide()
+            form.addRow(translate('Outside edge'),self.side)
         self.direction = QtWidgets.QComboBox()
         self.direction.addItem(translate('Towards sketch normal'), 'positive')
         self.direction.addItem(translate('Away from sketch normal'), 'negative')
@@ -113,8 +136,10 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
         self.relief_fields, self.relief_initial = {}, {}
         for key, label in ((RELIEF_WIDTH, 'Relief width'), (RELIEF_DEPTH, 'Relief depth')):
             value = self.original.get(key, 2.)
-            if not isinstance(value, str):
-                value = f'{value / LENGTH_UNITS[unit]:.12g}'
+            try:
+                value=f'{float(value) / LENGTH_UNITS[unit]:.12g}'
+            except (TypeError,ValueError):
+                pass
             entry = QtWidgets.QLineEdit(value)
             entry.setMaxLength(256)
             form.addRow(f'{translate(label)} ({unit})', entry)
@@ -123,6 +148,9 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             entry.textChanged.connect(self.invalidate)
         def update_relief():
             mode = self.mode.currentData()
+            self.pick_side.setEnabled(mode=='bend')
+            if mode!='bend':
+                self.pick_side.setChecked(False)
             extent = self.extent.currentData()
             to_plane = mode == 'bend' and extent == 'plane'
             by_face = mode == 'bend' and extent in ('inner', 'outer')
@@ -163,6 +191,13 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             cutouts = QtWidgets.QLabel(translate('Preserve circular and rectangular cutouts from the base sketch.'))
             cutouts.setWordWrap(True)
             form.addRow(cutouts)
+        self.dimensions = QtWidgets.QLabel()
+        self.dimensions.setObjectName('sheetEdgeFlangePreviewDimensions')
+        self.dimensions.setTextFormat(QtCore.Qt.PlainText)
+        self.dimensions.setWordWrap(True)
+        self.dimensions.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        form.addRow(self.dimensions)
+        self.dimensions.hide()
         self.message = QtWidgets.QLabel()
         self.message.setTextFormat(QtCore.Qt.PlainText)
         self.message.setWordWrap(True)
@@ -180,8 +215,13 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
             self.preview(None)
         self.candidate, self.accepted_values = None, None
         self.message.clear()
+        self.dimensions.clear()
+        self.dimensions.hide()
 
     def update_preview(self, checked=False, *, render=True):
+        if self.pick_side.isChecked():
+            self.message.setText(self.translate('Choose an outside edge or turn off edge picking.'))
+            return False
         try:
             values = {}
             shape = self.mode.currentData()
@@ -233,6 +273,21 @@ class EdgeFlangeDialog(QtWidgets.QDialog):
                 self.candidate = self.rebuild(params)
                 self.accepted_values = params
             if render:
+                if shape == 'bend' and self.preview_section is not None:
+                    section = self.preview_section(self.candidate)
+                    locale = self.locale()
+                    angle = locale.toString(section.signed_angle, 'g', 10)
+                    length = locale.toString(section.straight_length / LENGTH_UNITS[self.unit], 'g', 10)
+                    info = self.translate(
+                        'Bend angle (arc): {angle}°\nStraight length after the bend (line): {length} {unit}').format(
+                            angle=angle, length=length, unit=self.unit)
+                    if (height := section.height) is not None:
+                        name = 'Height from inside face' if height.datum == 'inner' else 'Height from outside face'
+                        value = locale.toString(height.height / LENGTH_UNITS[self.unit], 'g', 10)
+                        info += '\n' + self.translate('{datum} (projection): {height} {unit}').format(
+                            datum=self.translate(name), height=value, unit=self.unit)
+                    self.dimensions.setText(info)
+                    self.dimensions.show()
                 self.preview(self.candidate)
         except (ValueError, RuntimeError) as exc:
             self.invalidate()
@@ -271,8 +326,7 @@ def open_sheet_edge_flange(owner, *, edit_id=None, start_hem=False):
                      if feature.kind == 'datum_plane' and isinstance(graph.results.get(feature.id), cad.Plane)]
     initial = editing.parameters if editing else dict(_DEFAULTS)
     if editing is None:
-        if 'bend_radius' in base.parameters['rule']:
-            initial['radius'] = base.parameters['rule']['bend_radius']
+        initial.update(sheet_rule_flange_defaults(base.parameters['rule'],include_relief=not start_hem))
         if start_hem:
             initial.update(open_hem=True, gap=2.)
         try:
@@ -299,28 +353,107 @@ def open_sheet_edge_flange(owner, *, edit_id=None, start_hem=False):
                           EDGE_FLANGE_KIND, params, base.id, editing.suppressed if editing else False)
         return graph.replacing(feature) if editing else graph.inserting(len(graph.features), [feature])
 
-    actor = None
+    actors = []
+    section_candidate = None
+    section = None
+
+    def preview_section(candidate):
+        nonlocal section_candidate, section
+        if section_candidate is not candidate:
+            section = flange_preview_section(candidate, feature_id)
+            section_candidate = candidate
+        return section
 
     def preview(candidate):
-        nonlocal actor
-        if actor is None and candidate is None:
+        if not actors and candidate is None:
             return
-        if actor is not None:
-            manager.plotter.remove_actor(actor, render=False)
-            actor = None
+        view = manager.plotter
+        for actor in actors:
+            view.remove_actor(actor, reset_camera=False, render=False)
+        actors.clear()
         if candidate is not None:
             from UI.model.ModelConverter import b123d_to_pro_mesh
-            mesh = b123d_to_pro_mesh(candidate.results[feature_id], .1, .2)
-            actor = manager.plotter.add_mesh(mesh, name='sheet-edge-flange-preview', pickable=False,
-                                             reset_camera=False, render=False, color='#8bbdf2', opacity=.62)
-        manager.plotter.render()
 
-    dialog = EdgeFlangeDialog(owner, base.name, manager.document_units, initial,
-                              rebuild, preview, translate, target_planes=target_planes)
-    try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            result = candidate.results[feature_id]
+            mesh = b123d_to_pro_mesh(result.solids()[-1], .1, .2)
+            actors.append(view.add_mesh(mesh, name='sheet-edge-flange-preview', pickable=False,
+                                        reset_camera=False, render=False, color='#8bbdf2', opacity=.62))
+            if section_candidate is candidate:
+                arc = [tuple(section.bend_point(t)) for t in np.linspace(0., 1., 65)]
+                straight = [arc[-1], tuple(section.tip)]
+                guides = [(FLANGE_BEND_GUIDE, arc, '#f4c572'), (FLANGE_STRAIGHT_GUIDE, straight, '#81f0de')]
+                if (height := section.height) is not None:
+                    guides.append((FLANGE_HEIGHT_GUIDE, [tuple(height.stock), tuple(height.projected_tip)], '#e9b6ff'))
+                    if (height.projected_tip - height.tip).length > 1.e-7:
+                        guides.append((FLANGE_HEIGHT_PROJECTION, [tuple(height.projected_tip), tuple(height.tip)],
+                                       '#e9b6ff'))
+                for name, points, color in guides:
+                    actor = view.add_mesh(pv.lines_from_points(np.asarray(points)), name=name, color=color,
+                                          pickable=False, reset_camera=False, render=False, line_width=4)
+                    actor.UseBoundsOff()
+                    actors.append(actor)
+        view.render()
+
+    hosted=getattr(owner,'panel_inputs',None)
+    view=manager.plotter
+    main_actor=view.actors.get('main_part') if view is not None else None
+    can_pick=(editing is None and not start_hem and isinstance(hosted,PanelInputs)
+              and isinstance(view,QtWidgets.QWidget) and main_actor is not None
+              and main_actor.GetVisibility() and getattr(manager,'operation_scene_click',None) is None)
+    baseline=_document_context(owner)
+    revision=graph.to_data()
+    unit=manager.document_units
+
+    def current():
+        return (owner.action_manager is manager and manager.plotter is view
+                and all(left is right for left,right in zip(baseline,_document_context(owner),strict=True))
+                and graph.to_data()==revision and unit==manager.document_units and manager.active_component_occurrence is None)
+
+    picker=(SheetOuterEdgePicker(manager,manager.current_part.solids()[-1],graph.results[base.input_id],base.parameters)
+            if can_pick else None)
+    dialog=EdgeFlangeDialog(owner,base.name,unit,initial,rebuild,preview,translate,target_planes=target_planes,
+                           can_pick_side=can_pick,preview_section=preview_section)
+
+    def arm_side(checked):
+        if checked:
+            dialog.invalidate()
+            dialog.message.setText(translate('Choose one visible full straight outside edge of the selected sheet.'))
+        else:
+            dialog.message.clear()
+
+    def pick_flange_side():
+        if hosted.active_dialog is not dialog or not dialog.pick_side.isChecked():
             return False
-        if manager.parametric_graph is not graph or graph.latest_solid is not manager.current_part:
+        if not current():
+            dialog.reject()
+            return True
+        meshes=getattr(owner,'mesh_scene',None)
+        surfaces=getattr(owner,'surface_body_scene',None)
+        occluders=tuple(actor for scene in (meshes,surfaces) if scene is not None for actor in scene.actors.values())
+        hit=picker.hit(occluders)
+        if hit is None:
+            dialog.message.setText(translate('Choose one visible full straight outside edge of the selected sheet.'))
+        else:
+            dialog.pick_side.setChecked(False)
+            dialog.side.setCurrentIndex(dialog.side.findData(hit[0]))
+        return True
+
+    dialog.pick_side.toggled.connect(arm_side)
+    dialog.side.currentIndexChanged.connect(lambda _:dialog.pick_side.setChecked(False))
+    was_locked=manager.interaction_locked
+    try:
+        try:
+            if can_pick:
+                manager.interaction_locked=True
+                manager.operation_scene_click=pick_flange_side
+            accepted=run_viewport_tool(owner,dialog)==QtWidgets.QDialog.Accepted
+        finally:
+            if can_pick and manager.operation_scene_click is pick_flange_side:
+                manager.operation_scene_click=None
+                manager.interaction_locked=was_locked
+        if not accepted or dialog.candidate is None:
+            return False
+        if not current() or not owner._direct_model_allowed():
             owner.report_status(translate('The model changed while editing the flange.'))
             return False
         if dialog.candidate.to_data() == graph.to_data():

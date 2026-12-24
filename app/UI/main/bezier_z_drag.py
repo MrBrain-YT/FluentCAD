@@ -23,7 +23,7 @@ def project(view, point):
     return np.array((x * view.width() / width, (height - 1 - y) * view.height() / height, z))
 
 
-def _ray(view, xy):
+def viewport_ray(view, xy):
     renderer = view.renderer
     w, h = view.ren_win.GetSize()
     x, y = xy
@@ -76,7 +76,7 @@ class BezierZDrag:
             raise ValueError('Orbit to make the drag direction visible.')
 
     def _along_axis(self, xy):
-        result = _ray(self.view, xy)
+        result = viewport_ray(self.view, xy)
         if result is None:
             return None
         origin, ray = result

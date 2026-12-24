@@ -62,6 +62,10 @@ class BezierControlPick(QtCore.QObject):
         if state is not None and restore:
             self.cancel_drag(state)
 
+    def interrupt(self):
+        self.press = None
+        self._end_drag(restore=True)
+
     def close(self):
         if self.view is None:
             return
@@ -117,6 +121,9 @@ class BezierControlPick(QtCore.QObject):
             self.press = None
             if event.button() == left:
                 self.swallow_release = False
+            reserved = getattr(self.navigation, 'reserves_mouse_press', None)
+            if callable(reserved) and reserved(event) is True:
+                return False
             if not navigating and event.button() == left and event.buttons() == left:
                 if event.modifiers() == plain:
                     self.press = (event.position(), camera_pose(self.view))

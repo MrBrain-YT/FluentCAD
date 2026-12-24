@@ -9,7 +9,11 @@ from UI.model.drawing_annotation_anchors import finite_pair, paper_anchor, valid
 from UI.model.drawing_base_view import (DrawingBaseView, PAPER_HEIGHT, PAPER_MARGIN, PAPER_WIDTH, SCALES,
                                          drawing_body, project_drawing_face, view_bounds)
 
+from UI.model.drawing_paper_position import require_paper_view_space
+
 DRAWING_SECTION_VIEW_KIND = 'drawing_section_view'
+MANUAL_SECTION_DESTINATION = 'destination'
+MANUAL_SECTION_ARCHIVE = 612
 SECTION_GAP = 14.
 HATCH_SPACING = 3.
 MAX_HATCH_LINES = 300
@@ -94,6 +98,14 @@ def _checked_section_bounds(child,offset):
         raise ValueError('The section does not fit on the A4 sheet.')
 
 
+
+def _section_offset(parent, child, automatic, args):
+    if MANUAL_SECTION_DESTINATION in args:
+        return require_paper_view_space(child, args[MANUAL_SECTION_DESTINATION], ((parent, (0., 0.)),))
+    _checked_section_bounds(child, automatic)
+    return automatic
+
+
 def _line_clip(first, second, box):
     """Printable portion of an infinite straight cut in the base-view box."""
     u,v=second[0]-first[0],second[1]-first[1]
@@ -142,7 +154,7 @@ def _direction_arrows(mark,side):
 
 
 def _rebuild_oblique(parent,source,names,args):
-    if (set(args)!={'axis','points','side','frame','placement','gap'}
+    if (set(args) - {MANUAL_SECTION_DESTINATION} != {'axis','points','side','frame','placement','gap'}
             or type(args['side']) is not int or args['side'] not in (-1,1)
             or args['placement'] not in SECTION_PLACEMENTS or type(args['gap']) not in (int,float)
             or not 8.<=args['gap']<=40.):
@@ -167,17 +179,27 @@ def _rebuild_oblique(parent,source,names,args):
     gap=args['gap']
     offset={'bottom':(0.,c-gap-top),'top':(0.,d+gap-bottom),
             'left':(a-gap-right,0.),'right':(b+gap-left,0.)}[args['placement']]
-    _checked_section_bounds(child,offset)
+    offset = _section_offset(parent, child, offset, args)
     hatch=_hatch(solids,child,along,normal.cross(along),anchor,normal)
     return AssociatedSectionView(parent,child,offset,mark,hatch,_direction_arrows(mark,args['side']))
 
+
+
+def orthogonal_cut_preview(parent, axis, station):
+    lo, hi, low, high = view_bounds(parent)
+    if axis == 'horizontal' and low < station < high:
+        return (lo - 2., station), (hi + 2., station)
+    if axis == 'vertical' and lo < station < hi:
+        return (station, low - 2.), (station, high + 2.)
+    raise ValueError('The section line must cross the base view interior.')
 
 
 def rebuild_section_view(parent, source, names, args):
     if isinstance(parent,DrawingBaseView) and isinstance(args,dict) and args.get('axis')=='oblique':
         return _rebuild_oblique(parent,source,names,args)
     if (not isinstance(parent, DrawingBaseView) or not isinstance(args, dict)
-            or set(args) != {'axis', 'station', 'side'} or args['axis'] not in ('horizontal', 'vertical')
+            or set(args) - {MANUAL_SECTION_DESTINATION} != {'axis', 'station', 'side'}
+            or args['axis'] not in ('horizontal', 'vertical')
             or type(args['station']) not in (int, float) or not math.isfinite(args['station'])
             or type(args['side']) is not int or args['side'] not in (-1, 1)):
         raise ValueError('Choose a section direction, paper station and viewing side.')
@@ -188,8 +210,7 @@ def rebuild_section_view(parent, source, names, args):
     horiz = args['axis'] == 'horizontal'
     lo, hi, low, high = view_bounds(parent)
     station = args['station']
-    if not (low < station < high if horiz else lo < station < hi):
-        raise ValueError('The section line must cross the base view interior.')
+    mark = orthogonal_cut_preview(parent, args['axis'], station)
     a, b = parent.bounds[2:] if horiz else parent.bounds[:2]
     shift = (a + b) / 2. + station / factor
     axis = y if horiz else x
@@ -202,10 +223,8 @@ def rebuild_section_view(parent, source, names, args):
     left, right, bottom, top = view_bounds(child)
     if horiz:
         offset = (0., low - SECTION_GAP - top)
-        mark = ((lo - 2., station), (hi + 2., station))
     else:
         offset = (hi + SECTION_GAP - left, 0.)
-        mark = ((station, low - 2.), (station, high + 2.))
-    _checked_section_bounds(child,offset)
+    offset = _section_offset(parent, child, offset, args)
     hatch = _hatch(solids, child, along, normal.cross(along), anchor, normal)
     return AssociatedSectionView(parent, child, offset, mark, hatch)

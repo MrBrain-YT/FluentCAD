@@ -1,5 +1,8 @@
 """The Browser Origin Point selects the exact reviewed occurrence, not its definition."""
+from copy import deepcopy
+import json
 from pathlib import Path
+from zipfile import ZipFile
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -12,6 +15,9 @@ from UI.model.component_graph import component_occurrence_projection, new_compon
 from UI.model.component_sketch_scope import sketch_scope_for
 from UI.model.feature_graph import Feature
 from UI.model.sketch_component_origin import NESTED_ORIGIN_WITNESS
+from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT
+from UI.model.sketch_lost_projections import detach_sketch_links
+from UI.model.sketch_drag import remove_sketch_constraints
 from UI.model.snapshot import load_snapshot, save_snapshot
 from test_component_placement import placed
 from test_nested_component_rigid_group import nested_fixture
@@ -145,7 +151,7 @@ class NestedOriginInOwnedSketchTest(_BrowserFixture):
         draft = moved.inserting(len(moved.features), [self.plane, sketch])
         self.open_browser(draft, sketch, active=self.receiver_occurrence)
 
-    def test_browser_projects_grounded_grandchild_into_other_components_sketch(self):
+    def project_from_browser(self):
         self.assertIsNone(self.browser._component_origin_projection_menu(self.part(self.receiver_occurrence, 'point')))
         menu = self.browser._component_origin_projection_menu(self.part(self.occurrence, 'point'))
         self.assertIsNotNone(menu)
@@ -189,6 +195,10 @@ class NestedOriginInOwnedSketchTest(_BrowserFixture):
         expected = (6., 11.5, 5.5)
         np.testing.assert_allclose(instance_fixture.point_of(result, sketch.id), expected, atol=1e-8)
         self.assertTrue(any(np.allclose(point, expected) for point in self.editor._history_snap_points()))
+        return before, result, sketch, link, expected
+
+    def test_browser_projects_grounded_grandchild_into_other_components_sketch(self):
+        before, result, sketch, link, _ = self.project_from_browser()
         with TemporaryDirectory() as loc:
             path = Path(loc, 'Nested origin in owned sketch.fcad')
             save_snapshot(path, result.latest_solid, [], [], feature_graph=result)
@@ -203,3 +213,122 @@ class NestedOriginInOwnedSketchTest(_BrowserFixture):
         self.assertTrue(self.editor.undo_solid())
         self.assertEqual(self.editor.history_edit_graph.to_data(), before)
         self.assertFalse(self.editor.undo_solid())
+
+    def test_native_line_endpoint_follows_the_exact_browser_origin_through_archive(self):
+        _, result, sketch, link, world = self.project_from_browser()
+        manager = self.editor
+        manager.snap_to_points = True
+        manager.snap_to_grid = False
+        scene = manager.plotter
+        target = np.asarray(world)
+        u_axis, v_axis = map(np.asarray, (manager.u_axis, manager.v_axis))
+        center = target + 1.5 * u_axis
+        eye = center + 45. * np.asarray(manager.active_normal)
+        scene.camera_position = [tuple(eye), tuple(center), tuple(v_axis)]
+        scene.camera.parallel_projection = True
+        scene.camera.parallel_scale = 8.
+        scene.reset_camera_clipping_range()
+        scene.render()
+
+        def click(world_position):
+            scene.renderer.SetWorldPoint(*world_position, 1.)
+            scene.renderer.WorldToDisplay()
+            x, y, _ = scene.renderer.GetDisplayPoint()
+            scene.iren.interactor.SetEventPosition(round(x), round(y))
+            scene.iren.interactor.InvokeEvent('LeftButtonPressEvent')
+            scene.iren.interactor.InvokeEvent('LeftButtonReleaseEvent')
+
+        manager.activate_line_mode()
+        tool = manager.active_tool
+        click(target + 3. * u_axis + 1.2 * v_axis)
+        self.assertEqual(len(tool.points), 1)
+        near = target + .085 * u_axis + .045 * v_axis
+        click(near)
+        self.assertEqual(len(tool.points), 2)
+        np.testing.assert_allclose(tool.points[-1], target, atol=1e-9)
+        snap = tool.point_snaps[1]
+        self.assertEqual((snap.kind, snap.reference, snap.history),
+                         (PROJECTED_ORIGIN_COINCIDENT, link['id'], True))
+        tool.stop_drawing()
+        merged = manager.merged_history_graph()
+        self.assertEqual(manager.history_edit_graph.to_data(), result.to_data())
+        params = merged.feature_step(sketch.id).parameters
+        first, endpoint = params['entities'][-1]['points']
+        binding, = params['constraints']
+        self.assertEqual(binding, {'kind': PROJECTED_ORIGIN_COINCIDENT, 'entities': [endpoint, link['id']]})
+        old_first = merged.results[sketch.id].constraint_status.points[first].copy()
+        with self.assertRaisesRegex(ValueError, 'Remove the line endpoint constraint'):
+            detach_sketch_links(merged, sketch.id, [link['id']])
+        for bad in ([endpoint, 'missing-link'], [first, ['bad-link']], ['missing-point', link['id']]):
+            invalid = deepcopy(params)
+            invalid['constraints'][0]['entities'] = bad
+            with self.assertRaises(ValueError):
+                merged.edit(sketch.id, parameters=invalid)
+            self.assertEqual(merged.feature_step(sketch.id).parameters, params)
+
+        with TemporaryDirectory() as loc:
+            path = Path(loc, 'Associative source origin.fcad')
+            save_snapshot(path, merged.latest_solid, [], [], feature_graph=merged)
+            bad = Path(loc, 'Older archive header.fcad')
+            with ZipFile(path) as old_archive, ZipFile(bad, 'w') as new_archive:
+                for name in old_archive.namelist():
+                    data = old_archive.read(name)
+                    if name == 'manifest.json':
+                        manifest = json.loads(data)
+                        self.assertEqual(manifest['version'], 607)
+                        manifest['version'] = 606
+                        data = json.dumps(manifest)
+                    new_archive.writestr(name, data)
+            with self.assertRaises(ValueError):
+                load_snapshot(bad, include_feature_graph=True)
+            loaded = load_snapshot(path, include_feature_graph=True)[-1]
+            self.assertEqual(loaded.to_data(), merged.to_data())
+            loaded.edit(self.placement.id, parameters={**self.placement.parameters, 'translation': [3., 1., 8.]})
+            replayed = loaded.results[sketch.id]
+            np.testing.assert_allclose(replayed.constraint_status.points[first], old_first, atol=1e-9)
+            np.testing.assert_allclose(replayed.tools[-1].points[-1], (3., 5., 12.), atol=1e-7)
+            detached_candidate = remove_sketch_constraints(loaded, sketch.id, [0], keep_solved_geometry=True)
+            detached = detach_sketch_links(detached_candidate, sketch.id, [link['id']])
+            detached.edit(self.placement.id, parameters={**self.placement.parameters, 'translation': [8., 7., 4.]})
+            np.testing.assert_allclose(detached.results[sketch.id].tools[-1].points[-1], (3., 5., 12.), atol=1e-7)
+            self.assertFalse(detached.results[sketch.id].origin_snap_points)
+
+
+class OriginEndpointReviewTest(unittest.TestCase):
+    def test_requires_review_before_moving_a_bound_endpoint_to_a_new_witness(self):
+        from UI.model.sketch_component_origin import accept_origin_placement_review, origin_placement_review_option
+        from UI.model.sketch_lost_projections import lost_projections
+        from test_component_origin_placement_review import reviewed_design, insert_new_pose
+
+        base, sketch, link, _, newer, world = reviewed_design()
+        params = deepcopy(base.feature_step(sketch.id).parameters)
+        params.update(points={'free': [23., 28.], 'bound': [0., 0.]}, entities=[
+            {'type': 'line', 'points': ['free', 'bound']},
+        ], constraints=[{'kind': PROJECTED_ORIGIN_COINCIDENT, 'entities': ['bound', link['id']]}])
+        base.edit(sketch.id, parameters=params)
+        previous = instance_fixture.point_of(base, sketch.id)
+        self.assertEqual(len(base.results[sketch.id].origin_snap_points), 1)
+        stale = insert_new_pose(base, sketch, newer)
+        issue, = lost_projections(stale, sketch.id)
+        self.assertEqual(issue.identifier, link['id'])
+        self.assertTrue(issue.can_relink)
+        self.assertFalse(issue.can_break)
+        self.assertFalse(stale.results[sketch.id].origin_snap_points)
+        np.testing.assert_allclose(stale.results[sketch.id].tools[-1].points[-1], previous, atol=1e-7)
+        option = origin_placement_review_option(stale, sketch.id, None, link['id'])
+        repaired = accept_origin_placement_review(stale, sketch.id, None, link['id'], option)
+        np.testing.assert_allclose(repaired.results[sketch.id].tools[-1].points[-1],
+                                   instance_fixture.tilted_projection(world), atol=1e-7)
+        self.assertEqual(repaired.results[sketch.id].origin_snap_points[0][0], link['id'])
+
+    def test_two_equal_distance_live_origins_remain_positional(self):
+        from UI.model.sketch_line_snap import LinePlacement, resolve_line_placement
+
+        raw = np.array([3., 1., 0.])
+        left = LinePlacement(np.array([2.9, 1., 0.]), PROJECTED_ORIGIN_COINCIDENT, 'left', True)
+        right = LinePlacement(np.array([3.1, 1., 0.]), PROJECTED_ORIGIN_COINCIDENT, 'right', True)
+        for targets in ((left, right), (right, left)):
+            self.assertIsNone(resolve_line_placement(raw, raw, targets, (), .2, None, {}).kind)
+        closer = raw + np.array([.02, 0., 0.])
+        placement = resolve_line_placement(closer, raw, (left, right), (), .2, None, {})
+        self.assertEqual(placement.reference, 'right')

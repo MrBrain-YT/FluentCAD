@@ -11,6 +11,15 @@ _MAX_CELLS = 75_000
 _MAX_DEPTH = 9
 
 
+class SurfaceDeviationUncertified(ValueError):
+    """A valid candidate could not be proven inside the requested bound."""
+
+
+def validate_surface_limit(limit):
+    if type(limit) not in (int,float) or not math.isfinite(limit) or not 1.e-6<=limit<=1.e6:
+        raise ValueError('Enter a surface deviation from 0.000001 to 1,000,000 mm.')
+
+
 @dataclass(frozen=True)
 class SurfaceDeviation:
     source_to_result: float
@@ -72,7 +81,7 @@ def _directed(source, target, limit, cancelled):
             cell, depth = stack.pop()
             nodes += 1
             if nodes > _MAX_CELLS:
-                raise ValueError('Could not certify surface deviation within the comparison budget.')
+                raise SurfaceDeviationUncertified('Could not certify surface deviation within the comparison budget.')
             if nodes % 64 == 0 and cancelled is not None and cancelled():
                 return None
             _, candidates = index.query(cell[0] + (cell - cell[0]).mean(axis=0), k=k)
@@ -84,7 +93,7 @@ def _directed(source, target, limit, cancelled):
                 bound = max(bound, upper)
                 continue
             if depth >= _MAX_DEPTH:
-                raise ValueError('Could not certify the result within the requested surface deviation.')
+                raise SurfaceDeviationUncertified('Could not certify the result within the requested surface deviation.')
             a, b, c = cell
             ab, bc, ca = a + (b - a) / 2., b + (c - b) / 2., c + (a - c) / 2.
             stack.extend((np.stack(rows), depth + 1) for rows in
@@ -94,8 +103,7 @@ def _directed(source, target, limit, cancelled):
 
 def certify_surface_deviation(source, result, limit, *, cancelled=None):
     """Prove both sides using conservative bounds; uncertainty is a rejection."""
-    if type(limit) not in (int, float) or not math.isfinite(limit) or not 1.e-6 <= limit <= 1.e6:
-        raise ValueError('Enter a surface deviation from 0.000001 to 1,000,000 mm.')
+    validate_surface_limit(limit)
     if max(source.triangle_count, result.triangle_count) > MAX_CERTIFIED_TRIANGLES:
         raise ValueError('Surface deviation certification supports up to 25,000 triangles per mesh.')
     if cancelled is not None and cancelled():

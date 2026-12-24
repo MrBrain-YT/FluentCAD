@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from math import isfinite
 
 import build123d as cad
+import numpy as np
 
 from UI.model.document_mesh import mesh_document
 from UI.model.document_mesh_axial import MeshFitDeviationError, fit_axial_mesh
 from UI.model.document_mesh_cone import fit_conical_mesh
-from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
+from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, _verified_shell, convert_faceted_mesh
 from UI.model.document_mesh_polygonal_prism import fit_polygonal_prism
 from UI.model.document_mesh_planar_regions import fit_planar_regions
 from UI.model.document_mesh_orthogonal_fit import fit_orthogonal_regions
@@ -28,6 +29,97 @@ FITTERS = {
 }
 EXPLICIT_PLANAR_MODES = ('planar_regions','orthogonal_regions','grouped_planar_regions','fit_group_planes')
 MODES = ('automatic', *FITTERS, *EXPLICIT_PLANAR_MODES, 'faceted')
+
+
+class AutomaticFitDeviationError(MeshFitDeviationError):
+    def __init__(self,mode,error):
+        super().__init__(mode,error.bound,error.limit)
+        self.mode=mode
+
+
+@dataclass(frozen=True)
+class AutomaticMeshFit:
+    mode: str
+    fit: object
+
+
+def _automatic_order(geometry):
+    """Finite trial order based on shell genus and dominant flat support patches."""
+    points,faces,_,edges,vertices,_=_verified_shell(geometry)
+    euler=vertices-edges+len(faces)
+    if euler==0:
+        # A regular torus and a drilled prism can both have one handle.
+        topo_hint=('torus','axial','prism','polygonal')
+    else:
+        topo_hint=('sphere','torus','cone','axial','prism','polygonal')
+    triangle=points[faces]
+    normals=np.cross(triangle[:,1]-triangle[:,0],triangle[:,2]-triangle[:,0])
+    area=np.linalg.norm(normals,axis=1)
+    directions=normals/area[:,None]
+    origin=points.mean(axis=0)
+    span=max(float(np.ptp(points,axis=0).max()),1.e-9)
+    comparable=(triangle[:,0]-origin)/span
+    signed=np.einsum('ij,ij->i',comparable,directions)
+    planes=np.rint(np.column_stack((directions,signed))*1.e6).astype(np.int64)
+    _,first,region,counts=np.unique(planes,axis=0,return_index=True,return_inverse=True,return_counts=True)
+    total=area.sum()
+    share=np.bincount(region,weights=area,minlength=len(first))/total
+    dominant=first[(counts>=2)&(share>=.035)]
+    # Area and normals only order the exact fitters. No heuristic result can
+    # produce CAD without passing the fitter's own geometry/tolerance checks.
+    planar_cover=float(share[(counts>=2)&(share>=.035)].sum())
+    plane_axes=directions[dominant]
+    alignment=np.abs(plane_axes@plane_axes.T)
+    orthogonal=np.all((alignment<1.e-5)|(alignment>1.-1.e-5))
+    planar_hint=('planar_regions',) if len(dominant)>=4 and planar_cover>=.90 else ()
+    if len(dominant)>=2:
+        facing=directions[dominant]
+        opposite=(facing@facing.T)<-.9999
+        pair_a,pair_b=np.where(opposite)
+        gap=np.abs(np.einsum('ij,ij->i',comparable[dominant[pair_a]]-comparable[dominant[pair_b]],facing[pair_a]))
+        if np.any(gap>1.e-4):
+            cap_hint=('axial','prism','polygonal','cone')
+        else:
+            cap_hint=()
+    else:
+        cap_hint=()
+    if len(dominant)==1:
+        cap_hint=('cone','axial')
+    order=dict.fromkeys((*(planar_hint if orthogonal else ()),*cap_hint,*topo_hint,*planar_hint))
+    return tuple(order)
+
+
+def fit_automatic_mesh(source,limit,*,cancelled=None):
+    """Select the first certificate from a bounded search or report the physical miss."""
+    if type(limit) not in (int,float) or not isfinite(limit) or not 1.e-6<=limit<=1.e6:
+        raise ValueError('Enter an allowed surface deviation from 0.000001 to 1000000 mm.')
+    if not 4<=source.geometry.triangle_count<=MAX_FACETED_TRIANGLES:
+        raise ValueError('Automatic analytic fitting supports 4–1200 triangles.')
+    stopped=cancelled or (lambda:False)
+    if stopped():
+        return None
+    for mode in _automatic_order(source.geometry):
+        if stopped():
+            return None
+        fit=fit_planar_regions if mode=='planar_regions' else FITTERS[mode]
+        try:
+            candidate=fit(source,limit,cancelled=stopped)
+        except MeshFitDeviationError as error:
+            # A recognized analytic witness over budget must not be hidden
+            # by switching to a faceted or different analytic approximation.
+            if stopped():
+                return None
+            raise AutomaticFitDeviationError(mode,error) from error
+        except ValueError:
+            continue
+        if candidate is None or stopped():
+            return None
+        if not isfinite(candidate.surface_bound) or not 0.<=candidate.surface_bound<=limit:
+            raise ValueError('The automatic fit did not return a valid surface deviation bound.')
+        return AutomaticMeshFit(mode,candidate)
+    if stopped():
+        return None
+    raise ValueError('No reviewed analytic shape could be verified. Select a mode or use Faceted explicitly.')
 
 
 @dataclass(frozen=True)
@@ -74,32 +166,29 @@ def _fit_assigned(mesh, request, limit, stopped):
         volume = result.volume
         return ReconstructedMesh(mesh, request.mode, request.mode, result, 0., volume, volume)
 
-    modes = tuple(FITTERS) if request.mode == 'automatic' else (request.mode,)
-    for name in modes:
-        if stopped():
-            return None
-        try:
-            fitter = {'planar_regions':fit_planar_regions,'orthogonal_regions':fit_orthogonal_regions,
-                      'grouped_planar_regions':fit_grouped_planar_regions,'fit_group_planes':fit_group_planes}.get(name) or FITTERS[name]
-            fit = fitter(mesh, limit, cancelled=stopped)
-        except MeshFitDeviationError as exc:
-            # This geometry qualified for a concrete analytic type. Do not
-            # silently fall back to planar polygonal geometry to pass a limit.
-            return ReconstructedMesh(mesh, request.mode, name, deviation=exc.bound,
-                                     issue='The recognized shape exceeds the allowed surface deviation.')
-        except ValueError:
-            if len(modes) == 1:
-                raise
-            continue
-        if fit is None:
-            return None
-        return ReconstructedMesh(mesh, request.mode, name, fit.solid, fit.surface_bound,
-                                 fit.mesh_volume, fit.solid_volume, group_faces=getattr(fit,'groups',()),
-                                 vertex_displacement=getattr(fit,'vertex_displacement',None),
-                                 normal_deviation_deg=getattr(fit,'normal_deviation_deg',None),
-                                 group_area_comparison=fit.area_comparison() if hasattr(fit,'area_comparison') else ())
-    return ReconstructedMesh(mesh, request.mode,
-                             issue='No reviewed analytic shape could be verified. Select a mode or use Faceted explicitly.')
+    mode=request.mode
+    if stopped():
+        return None
+    try:
+        if mode=='automatic':
+            result=fit_automatic_mesh(mesh,limit,cancelled=stopped)
+            if result is None:
+                return None
+            mode,fit=result.mode,result.fit
+        else:
+            fitter={'planar_regions':fit_planar_regions,'orthogonal_regions':fit_orthogonal_regions,
+                    'grouped_planar_regions':fit_grouped_planar_regions,'fit_group_planes':fit_group_planes}.get(mode) or FITTERS[mode]
+            fit=fitter(mesh,limit,cancelled=stopped)
+    except MeshFitDeviationError as exc:
+        return ReconstructedMesh(mesh,request.mode,getattr(exc,'mode',mode),deviation=exc.bound,
+                                 issue='The recognized shape exceeds the allowed surface deviation.')
+    if fit is None:
+        return None
+    return ReconstructedMesh(mesh,request.mode,mode,fit.solid,fit.surface_bound,
+                             fit.mesh_volume,fit.solid_volume,group_faces=getattr(fit,'groups',()),
+                             vertex_displacement=getattr(fit,'vertex_displacement',None),
+                             normal_deviation_deg=getattr(fit,'normal_deviation_deg',None),
+                             group_area_comparison=fit.area_comparison() if hasattr(fit,'area_comparison') else ())
 
 
 

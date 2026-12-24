@@ -42,11 +42,11 @@ def _mesh_preview_pool():
     return _preview_pool
 
 
-def _add_preview_meshes(viewer, result):
+def _add_preview_meshes(viewer, geometries):
     import numpy as np
     import pyvista as pv
 
-    for geometry in result.preview:
+    for geometry in geometries:
         # Fixed-size cells preserve the original Indexed mesh, never render a
         # second tessellation or merge vertices that differ in export output.
         cells = np.empty((len(geometry.facets), 4), dtype=np.int64)
@@ -103,6 +103,7 @@ class MeshExportDialog(QtWidgets.QDialog):
         self.part = part
         self.prepared = None
         self._preview_viewer = None
+        self._displayed_body = None
         self._preview_generation = 0
         self._preview_busy = False
         self._closed = False
@@ -169,6 +170,15 @@ class MeshExportDialog(QtWidgets.QDialog):
         self.preview_panel = QtWidgets.QWidget()
         self.preview_layout = QtWidgets.QVBoxLayout(self.preview_panel)
         self.preview_layout.setContentsMargins(0, 0, 0, 0)
+        self.preview_body = QtWidgets.QComboBox()
+        self.preview_body.setObjectName('meshPreviewBody')
+        self.preview_body.setAccessibleName('Bodies shown in preview')
+        self.preview_body.setToolTip('Change only the preview. The checked bodies above will still be exported.')
+        self.preview_layout.addWidget(self.preview_body)
+        self.preview_body_stats = QtWidgets.QLabel()
+        self.preview_body_stats.setWordWrap(True)
+        self.preview_layout.addWidget(self.preview_body_stats)
+        self.preview_body.currentIndexChanged.connect(self._render_preview_view)
         self.preview_orientation = QtWidgets.QComboBox()
         for title, orientation in (('Isometric', 'iso'), ('Front', 'xz'), ('Top', 'xy'), ('Right', 'yz')):
             self.preview_orientation.addItem(title, orientation)
@@ -262,6 +272,10 @@ class MeshExportDialog(QtWidgets.QDialog):
     def _hide_preview(self):
         self.preview_panel.hide()
         self.preview_image.clear()
+        self.preview_body_stats.clear()
+        with QtCore.QSignalBlocker(self.preview_body):
+            self.preview_body.clear()
+        self._displayed_body = None
         if self._preview_viewer is not None:
             self._preview_viewer.clear()
 
@@ -299,6 +313,15 @@ class MeshExportDialog(QtWidgets.QDialog):
         faces = 'face' if result.source_face_count == 1 else 'faces'
         self.preview_status.setText(f'{count} {label} · {result.source_face_count:,} CAD {faces} · '
                                     f'{result.triangle_count:,} triangles')
+        labels = {self.bodies.item(row).data(QtCore.Qt.UserRole): self.bodies.item(row).text()
+                  for row in range(self.bodies.count())}
+        with QtCore.QSignalBlocker(self.preview_body):
+            self.preview_body.clear()
+            self.preview_body.addItem('Preview all checked bodies', None)
+            for body in result.preview_bodies:
+                index = body.body_index
+                self.preview_body.addItem(f'{index + 1}. {labels[index]}', index)
+        self.preview_body.setVisible(len(result.preview_bodies) > 1)
         try:
             if self._preview_viewer is None:
                 import pyvista as pv
@@ -306,7 +329,6 @@ class MeshExportDialog(QtWidgets.QDialog):
                 # and avoid requiring a second Qt/native graphics surface.
                 self._preview_viewer = pv.Plotter(off_screen=True, window_size=(720, 440))
                 self._preview_viewer.set_background('#172230')
-            _add_preview_meshes(self._preview_viewer, result)
             self._render_preview_view()
         except (ValueError, RuntimeError, TypeError, ImportError) as exc:
             self._hide_preview()
@@ -316,10 +338,25 @@ class MeshExportDialog(QtWidgets.QDialog):
     def _render_preview_view(self):
         if self._closed or self.prepared is None or self._preview_viewer is None:
             return
+        viewer = self._preview_viewer
         try:
             import numpy as np
 
-            viewer = self._preview_viewer
+            index = self.preview_body.currentData()
+            scope = (self._preview_generation, index)
+            if self._displayed_body != scope:
+                if index is None:
+                    geometries = self.prepared.preview
+                    self.preview_body_stats.clear()
+                else:
+                    body = next(body for body in self.prepared.preview_bodies if body.body_index == index)
+                    geometries = (body.isolate(self.prepared.preview),)
+                    faces = 'face' if body.source_face_count == 1 else 'faces'
+                    self.preview_body_stats.setText(f'{body.source_face_count:,} CAD {faces} · '
+                                                        f'{body.facet_count:,} triangles in view')
+                viewer.clear()
+                _add_preview_meshes(viewer, geometries)
+                self._displayed_body = scope
             viewer.camera_position = self.preview_orientation.currentData()
             viewer.reset_camera(render=False)
             viewer.render()
@@ -328,8 +365,11 @@ class MeshExportDialog(QtWidgets.QDialog):
             image = QtGui.QImage(rgb.data, width, height, rgb.strides[0], QtGui.QImage.Format_RGB888)
             self.preview_image.show_image(image)
             self.preview_panel.show()
-        except (ValueError, RuntimeError, TypeError) as exc:
-            self._hide_preview()
+        except (ValueError, RuntimeError, TypeError, ImportError) as exc:
+            self.preview_image.clear()
+            self.preview_body_stats.clear()
+            viewer.clear()
+            self._displayed_body = None
             self.preview_status.setText(f'Could not draw the triangulation: {exc}')
 
     def done(self, result):

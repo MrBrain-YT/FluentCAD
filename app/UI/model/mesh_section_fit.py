@@ -17,7 +17,7 @@ class SectionCurveFit:
     knots: tuple[float, ...] = ()
 
 
-def section_interval(path, first, last):
+def section_interval(path, first, last, *, alternate=False):
     path = np.asarray(path, dtype=float)
     if path.ndim != 2 or path.shape[1] != 2 or len(path) < 2 or not np.isfinite(path).all():
         raise ValueError('Choose a valid mesh section contour.')
@@ -26,7 +26,12 @@ def section_interval(path, first, last):
     if (type(first) is not int or type(last) is not int or not 0 <= first < count
             or not 0 <= last < count or first == last or not closed and first > last):
         raise ValueError('Choose different interval endpoints in contour order.')
-    return path[first:last + 1] if first < last else np.vstack((path[first:-1], path[:last + 1]))
+    if type(alternate) is not bool or alternate and not closed:
+        raise ValueError('The other side is available only on a closed section contour.')
+    if alternate:
+        first,last=last,first
+    span=path[first:last+1] if first<last else np.vstack((path[first:-1],path[:last+1]))
+    return span[::-1] if alternate else span
 
 
 def _arc_fit(samples, length, eps):
@@ -127,13 +132,17 @@ def _closed_circle_fit(path, tolerance):
     return SectionCurveFit('circle', (tuple(map(float, center)),), preview, error, radius)
 
 
-def fit_mesh_section_curve(path, first, last, kind, tolerance):
+def fit_mesh_section_curve(path, first, last, kind, tolerance, *, alternate=False):
     if (kind not in ('line', 'arc', 'circle', 'spline') or type(tolerance) not in (int, float)
             or not math.isfinite(tolerance) or not 0 < tolerance <= 1000.):
         raise ValueError('Choose a line, arc, circle or spline and a positive fit tolerance.')
+    if type(alternate) is not bool:
+        raise ValueError('Choose a valid side of the section contour.')
     if kind == 'circle':
-        return _closed_circle_fit(path, tolerance)
-    samples = section_interval(path, first, last)
+        if alternate:
+            raise ValueError('A full circle does not have a second contour interval.')
+        return _closed_circle_fit(path,tolerance)
+    samples=section_interval(path,first,last,alternate=alternate)
     if kind == 'spline':
         from UI.model.mesh_section_spline import section_spline
         points, knots, preview, deviation = section_spline(samples, tolerance)
@@ -172,6 +181,7 @@ class SectionFitRequest:
     last: int
     kind: str
     tolerance: float
+    alternate: bool=False
 
 
 @dataclass(frozen=True)
@@ -183,7 +193,7 @@ class SectionFitEntry:
 def _fit_edges(path, request):
     if request.kind == 'circle':
         return frozenset(range(len(path) - 1))
-    first, last = request.first, request.last
+    first,last=(request.last,request.first) if request.alternate else (request.first,request.last)
     if first < last:
         return frozenset(range(first, last))
     # A wrapped interval crosses the seam but cannot cover the full loop.
@@ -202,7 +212,8 @@ def fit_mesh_section_batch(paths, requests):
                 or not 0 <= request.contour < len(paths)):
             raise ValueError('Choose a valid mesh section contour.')
         path = paths[request.contour]
-        fit = fit_mesh_section_curve(path, request.first, request.last, request.kind, request.tolerance)
+        fit=fit_mesh_section_curve(path,request.first,request.last,request.kind,request.tolerance,
+                                   alternate=request.alternate)
         edges = _fit_edges(path, request)
         prior = covered.setdefault(request.contour, set())
         if prior.intersection(edges):

@@ -22,10 +22,13 @@ from UI.model.form_plane import (
     _greville, build_form_plane, cage_selection, form_chart, form_crease_specs, form_extension_side,
     adjacent_face_strip, form_pick_sites, insert_global_form_edge, insert_local_knot, slide_local_knot,
     bake_form_refinement, refine_form_cell,
-    can_symmetrize_cage, slide_regular_form_edge, symmetrize_cage, transform_cage,
+    can_symmetrize_cage, slide_regular_form_edge, slide_regular_form_single_edge, insert_form_local_edge,
+    regular_form_single_edge_slide_target, symmetrize_cage, transform_cage,
 )
 
 _TITLE = 'Form Plane…'
+_ACTIVE_EDGE = 'form-plane-active-edge'
+_LOCAL_INSERTION_PREVIEW = 'form-plane-insertion-preview'
 _SURFACE, _CAGE, _POINT, _CREASE, _SITES, _EXTENSION = (
     'form-plane-preview', 'form-plane-cage', 'form-plane-active-point',
     'form-plane-crease', 'form-plane-pick-sites', 'form-plane-extension',
@@ -218,6 +221,20 @@ def open_form_plane(owner, *, edit_id=None):
     for control in (insert, simple, slide):
         insertion_row.addWidget(control)
     form.addRow(insertion_row)
+    local_relative=QtWidgets.QDoubleSpinBox()
+    local_relative.setObjectName('formPlaneRelativeInsertLocation')
+    local_relative.setDecimals(3);local_relative.setRange(.001,99.999)
+    local_relative.setValue(50.);local_relative.setSuffix(' %')
+    local_relative.setKeyboardTracking(False)
+    local_style=QtWidgets.QComboBox()
+    local_style.setObjectName('formPlaneRelativeInsertMode')
+    local_style.addItem(tr('Exact'),'exact');local_style.addItem(tr('Simple'),'simple')
+    local_from_edge=QtWidgets.QPushButton(tr('Insert in selected U edge'))
+    local_from_edge.setObjectName('formPlaneInsertSelectedEdge')
+    local_row_widgets=QtWidgets.QHBoxLayout()
+    for widget in (local_relative,local_style,local_from_edge):
+        local_row_widgets.addWidget(widget)
+    form.addRow(tr('Relative local insertion'),local_row_widgets)
     global_axis = QtWidgets.QComboBox()
     global_axis.setObjectName('formPlaneGlobalAxis')
     global_axis.addItem('U', 'u')
@@ -395,7 +412,7 @@ def open_form_plane(owner, *, edit_id=None):
         return None if reference is None else prefix.results[reference]
 
     def clear():
-        for key in (_SURFACE, _CAGE, _POINT, _CREASE, _SITES, _EXTENSION):
+        for key in (_SURFACE, _CAGE, _POINT, _CREASE, _SITES, _EXTENSION, _ACTIVE_EDGE, _LOCAL_INSERTION_PREVIEW):
             plotter.remove_actor(key, render=False)
 
     def refresh():
@@ -407,14 +424,20 @@ def open_form_plane(owner, *, edit_id=None):
         new_height.setEnabled(interior_point is not None)
         finish.setEnabled(False)
         transform_button.setEnabled(False)
-        row_mode = selection_mode.currentData() in ('u_row', 'v_col')
+        mode = selection_mode.currentData()
+        row_mode = mode in ('u_row', 'v_col')
+        edge_mode = mode in ('u_edge','v_edge')
+        regular_slide.setText(tr('Slide Selected Cage Edge' if edge_mode else 'Slide Selected Cage Row'))
+        regular_slide.setToolTip(tr('Choose an interior edge or row of a regular Form Plane.'))
         regular = local is None and not creases and extension is None and interior_point is None
         bake_refinement.setEnabled((local is not None or interior_point is not None) and not creases and extension is None)
         refine_cell.setEnabled(regular and selection_mode.currentData() == 'face'
                                and all(field.value()<MAX_SPANS for field in dimensions))
         symmetrize.setEnabled(False)
         global_insert.setEnabled(regular)
-        regular_slide.setEnabled(regular and row_mode)
+        regular_slide.setEnabled(False)
+        local_from_edge.setEnabled(False)
+        local_from_edge.setToolTip(tr('Choose one U cage edge with local support.'))
         insert.setEnabled(local is None and global_knots is None)
         simple.setEnabled(local is None and global_knots is None)
         crease_button.setEnabled(interior_point is None)
@@ -430,13 +453,49 @@ def open_form_plane(owner, *, edit_id=None):
             anchor = row.currentIndex(), point.currentIndex()
             chart = form_chart(args)
             selection_help = None
+            edge_valid = False
             try:
-                selected = cage_selection(chart, *anchor, selection_mode.currentData())
+                selected = cage_selection(chart, *anchor, mode)
                 transform_button.setEnabled(True)
+                edge_valid=edge_mode and len(selected)==2
+                if regular and edge_valid:
+                    try:
+                        axis,_=regular_form_single_edge_slide_target(chart,*anchor,mode)
+                    except ValueError as error:
+                        regular_slide.setToolTip(tr(str(error)))
+                    else:
+                        regular_slide.setEnabled(True)
+                        regular_slide.setToolTip(tr('Slide only the selected edge toward the adjacent {axis} row.').format(
+                            axis=axis.upper()))
+                elif regular and row_mode:
+                    transverse = anchor[0] if mode=='u_row' else anchor[1]
+                    limit = len(chart.native_rows) if mode=='u_row' else len(chart.native_rows[0])
+                    regular_slide.setEnabled(0<transverse<limit-1)
             except ValueError as error:
                 selected = (anchor,)
                 selection_help = tr(str(error))
             frame = plane()
+            if regular and global_knots is None and edge_valid and mode=='u_edge':
+                try:
+                    pending,pole=insert_form_local_edge(
+                        args,*anchor,mode,local_relative.value()/100.,insertion=local_style.currentData())
+                    build_form_plane(pending,frame)
+                except (ValueError,RuntimeError) as error:
+                    local_from_edge.setToolTip(tr(str(error)))
+                    selection_help=tr(str(error))
+                else:
+                    local_from_edge.setEnabled(True)
+                    station=pending['local_row']['at']
+                    selection_help=tr('Proposed local U knot: {station}.').format(station=f'{station:.7g}')
+                    local_from_edge.setToolTip(selection_help)
+                    if display.currentData()!='smooth':
+                        controls=form_chart(pending).control_rows[pole[0]]
+                        proposed=controls[pole[1]-1:pole[1]+2]
+                        points=proposed if frame is None else tuple(tuple(frame.from_local_coords(p)) for p in proposed)
+                        actor=plotter.add_mesh(PolyData(np.asarray(points),lines=np.asarray((3,0,1,2),dtype=np.int64)),
+                                               name=_LOCAL_INSERTION_PREVIEW,color='#f5d774',line_width=4.,
+                                               lighting=False,pickable=False,reset_camera=False,render=False)
+                        actor.UseBoundsOff()
             # Always construct and validate the native editable surface,
             # even if display is temporarily set to the cage only.
             result = build_form_plane(args, frame)
@@ -452,6 +511,10 @@ def open_form_plane(owner, *, edit_id=None):
                 plotter.add_mesh(PolyData(np.asarray(active, dtype=float)), name=_POINT, color='#49e2ec', point_size=10.,
                                  render_points_as_spheres=False, lighting=False, pickable=False,
                                  reset_camera=False, render=False)
+                if edge_valid:
+                    plotter.add_mesh(PolyData(np.asarray(active,dtype=float),lines=np.asarray((2,0,1),dtype=np.int64)),
+                                     name=_ACTIVE_EDGE,color='#49e2ec',line_width=4.,lighting=False,
+                                     pickable=False,reset_camera=False,render=False)
                 if chart.inserted_pole is not None:
                     pose = chart.inserted_pole if frame is None else tuple(frame.from_local_coords(chart.inserted_pole))
                     plotter.add_mesh(PolyData(np.asarray([pose], dtype=float)), name=_EXTENSION, color='#70d2aa',
@@ -602,17 +665,25 @@ def open_form_plane(owner, *, edit_id=None):
 
     def slide_regular():
         nonlocal heights, base_uv
-        if not current() or not slide_fraction.hasAcceptableInput():
+        if not current() or not regular_slide.isEnabled() or not slide_fraction.hasAcceptableInput():
             return
         slide_fraction.interpretText()
         mode = selection_mode.currentData()
-        if mode not in ('u_row', 'v_col'):
-            return
-        axis = 'v' if mode == 'u_row' else 'u'
-        index = row.currentIndex() if axis == 'v' else point.currentIndex()
+        args=arguments()
+        fraction=slide_fraction.value()/100.
         try:
-            result = slide_regular_form_edge(arguments(), axis, index, slide_fraction.value() / 100.)
-        except ValueError as error:
+            if mode in ('u_edge','v_edge'):
+                result=slide_regular_form_single_edge(args,row.currentIndex(),point.currentIndex(),mode,fraction)
+            elif mode in ('u_row','v_col'):
+                axis = 'v' if mode == 'u_row' else 'u'
+                index = row.currentIndex() if axis == 'v' else point.currentIndex()
+                result=slide_regular_form_edge(args,axis,index,fraction)
+            else:
+                return
+            if result==args:
+                return
+            build_form_plane(result,plane())
+        except (ValueError,RuntimeError) as error:
             message.setText(tr(str(error)))
             return
         heights, base_uv = result['heights'], result.get('offsets_uv')
@@ -640,6 +711,29 @@ def open_form_plane(owner, *, edit_id=None):
             field.setEnabled(False)
         populate_rows(selected)
         refresh()
+
+    def insert_at_selected_edge():
+        nonlocal local
+        if not current() or not local_from_edge.isEnabled() or not local_relative.hasAcceptableInput():
+            return
+        local_relative.interpretText()
+        try:
+            proposal,anchor=insert_form_local_edge(
+                arguments(),row.currentIndex(),point.currentIndex(),selection_mode.currentData(),
+                local_relative.value()/100.,insertion=local_style.currentData())
+            build_form_plane(proposal,plane())
+        except (ValueError,RuntimeError) as error:
+            message.setText(tr(str(error)))
+            return
+        local=proposal['local_row']
+        insert.setEnabled(False);simple.setEnabled(False);slide.setEnabled(True)
+        with QtCore.QSignalBlocker(knot):
+            knot.setValue(local['at'])
+        for field in dimensions:
+            field.setEnabled(False)
+        populate_rows(anchor[0])
+        set_anchor(anchor,mode='vertex')
+        message.setText(tr('Local knot inserted. The new pole is selected.'))
 
     def slide_edge():
         nonlocal local
@@ -966,6 +1060,9 @@ def open_form_plane(owner, *, edit_id=None):
     height.valueChanged.connect(move_height)
     insert.clicked.connect(lambda: insert_knot('exact'))
     simple.clicked.connect(lambda: insert_knot('simple'))
+    local_from_edge.clicked.connect(insert_at_selected_edge)
+    local_relative.valueChanged.connect(lambda _:refresh())
+    local_style.currentIndexChanged.connect(lambda _:refresh())
     slide.clicked.connect(slide_edge)
     global_insert.clicked.connect(insert_full_edge)
     regular_slide.clicked.connect(slide_regular)

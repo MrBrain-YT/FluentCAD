@@ -157,3 +157,132 @@ class SharedExtensionGestureTest(unittest.TestCase):
             chooser.eventFilter(widget,QtGui.QKeyEvent(event.KeyRelease,QtCore.Qt.Key_Shift,QtCore.Qt.NoModifier))
             cancel.assert_called_once_with(shift)
             self.assertIsNone(chooser.drag)
+
+
+class NativeSharedExtensionGestureTest(unittest.TestCase):
+    def test_alt_drag_in_actual_form_panel_adds_only_a_tangent_extension(self):
+        import os
+        from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+        from UI.main.bezier_z_drag import project
+        from UI.main.content import LayoutManager
+        from UI.main.form_shared_box_dialog import open_shared_form_box
+        from UI.model.form_plane import form_pick_sites
+        from UI.model.form_shared_box import shared_face_chart
+
+        if os.getenv('FLUENTCAD_NATIVE_DRAG_TEST') != 'isolated':
+            self.skipTest('Native viewport needs a dedicated test display.')
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        if app.platformName() != 'xcb':
+            self.skipTest('Native Qt/VTK X11 display required.')
+        with tempfile.TemporaryDirectory() as loc:
+            prefs = QtCore.QSettings(str(Path(loc) / 'settings.ini'), QtCore.QSettings.IniFormat)
+            window = QtWidgets.QMainWindow()
+            central = QtWidgets.QWidget()
+            with patch('PySide6.QtCore.QSettings', return_value=prefs):
+                owner = LayoutManager(window, central)
+            window.setCentralWidget(central)
+            window.resize(1150, 760)
+            window.show()
+            window.activateWindow()
+            viewport = owner.plotter
+            manager = owner.action_manager
+            self.addCleanup(viewport.close)
+            self.addCleanup(window.close)
+            self.addCleanup(owner.recovery.timer.stop)
+            baseline = manager.parametric_graph
+            args = shared_box_arguments()
+            chart = shared_box_chart(args)
+            anchor = (2,1)
+            face = shared_face_chart(chart, 5)
+            errors = []
+
+            def drive():
+                pane = owner.panel_inputs.active_dialog
+                try:
+                    mode = pane.findChild(QtWidgets.QComboBox,'sharedFormSelection')
+                    length = pane.findChild(QtWidgets.QDoubleSpinBox,'sharedFormSizeZ')
+                    spans = pane.findChild(QtWidgets.QSpinBox,'sharedFormSpansZ')
+                    viewport.camera_position = [(41., -30., 77.), (18., 12.5, 0.), (0., 1., 0.)]
+                    viewport.camera.parallel_projection = True
+                    viewport.camera.parallel_scale = 21.
+                    viewport.reset_camera_clipping_range()
+                    viewport.render()
+                    QtTest.QTest.qWait(120)
+                    left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+                    alt = QtCore.Qt.AltModifier
+
+                    def positions(kind, distance):
+                        world = dict(form_pick_sites(face,kind))[anchor]
+                        at = project(viewport,world)
+                        to = project(viewport,np.asarray(world)+(0.,0.,distance))
+                        point = QtCore.QPoint(round(at[0]),round(at[1]))
+                        target = QtCore.QPointF(point.x()+to[0]-at[0],point.y()+to[1]-at[1])
+                        return point, target
+
+                    def event(kind, target, button, buttons):
+                        global_pt = viewport.mapToGlobal(target.toPoint())
+                        native = QtGui.QMouseEvent(kind,target,QtCore.QPointF(global_pt),button,buttons,alt)
+                        QtCore.QCoreApplication.sendEvent(viewport,native)
+
+                    def begin(kind, distance):
+                        start, target = positions(kind,distance)
+                        QtTest.QTest.mousePress(viewport,left,alt,pos=start)
+                        event(QtCore.QEvent.MouseMove,target,none,left)
+                        return target
+
+                    def release(target):
+                        event(QtCore.QEvent.MouseButtonRelease,target,left,none)
+
+                    self.assertEqual(mode.currentData(),'vertex')
+                    release(begin('vertex',.8))
+                    self.assertEqual((length.value(),spans.value()),(20.,2))
+                    mode.setCurrentIndex(mode.findData('face'))
+                    release(begin('face',-.5))
+                    self.assertEqual((length.value(),spans.value()),(20.,2))
+                    target = begin('face',1.25)
+                    self.assertAlmostEqual(length.value(),21.25,places=5)
+                    self.assertEqual(spans.value(),5)
+                    self.assertIs(manager.parametric_graph,baseline)
+                    QtTest.QTest.keyClick(viewport,QtCore.Qt.Key_Escape)
+                    release(target)
+                    self.assertEqual((length.value(),spans.value()),(20.,2))
+                    target = begin('face',1.25)
+                    QtCore.QCoreApplication.sendEvent(viewport,QtGui.QKeyEvent(
+                        QtCore.QEvent.KeyRelease,QtCore.Qt.Key_Alt,QtCore.Qt.NoModifier))
+                    release(target)
+                    self.assertEqual((length.value(),spans.value()),(20.,2))
+                    release(begin('face',1.25))
+                    self.assertAlmostEqual(length.value(),21.25,places=5)
+                    self.assertFalse(manager.graph_undo)
+                    _, _, buttons = owner.operation_panel.hosted_buttons
+                    buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                except Exception as exc:
+                    errors.append(exc)
+                    if pane is not None:
+                        pane.reject()
+
+            QtCore.QTimer.singleShot(100,drive)
+            try:
+                accepted = open_shared_form_box(owner)
+                if errors:
+                    raise errors[0]
+                self.assertTrue(accepted)
+                committed = manager.parametric_graph
+                step = committed.features[-1]
+                self.assertTrue(step.parameters[SHARED_EXTENDED_CAGE])
+                self.assertEqual(tuple(step.parameters['spans']),(2,2,5))
+                self.assertAlmostEqual(committed.latest_solid.bounding_box().max.Z,21.25,places=5)
+                self.assertAlmostEqual(committed.latest_solid.volume,30.*25.*21.25,places=4)
+                after = shared_box_chart(step.parameters)
+                ratio = chart.size[2]/after.size[2]
+                for u,v,w in ((.1,.2,.3),(.37,.53,.74),(.5,.8,1.)):
+                    np.testing.assert_allclose(evaluate(chart,(u,v,w)),evaluate(after,(u,v,w*ratio)),atol=2.e-8)
+                out = Path(loc,'Native extension.fcad')
+                save_snapshot(out,committed.latest_solid,[],[],feature_graph=committed)
+                self.assertEqual(archive_version(out),SHARED_EXTENDED_ARCHIVE)
+                self.assertEqual(load_snapshot(out,include_feature_graph=True)[-1].to_data(),committed.to_data())
+                self.assertEqual(len(manager.graph_undo),1)
+                self.assertTrue(manager.undo_solid())
+                self.assertIsNone(manager.current_part)
+            finally:
+                window.removeEventFilter(owner.recovery)

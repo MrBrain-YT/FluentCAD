@@ -4,6 +4,7 @@ import math
 from PySide6 import QtWidgets
 
 from UI.main.mesh_export import save_mesh_command
+from UI.main.viewport_panel_visibility import edit_viewport_panels
 
 
 def check_solid_geometry(part):
@@ -70,3 +71,6 @@ def populate_utilities_ribbon(owner, layout):
     owner.ribbon_group(layout, 'utilities_materials', 'Materials', [
         ('manage_materials', 'Manage Materials…', owner.manage_materials),
     ], {'manage_materials'})
+    owner.ribbon_group(layout, 'utilities_workspace', 'Workspace', [
+        ('viewport_panels', 'Viewport Panels…', lambda: edit_viewport_panels(owner)),
+    ], {'viewport_panels'})

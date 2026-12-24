@@ -1,10 +1,12 @@
 """Mesh workspace ribbon and commands for imported triangle bodies."""
 
 from dataclasses import replace
+from decimal import Decimal, ROUND_CEILING, localcontext
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
+import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.export_overwrite_review import review_export_targets
@@ -14,13 +16,18 @@ from UI.main.mesh_native_stl_dialog import export_native_stl
 from UI.main.mesh_batch_repair_dialog import run_batch_mesh_repair
 from UI.main.mesh_boolean_dialog import available_boolean_meshes, run_mesh_boolean
 from UI.main.mesh_compare_dialog import comparable_mesh_sources, run_mesh_comparison
+from UI.main.mesh_cut_face_picker import mesh_cut_face_at_cursor
+from UI.main.mesh_cut_contour_preview import MeshCutContourPreview
+from UI.main.mesh_cut_normal_handle import MeshCutNormalHandle
+from UI.main.mesh_erase_fill_faces import MeshTriangleWitness, SelectMeshFacesDialog, add_smoothing_controls
 from UI.main.mesh_thickness_dialog import available_thickness_sources, run_mesh_thickness
 from UI.main.mesh_reconstruction_dialog import reconstruction_sources, run_batch_mesh_reconstruction
 from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
 from UI.main.mesh_publication import publish_mesh_collection
 from UI.main.mesh_remesh_dialog import RemeshMeshCopyDialog, SubdivideMeshCopyDialog
-from UI.main.panel_inputs import run_viewport_tool
+from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 from UI.main.mesh_section_dialog import MeshSectionDialog
+from UI.main.mesh_section_endpoints import MeshSectionEndpoints
 from UI.main.mesh_sections_dialog import run_mesh_section_stack
 from UI.main.mesh_footprint_dialog import run_mesh_footprint
 from UI.main.ribbon_group import RibbonGroup
@@ -28,26 +35,30 @@ from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MAX_MESHES, MeshBody
 from UI.model.document_mesh_align import MAX_ALIGN_TRIANGLES, align_mesh_group_copy
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy, scale_mesh_copy
-from UI.model.document_mesh_reduce import reduce_mesh_copy
+from UI.model.document_mesh_reduce import reduce_mesh_by_tolerance, reduce_mesh_copy
 from UI.model.document_mesh_planar_quality import optimize_planar_group_copy, refine_planar_group_copy
 from UI.model.document_mesh_prism_offset import combine_prism_caps_copy, translate_prism_cap_copy
-from UI.model.document_mesh_cut import INDEXED_FILL, DatumCutFrame, cut_mesh_document_copy
-from UI.model.document_mesh_remesh import MAX_REMESH_TRIANGLES, remesh_edge_length_copy, subdivide_mesh_copy
+from UI.model.document_mesh_cut import (
+    INDEXED_FILL, SPLIT_FACES, DatumCutFrame, cut_mesh_document_copy,
+    plane_for_authored_mesh, split_mesh_document_faces,
+)
+from UI.model.document_mesh_remesh import MAX_REMESH_TRIANGLES, remesh_edge_length_copy, remesh_planar_quality_copy, subdivide_mesh_copy
 from UI.model.document_mesh_smooth import MAX_SMOOTH_TRIANGLES, smooth_mesh_copy
+from UI.model.document_mesh_faceted_surface import FACETED_SURFACE_KIND,faceted_surface_parameters
 from UI.model.document_mesh_shells import (MAX_SHELL_SOURCE_TRIANGLES, orient_closed_shells_copy,
                                            remove_small_shells_copy, reverse_mesh_copy, separate_mesh_copy)
 from UI.model.mesh_surface_error import MAX_CERTIFIED_TRIANGLES
-from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
+from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh, convert_separate_faceted_shells
 from UI.model.document_mesh_planar_large import MAX_PLANAR_TRIANGLES
 from UI.model.mesh_group_inspection import MAX_INSPECTION_TRIANGLES, inspect_face_groups
 from UI.model.document_mesh_groups import (combine_face_groups, copy_mesh_group_region, generate_face_groups,
                                            split_face_group)
-from UI.model.document_mesh_hole_fill import (MAX_FILL_TRIANGLES, erase_fill_mesh_group_copy,
+from UI.model.document_mesh_hole_fill import (MAX_FILL_TRIANGLES, erase_fill_mesh_faces_copy, erase_fill_mesh_group_copy,
                                               fill_planar_mesh_hole_copy, mesh_boundary_loops,
                                               reduce_planar_mesh_group_copy)
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
 from UI.model.document_mesh_section import mesh_section_features, mesh_section_paths, mesh_section_world_preview
-from UI.model.feature_graph import FeatureGraph
+from UI.model.feature_graph import Feature,FeatureGraph
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.project_insert import append_frozen_solids
 
@@ -95,6 +106,14 @@ class MoveMeshCopyDialog(QtWidgets.QDialog):
                 tuple(field.value() for field in self.rotation))
 
 
+def format_mesh_deviation_bound(bound,unit_factor):
+    """Round upward so the displayed certificate never claims a tighter limit."""
+    with localcontext() as context:
+        context.prec=6
+        context.rounding=ROUND_CEILING
+        return str((Decimal.from_float(bound)/Decimal.from_float(unit_factor)).normalize())
+
+
 class ReduceMeshDialog(QtWidgets.QDialog):
     def __init__(self, source, parent=None, *, unit='mm', translate=lambda value: value):
         super().__init__(parent)
@@ -104,6 +123,11 @@ class ReduceMeshDialog(QtWidgets.QDialog):
         self.kind = QtWidgets.QComboBox(self)
         self.kind.addItem(translate('Proportion'), 'proportion')
         self.kind.addItem(translate('Face Count'), 'count')
+        self.kind.addItem(translate('Surface Tolerance'), 'tolerance')
+        if self.source_count > MAX_CERTIFIED_TRIANGLES:
+            unsupported=self.kind.model().item(self.kind.count()-1)
+            unsupported.setEnabled(False)
+            unsupported.setToolTip(translate('Surface deviation certification supports up to 25,000 triangles per mesh.'))
         self.proportion = QtWidgets.QDoubleSpinBox(self)
         self.proportion.setRange(0.1, 99.9)
         self.proportion.setDecimals(1)
@@ -131,8 +155,13 @@ class ReduceMeshDialog(QtWidgets.QDialog):
         self.verify_error.setEnabled(self.source_count <= MAX_CERTIFIED_TRIANGLES)
         if not self.verify_error.isEnabled():
             self.verify_error.setToolTip(translate('Surface deviation certification supports up to 25,000 triangles per mesh.'))
-        self.verify_error.toggled.connect(self.error_limit.setEnabled)
-        layout.addRow(self.verify_error, self.error_limit)
+        self.verify_error.toggled.connect(self._mode_changed)
+        self.limit_title=QtWidgets.QLabel(translate('Maximum surface deviation'))
+        layout.addRow(self.limit_title,self.error_limit)
+        layout.addRow(self.verify_error)
+        self.search_note=QtWidgets.QLabel(translate('The fewest faces found within this tolerance are kept. The open boundary stays fixed.'))
+        self.search_note.setWordWrap(True)
+        layout.addRow(self.search_note)
         self.kind.currentIndexChanged.connect(self._mode_changed)
         self._mode_changed()
         note = QtWidgets.QLabel(translate('The copy may need more faces than requested to keep its topology and boundary. The original stays unchanged.'), self)
@@ -148,17 +177,24 @@ class ReduceMeshDialog(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
 
-    def _mode_changed(self):
-        count = self.kind.currentData() == 'count'
-        self.count.setEnabled(count)
-        self.proportion.setEnabled(not count)
+    def _mode_changed(self,*_):
+        mode=self.kind.currentData()
+        tolerance=mode=='tolerance'
+        supported=self.source_count<=MAX_CERTIFIED_TRIANGLES
+        self.count.setEnabled(mode=='count')
+        self.proportion.setEnabled(mode=='proportion')
+        self.verify_error.setVisible(not tolerance)
+        self.error_limit.setEnabled(supported and (tolerance or self.verify_error.isChecked()))
+        self.search_note.setVisible(tolerance)
 
     def maximum_deviation(self):
-        if not self.verify_error.isChecked():
+        if self.kind.currentData()!='tolerance' and not self.verify_error.isChecked():
             return None
         return min(1.e6, max(1.e-6, self.error_limit.value() * self.unit_factor))
 
     def target(self):
+        if self.kind.currentData()=='tolerance':
+            return None
         if self.kind.currentData() == 'count':
             return self.count.value()
         return min(self.source_count - 1, max(4, round(self.source_count * self.proportion.value() / 100)))
@@ -171,11 +207,15 @@ class CutMeshDialog(QtWidgets.QDialog):
         self.factor = LENGTH_UNITS[unit]
         layout = QtWidgets.QFormLayout(self)
         self.plane = QtWidgets.QComboBox(self)
+        self.plane.setObjectName('meshCutPlane')
+        self.translate=translate
+        self.face_witness=None
+        self.face_row=None
         for axis in ('XY', 'XZ', 'YZ'):
             self.plane.addItem(axis, axis)
         pick_index = None
         if selected_face is not None:
-            pick_index = self.plane.count()
+            pick_index = self.face_row = self.plane.count()
             self.plane.addItem(translate('Selected planar face'), selected_face)
         for name, frame in datum_planes:
             self.plane.addItem(name, frame)
@@ -184,26 +224,61 @@ class CutMeshDialog(QtWidgets.QDialog):
         self.offset.setDecimals(6)
         self.offset.setSuffix(' ' + unit)
         self.offset.setKeyboardTracking(False)
+        self.offset.setObjectName('meshCutOffset')
         self.mode = QtWidgets.QComboBox(self)
         self.mode.addItem(translate('Split into two copies'), 'split')
         self.mode.addItem(translate('Keep positive side'), 'positive')
         self.mode.addItem(translate('Keep negative side'), 'negative')
-        layout.addRow(translate('Cut plane'), self.plane)
+        self.mode.addItem(translate('Split faces (keep one mesh)'), SPLIT_FACES)
+        plane_row=QtWidgets.QHBoxLayout()
+        self.pick_face=QtWidgets.QPushButton(translate('Pick planar face'))
+        self.pick_face.setObjectName('meshCutPickFace')
+        self.pick_face.setCheckable(True)
+        self.pick_face.setEnabled(False)
+        plane_row.addWidget(self.plane,1);plane_row.addWidget(self.pick_face)
+        layout.addRow(translate('Cut plane'),plane_row)
+        self.pick_note=QtWidgets.QLabel()
+        self.pick_note.setWordWrap(True)
+        self.pick_note.setObjectName('meshCutPickNote')
+        self.pick_note.hide()
+        layout.addRow(self.pick_note)
         offset_title = QtWidgets.QLabel(translate('Offset from origin'), self)
         self.plane.currentIndexChanged.connect(lambda _index: offset_title.setText(
             translate('Offset along normal' if isinstance(self.plane.currentData(), DatumCutFrame)
                       else 'Offset from origin')))
         layout.addRow(offset_title, self.offset)
+        self.normal_hint=QtWidgets.QLabel(translate('Drag the cyan arrow to set the offset. Escape cancels the drag.'))
+        self.normal_hint.setWordWrap(True)
+        self.normal_hint.hide()
+        layout.addRow(self.normal_hint)
         layout.addRow(translate('Cut mode'), self.mode)
         self.fill = QtWidgets.QComboBox(self)
         self.fill.addItem(translate('No fill'), False)
         self.fill.addItem(translate('Close cut contours'), True)
         self.fill.addItem(translate('Close without new cap vertices'), INDEXED_FILL)
         layout.addRow(translate('Fill Type'), self.fill)
-        note = QtWidgets.QLabel(translate('Fill closes simple cut contours on a closed mesh. The original stays unchanged.'), self)
+        note = QtWidgets.QLabel(self)
+        def mode_note(*_):
+            joined=self.mode.currentData()==SPLIT_FACES
+            self.setWindowTitle(translate('Split Faces' if joined else 'Plane Cut as Copy'))
+            self.fill.setEnabled(not joined)
+            note.setText(translate('Split Faces subdivides the crossed faces in the same mesh. No caps are created.'
+                                   if joined else 'Fill closes simple cut contours on a closed mesh. The original stays unchanged.'))
+        self.mode.currentIndexChanged.connect(mode_note)
+        mode_note()
         note.setWordWrap(True)
         note.setMinimumWidth(270)
         layout.addRow(note)
+        self.contour_enabled=QtWidgets.QCheckBox(translate('Show cut contour in model'))
+        self.contour_enabled.setObjectName('meshCutContourEnabled')
+        self.contour_enabled.setChecked(True)
+        self.contour_enabled.hide()
+        self.contour_note=QtWidgets.QLabel()
+        self.contour_note.setObjectName('meshCutContourNote')
+        self.contour_note.setWordWrap(True)
+        self.contour_note.hide()
+        layout.addRow(self.contour_enabled)
+        layout.addRow(self.contour_note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(translate('OK'))
         buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText(translate('Cancel'))
@@ -212,6 +287,17 @@ class CutMeshDialog(QtWidgets.QDialog):
         layout.addRow(buttons)
         if pick_index is not None:
             self.plane.setCurrentIndex(pick_index)
+
+    def set_picked_face(self,witness):
+        self.face_witness=witness
+        title=self.translate('Selected planar face {number}').format(number=witness.index+1)
+        if self.face_row is None:
+            self.face_row=self.plane.count()
+            self.plane.addItem(title,witness.frame)
+        else:
+            self.plane.setItemText(self.face_row,title)
+            self.plane.setItemData(self.face_row,witness.frame)
+        self.plane.setCurrentIndex(self.face_row)
 
     def options(self):
         return self.plane.currentData(), self.offset.value() * self.factor, self.mode.currentData()
@@ -251,8 +337,8 @@ class MeshCommands:
     SOURCE_COMMANDS = frozenset((
         'mesh_properties_ribbon', 'mesh_inspect_groups', 'mesh_compare', 'mesh_thickness', 'mesh_repair_ribbon', 'mesh_batch_repair', 'mesh_generate_face_groups',
         'mesh_combine_face_groups', 'mesh_split_face_group', 'mesh_extract_face_groups',
-        'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_boolean', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
-        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic', 'mesh_reconstruct_batch', 'mesh_export_obj', 'mesh_export_native_stl', 'mesh_export_native_3mf', 'mesh_section_sketch', 'mesh_section_stack', 'mesh_footprint',
+        'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_erase_fill_faces', 'mesh_boolean', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
+        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_smooth_faces', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_convert_faceted_surface', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic', 'mesh_reconstruct_batch', 'mesh_export_obj', 'mesh_export_native_stl', 'mesh_export_native_3mf', 'mesh_section_sketch', 'mesh_section_stack', 'mesh_footprint',
     ))
 
     def __init__(self, owner):
@@ -374,6 +460,16 @@ class MeshCommands:
         if key == 'mesh_remesh_adaptive' and not any(
                 scene.presentation(mesh.identity).visible and mesh.geometry.triangle_count < MAX_REMESH_TRIANGLES for mesh in meshes):
             return self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.')
+        if key=='mesh_convert_faceted_surface':
+            from UI.model.direct_document_mode import direct_document_root
+            if getattr(manager,'active_component_occurrence',None) is not None:
+                return self.text('Activate the root component before converting a mesh.')
+            if ((manager.parametric_graph is None and manager.current_part is not None)
+                    or (manager.parametric_graph is not None and direct_document_root(manager.parametric_graph) is not None)):
+                return self.text('Convert the snapshot to parametric mode before creating a faceted surface.')
+            if not any((pose:=scene.presentation(mesh.identity)) is not None and pose.visible
+                       and 1<=mesh.geometry.triangle_count<=MAX_FACETED_TRIANGLES for mesh in meshes):
+                return self.text('Show an open mesh with 1–1200 triangles for faceted surface conversion.')
         if key in ('mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_convert_prismatic'):
             if getattr(manager, 'active_component_occurrence', None) is not None:
                 return self.text('Activate the root component before converting a mesh.')
@@ -398,6 +494,12 @@ class MeshCommands:
                 return self.text('The document mesh limit has been reached.')
             if not any(self._mesh_align_eligible(mesh) for mesh in meshes):
                 return self.text('Generate face groups on a mesh with up to 50,000 triangles.')
+        if key in ('mesh_erase_fill_faces','mesh_smooth_faces'):
+            if total_meshes >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            smooth=key=='mesh_smooth_faces'
+            if not any(self._explicit_faces_eligible(scene,mesh,smooth) for mesh in meshes):
+                return self.text(self._explicit_faces_reason(smooth))
         if key in ('mesh_erase_fill_group', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap',
                    'mesh_optimize_planar_group', 'mesh_refine_planar_group'):
             if total_meshes >= MAX_MESHES:
@@ -700,6 +802,148 @@ class MeshCommands:
 
     def erase_fill_group(self):
         return self._edit_groups('erase_fill')
+
+    @staticmethod
+    def _explicit_faces_eligible(scene,mesh,smooth):
+        shown=scene.presentation(mesh.identity)
+        limit=MAX_SMOOTH_TRIANGLES if smooth else MAX_FILL_TRIANGLES
+        return bool(shown is not None and shown.visible and 4<=mesh.geometry.triangle_count<=limit)
+
+    @staticmethod
+    def _explicit_faces_reason(smooth):
+        return ('Show a mesh with 4–50,000 triangles to smooth individual faces.' if smooth else
+                'Show a mesh with 4–25,000 triangles to erase individual faces.')
+
+    def erase_fill_faces(self):
+        return self._edit_explicit_mesh_faces(smooth=False)
+
+    def smooth_faces(self):
+        return self._edit_explicit_mesh_faces(smooth=True)
+
+    def _edit_explicit_mesh_faces(self,*,smooth):
+        from UI.main.model_change_review import review_hosted_model_change
+
+        owner=self.owner
+        title='Smooth Selected Mesh Faces as Copy…' if smooth else 'Erase and Fill Mesh Faces as Copy…'
+        chosen=self.choose(title)
+        if chosen is None:
+            return False
+        scene,before,source=chosen
+        manager=owner.action_manager
+        panel=getattr(owner,'panel_inputs',None)
+        plotter=manager.plotter
+        if not isinstance(panel,PanelInputs) or not isinstance(plotter,QtWidgets.QWidget):
+            return False
+        if not self._explicit_faces_eligible(scene,source,smooth):
+            owner.report_status(self.text(self._explicit_faces_reason(smooth)))
+            return False
+        if len(before)>=MAX_MESHES or getattr(manager,'operation_scene_click',None) is not None:
+            return False
+        actor=scene.actors.get(source.identity)
+        if actor is None or not actor.GetVisibility():
+            return False
+        try:
+            witness=MeshTriangleWitness.capture(actor,source.geometry)
+        except ValueError as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        pose=scene.presentation(source.identity)
+        docs=getattr(owner,'documents',None)
+        document=getattr(docs,'current',None)
+        unit=manager.document_units
+
+        def current():
+            return (getattr(owner,'mesh_scene',None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity)==pose and owner.action_manager is manager
+                    and (not smooth or manager.document_units==unit) and getattr(docs,'current',None) is document
+                    and actor.GetVisibility() and witness.matches(scene.actors.get(source.identity)))
+
+        dialog=SelectMeshFacesDialog(owner.window,source,self.text,lambda selected:witness.draw(plotter,selected),
+                                     smoothing_unit=unit if smooth else None)
+
+        def pick():
+            if panel.active_dialog is not dialog:
+                return False
+            if not current():
+                dialog.reject()
+                return True
+            surfaces=getattr(owner,'surface_body_scene',None)
+            other=(*scene.actors.values(),*(surfaces.actors.values() if surfaces is not None else ()),
+                   plotter.actors.get('main_part'))
+            index=witness.pick(manager,other)
+            if index is None:
+                dialog.message('Click inside a visible triangle of the source mesh.')
+            else:
+                dialog.toggle(index)
+            return True
+
+        was_locked=manager.interaction_locked
+        try:
+            try:
+                manager.interaction_locked=True
+                manager.operation_scene_click=pick
+                accepted=panel.exec_dialog(dialog)==QtWidgets.QDialog.Accepted
+            finally:
+                if manager.operation_scene_click is pick:
+                    manager.operation_scene_click=None
+                    manager.interaction_locked=was_locked
+                witness.draw(plotter,())
+            if not accepted:
+                return False
+            if not current() or not owner._direct_model_allowed():
+                raise ValueError('The source mesh or document changed.')
+            ids=tuple(sorted(dialog.selected))
+            if smooth:
+                passes,crease,travel=(field.value() for field in dialog.smoothing_fields)
+                distance=min(1.e6,travel*dialog.smoothing_factor)
+        except (ValueError,RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        finally:
+            dialog.deleteLater()
+        try:
+            def calculate(cancelled):
+                if smooth:
+                    return smooth_mesh_copy(source,passes,crease,distance,face_ids=ids,cancelled=cancelled)
+                return erase_fill_mesh_faces_copy(source,ids,cancelled=cancelled)
+
+            caption='Smoothing mesh…' if smooth else 'Preparing replacement mesh patch…'
+            output=self.run_mesh_task(title,caption,calculate)
+            if output is None:
+                return False
+            if not current() or not owner._direct_model_allowed():
+                raise ValueError('The source mesh or document changed.')
+            geometry,labels=output
+            if smooth:
+                traveled=np.linalg.norm(geometry.points-source.geometry.points,axis=1)
+                moved=traveled>0.
+                affected=tuple(np.flatnonzero(moved[geometry.faces].any(axis=1)).tolist())
+                preview_options=dict(affected_cells=affected)
+                prompt=self.text('Moved vertices: {count}. Largest movement: {value:.6g} {unit}.').format(
+                    count=np.count_nonzero(moved),value=traveled.max()/LENGTH_UNITS[unit],unit=unit)
+                explanation='The yellow faces contain moved vertices. Unselected triangles and the source mesh stay unchanged.'
+                identity='meshSmoothFacesReview'
+                suffix='Smoothed copy'
+            else:
+                preview_options=dict(cap_start=source.geometry.triangle_count-len(ids))
+                prompt=self.text('Triangles: {before} → {after}.').format(
+                    before=source.geometry.triangle_count,after=geometry.triangle_count)
+                explanation='The yellow faces replace only the selected triangles. The original mesh is kept.'
+                identity='meshEraseFillFacesReview'
+                suffix='Mesh copy with planar patch'
+            with scene.review_group_result(source,geometry,labels,None,**preview_options):
+                confirmed=review_hosted_model_change(owner,identity=identity,title=title,prompt=prompt,
+                    explanation=explanation,action='Create mesh copy',project_review=True)
+            if not confirmed:
+                return False
+            if not current() or not owner._direct_model_allowed():
+                raise ValueError('The source mesh or document changed.')
+            self.append_copy(scene,before,source,geometry,suffix,face_groups=labels)
+        except (ValueError,RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        owner.report_status(self.text('Mesh copies added: {count}. Original kept.').format(count=1))
+        return True
 
     @staticmethod
     def _planar_reduce_eligible(mesh):
@@ -1076,9 +1320,11 @@ class MeshCommands:
         docs = getattr(owner, 'documents', None)
         document = getattr(docs, 'current', None)
         unit = manager.document_units
+        pose = scene.presentation(source.identity)
 
         def unchanged():
             return (owner.mesh_scene is scene and scene.meshes is before
+                    and scene.presentation(source.identity)==pose
                     and owner.action_manager is manager and manager.document_units == unit
                     and getattr(docs, 'current', None) is document and owner._direct_model_allowed())
 
@@ -1092,21 +1338,37 @@ class MeshCommands:
             if not unchanged():
                 raise ValueError('The mesh collection changed. No copy was created.')
             target, group = dialog.options()
-            result = self.run_mesh_task(title, 'Remeshing…',
-                                        lambda cancelled: remesh_edge_length_copy(
-                                            source, target, group=group, cancelled=cancelled))
+            quality=dialog.planar_quality.isChecked() and dialog.planar_quality.isEnabled()
+            calculate=remesh_planar_quality_copy if quality else remesh_edge_length_copy
+            result=self.run_mesh_task(title,'Remeshing…',
+                                      lambda cancelled:calculate(source,target,group=group,cancelled=cancelled))
             if result is None:
                 return False
             if not unchanged():
                 raise ValueError('The mesh collection changed. No copy was created.')
-            geometry, labels = result
-            self.append_copy(scene, before, source, geometry, 'Remeshed copy', face_groups=labels)
+            status=self.text('Remeshed copy added. The original mesh was not changed.')
+            if quality:
+                geometry,labels=result.geometry,result.face_groups
+                if geometry is source.geometry and not result.flipped:
+                    owner.report_status(self.text('No planar diagonal could be improved. No mesh was added.'))
+                    return False
+                if result.outcome=='over_budget':
+                    status=self.text('Remeshed copy added. The planar pass was skipped because the result exceeds 30,000 triangles.')
+                elif result.outcome=='unchanged':
+                    status=self.text('Remeshed copy added. No eligible planar diagonal improved.')
+                else:
+                    status=self.text('Remeshed copy: {faces} triangles. Improved diagonals: {count}; worst aspect in changed triangles: {before:.5g} → {after:.5g}.').format(
+                        faces=geometry.triangle_count,count=result.flipped,before=result.worst_changed_before,
+                        after=result.worst_changed_after)
+            else:
+                geometry,labels=result
+            self.append_copy(scene,before,source,geometry,'Remeshed copy',face_groups=labels)
         except (ValueError, RuntimeError) as exc:
             owner.report_status(self.text(str(exc)))
             return False
         finally:
             dialog.deleteLater()
-        owner.report_status(self.text('Remeshed copy added. The original mesh was not changed.'))
+        owner.report_status(status)
         return True
 
     def subdivide(self):
@@ -1250,25 +1512,7 @@ class MeshCommands:
 
                 units = manager.document_units
                 length_factor = LENGTH_UNITS[units]
-                passes = QtWidgets.QSpinBox()
-                passes.setObjectName('meshSmoothPasses')
-                passes.setRange(1, 30)
-                passes.setValue(5)
-                layout.addRow(self.text('Smoothing passes'), passes)
-                crease = QtWidgets.QDoubleSpinBox()
-                crease.setObjectName('meshSmoothCreaseAngle')
-                crease.setDecimals(1)
-                crease.setRange(0., 180.)
-                crease.setValue(35.)
-                crease.setSuffix('°')
-                layout.addRow(self.text('Preserve angles above'), crease)
-                movement = QtWidgets.QDoubleSpinBox()
-                movement.setObjectName('meshSmoothMaxTravel')
-                movement.setDecimals(9)
-                movement.setRange(.00001 / length_factor, 1.e6 / length_factor)
-                movement.setValue(.2 / length_factor)
-                movement.setSuffix(' ' + units)
-                layout.addRow(self.text('Maximum vertex travel'), movement)
+                passes, crease, movement = add_smoothing_controls(layout, self.text, units)
                 smooth_group = QtWidgets.QSpinBox()
                 smooth_group.setObjectName('meshSmoothFaceGroup')
                 smooth_group.setRange(0, source.group_count)
@@ -1393,37 +1637,53 @@ class MeshCommands:
         if source.geometry.triangle_count <= 4:
             owner.report_status(self.text('A mesh needs more than four faces to reduce.'))
             return False
-        unit = owner.action_manager.document_units
+        manager=owner.action_manager
+        unit=manager.document_units
+        pose=scene.presentation(source.identity)
+        docs=getattr(owner,'documents',None)
+        document=getattr(docs,'current',None)
+
+        def current():
+            return (getattr(owner,'mesh_scene',None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity)==pose and owner.action_manager is manager
+                    and manager.document_units==unit and getattr(docs,'current',None) is document
+                    and owner._direct_model_allowed())
+
         dialog = ReduceMeshDialog(source, owner.window, unit=unit, translate=self.text)
         try:
             panel = getattr(owner, 'panel_inputs', None)
             result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
             if result != QtWidgets.QDialog.Accepted:
                 return False
-            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
-                    or owner.action_manager.document_units != unit or not owner._direct_model_allowed()):
-                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
-                return False
+            if not current():
+                raise ValueError('The mesh collection changed. No copy was created.')
             target, maximum = dialog.target(), dialog.maximum_deviation()
             original = source.geometry
-            result = self.run_mesh_task('Reduce Mesh as Copy', 'Reducing mesh…',
-                                        lambda cancelled: reduce_mesh_copy(original, target, max_deviation=maximum,
-                                                                             cancelled=cancelled))
+            if target is None:
+                result=self.run_mesh_task('Reduce Mesh as Copy','Verifying reduction within surface tolerance…',
+                    lambda cancelled:reduce_mesh_by_tolerance(original,maximum,cancelled=cancelled))
+            else:
+                result=self.run_mesh_task('Reduce Mesh as Copy','Reducing mesh…',
+                    lambda cancelled:reduce_mesh_copy(original,target,max_deviation=maximum,cancelled=cancelled))
             if result is None:
                 return False
-            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
-                    or owner.action_manager.document_units != unit or not owner._direct_model_allowed()):
-                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
-                return False
-            geometry = result
-            self.append_copy(scene, before, source, geometry, 'Reduced copy')
+            if not current():
+                raise ValueError('The mesh collection changed. No copy was created.')
+            geometry=result.geometry if target is None else result
+            self.append_copy(scene,before,source,geometry,'Reduced copy')
+            if target is None:
+                message=self.text('Reduced mesh: {before} → {after} faces. Verified deviation at most {bound} {unit}. Original kept.').format(
+                    before=original.triangle_count,after=geometry.triangle_count,
+                    bound=format_mesh_deviation_bound(result.deviation.maximum,LENGTH_UNITS[unit]),unit=unit)
+            else:
+                message=self.text('Reduced mesh: {before} → {after} faces. Original kept.').format(
+                    before=original.triangle_count,after=geometry.triangle_count)
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False
         finally:
             dialog.deleteLater()
-        owner.report_status(self.text('Reduced mesh: {before} → {after} faces. Original kept.').format(
-            before=source.geometry.triangle_count, after=geometry.triangle_count))
+        owner.report_status(message)
         return True
 
     def tessellate(self):
@@ -1505,14 +1765,23 @@ class MeshCommands:
         document = getattr(tabs, 'current', None)
         panel = getattr(owner, 'panel_inputs', None)
         dialog = None
+        plotter=manager.plotter
+        actor=plotter.actors.get('main_part') if part is not None and plotter is not None else None
+        can_pick_view=(isinstance(panel,PanelInputs) and isinstance(plotter,QtWidgets.QWidget)
+                       and getattr(manager,'operation_scene_click',None) is None)
+        can_pick_face=can_pick_view and actor is not None and actor.GetVisibility()
+        endpoints=MeshSectionEndpoints(plotter) if can_pick_view else None
 
-        def unchanged(*, inside_dialog=False):
+        def unchanged(*,inside_dialog=False,require_face=True):
+            witness=(dialog.face_witness if require_face and dialog is not None
+                     and dialog.plane.currentIndex()==dialog.face_row else None)
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
                     and scene.presentation(source.identity) == pose_witness
                     and owner.action_manager is manager
                     and getattr(owner, 'documents', None) is tabs and getattr(tabs, 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
                     and (graph is None or graph.to_data() == revision) and manager.document_units == units
+                    and (witness is None or witness.current(manager))
                     and getattr(manager, 'active_component_occurrence', None) is None
                     and (owner._direct_model_allowed() or
                          (inside_dialog and dialog is not None and getattr(panel, 'active_dialog', None) is dialog)))
@@ -1539,12 +1808,61 @@ class MeshCommands:
             draft_world, _, _ = mesh_section_world_preview(*options, draft)
             scene.preview_section_fits(saved_world, draft_world)
 
+        def show_world_endpoints(options,points):
+            if endpoints is None:
+                return
+            if options is None or points is None or not unchanged(inside_dialog=True):
+                endpoints.show(None)
+                return
+            world,_,_=mesh_section_world_preview(*options,(points,))
+            endpoints.show(world[0])
+
         datums, selected_face = self._available_plane_frames(graph, part, manager)
         dialog = MeshSectionDialog(owner.window, world_source, units, self.text, calculate,
                                    datum_planes=datums, selected_face=selected_face,
-                                   show_world_preview=show_world_preview, show_world_fits=show_world_fits)
+                                   show_world_preview=show_world_preview,show_world_fits=show_world_fits,
+                                   can_pick_face=can_pick_face,show_world_endpoints=show_world_endpoints,
+                                   can_pick_endpoints=can_pick_view)
+
+        def pick_section_scene():
+            if panel.active_dialog is not dialog:
+                return False
+            choosing_face=dialog.pick_face.isChecked()
+            choosing_endpoint=dialog.picking_endpoint is not None
+            if not choosing_face and not choosing_endpoint:
+                return False
+            if not unchanged(inside_dialog=True,require_face=not choosing_face):
+                dialog.reject()
+                return True
+            surfaces=getattr(owner,'surface_body_scene',None)
+            occluders=(*scene.actors.values(),*(surfaces.actors.values() if surfaces is not None else ()))
+            if choosing_face:
+                try:
+                    witness=mesh_cut_face_at_cursor(manager,occluders)
+                    dialog.set_picked_face(witness)
+                except (ValueError,RuntimeError) as error:
+                    dialog.face_message(str(error))
+            elif endpoints is not None and dialog.preview_options==dialog.options():
+                index=endpoints.pick(manager,(*occluders,plotter.actors.get('main_part')))
+                if index is not None:
+                    dialog.pick_vertex(index)
+                else:
+                    dialog.status.setText(self.text('Choose one visible highlighted section vertex.'))
+            return True
+
+        was_locked=getattr(manager,'interaction_locked',False)
         try:
-            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            try:
+                if can_pick_view:
+                    manager.interaction_locked=True
+                    manager.operation_scene_click=pick_section_scene
+                result=panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            finally:
+                if can_pick_view and manager.operation_scene_click is pick_section_scene:
+                    manager.operation_scene_click=None
+                    manager.interaction_locked=was_locked
+                if endpoints is not None:
+                    endpoints.show(None)
             if result != QtWidgets.QDialog.Accepted:
                 return False
             scene.preview_section(())
@@ -1600,10 +1918,13 @@ class MeshCommands:
             owner.report_status(self.text('Faceted conversion supports 4–1200 triangles.'))
             return False
         graph, part = manager.parametric_graph, manager.current_part
+        docs=getattr(owner,'documents',None)
+        document=getattr(docs,'current',None)
 
         def unchanged():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
                     and scene.presentation(source.identity) == pose_witness
+                    and owner.action_manager is manager and getattr(docs,'current',None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
                     and getattr(manager, 'active_component_occurrence', None) is None
                     and owner._direct_model_allowed())
@@ -1613,28 +1934,112 @@ class MeshCommands:
         dialog.setTextFormat(QtCore.Qt.PlainText)
         dialog.setText(self.text('Create a faceted solid from {name}?').format(name=source.name))
         dialog.setInformativeText(self.text('Creates an independent base feature. One mesh triangle becomes one solid face. The original mesh stays unchanged.'))
+        separate=QtWidgets.QCheckBox(self.text('Create separate solids from disjoint closed shells'))
+        separate.setObjectName('meshFacetedSeparateShells')
+        separate.setEnabled(geometry.triangle_count>=8)
+        separate.setToolTip(self.text('Closed shells must have proven clearance; touching, intersecting, or nested shells are not supported.'))
+        dialog.setCheckBox(separate)
         dialog.setStandardButtons(QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
         dialog.setDefaultButton(QtWidgets.QMessageBox.Cancel)
         try:
             if dialog.exec() != QtWidgets.QMessageBox.Ok:
                 return False
+            multiple=separate.isEnabled() and separate.isChecked()
         finally:
             dialog.deleteLater()
         if not unchanged():
             return False
         try:
-            solid = self.run_mesh_task('Convert Mesh', 'Converting mesh to a solid…',
-                                       lambda cancelled: convert_faceted_mesh(geometry, cancelled=cancelled))
+            convert=convert_separate_faceted_shells if multiple else convert_faceted_mesh
+            caption='Converting separate mesh shells…' if multiple else 'Converting mesh to a solid…'
+            solid=self.run_mesh_task('Convert Mesh',caption,lambda cancelled:convert(geometry,cancelled=cancelled))
             if solid is None:
                 return False
             if not unchanged():
                 owner.report_status(self.text('The model changed. No solid was added.'))
                 return False
-            append_frozen_solids(manager, solid, self.text('Convert Mesh: {name}').format(name=source.name)[:128])
+            created=append_frozen_solids(manager, solid, self.text('Convert Mesh: {name}').format(name=source.name)[:128])
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False
-        owner.report_status(self.text('Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.'))
+        if multiple:
+            owner.report_status(self.text('Faceted solids added: {count}. The original mesh is unchanged.').format(count=created))
+        else:
+            owner.report_status(self.text('Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.'))
+        return True
+
+    def convert_faceted_surface(self):
+        from UI.model.direct_document_mode import direct_document_root
+
+        title='Convert Mesh to Faceted Surface…'
+        owner=self.owner
+        choice=self.choose(title)
+        if choice is None:
+            return False
+        scene,before,source=choice
+        manager=owner.action_manager
+        graph,part=manager.parametric_graph,manager.current_part
+        docs=getattr(owner,'documents',None)
+        document=getattr(docs,'current',None)
+        pose=scene.presentation(source.identity)
+        if getattr(manager,'active_component_occurrence',None) is not None:
+            owner.report_status(self.text('Activate the root component before converting a mesh.'))
+            return False
+        if ((graph is None and part is not None)
+                or (graph is not None and direct_document_root(graph) is not None)):
+            owner.report_status(self.text('Convert the snapshot to parametric mode before creating a faceted surface.'))
+            return False
+        if pose is None or not pose.visible or source.geometry.triangle_count>MAX_FACETED_TRIANGLES:
+            owner.report_status(self.text('Show an open mesh with 1–1200 triangles for faceted surface conversion.'))
+            return False
+
+        def current():
+            return (getattr(owner,'mesh_scene',None) is scene and scene.meshes is before
+                    and scene.presentation(source.identity)==pose and owner.action_manager is manager
+                    and manager.parametric_graph is graph and manager.current_part is part
+                    and getattr(manager,'active_component_occurrence',None) is None
+                    and getattr(docs,'current',None) is document and owner._direct_model_allowed())
+
+        try:
+            _,world=self.world_edit_source(scene,source)
+            message=QtWidgets.QMessageBox(owner.window)
+            message.setWindowTitle(self.text(title))
+            message.setTextFormat(QtCore.Qt.PlainText)
+            message.setText(self.text('Create an open faceted surface from {name}?').format(name=source.name))
+            message.setInformativeText(self.text('Keeps one native face per triangle without capping the boundary. The source mesh stays unchanged.'))
+            message.setStandardButtons(QtWidgets.QMessageBox.Ok|QtWidgets.QMessageBox.Cancel)
+            message.setDefaultButton(QtWidgets.QMessageBox.Cancel)
+            try:
+                if message.exec()!=QtWidgets.QMessageBox.Ok:
+                    return False
+            finally:
+                message.deleteLater()
+            if not current():
+                return False
+            base=graph if graph is not None else FeatureGraph()
+            feature=Feature.create(self.text('Faceted Surface: {name}').format(name=source.name)[:128],
+                                   FACETED_SURFACE_KIND,faceted_surface_parameters(world.geometry))
+
+            def prepare(cancelled):
+                if cancelled():
+                    return None
+                candidate=base.inserting(len(base.features),(feature,))
+                if cancelled():
+                    return None
+                if feature.id not in candidate.results:
+                    raise ValueError('The open faceted surface could not be rebuilt.')
+                return candidate
+
+            candidate=self.run_mesh_task(title,'Converting mesh to an open surface…',prepare)
+            if candidate is None:
+                return False
+            if not current():
+                raise ValueError('The model changed. No surface was added.')
+            manager.install_parametric_graph(candidate,preserve_camera=True,initial_undo=base if graph is None else None)
+        except (ValueError,RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        owner.report_status(self.text('Faceted surface added. Its open boundary and source mesh are unchanged.'))
         return True
 
     def convert_prismatic(self):
@@ -1763,45 +2168,161 @@ class MeshCommands:
         document = getattr(docs, 'current', None)
         revision = graph.to_data() if graph is not None else None
 
-        def unchanged():
+        def stable():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
                     and scene.presentation(source.identity) == pose_witness
                     and owner.action_manager is manager and getattr(docs, 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
-                    and manager.document_units == unit and (graph is None or graph.to_data() == revision)
-                    and owner._direct_model_allowed())
+                    and manager.document_units == unit and (graph is None or graph.to_data() == revision))
+
+        def stable_frame():
+            witness=dialog.face_witness if dialog.plane.currentIndex()==dialog.face_row else None
+            return stable() and (witness is None or witness.current(manager))
+
+        def unchanged():
+            return stable_frame() and owner._direct_model_allowed()
 
         datums, selected_face = self._available_plane_frames(graph, part, manager)
         dialog = CutMeshDialog(unit, owner.window, translate=self.text,
                                datum_planes=datums, selected_face=selected_face)
+        panel=getattr(owner,'panel_inputs',None)
+        actor=manager.plotter.actors.get('main_part') if part is not None and manager.plotter is not None else None
+        can_pick=(panel is not None and isinstance(manager.plotter,QtWidgets.QWidget)
+                  and actor is not None and actor.GetVisibility()
+                  and getattr(manager,'operation_scene_click',None) is None)
+        dialog.pick_face.setEnabled(can_pick)
+        preview_name='mesh-cut-picked-plane'
+        contour=handle=None
+        if panel is not None and isinstance(manager.plotter,QtWidgets.QWidget):
+            def contour_status(message):
+                dialog.contour_note.setText(message)
+                dialog.contour_note.setVisible(bool(message))
+
+            contour=MeshCutContourPreview(dialog,manager.plotter,world_source.geometry,
+                                          contour_status,stable_frame,self.text)
+            dialog.contour_enabled.show()
+            dialog.normal_hint.show()
+            handle=MeshCutNormalHandle(dialog,manager.plotter,getattr(owner,'mouse_navigation',None),
+                                       world_source.geometry,lambda:panel.active_dialog is dialog,stable_frame)
+
+        def request_contour(*_):
+            if contour is not None:
+                plane,offset,_=dialog.options()
+                contour.request((plane,offset),enabled=dialog.contour_enabled.isChecked())
+
+        def update_picked_face():
+            manager.plotter.remove_actor(preview_name,render=False)
+            witness=dialog.face_witness
+            if (witness is not None and dialog.plane.currentIndex()==dialog.face_row and witness.current(manager)):
+                patch=manager._face_mesh([witness.index],actor=witness.actor).copy(deep=True)
+                _,axes=witness.frame.basis()
+                patch.translate(axes[:,2]*(dialog.offset.value()*dialog.factor),inplace=True)
+                guide=manager.plotter.add_mesh(patch,name=preview_name,color='#54d8e6',opacity=.47,
+                                               pickable=False,reset_camera=False,render=False)
+                guide.UseBoundsOff()
+            manager.plotter.render()
+
+        def arm_pick(checked):
+            dialog.pick_note.setText(self.text('Click a visible planar CAD face. The mesh selection will not change.')
+                                     if checked else '')
+            dialog.pick_note.setVisible(checked)
+
+        def pick_cut_face():
+            if not dialog.pick_face.isChecked() or panel.active_dialog is not dialog:
+                return False
+            try:
+                if not stable():
+                    raise ValueError('The mesh or construction plane changed. The cut was not applied.')
+                surfaces=getattr(owner,'surface_body_scene',None)
+                occluders=(*scene.actors.values(),*(surfaces.actors.values() if surfaces is not None else ()))
+                witness=mesh_cut_face_at_cursor(manager,occluders)
+                with QtCore.QSignalBlocker(dialog.pick_face):
+                    dialog.pick_face.setChecked(False)
+                dialog.set_picked_face(witness)
+                dialog.pick_note.setText(dialog.plane.currentText())
+                update_picked_face()
+                request_contour()
+            except (ValueError,RuntimeError) as error:
+                dialog.pick_note.setText(self.text(str(error)))
+            dialog.pick_note.show()
+            return True
+
+        if contour is not None:
+            dialog.contour_enabled.toggled.connect(request_contour)
+            dialog.offset.valueChanged.connect(request_contour)
+            dialog.plane.currentIndexChanged.connect(request_contour)
+        if can_pick:
+            dialog.pick_face.toggled.connect(arm_pick)
+            dialog.offset.valueChanged.connect(lambda _: update_picked_face())
+            dialog.plane.currentIndexChanged.connect(lambda _: update_picked_face())
         try:
-            panel = getattr(owner, 'panel_inputs', None)
-            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            try:
+                if can_pick:
+                    manager.interaction_locked=True
+                    manager.operation_scene_click=pick_cut_face
+                request_contour()
+                result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            finally:
+                if handle is not None:
+                    handle.close()
+                if contour is not None:
+                    contour.close()
+                if can_pick and manager.operation_scene_click is pick_cut_face:
+                    manager.operation_scene_click=None
+                    manager.interaction_locked=False
+                if can_pick:
+                    manager.plotter.remove_actor(preview_name,render=False)
+                    manager.plotter.render()
             if result != QtWidgets.QDialog.Accepted:
                 return False
             if not unchanged():
-                owner.report_status(self.text('The mesh or construction plane changed. No copy was created.'))
+                owner.report_status(self.text('The mesh or construction plane changed. The cut was not applied.'))
                 return False
             settings = dialog.options()
             fill = dialog.fill.currentData()
-            result = self.run_mesh_task('Plane Cut as Copy', 'Cutting mesh…',
-                                        lambda cancelled: cut_mesh_document_copy(
-                                            world_source, *settings, fill=fill, cancelled=cancelled))
+            joined=settings[2]==SPLIT_FACES
+            if joined:
+                plane,offset=plane_for_authored_mesh(projection,*settings[:2])
+                result=self.run_mesh_task('Split Faces','Splitting mesh faces…',
+                                          lambda cancelled:split_mesh_document_faces(source,plane,offset,cancelled=cancelled))
+            else:
+                result=self.run_mesh_task('Plane Cut as Copy','Cutting mesh…',
+                                          lambda cancelled:cut_mesh_document_copy(
+                                              world_source,*settings,fill=fill,cancelled=cancelled))
             if result is None:
                 return False
             if not unchanged():
-                owner.report_status(self.text('The mesh or construction plane changed. No copy was created.'))
+                owner.report_status(self.text('The mesh or construction plane changed. The cut was not applied.'))
                 return False
-            self.append_copies(scene, before, source.name, tuple(
-                (geometry, 'Positive side' if sign > 0 else 'Negative side', labels)
-                for sign, geometry, labels in result), projection=projection)
+            if joined:
+                self.publish_split_faces(scene,before,source,*result)
+            else:
+                self.append_copies(scene,before,source.name,tuple(
+                    (geometry,'Positive side' if sign>0 else 'Negative side',labels)
+                    for sign,geometry,labels in result),projection=projection)
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False
         finally:
             dialog.deleteLater()
-        owner.report_status(self.text('Plane cut created {count} mesh copies. Original kept.').format(count=len(result)))
+        if joined:
+            owner.report_status(self.text('Crossed faces split in the original mesh. No caps were created.'))
+        else:
+            owner.report_status(self.text('Plane cut created {count} mesh copies. Original kept.').format(count=len(result)))
         return True
+
+    def publish_split_faces(self,scene,before,source,geometry,labels):
+        owner=self.owner
+        replacement=replace(source,geometry=geometry,face_groups=labels)
+        after=tuple(replacement if mesh is source else mesh for mesh in before)
+
+        def draw():
+            owner.action_manager.refresh_camera_clipping()
+            owner.plotter.render()
+
+        publish_mesh_collection(owner,scene,before,after,display=draw,label='Split Faces')
+        if (documents:=getattr(owner,'documents',None)) is not None:
+            documents.refresh()
 
     def run_mesh_task(self, title, caption, calculate):
         # The worker owns only immutable triangle bytes and its VTK pipeline.
@@ -1978,10 +2499,13 @@ def create_mesh_tab(owner):
             ('mesh_reverse_normals', 'Reverse Mesh Normals as Copy…', commands.reverse_normals, 'mirror'),
             ('mesh_scale', 'Scale Mesh as Copy…', commands.scale, 'scale'),
             ('mesh_smooth', 'Smooth Mesh as Copy…', commands.smooth, 'mesh_generate_face_groups'),
+            ('mesh_smooth_faces', 'Smooth Selected Mesh Faces as Copy…', commands.smooth_faces, 'mesh_generate_face_groups'),
             ('mesh_fill_planar_hole', 'Fill Planar Mesh Opening as Copy…', commands.fill_planar_hole, 'mesh_plane_cut'),
+            ('mesh_erase_fill_faces', 'Erase and Fill Mesh Faces as Copy…', commands.erase_fill_faces, 'mesh_plane_cut'),
             ('mesh_erase_fill_group', 'Erase and Fill Mesh Group as Copy…', commands.erase_fill_group, 'mesh_plane_cut'),
             ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
             ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
+            ('mesh_convert_faceted_surface', 'Convert Mesh to Faceted Surface…', commands.convert_faceted_surface, 'mesh_convert_faceted'),
             ('mesh_convert_prismatic', 'Convert Mesh: Prismatic…', commands.convert_prismatic, 'mesh_convert_faceted'),
             ('mesh_reconstruct_batch', 'Reconstruct Meshes in Batch…',
              lambda: run_batch_mesh_reconstruction(commands), 'mesh_convert_faceted'),

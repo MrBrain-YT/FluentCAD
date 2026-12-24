@@ -14,6 +14,7 @@ PICK_RADIUS=8.
 class DrawingAnnotationCanvas(DrawingSheetPreview):
     anchorPicked=QtCore.Signal(object)
     paperPicked=QtCore.Signal(object)
+    paperHovered=QtCore.Signal(object)
     ambiguous=QtCore.Signal()
 
     def __init__(self,parent=None):
@@ -88,7 +89,10 @@ class DrawingAnnotationCanvas(DrawingSheetPreview):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self,event):
-        if not self.paper_mode:
+        if self.paper_mode:
+            x,y=self.paper_from(event.position())
+            self.paperHovered.emit((x,y) if abs(x)<=PAPER_WIDTH/2. and abs(y)<=PAPER_HEIGHT/2. else None)
+        else:
             anchor,_=self.closest(event.position())
             if anchor!=self.hovered:
                 self.hovered=anchor
@@ -97,6 +101,8 @@ class DrawingAnnotationCanvas(DrawingSheetPreview):
         super().mouseMoveEvent(event)
 
     def leaveEvent(self,event):
+        if self.paper_mode:
+            self.paperHovered.emit(None)
         self.hovered=None
         self.update()
         super().leaveEvent(event)

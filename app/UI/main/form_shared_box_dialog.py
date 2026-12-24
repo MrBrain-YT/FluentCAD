@@ -2,13 +2,14 @@
 from copy import deepcopy
 from dataclasses import replace
 import math
+from typing import NamedTuple
 
 import numpy as np
 from pyvista import PolyData
 from PySide6 import QtCore,QtWidgets
 
 from UI.main.bezier_control_pick import BezierControlPick,visible_control_pole
-from UI.main.bezier_z_drag import BezierZDrag
+from UI.main.bezier_z_drag import BezierZDrag,project,viewport_ray
 from UI.main.form_display_shortcuts import FormDisplayShortcuts
 from UI.main.form_plane_dialog import _cage_geometry,_edit_selection
 from UI.main.move_display_preview import MoveDisplayPreview
@@ -17,21 +18,45 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature,FeatureGraph
 from UI.model.form_box import FORM_BOX_KIND,FACE_LABELS,FORM_BOX_AXIS_KNOTS,FACE_AXES
-from UI.model.form_plane import MAX_SPANS,cage_selection,form_pick_sites,adjacent_face_strip
+from UI.model.form_plane import MAX_SPANS,cage_selection,form_pick_sites
 from UI.model.shared_box_topology import (simple_shared_station,remove_shared_station_exact,
-                                          slide_shared_volume_slice,refine_shared_face_cell,extend_shared_box_face)
+                                          slide_shared_volume_slice,refine_shared_face_cell,extend_shared_box_face,
+                                          plan_shared_loop_insertion,shared_loop_insertion_station,
+                                          shared_loop_slide_target,slide_shared_edge_loop,
+                                          shared_single_edge_slide_target,slide_shared_single_edge,
+                                          shared_loop_crease_location,crease_shared_loop,shared_crease_anchor,
+                                          uncrease_shared_loop,uncreased_loop_anchor)
 from UI.model.form_shared_box import (
-    SHARED_VOLUME_CAGE,SharedCageFoldError,shared_box_review,build_shared_form_box,convert_box_to_shared,insert_shared_volume_knot,
-    shared_box_arguments,shared_box_chart,shared_face_chart,transform_shared_box_cage,
+    SHARED_EDGE_LOOP_MODES,SHARED_FACE_STRIP_MODES,SHARED_VOLUME_CAGE,SharedCageFoldError,
+    SHARED_CREASE_CAGE,SHARED_EXTENDED_CAGE,
+    shared_box_review,build_shared_form_box,convert_box_to_shared,insert_shared_volume_knot,shared_box_arguments,
+    shared_adjacent_face_strip,shared_box_chart,shared_box_edge_loop,shared_box_face_strip,
+    shared_face_chart,transform_shared_box_cage,
 )
 
 
 from UI.model.shared_box_repair import repair_shared_movement,relax_shared_cage
+from UI.model.shared_cage_pick import SharedCageFacePicker
 
 _PREFIX='shared-form-box-'
-_ACTORS=(_PREFIX+'preview',_PREFIX+'selected',_PREFIX+'sites',*(_PREFIX+str(i) for i in range(6)))
+_LOOP_ACTOR=_PREFIX+'selected-loop'
+_LOOP_INSERT_PREVIEW=_PREFIX+'loop-insertion'
+_SINGLE_EDGE_ACTOR=_PREFIX+'selected-edge'
+_STRIP_ACTOR=_PREFIX+'selected-strip'
+_ACTORS=(_PREFIX+'preview',_PREFIX+'selected',_PREFIX+'sites',_LOOP_ACTOR,_STRIP_ACTOR,_LOOP_INSERT_PREVIEW,_SINGLE_EDGE_ACTOR,
+         *(_PREFIX+str(i) for i in range(6)))
 _DIAGNOSTICS=(_PREFIX+'diagnostic-poles',_PREFIX+'diagnostic-links')
 _NORMALS=((-1.,0.,0.),(1.,0.,0.),(0.,-1.,0.),(0.,1.,0.),(0.,0.,-1.),(0.,0.,1.))
+
+
+class _SharedDrag(NamedTuple):
+    drag: BezierZDrag
+    source: dict
+    side: int
+    anchor: tuple
+    mode: str
+    extension: bool = False
+
 
 
 def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
@@ -124,6 +149,10 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     face.addItems(FACE_LABELS)
     face.setCurrentIndex(5)
     form.addRow(tr('Face'),face)
+    auto_face=QtWidgets.QCheckBox(tr('Pick visible cage faces'))
+    auto_face.setObjectName('sharedFormAutoFace')
+    auto_face.setToolTip(tr('A click in a visible cage cell selects its side. Click away from the seams.'))
+    form.addRow(auto_face)
     row=QtWidgets.QComboBox()
     row.setObjectName('sharedFormRow')
     point=QtWidgets.QComboBox()
@@ -134,9 +163,14 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     mode.setObjectName('sharedFormSelection')
     for key,label in (('vertex','Vertex'),('u_edge','U edge'),('v_edge','V edge'),('face','Control face'),
                       ('u_row','U Edge Row'),('v_col','V Edge Row'),('faces_u','U Face Strip'),
-                      ('faces_v','V Face Strip')):
+                      ('faces_v','V Face Strip'),('u_loop','Closed U Cage Loop'),('v_loop','Closed V Cage Loop'),
+                      ('faces_u_loop','Closed U Face Strip'),('faces_v_loop','Closed V Face Strip')):
         mode.addItem(tr(label),key)
+    mode.setToolTip(tr('Double-click a control edge to follow its closed loop across the shared cage.'))
     form.addRow(tr('Selection'),mode)
+    gesture_hint=QtWidgets.QLabel(tr('Hold Shift and drag a selected cage element along the active face normal.'))
+    gesture_hint.setWordWrap(True)
+    form.addRow(gesture_hint)
     transform=QtWidgets.QPushButton(tr('Edit Form Selection…'))
     transform.setObjectName('sharedFormTransform')
     form.addRow(transform)
@@ -166,6 +200,24 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     insertion_mode.addItem(tr('Simple'),'simple')
     form.addRow(tr('Insertion Mode'),insertion_mode)
     form.addRow(tr('Shared station'),station_row)
+    loop_direction=QtWidgets.QComboBox()
+    loop_direction.setObjectName('sharedFormLoopDirection')
+    loop_direction.addItem(tr('Toward higher axis parameter'),1)
+    loop_direction.addItem(tr('Toward lower axis parameter'),-1)
+    loop_direction.addItem(tr('Both sides of the selected loop'),0)
+    loop_custom=QtWidgets.QCheckBox(tr('Set relative loop location'))
+    loop_custom.setObjectName('sharedFormLoopCustom')
+    loop_location=QtWidgets.QDoubleSpinBox()
+    loop_location.setObjectName('sharedFormLoopLocation')
+    loop_location.setDecimals(3);loop_location.setRange(.001,99.999)
+    loop_location.setValue(50.);loop_location.setSuffix(' %')
+    loop_location.setKeyboardTracking(False);loop_location.setEnabled(False)
+    form.addRow(loop_custom,loop_location)
+    loop_insert=QtWidgets.QPushButton(tr('Insert next to selected loop'))
+    loop_insert.setObjectName('sharedFormInsertByLoop')
+    loop_row=QtWidgets.QHBoxLayout()
+    loop_row.addWidget(loop_direction);loop_row.addWidget(loop_insert)
+    form.addRow(tr('Relative loop insertion'),loop_row)
     remove=QtWidgets.QPushButton(tr('Remove shared station exactly'))
     remove.setObjectName('sharedFormRemove')
     remove_choice=QtWidgets.QComboBox()
@@ -189,6 +241,22 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     slide_row=QtWidgets.QHBoxLayout()
     for widget in (section,slide_fraction,slide):slide_row.addWidget(widget)
     form.addRow(tr('Internal control section'),slide_row)
+    slide_loop=QtWidgets.QPushButton(tr('Slide selected cage loop'))
+    slide_loop.setObjectName('sharedFormSlideLoop')
+    form.addRow(slide_loop)
+    crease_strength=QtWidgets.QDoubleSpinBox()
+    crease_strength.setObjectName('sharedFormCreaseStrength')
+    crease_strength.setDecimals(2);crease_strength.setRange(-35.,35.)
+    crease_strength.setValue(12.);crease_strength.setSuffix(' %')
+    crease_strength.setKeyboardTracking(False)
+    crease=QtWidgets.QPushButton(tr('Crease selected cage loop'))
+    crease.setObjectName('sharedFormCrease')
+    crease_row=QtWidgets.QHBoxLayout()
+    crease_row.addWidget(crease_strength);crease_row.addWidget(crease)
+    uncrease=QtWidgets.QPushButton(tr('Remove shared loop crease'))
+    uncrease.setObjectName('sharedFormUncrease')
+    crease_row.addWidget(uncrease)
+    form.addRow(tr('Shared loop crease'),crease_row)
     extension=spin('Outward distance','sharedFormExtensionDistance',1.,.01,10000.)
     extend=QtWidgets.QPushButton(tr('Extend entire shared face'))
     extend.setObjectName('sharedFormExtend')
@@ -224,6 +292,7 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     candidate=None
     preview=None
     pick_keys=pick_points=()
+    face_picker=None
     prior_face=latest_face=None
     pointer=None
     last_valid=None
@@ -288,16 +357,27 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             for name in _DIAGNOSTICS:plotter.remove_actor(name,render=False)
             status.setText(tr(str(error)))
 
+    def loop_insertion_options():
+        direction=loop_direction.currentData()
+        return dict(directions=(direction,) if direction else (-1,1),
+                    exact=insertion_mode.currentData()=='exact',
+                    fraction=loop_location.value()/100. if loop_custom.isChecked() else None)
+
     def refresh(*_):
-        nonlocal preview,pick_keys,pick_points,last_valid,rejected
+        nonlocal preview,pick_keys,pick_points,face_picker,last_valid,rejected
         clear()
         rejected=None
         repair.setEnabled(False)
         relax.setEnabled(False)
         pick_keys=pick_points=()
+        face_picker=None
         preview=None
         finish.setEnabled(False);transform.setEnabled(False);move.setEnabled(False);insert.setEnabled(False)
         remove.setEnabled(False);cell.setEnabled(False);slide.setEnabled(False);extend.setEnabled(False)
+        loop_insert.setEnabled(False);slide_loop.setEnabled(False);crease.setEnabled(False);uncrease.setEnabled(False)
+        select_loop=tr('Double-click a cage edge to choose its closed loop.')
+        loop_insert.setToolTip(select_loop);crease.setToolTip(select_loop)
+        slide_loop.setToolTip(tr('Choose one cage edge or double-click it to select a loop.'))
         try:
             if not intact():
                 raise ValueError('The model changed while editing the surface.')
@@ -305,17 +385,54 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             chart=shared_box_chart(proposal)
             preview=build_shared_form_box(proposal)
             last_valid=deepcopy(proposal)
+            if (creased:=proposal.get(SHARED_CREASE_CAGE)) is not None:
+                uncrease.setEnabled(True)
+                uncrease.setToolTip(tr('Remove the recorded crease on {axis} at {station}.').format(
+                    axis='XYZ'[creased['axis']],station=f"{creased['at']:.6g}"))
+            else:
+                uncrease.setToolTip(tr('No shared crease to remove.'))
             relax.setEnabled(any(abs(component)>1.e-12 for values in proposal[SHARED_VOLUME_CAGE] for component in values))
             active=face.currentIndex()
             face_chart=shared_face_chart(chart,active)
             warning=None
+            loop=()
+            strip=()
+            selected_mode=mode.currentData()
+            anchor_mode='face' if selected_mode in SHARED_FACE_STRIP_MODES else SHARED_EDGE_LOOP_MODES.get(
+                selected_mode,selected_mode)
             try:
-                selection=cage_selection(face_chart,row.currentIndex(),point.currentIndex(),mode.currentData())
+                if selected_mode in SHARED_FACE_STRIP_MODES:
+                    strip=shared_box_face_strip(chart,active,row.currentIndex(),point.currentIndex(),selected_mode)
+                    selection=()
+                elif selected_mode in SHARED_EDGE_LOOP_MODES:
+                    loop=shared_box_edge_loop(chart,active,row.currentIndex(),point.currentIndex(),selected_mode)
+                    selection=()
+                else:
+                    selection=cage_selection(face_chart,row.currentIndex(),point.currentIndex(),selected_mode)
                 transform.setEnabled(True);move.setEnabled(True)
             except ValueError as error:
                 selection=((max(row.currentIndex(),0),max(point.currentIndex(),0)),)
                 warning=tr(str(error))
             view=display.currentData()
+            single_edge=()
+            single_mode=selected_mode in ('u_edge','v_edge')
+            slide_loop.setText(tr('Slide selected cage edge' if single_mode else 'Slide selected cage loop'))
+            if single_mode and len(selection)==2:
+                first,last=selection
+                single_edge=(face_chart.control_rows[first[0]][first[1]],face_chart.control_rows[last[0]][last[1]])
+                try:
+                    slide_axis,_,_=shared_single_edge_slide_target(
+                        chart,active,row.currentIndex(),point.currentIndex(),selected_mode)
+                except ValueError as error:
+                    slide_loop.setToolTip(tr(str(error)))
+                else:
+                    slide_loop.setEnabled(True)
+                    slide_loop.setToolTip(tr('Slide only this edge toward the adjacent row on {axis}. Use a signed percentage above.').format(
+                        axis='XYZ'[slide_axis]))
+            auto_ready=view!='smooth' and (selected_mode=='face' or selected_mode in SHARED_FACE_STRIP_MODES)
+            auto_face.setEnabled(auto_ready)
+            if auto_ready and auto_face.isChecked():
+                face_picker=SharedCageFacePicker(chart)
             if view!='cage':
                 plotter.add_mesh(b123d_to_pro_mesh(preview),name=_ACTORS[0],color='#eaae73',opacity=.62,
                                  pickable=False,reset_camera=False,render=False)
@@ -328,13 +445,33 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
                                      line_width=2. if selected else 1.,lighting=False,
                                      pickable=False,reset_camera=False,render=False)
                     if selected:
-                        sites=form_pick_sites(chart2,mode.currentData())
+                        sites=form_pick_sites(chart2,anchor_mode)
                         if sites:
                             pick_keys,pick_points=zip(*sites,strict=True)
                             plotter.add_mesh(PolyData(np.asarray(pick_points)),name=_ACTORS[2],color='#57dfea',
                                              point_size=8.,lighting=False,pickable=False,reset_camera=False,render=False)
-                        plotter.add_mesh(PolyData(np.asarray(points)),name=_ACTORS[1],color='#e8f879',
-                                         point_size=11.,lighting=False,pickable=False,reset_camera=False,render=False)
+                        if points:
+                            plotter.add_mesh(PolyData(np.asarray(points)),name=_ACTORS[1],color='#e8f879',
+                                             point_size=11.,lighting=False,pickable=False,reset_camera=False,render=False)
+                if single_edge:
+                    plotter.add_mesh(PolyData(np.asarray(single_edge),lines=np.asarray((2,0,1),dtype=np.int64)),
+                                     name=_SINGLE_EDGE_ACTOR,color='#e8f879',line_width=4.,lighting=False,
+                                     pickable=False,reset_camera=False,render=False)
+                if loop:
+                    size_mm,origin_mm=np.asarray(chart.size),np.asarray(chart.origin)
+                    points=np.asarray([chart.points[key]*size_mm+origin_mm for key in loop])
+                    links=np.asarray([len(points)+1,*range(len(points)),0],dtype=np.int64)
+                    plotter.add_mesh(PolyData(points,lines=links),name=_LOOP_ACTOR,color='#e8f879',
+                                     line_width=4.,lighting=False,pickable=False,reset_camera=False,render=False)
+                if strip:
+                    first, second = strip
+                    size_mm,origin_mm=np.asarray(chart.size),np.asarray(chart.origin)
+                    points=np.asarray([chart.points[key]*size_mm+origin_mm for key in (*first,*second)])
+                    n=len(first)
+                    quads=np.asarray([(4,i,(i+1)%n,n+(i+1)%n,n+i) for i in range(n)],dtype=np.int64).ravel()
+                    plotter.add_mesh(PolyData(points,faces=quads),name=_STRIP_ACTOR,color='#e8f879',
+                                     show_edges=True,edge_color='#e2f28b',line_width=2.,opacity=.55,
+                                     lighting=False,pickable=False,reset_camera=False,render=False)
             finish.setEnabled(True)
             chosen_axis=axis.currentData()
             insert.setEnabled(args['spans'][chosen_axis]<MAX_SPANS)
@@ -350,12 +487,68 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             remove.setEnabled(remove_choice.count()>0)
             section.setMaximum(args['spans'][chosen_axis]+1)
             slide.setEnabled(True)
-            extend.setEnabled(args['spans'][active//2]+3<=MAX_SPANS and args['size'][active//2]<9999.99)
+            extend.setEnabled(SHARED_CREASE_CAGE not in args and args['spans'][active//2]+3<=MAX_SPANS
+                              and args['size'][active//2]<9999.99)
             face_axes=FACE_AXES[active]
             cell.setEnabled(mode.currentData()=='face' and row.currentIndex()<row.count()-1
                             and point.currentIndex()<point.count()-1
                             and all(args['spans'][a]<MAX_SPANS for a in face_axes))
-            status.setText(warning or tr('Six connected faces; the shared 3D cage and enclosed volume are verified.'))
+            message=tr('Six connected faces; the shared 3D cage and enclosed volume are verified.')
+            if loop:
+                message=tr('Closed cage loop: {count} shared control edges.').format(count=len(loop))
+                try:
+                    if SHARED_CREASE_CAGE in proposal or SHARED_EXTENDED_CAGE in proposal:
+                        raise ValueError('Crease currently requires an unextended cage with no existing crease.')
+                    crease_axis,crease_at=shared_loop_crease_location(
+                        chart,active,row.currentIndex(),point.currentIndex(),selected_mode)
+                except ValueError as error:
+                    crease.setToolTip(tr(str(error)))
+                else:
+                    crease.setEnabled(True)
+                    crease.setToolTip(tr('Create a sharp closed section on {axis} at {station}.').format(
+                        axis='XYZ'[crease_axis],station=f'{crease_at:.6g}'))
+                try:
+                    slide_axis,_=shared_loop_slide_target(chart,loop)
+                except ValueError as error:
+                    slide_loop.setToolTip(tr(str(error)))
+                else:
+                    slide_loop.setEnabled(True)
+                    slide_loop.setToolTip(tr('Slide only the perimeter toward the adjacent loop on {axis}. Use a signed percentage above.').format(
+                        axis='XYZ'[slide_axis]))
+                try:
+                    options=loop_insertion_options()
+                    witness=(active,row.currentIndex(),point.currentIndex(),selected_mode)
+                    if loop_custom.isChecked() or len(options['directions'])>1:
+                        loop_plan=plan_shared_loop_insertion(proposal,*witness,**options)
+                        insertion_axis,stations=loop_plan.axis,loop_plan.stations
+                    else:
+                        loop_plan=None
+                        insertion_axis,value,_,_=shared_loop_insertion_station(
+                            chart,*witness,options['directions'][0])
+                        stations=(value,)
+                except (ValueError,RuntimeError) as error:
+                    loop_insert.setToolTip(tr(str(error)))
+                    if loop_custom.isChecked() or len(options['directions'])>1:
+                        message=tr(str(error))
+                else:
+                    loop_insert.setEnabled(True)
+                    locations=', '.join(f'{value:.6g}' for value in stations)
+                    loop_tip=tr('Insert shared knots on {axis}: {stations}.').format(
+                        axis='XYZ'[insertion_axis],stations=locations)
+                    loop_insert.setToolTip(loop_tip)
+                    if loop_plan is not None and display.currentData()!='smooth':
+                        message=loop_tip
+                        points,links=[],[]
+                        for ring in loop_plan.preview_rings:
+                            start=len(points)
+                            points.extend(ring)
+                            links.extend((len(ring)+1,*range(start,start+len(ring)),start))
+                        plotter.add_mesh(PolyData(np.asarray(points),lines=np.asarray(links,dtype=np.int64)),
+                                         name=_LOOP_INSERT_PREVIEW,color='#53d5de',line_width=3.,lighting=False,
+                                         pickable=False,reset_camera=False,render=False)
+            if strip:
+                message=tr('Closed face strip: {count} shared control faces.').format(count=len(strip[0]))
+            status.setText(warning or message)
         except (ValueError,RuntimeError) as error:
             preview=None
             clear()
@@ -415,6 +608,24 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         except (ValueError,RuntimeError) as error:
             report_error(error)
 
+    def insert_next_to_loop():
+        if not intact() or not loop_insert.isEnabled() or (loop_custom.isChecked() and not loop_location.hasAcceptableInput()):
+            return
+        if loop_custom.isChecked():
+            loop_location.interpretText()
+        try:
+            loop_mode=mode.currentData()
+            options=loop_insertion_options()
+            chosen=plan_shared_loop_insertion(
+                arguments(),face.currentIndex(),row.currentIndex(),point.currentIndex(),loop_mode,**options)
+            exact=options['exact']
+            install_draft(chosen.parameters,repopulate=True)
+            choose_anchor(chosen.anchor,loop_mode)
+            status.setText(tr('Shared cage station inserted. Exact solid preserved.' if exact else
+                              'Simple station inserted. The shape may have changed.'))
+        except (ValueError,RuntimeError) as error:
+            report_error(error)
+
     def remove_station():
         if not intact() or remove_choice.currentData() is None:return
         try:
@@ -440,6 +651,52 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         try:
             proposal=slide_shared_volume_slice(arguments(),axis.currentData(),section.value(),slide_fraction.value()/100.)
             install_draft(proposal)
+        except (ValueError,RuntimeError) as error:
+            report_error(error)
+
+    def slide_selected_cage_edge():
+        if not intact() or not slide_loop.isEnabled() or not slide_fraction.hasAcceptableInput():
+            return
+        slide_fraction.interpretText()
+        try:
+            selected_mode=mode.currentData()
+            single=selected_mode in ('u_edge','v_edge')
+            builder=slide_shared_single_edge if single else slide_shared_edge_loop
+            proposal=builder(arguments(),face.currentIndex(),row.currentIndex(),point.currentIndex(),
+                             selected_mode,slide_fraction.value()/100.)
+            install_draft(proposal)
+            status.setText(tr('Selected cage edge slid along adjacent topology.' if single else
+                              'Selected cage loop slid along adjacent topology.'))
+        except (ValueError,RuntimeError) as error:
+            report_error(error)
+
+    def crease_loop():
+        if not intact() or not crease.isEnabled() or not crease_strength.hasAcceptableInput():
+            return
+        crease_strength.interpretText()
+        try:
+            original=arguments()
+            side,at_row,at_col,kind=face.currentIndex(),row.currentIndex(),point.currentIndex(),mode.currentData()
+            proposal=crease_shared_loop(original,side,at_row,at_col,kind,crease_strength.value()/100.)
+            anchor=shared_crease_anchor(original,proposal,side,at_row,at_col,kind)
+            install_draft(proposal,repopulate=True)
+            choose_anchor(anchor,kind)
+            status.setText(tr('Sharp shared crease created on four faces.'))
+        except (ValueError,RuntimeError) as error:
+            report_error(error)
+
+    def remove_crease_loop():
+        if not intact() or not uncrease.isEnabled():
+            return
+        try:
+            original=arguments()
+            proposal=uncrease_shared_loop(original)
+            side,at_row,at_col,kind=face.currentIndex(),row.currentIndex(),point.currentIndex(),mode.currentData()
+            anchor=uncreased_loop_anchor(original,proposal,side,at_row,at_col,kind)
+            install_draft(proposal,repopulate=True)
+            if anchor is not None:
+                choose_anchor(anchor,kind)
+            status.setText(tr('Shared crease removed. Smooth cage geometry recovered.'))
         except (ValueError,RuntimeError) as error:
             report_error(error)
 
@@ -490,10 +747,25 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         populate(keep=True)
         refresh()
 
+    def interrupt_pointer():
+        if pointer is not None:
+            pointer.interrupt()
+
     def change_face(*_):
         nonlocal prior_face,latest_face
+        interrupt_pointer()
         prior_face=latest_face=None
         populate()
+        refresh()
+
+    def change_pick_mode(*_):
+        nonlocal prior_face,latest_face
+        interrupt_pointer()
+        prior_face=latest_face=None
+        refresh()
+
+    def change_display(*_):
+        interrupt_pointer()
         refresh()
 
     def choose_anchor(anchor,selected_mode=None):
@@ -510,74 +782,130 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         index=visible_control_pole(plotter,position,pick_points,_NORMALS[face.currentIndex()])
         return None if index is None else pick_keys[index]
 
+    def ray_cell(position):
+        if (face_picker is None or not intact() or getattr(owner.panel_inputs,'active_dialog',None) is not dialog
+                or not plotter.rect().contains(position.toPoint())):
+            return None
+        ray=viewport_ray(plotter,(position.x(),position.y()))
+        hit=face_picker.pick(*ray) if ray is not None else None
+        return hit if hit is not None and project(plotter,hit.position) is not None else None
+
+    def activate_side(side, *, keep_pair=False):
+        nonlocal prior_face,latest_face
+        if face.currentIndex()!=side:
+            if not keep_pair:
+                prior_face=latest_face=None
+            with QtCore.QSignalBlocker(face):
+                face.setCurrentIndex(side)
+            populate()
+
+    def picked_cell(position):
+        if face_picker is None:
+            anchor=picked(position)
+            return None if anchor is None else (face.currentIndex(),*anchor)
+        hit=ray_cell(position)
+        return None if hit is None else (hit.side,hit.row,hit.col)
+
     def click(position):
         nonlocal prior_face,latest_face
-        anchor=picked(position)
-        if anchor is not None:
-            if mode.currentData()=='face' and latest_face!=anchor:
-                prior_face,latest_face=latest_face,anchor
-            choose_anchor(anchor)
+        hit=picked_cell(position)
+        if hit is None:
+            prior_face=latest_face=None
+            return
+        selected_mode=mode.currentData()
+        activate_side(hit[0],keep_pair=selected_mode=='face')
+        if selected_mode=='face' and latest_face!=hit:
+            prior_face,latest_face=latest_face,hit
+        choose_anchor(hit[1:])
 
     def double_click(position):
-        anchor=picked(position)
-        if anchor is None:return False
+        nonlocal prior_face,latest_face
+        hit=picked_cell(position)
+        if hit is None:
+            return False
         if mode.currentData() in ('u_edge','v_edge'):
-            choose_anchor(anchor,'u_row' if mode.currentData()=='u_edge' else 'v_col')
+            choose_anchor(hit[1:],'u_loop' if mode.currentData()=='u_edge' else 'v_loop')
             return True
         if mode.currentData()=='face':
-            first=prior_face if latest_face==anchor else latest_face
-            strip=adjacent_face_strip(first,anchor)
+            first=prior_face if latest_face==hit else latest_face
+            strip=shared_adjacent_face_strip(shared_box_chart(arguments()),first,hit)
             if strip is not None:
-                choose_anchor(anchor,strip)
+                prior_face=latest_face=None
+                activate_side(hit[0])
+                choose_anchor(hit[1:],strip)
                 return True
         return False
 
-    def begin_drag(position):
-        anchor=picked(position)
-        if anchor is None or mode.currentData()!='vertex':
+    def _begin_pointer(position, *, extension=False):
+        selected_mode=mode.currentData()
+        if extension:
+            if selected_mode!='face':
+                return None
+        elif selected_mode not in ('vertex','u_edge','v_edge','face','u_row','v_col',
+                                   'faces_u','faces_v',*SHARED_EDGE_LOOP_MODES,*SHARED_FACE_STRIP_MODES):
             return None
-        index=pick_keys.index(anchor)
-        side=face.currentIndex()
+        if face_picker is not None:
+            hit=ray_cell(position)
+            if hit is None:
+                return None
+            side,anchor,world=hit.side,(hit.row,hit.col),hit.position
+        else:
+            anchor=picked(position)
+            if anchor is None:
+                return None
+            side=face.currentIndex()
+            world=pick_points[pick_keys.index(anchor)]
+        source=arguments()
+        if extension and (source['spans'][side//2]+3>MAX_SPANS or source['size'][side//2]>=9999.99):
+            status.setText(tr('Choose a positive extension within the shared cage span and size limits.'))
+            return None
         try:
-            drag=BezierZDrag(plotter,position,pick_points[index],min(args['size'])/4.,_NORMALS[side])
+            drag=BezierZDrag(plotter,position,world,min(source['size'])/4.,_NORMALS[side])
         except ValueError as error:
             status.setText(tr(str(error)))
             return None
+        activate_side(side)
         choose_anchor(anchor)
-        return drag,arguments(),side,anchor
+        if extension:
+            status.setText(tr('Drag outward to preview a tangent continuation. Esc cancels the gesture.'))
+        return _SharedDrag(drag,source,side,anchor,selected_mode,extension)
+
+    def begin_drag(position):
+        return _begin_pointer(position)
 
     def begin_extension_drag(position):
-        anchor=picked(position)
-        if anchor is None or mode.currentData()!='face' or not extend.isEnabled():
-            return None
-        index=pick_keys.index(anchor)
-        side=face.currentIndex()
-        try:
-            drag=BezierZDrag(plotter,position,pick_points[index],min(args['size'])/4.,_NORMALS[side])
-        except ValueError as error:
-            status.setText(tr(str(error)))
-            return None
-        return drag,arguments(),side,anchor,'extension'
+        return _begin_pointer(position,extension=True)
 
     def drag_move(state,position):
-        drag,before,side,anchor=state[:4]
-        delta=drag.delta(position)
-        if delta is None or not intact() or face.currentIndex()!=side:
+        delta=state.drag.delta(position)
+        if (delta is None or not intact() or face.currentIndex()!=state.side or mode.currentData()!=state.mode):
             return
         try:
-            if len(state)>4:
+            if state.extension:
                 distance=round(delta/scale,6)*scale
-                proposal=before if distance<.01 else extend_shared_box_face(before,side,distance)
-                install_draft(proposal,repopulate=True)
+                proposal=state.source if distance<.01 else extend_shared_box_face(state.source,state.side,distance)
+                if proposal!=arguments():
+                    install_draft(proposal,repopulate=True)
+                if distance>=.01 and preview is not None:
+                    status.setText(tr('Continuation preview: {distance} {unit}.').format(
+                        distance=f'{distance/scale:.6g}',unit=tr(unit)))
             else:
-                proposal=transform_shared_box_cage(before,side,*anchor,'vertex',
-                    translation=tuple(delta*x for x in _NORMALS[side]),rotation_axis='z',degrees=0.,factor=1.)
-                install_draft(proposal)
+                proposal=(state.source if abs(delta)<1.e-9 else transform_shared_box_cage(
+                    state.source,state.side,*state.anchor,state.mode,
+                    translation=tuple(delta*x for x in _NORMALS[state.side]),rotation_axis='z',degrees=0.,factor=1.))
+                if proposal!=arguments():
+                    install_draft(proposal)
         except (ValueError,RuntimeError) as error:
+            # Preview is recalculated from the press snapshot, never from an
+            # earlier mouse frame. An invalid final position must not apply
+            # the last valid fraction without the user's approval.
+            if arguments()!=state.source:
+                install_draft(state.source,repopulate=state.extension)
             report_error(error)
 
     def undo_drag(state):
-        if intact():install_draft(state[1],repopulate=len(state)>4)
+        if intact() and arguments()!=state.source:
+            install_draft(state.source,repopulate=state.extension)
 
     def accept():
         nonlocal candidate
@@ -605,10 +933,16 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     for item in spans:item.valueChanged.connect(reset_counts)
     face.currentIndexChanged.connect(change_face)
     row.currentIndexChanged.connect(refresh);point.currentIndexChanged.connect(refresh)
-    mode.currentIndexChanged.connect(refresh);display.currentIndexChanged.connect(refresh)
+    mode.currentIndexChanged.connect(change_pick_mode);display.currentIndexChanged.connect(change_display)
+    auto_face.toggled.connect(change_pick_mode)
     axis.currentIndexChanged.connect(refresh)
+    loop_direction.currentIndexChanged.connect(refresh);loop_insert.clicked.connect(insert_next_to_loop)
+    loop_custom.toggled.connect(loop_location.setEnabled);loop_custom.toggled.connect(refresh)
+    loop_location.valueChanged.connect(refresh);insertion_mode.currentIndexChanged.connect(refresh)
     transform.clicked.connect(edit_selection);move.clicked.connect(move_selected);insert.clicked.connect(insert_station)
     remove.clicked.connect(remove_station);cell.clicked.connect(insert_cell);slide.clicked.connect(slide_slice)
+    slide_loop.clicked.connect(slide_selected_cage_edge);crease.clicked.connect(crease_loop)
+    uncrease.clicked.connect(remove_crease_loop)
     extend.clicked.connect(extend_face)
     diagnose.clicked.connect(diagnose_cage)
     repair.clicked.connect(reduce_movement)
@@ -619,7 +953,9 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     try:
         if isinstance(plotter,QtWidgets.QWidget) and getattr(owner,'panel_inputs',None) is not None:
             pointer=BezierControlPick(plotter,getattr(owner,'mouse_navigation',None),click,begin_drag,drag_move,
-                                      undo_drag,on_double_click=double_click)
+                                      undo_drag,on_double_click=double_click,
+                                      alternate_drag_modifier=QtCore.Qt.AltModifier,
+                                      alternate_begin_drag=begin_extension_drag)
         actor=plotter.actors.get('main_part')
         if old_body is not None and actor is not None and actor.GetVisibility():
             if not old_body.prepare_display(actor,(target_index,)):

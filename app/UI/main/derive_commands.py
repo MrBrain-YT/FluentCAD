@@ -80,7 +80,8 @@ class DeriveBodySelectionDialog(QtWidgets.QDialog):
 
 
 class DeriveUpdateDialog(QtWidgets.QDialog):
-    def __init__(self, source, prior, rows, units, parent=None, *, translate=str, parameter_before=None, parameter_after=None):
+    def __init__(self, source, prior, rows, units, parent=None, *, translate=str, parameter_before=None,
+                 parameter_after=None, drawing_review=()):
         super().__init__(parent)
         self.setObjectName('deriveRevisionReview')
         self.setWindowTitle(translate('Review Derived Body Revision'))
@@ -106,7 +107,14 @@ class DeriveUpdateDialog(QtWidgets.QDialog):
             self.parameter_review = add_parameter_review(layout, parameter_before, parameter_after, translate)
             if self.parameter_review is not None:
                 self.resize(690, 510)
-        note = QtWidgets.QLabel(translate('Updates only the selected bodies and linked parameters. The source file will not change.'))
+        if drawing_review:
+            from UI.main.drawing_revision_review import DrawingRevisionReview
+
+            layout.addWidget(DrawingRevisionReview(drawing_review, translate))
+            self.setWindowTitle(translate('Review Drawing Source Update'))
+        note = QtWidgets.QLabel(translate('Applies the reviewed drawing update. The source file will not change.'
+                                         if drawing_review else
+                                         'Updates only the selected bodies and linked parameters. The source file will not change.'))
         note.setWordWrap(True)
         layout.addWidget(note)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -229,6 +237,7 @@ def derive_command(owner, feature_id, operation, *, viewport_review=False):
     if graph is None or not owner._direct_model_allowed() or manager.active_component_occurrence is not None:
         return False
     prior = graph.to_data()
+    target_path, target_units = _current_path(owner), manager.document_units
     try:
         step = active_derive(graph, feature_id)
         if operation == 'update':
@@ -241,26 +250,28 @@ def derive_command(owner, feature_id, operation, *, viewport_review=False):
             if candidate is graph:
                 owner.report_status(tr('The selected revision is already pinned.'))
                 return True
+            drawing_review = ()
             if viewport_review:
-                from UI.main.drawing_dimension_dialog import validate_drawing_sheet
-                from UI.model.drawing_base_view import DRAWING_BASE_VIEW_KIND
+                from UI.model.drawing_revision_review import compare_linked_drawing_sheets
 
-                for base in candidate.features:
-                    if base.kind == DRAWING_BASE_VIEW_KIND and base.input_id == step.id and base.id in candidate.results:
-                        validate_drawing_sheet(candidate, base.id)
+                drawing_review = compare_linked_drawing_sheets(graph, candidate, step.id)
             args = step.parameters
             old_solids = graph.results[step.id].solids()[-len(selected):]
             rows = tuple((body, old.volume) for body, old in zip(selected, old_solids, strict=True))
             dialog = DeriveUpdateDialog(source, args['revision'], rows, manager.document_units, owner.window,
                                         translate=tr, parameter_before=args,
-                                        parameter_after=candidate.feature_step(feature_id).parameters)
+                                        parameter_after=candidate.feature_step(feature_id).parameters,
+                                        drawing_review=drawing_review)
             try:
                 result = owner.exec_viewport_tool(dialog) if viewport_review else dialog.exec()
                 if result != QtWidgets.QDialog.Accepted:
                     return False
             finally:
                 dialog.deleteLater()
-            if read_derive_source(path, _current_path(owner)).revision != source.revision:
+            if (owner.action_manager is not manager or not _unchanged(owner, context, prior)
+                    or _current_path(owner) != target_path or manager.document_units != target_units):
+                raise ValueError('The project changed. Open the Derive command again.')
+            if read_derive_source(path, target_path).revision != source.revision:
                 raise ValueError('The saved design changed after preview. Review the revision again.')
         elif operation == 'detach':
             if not _confirm_detach(owner, tr):

@@ -109,6 +109,9 @@ class PrismaticDockTest(unittest.TestCase):
                 self.assertGreater(listing.count(), 0)
                 self.assertTrue(any('Verified surface deviation bound' in label.text()
                                     for label in panel.findChildren(QtWidgets.QLabel)))
+                if mode == 'automatic':
+                    self.assertTrue(any('Automatic fit: Closed sphere' in label.text()
+                                        for label in panel.findChildren(QtWidgets.QLabel)))
                 if action == 'switch':
                     owner.documents.current = Mock()
                 apply_buttons(action != 'cancel')
@@ -194,6 +197,23 @@ class PrismaticDockTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertIsNone(manager.current_part)
         self.assertEqual(owner.mesh_scene.meshes, (source,))
+
+    def test_automatic_reports_the_verified_mode_and_leaves_no_shape_on_tight_or_cancelled_fit(self):
+        source=sphere_fixture()
+        owner=self.owner(source)
+        manager=owner.action_manager
+        document=owner.documents.current
+        baseline=owner.mesh_scene.meshes
+        self.assertFalse(self.interact(owner,'automatic','tight',document))
+        self.assertIn('exceeds tolerance',owner.report_status.call_args.args[0])
+        self.assertFalse(self.interact(owner,'automatic','cancel',document))
+        self.assertIsNone(manager.current_part)
+        self.assertTrue(self.interact(owner,'automatic','confirm',document))
+        solid,=manager.current_part.solids()
+        self.assertEqual([face.geom_type for face in solid.faces()],[cad.GeomType.SPHERE])
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.current_part)
+        self.assertIs(owner.mesh_scene.meshes,baseline)
 
     def test_true_apex_fit_is_available_from_the_same_review_panel(self):
         source = cone_fixture(placed=True)

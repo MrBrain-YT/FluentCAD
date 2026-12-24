@@ -48,9 +48,9 @@ class UtilitiesRibbonTest(unittest.TestCase):
         owner.window.show()
         self.app.processEvents()
         groups = shell.findChildren(RibbonGroup)
-        self.assertEqual(len(groups), 4)
+        self.assertEqual(len(groups), 5)
         self.assertEqual({next(iter(panel.commands)) for panel in groups},
-                         {'save_as_mesh', 'inspect', 'clear_selection', 'manage_materials'})
+                         {'save_as_mesh', 'inspect', 'clear_selection', 'manage_materials', 'viewport_panels'})
         materials = next(panel for panel in groups if 'manage_materials' in panel.commands)
         self.assertIn('manage_materials', materials.buttons)
         inspection = next(panel for panel in groups if 'check_model_geometry' in panel.commands)

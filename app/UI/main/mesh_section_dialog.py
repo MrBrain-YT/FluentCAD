@@ -85,7 +85,8 @@ class MeshSectionDisplay(QtWidgets.QWidget):
 
 class MeshSectionDialog(QtWidgets.QDialog):
     def __init__(self, parent, mesh, unit, text, calculate, *, datum_planes=(), selected_face=None,
-                 show_world_preview=lambda *_: None, show_world_fits=lambda *_: None):
+                 show_world_preview=lambda *_: None, show_world_fits=lambda *_: None, can_pick_face=False,
+                 show_world_endpoints=lambda *_: None, can_pick_endpoints=False):
         super().__init__(parent)
         self.factor = LENGTH_UNITS[unit]
         self.unit = unit
@@ -95,6 +96,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
         self.calculate = calculate
         self.show_world_preview = show_world_preview
         self.show_world_fits = show_world_fits
+        self.show_world_endpoints=show_world_endpoints
+        self.can_pick_endpoints=can_pick_endpoints
         self.picking_endpoint = None
         self.text = text
         self.preview_options = None
@@ -107,14 +110,30 @@ class MeshSectionDialog(QtWidgets.QDialog):
         layout.addWidget(name)
         form = QtWidgets.QFormLayout()
         self.plane = QtWidgets.QComboBox()
+        self.face_row=None
+        self.face_witness=None
         for axis in ('XY', 'XZ', 'YZ'):
             self.plane.addItem(axis, axis)
         if selected_face is not None:
-            self.plane.addItem(text('Selected planar face'), selected_face)
-            self.plane.setCurrentIndex(self.plane.count() - 1)
+            self.face_row=self.plane.count()
+            self.plane.addItem(text('Selected planar face'),selected_face)
+            self.plane.setCurrentIndex(self.face_row)
         for name, frame in datum_planes:
             self.plane.addItem(name, frame)
-        form.addRow(text('Section plane'), self.plane)
+        plane_controls=QtWidgets.QHBoxLayout()
+        plane_controls.addWidget(self.plane,1)
+        self.pick_face=QtWidgets.QPushButton(text('Pick planar face'))
+        self.pick_face.setObjectName('meshSectionPickFace')
+        self.pick_face.setCheckable(True)
+        self.pick_face.setVisible(can_pick_face)
+        plane_controls.addWidget(self.pick_face)
+        form.addRow(text('Section plane'),plane_controls)
+        self.face_note=QtWidgets.QLabel()
+        self.face_note.setWordWrap(True)
+        self.face_note.hide()
+        form.addRow(self.face_note)
+        self.pick_face.toggled.connect(self.arm_face)
+
         self.offset = QtWidgets.QDoubleSpinBox()
         self.offset.setDecimals(6)
         self.offset.setRange(-1.e9 / self.factor, 1.e9 / self.factor)
@@ -161,6 +180,12 @@ class MeshSectionDialog(QtWidgets.QDialog):
             endpoints.addWidget(button)
         self.view.vertexPicked.connect(self.pick_vertex)
         fit_form.addRow(text('Start and end vertex'), endpoints)
+        self.alternate=QtWidgets.QCheckBox(text('Use the other side of the closed contour'))
+        self.alternate.setObjectName('meshSectionAlternateInterval')
+        self.alternate.setToolTip(text('Keeps the same start and end vertices and fits the complementary interval.'))
+        self.alternate.toggled.connect(self.update_fit)
+        self.alternate.hide()
+        fit_form.addRow(self.alternate)
         self.tolerance = QtWidgets.QDoubleSpinBox()
         self.tolerance.setObjectName('meshSectionFitTolerance')
         self.tolerance.setDecimals(9)
@@ -203,6 +228,30 @@ class MeshSectionDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
         self.change_plane()
 
+    def arm_face(self,checked):
+        if checked and self.picking_endpoint is not None:
+            self.disarm_vertices()
+            self.update_fit()
+        self.face_message('Click a visible planar CAD face to choose the section plane.' if checked else '')
+
+    def face_message(self,key=''):
+        self.face_note.setText(self.text(key) if key else '')
+        self.face_note.setVisible(bool(key))
+
+    def set_picked_face(self,witness):
+        self.face_witness=witness
+        title=self.text('Selected planar face {number}').format(number=witness.index+1)
+        with QtCore.QSignalBlocker(self.plane):
+            if self.face_row is None:
+                self.face_row=self.plane.count()
+                self.plane.addItem(title,witness.frame)
+            else:
+                self.plane.setItemText(self.face_row,title)
+                self.plane.setItemData(self.face_row,witness.frame)
+            self.plane.setCurrentIndex(self.face_row)
+        self.pick_face.setChecked(False)
+        self.change_plane()
+
     def options(self):
         return self.plane.currentData(), self.offset.value() * self.factor
 
@@ -225,6 +274,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
         self.show_world_preview(None, None)
 
     def pick_contour(self, *_):
+        with QtCore.QSignalBlocker(self.alternate):
+            self.alternate.setChecked(False)
         if self.paths and self.contour.currentIndex() >= 0:
             chain = self.paths[self.contour.currentIndex()]
             count = len(chain) - int(np.array_equal(chain[0], chain[-1]))
@@ -243,6 +294,13 @@ class MeshSectionDialog(QtWidgets.QDialog):
         for control in (self.contour, self.tolerance):
             control.setEnabled(available and kind is not None)
         endpoints = available and kind in ('line', 'arc', 'spline')
+        chain=self.paths[self.contour.currentIndex()] if available else None
+        has_alternate=bool(endpoints and np.array_equal(chain[0],chain[-1]))
+        self.alternate.setVisible(has_alternate)
+        self.alternate.setEnabled(has_alternate)
+        if not has_alternate:
+            with QtCore.QSignalBlocker(self.alternate):
+                self.alternate.setChecked(False)
         if not endpoints:
             self.disarm_vertices()
         for control in (self.first, self.last, self.pick_first, self.pick_last):
@@ -250,16 +308,16 @@ class MeshSectionDialog(QtWidgets.QDialog):
         ok = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         ok.setEnabled(kind is None or bool(self.fit_requests))
         if kind is not None and available:
-            chain = self.paths[self.contour.currentIndex()]
             first, last = self.first.value() - 1, self.last.value() - 1
             if endpoints:
                 self.view.endpoint_markers = chain[[first, last]]
                 if self.picking_endpoint is not None:
                     self.view.pick_points = chain[:len(chain)-int(np.array_equal(chain[0], chain[-1]))]
             try:
-                self.view.interval = chain if kind == 'circle' else section_interval(chain, first, last)
-                self.fit = fit_mesh_section_curve(chain, first, last, kind,
-                                                  min(1000., self.tolerance.value() * self.factor))
+                alternate=self.alternate.isChecked()
+                self.view.interval=chain if kind=='circle' else section_interval(chain,first,last,alternate=alternate)
+                self.fit=fit_mesh_section_curve(chain,first,last,kind,
+                    min(1000.,self.tolerance.value()*self.factor),alternate=alternate)
             except (ValueError, RuntimeError) as error:
                 self.status.setText(self.text(str(error)))
             else:
@@ -278,13 +336,17 @@ class MeshSectionDialog(QtWidgets.QDialog):
             self.status.setText(self.status.text() + '\n' + self.text(
                 'OK saves the curves in the fit list. Add the current fit to include it.'))
         if self.picking_endpoint is not None:
-            self.status.setText(self.status.text() + '\n' + self.text('Click a highlighted contour vertex.'))
+            hint=('Click a highlighted contour vertex in the model or the section preview.'
+                  if self.can_pick_endpoints else 'Click a highlighted contour vertex.')
+            self.status.setText(self.status.text()+'\n'+self.text(hint))
+        self.show_world_endpoints(self.preview_options,self.view.pick_points)
         self.show_world_fits(self.preview_options, self.view.saved_paths,
                              (self.view.fit_path,) if self.view.fit_path is not None else ())
         self.view.update()
 
     def arm_vertex(self, which, checked):
         if checked:
+            self.pick_face.setChecked(False)
             self.picking_endpoint = which
             other = self.pick_last if which == 0 else self.pick_first
             with QtCore.QSignalBlocker(other):
@@ -322,6 +384,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
                     contour=request.contour + 1, kind=kind, error=row.fit.deviation / self.factor, unit=self.unit)
                 if request.kind != 'circle':
                     summary += f' · {request.first + 1}–{request.last + 1}'
+                    if request.alternate:
+                        summary+=' · '+self.text('Other side')
                 self.fit_table.addItem(summary)
             self.fit_table.setCurrentRow(current)
         self.fit_table.setVisible(bool(self.fit_entries))
@@ -332,7 +396,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
         if self.paths is None or self.fit is None:
             return
         current = SectionFitRequest(self.contour.currentIndex(), self.first.value() - 1, self.last.value() - 1,
-                                    self.fit_kind.currentData(), min(1000., self.tolerance.value() * self.factor))
+                                    self.fit_kind.currentData(), min(1000., self.tolerance.value() * self.factor),
+                                    alternate=self.alternate.isChecked())
         requests = (*self.fit_requests, current)
         try:
             entries = fit_mesh_section_batch(self.paths, requests)

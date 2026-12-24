@@ -403,7 +403,7 @@ class MeshScene:
         self._group_outline_actors = ()
 
     @contextmanager
-    def review_group_result(self, source, geometry, labels, group, *, other_sources=(), world=False):
+    def review_group_result(self, source, geometry, labels, group, *, other_sources=(), world=False, cap_start=None, affected_cells=()):
         """Show the candidate privately in place of its unchanged source meshes."""
         witnesses = []
         for mesh in (source, *other_sources):
@@ -422,6 +422,26 @@ class MeshScene:
             colors[selected] = (255, 215, 83)
             colors[~selected] = colors[~selected] // 2 + 42
             field.Modified()
+        if cap_start is not None or affected_cells:
+            data=preview.GetMapper().GetInput()
+            count=data.GetNumberOfCells()
+            if cap_start is not None:
+                if not 0<cap_start<count:
+                    raise ValueError('The replacement mesh patch is unavailable.')
+                patch=slice(cap_start,None)
+            else:
+                patch=np.asarray(affected_cells,dtype=np.intp)
+                if np.any((patch<0)|(patch>=count)):
+                    raise ValueError('The selected mesh patch is unavailable.')
+            colors=np.empty((count,3),dtype=np.uint8)
+            colors[:]=(99,134,126)
+            colors[patch]=(255,215,83)
+            data.cell_data['ReplacementPatchColor']=colors
+            mapper=preview.GetMapper()
+            mapper.SetScalarModeToUseCellFieldData()
+            mapper.SelectColorArray('ReplacementPatchColor')
+            mapper.SetColorModeToDirectScalars()
+            mapper.SetScalarVisibility(True)
         preview.GetProperty().SetEdgeVisibility(True)
         preview.SetUseBounds(False)
         renderer = self.plotter.renderer

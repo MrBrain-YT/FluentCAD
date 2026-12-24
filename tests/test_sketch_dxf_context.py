@@ -54,6 +54,16 @@ class SketchDXFContextTest(unittest.TestCase):
         self.owner.window.resize(620, 510)
         self.owner.window.show()
         self.app.processEvents()
+        review = patch('UI.main.sketch_dxf_export.run_viewport_tool', side_effect=self.approve_review)
+        review.start()
+        self.addCleanup(review.stop)
+
+    def approve_review(self, _owner, dialog):
+        self.assertEqual(dialog.objectName(), 'sketchDXFExportReview')
+        self.assertTrue(dialog.include_construction.isChecked())
+        self.assertGreater(dialog.variant().entity_count, 0)
+        dialog.accept()
+        return dialog.result()
 
     def menu_action(self, menu):
         return next(action for action in menu.actions() if action.text() == 'Save As DXF…')

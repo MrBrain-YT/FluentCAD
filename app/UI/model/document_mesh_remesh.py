@@ -1,9 +1,12 @@
 """Adaptive conforming resampling of indexed triangles at a physical edge length."""
+from dataclasses import dataclass
 import math
 
 import numpy as np
 
 from UI.model.document_mesh import MAX_POINTS, TriangleGeometry
+from UI.model.document_mesh_shells import _edge_incidence
+from UI.model.mesh_export_quality import MAX_PLANAR_DIAGONAL_TRIANGLES, _improve_planar_diagonals, _measure
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
@@ -11,6 +14,16 @@ MAX_REMESH_TRIANGLES = 50_000
 _MAX_PASSES = 16
 MAX_SUBDIVISION_LEVEL = 3
 _EDGE_ORDER = np.array([[0, 1], [1, 2], [2, 0]])
+
+
+@dataclass(frozen=True)
+class PlanarRemeshResult:
+    geometry: TriangleGeometry
+    face_groups: bytes
+    outcome: str
+    flipped: int = 0
+    worst_changed_before: float | None = None
+    worst_changed_after: float | None = None
 
 
 def _normal(points, triangles):
@@ -66,9 +79,63 @@ def remesh_edge_length_copy(source, limit, *, group=None, cancelled=None):
     This supported mode reduces local edge lengths, not triangle count.
     Parent facets and face groups are preserved, with no smoothing or welding.
     """
-    if type(limit) not in (int, float) or not math.isfinite(limit) or not 1.e-6 <= limit <= 1.e9:
-        raise ValueError('Enter a positive maximum edge length within the supported range.')
+    _validate_limit(limit)
     return _refine_mesh(source, limit=limit, group=group, cancelled=cancelled)
+
+
+def _validate_limit(limit):
+    if type(limit) not in (int,float) or not math.isfinite(limit) or not 1.e-6<=limit<=1.e9:
+        raise ValueError('Enter a positive maximum edge length within the supported range.')
+
+
+def _labeled_rim(geometry,labels):
+    # Preserve both directed sides of the open rim and each indexed group seam.
+    faces=geometry.faces
+    order,_,starts,counts=_edge_incidence(geometry)
+    outside=order[starts[counts==1]]
+    if labels is not None:
+        pair_starts=starts[counts==2]
+        first,second=order[pair_starts],order[pair_starts+1]
+        seams=labels[first//3]!=labels[second//3]
+        outside=np.r_[outside,first[seams],second[seams]]
+        codes=labels[outside//3]
+    else:
+        codes=np.zeros(len(outside),dtype=np.int64)
+    rows=np.column_stack((codes,faces[outside//3,outside%3],faces[outside//3,(outside+1)%3]))
+    return rows[np.lexsort(rows.T[::-1])]
+
+
+def remesh_planar_quality_copy(source,limit,*,group=None,cancelled=None):
+    """Refine and optionally improve exact planar diagonals within the same labels."""
+    _validate_limit(limit)
+    refined=_refine_mesh(source,limit=limit,group=group,cancelled=cancelled,allow_unchanged=True)
+    if refined is None or cancelled is not None and cancelled():
+        return None
+    geometry,labels=refined
+    if geometry.triangle_count>MAX_PLANAR_DIAGONAL_TRIANGLES:
+        return PlanarRemeshResult(geometry,labels,'over_budget')
+    faces,points=geometry.faces,geometry.points
+    by_face=np.frombuffer(labels,dtype='<u4') if labels else None
+    eligible=by_face==group if group is not None else None
+    _,before=_measure(points,faces)
+    improved=_improve_planar_diagonals(points,faces,before,0.,limit,eligible=eligible,labels=by_face,cancelled=cancelled)
+    if improved is None or cancelled is not None and cancelled():
+        return None
+    changed=np.any(improved!=faces,axis=1)
+    if not changed.any():
+        return PlanarRemeshResult(geometry,labels,'unchanged')
+    result=TriangleGeometry(geometry.coordinates,improved.astype('<u4',copy=False).tobytes())
+    after=diagnose_mesh(result)
+    if (_bad(after) or not np.array_equal(_labeled_rim(geometry,by_face),_labeled_rim(result,by_face))
+            or (eligible is not None and np.any(changed & ~eligible))):
+        raise ValueError('Planar remeshing did not preserve the exact boundary and group seams.')
+    edge,ratios=_measure(points,improved[changed])
+    if np.any(edge>limit) or ratios.max()>=before[changed].max():
+        raise ValueError('Planar remeshing did not preserve the requested edge limit and improve triangle shape.')
+    if cancelled is not None and cancelled():
+        return None
+    return PlanarRemeshResult(result,labels,'improved',int(changed.sum())//2,
+                              float(before[changed].max()),float(ratios.max()))
 
 
 def subdivide_mesh_copy(source, levels, *, cancelled=None):
@@ -79,7 +146,7 @@ def subdivide_mesh_copy(source, levels, *, cancelled=None):
     return _refine_mesh(source, levels=levels, cancelled=cancelled)
 
 
-def _refine_mesh(source, *, limit=None, levels=None, group=None, cancelled=None):
+def _refine_mesh(source, *, limit=None, levels=None, group=None, cancelled=None, allow_unchanged=False):
     geometry = source.geometry
     if levels is None and geometry.triangle_count >= MAX_REMESH_TRIANGLES:
         raise ValueError('Adaptive Remesh supports fewer than 50,000 source triangles.')
@@ -108,6 +175,8 @@ def _refine_mesh(source, *, limit=None, levels=None, group=None, cancelled=None)
             marked = np.unique(keys[(sizes > limit * (1. + 1.e-12)) & selected[:, None]])
             if not len(marked):
                 if not iteration:
+                    if allow_unchanged:
+                        return geometry,source.face_groups
                     raise ValueError('The selected mesh already meets this maximum edge length.')
                 break
             if iteration == _MAX_PASSES:

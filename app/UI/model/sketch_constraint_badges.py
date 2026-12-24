@@ -5,6 +5,8 @@ import math
 from PySide6 import QtCore
 import vtk
 
+from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT
+
 
 def _ring(x, y, radius):
     return tuple((x + radius * math.cos(i * math.pi / 10),
@@ -22,6 +24,8 @@ SYMBOLS = {
     'equal': (((4, 7), (14, 7)), ((4, 11), (14, 11))),
     'fixed': (((5, 9), (5, 4), (13, 4), (13, 9), (5, 9)),
               ((7, 9), (7, 12), (9, 14), (11, 12), (11, 9))),
+    PROJECTED_ORIGIN_COINCIDENT: (_ring(9, 9, 3.1), ((3, 9), (6, 9)), ((12, 9), (15, 9)),
+                                  ((9, 3), (9, 6)), ((9, 12), (9, 15))),
     'midpoint': (((4, 5), (9, 14), (14, 5), (4, 5)),),
     'concentric': (_ring(9, 9, 5), _ring(9, 9, 2.5)),
     'collinear': (((4, 5), (8, 9)), ((10, 11), (14, 15))),

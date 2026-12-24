@@ -1,4 +1,6 @@
 """Exchange planar curves between a FluentCAD sketch and DXF model space."""
+from collections import Counter
+from dataclasses import dataclass, field
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -76,7 +78,7 @@ def _offset_dxf_spline(edge):
         raise ValueError('The exact offset cannot be represented in DXF.') from exc
 
 
-def export_sketch_dxf(sketch, path):
+def _write_sketch_dxf(sketch, path):
     exporter = cad.ExportDXF()
     exporter.add_layer(CONSTRUCTION_LAYER)
     points, splines = [], []
@@ -113,25 +115,86 @@ def export_sketch_dxf(sketch, path):
             local = plane.to_local_coords(point)
             if abs(local.Z) <= 1e-6:
                 points.append((local.X, local.Y, 0.))
+    exporter.write(path)
+    if points or splines:
+        drawing = ezdxf.readfile(path)
+        space = drawing.modelspace()
+        for layer, (poles, weights, knots, degree, closed) in splines:
+            attrs = {'layer': layer}
+            if weights:
+                entity = space.add_rational_spline(poles, weights, degree, knots, attrs)
+            else:
+                entity = space.add_open_spline(poles, degree, knots, attrs)
+            if closed:
+                entity.dxf.flags |= entity.CLOSED
+        for point in points:
+            space.add_point(point)
+        zoom.extents(space)
+        drawing.saveas(path)
+
+
+def export_sketch_dxf(sketch, path):
     path = Path(path)
     with TemporaryDirectory(prefix='.fluentcad-dxf-', dir=path.parent) as directory:
         staged = Path(directory) / path.name
-        exporter.write(staged)
-        if points or splines:
-            drawing = ezdxf.readfile(staged)
-            space = drawing.modelspace()
-            for layer, (poles, weights, knots, degree, closed) in splines:
-                attrs = {'layer': layer}
-                if weights:
-                    entity = space.add_rational_spline(poles, weights, degree, knots, attrs)
-                else:
-                    entity = space.add_open_spline(poles, degree, knots, attrs)
-                if closed:
-                    entity.dxf.flags |= entity.CLOSED
-            for point in points:
-                space.add_point(point)
-            zoom.extents(space)
-            drawing.saveas(staged)
+        _write_sketch_dxf(sketch, staged)
+        staged.replace(path)
+
+
+@dataclass(frozen=True)
+class SketchDXFVariant:
+    data: bytes = field(repr=False)
+    geometry: tuple[tuple[str, int], ...]
+    construction: tuple[tuple[str, int], ...]
+
+    @property
+    def entity_count(self):
+        return sum(count for _, count in (*self.geometry, *self.construction))
+
+
+@dataclass(frozen=True)
+class PreparedSketchDXF:
+    full: SketchDXFVariant
+    without_construction: SketchDXFVariant
+
+
+def prepare_sketch_dxf(sketch):
+    """Build both reviewable variants from one exact sketch export."""
+    with TemporaryDirectory(prefix='fluentcad-dxf-review-') as directory:
+        staged = Path(directory) / 'sketch.dxf'
+        _write_sketch_dxf(sketch, staged)
+        drawing = ezdxf.readfile(staged)
+        space = drawing.modelspace()
+        geometry, construction = Counter(), Counter()
+        construction_entities = []
+        for entity in space:
+            if entity.dxf.layer.casefold() == CONSTRUCTION_LAYER.casefold():
+                construction[entity.dxftype()] += 1
+                construction_entities.append(entity)
+            else:
+                geometry[entity.dxftype()] += 1
+        counts = tuple(sorted(geometry.items()))
+        full = SketchDXFVariant(staged.read_bytes(), counts, tuple(sorted(construction.items())))
+        if not construction_entities:
+            return PreparedSketchDXF(full, full)
+        # Strip only the exported construction entities, not the source
+        # sketch or the layer settings, without refitting any remaining curves.
+        for entity in construction_entities:
+            space.delete_entity(entity)
+        zoom.extents(space)
+        drawing.saveas(staged)
+        return PreparedSketchDXF(full, SketchDXFVariant(staged.read_bytes(), counts, ()))
+
+
+def save_reviewed_sketch_dxf(variant, path, *, before_replace=None):
+    if not isinstance(variant, SketchDXFVariant) or not variant.entity_count:
+        raise ValueError('There are no sketch entities to export.')
+    path = Path(path)
+    with TemporaryDirectory(prefix='.fluentcad-dxf-', dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_bytes(variant.data)
+        if before_replace is not None:
+            before_replace()
         staged.replace(path)
 
 

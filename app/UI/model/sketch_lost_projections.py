@@ -90,6 +90,12 @@ def can_review_origin_group(rows):
     return 2 <= len(rows) <= MAX_RELINK_BATCH and all(row.kind == ORIGIN_KIND and row.can_relink for row in rows)
 
 
+def _bound_component_origins(params):
+    from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT
+    return {entry['entities'][1] for entry in params.get('constraints', ())
+            if entry['kind'] == PROJECTED_ORIGIN_COINCIDENT}
+
+
 def lost_projections(graph, sketch_id):
     if graph is None or sketch_id not in graph.results:
         return ()
@@ -98,6 +104,7 @@ def lost_projections(graph, sketch_id):
     if sketch is None or sketch.kind != 'planar_sketch':
         return ()
     issues = graph.link_issues.get(sketch_id, {})
+    bound_origins = _bound_component_origins(sketch.parameters)
     rows = []
     linked_edges = _named_curves(graph.results[sketch_id].linked_edges)
     for link in sketch.parameters.get('links', []):
@@ -125,6 +132,7 @@ def lost_projections(graph, sketch_id):
             name += ' / ' + (other.name if other else 'Missing source')
         missing_direction = unresolved_projection_direction(link, graph.results, graph.body_names, issues[identifier]) if surface_projection else None
         rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink and missing_direction is None,
+                                   identifier not in bound_origins and
                                    _can_freeze(fallback, linked_edges, surface_projection=surface_projection),
                                    surface_projection, link.get('direction_mode', ''), missing_direction))
     return tuple(rows)
@@ -393,6 +401,8 @@ def detach_sketch_links(graph, sketch_id, identifiers):
 def _freeze_projection_records(graph, sketch_id, params, records):
     before = graph.results[sketch_id]
     matched = {link['id'] for link in records}
+    if matched & _bound_component_origins(params):
+        raise ValueError('Remove the line endpoint constraint before breaking its component origin link.')
     edges, points = [], []
     params['links'] = [link for link in params['links'] if link['id'] not in matched]
     detached = params.setdefault('detached_links', [])

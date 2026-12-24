@@ -195,6 +195,7 @@ def add_projected_drawing_view(owner, *, edit_id=None):
     for item in bases:
         base.addItem(item.name, item.id)
     gap = QtWidgets.QDoubleSpinBox()
+    gap.setDecimals(3)
     gap.setRange(1., 75.)
     gap.setValue(12.)
     gap.setSuffix(' mm')

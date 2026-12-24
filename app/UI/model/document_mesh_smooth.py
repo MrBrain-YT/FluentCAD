@@ -17,7 +17,7 @@ def _face_vectors(points, faces):
     return np.cross(b - a, c - a)
 
 
-def smooth_mesh_copy(source, iterations, crease_degrees, max_displacement_mm, *, group=None, cancelled=None):
+def smooth_mesh_copy(source, iterations, crease_degrees, max_displacement_mm, *, group=None, face_ids=None, cancelled=None):
     """Average neighbors within a displacement cap; pin boundaries, seams and creases."""
     if type(iterations) is not int or not 1 <= iterations <= 30:
         raise ValueError('Choose between 1 and 30 smoothing passes.')
@@ -32,6 +32,18 @@ def smooth_mesh_copy(source, iterations, crease_degrees, max_displacement_mm, *,
         raise ValueError('Smooth Mesh supports 3 to 50,000 triangles.')
     if cancelled is not None and cancelled():
         return None
+    if face_ids is not None:
+        count = geometry.triangle_count
+        if group is not None:
+            raise ValueError('Choose a face group or individual triangles, not both.')
+        if (type(face_ids) is not tuple or not 0 < len(face_ids) < count
+                or any(type(index) is not int or not 0 <= index < count for index in face_ids)
+                or len(set(face_ids)) != len(face_ids)):
+            raise ValueError('Choose distinct mesh faces, but not the entire mesh.')
+        selected = np.zeros(count, dtype=bool)
+        selected[np.asarray(face_ids, dtype=np.intp)] = True
+    else:
+        selected = source.group_labels == group if group is not None else None
     report = diagnose_mesh(geometry)
     if (report.non_manifold_edges or report.inconsistent_edges or report.duplicate_faces
             or report.degenerate_faces or report.coincident_vertices):
@@ -58,10 +70,10 @@ def smooth_mesh_copy(source, iterations, crease_degrees, max_displacement_mm, *,
     degree = np.diff(adjacency.indptr)
     free = degree > 0
     free[edge_ids[fixed].reshape(-1)] = False
-    if group is not None:
+    if selected is not None:
         # Even point-only contacts count: moving a shared pole would deform
         # a non-selected triangle if we only pinned shared indexed edges.
-        free[faces[source.group_labels != group].reshape(-1)] = False
+        free[faces[~selected].reshape(-1)] = False
     if not np.any(free):
         raise ValueError('There are no movable vertices after protecting mesh borders and creases.')
 

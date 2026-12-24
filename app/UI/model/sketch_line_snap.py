@@ -8,7 +8,9 @@ from UI.model.sketch_tangent_snap import nearest_tangent_contact
 
 
 AXIS_SLOPE = math.tan(math.radians(5))
-POINT_SNAPS = frozenset(('coincident', 'midpoint'))
+PROJECTED_ORIGIN_COINCIDENT = 'projected_origin_coincident'
+PROJECTED_ORIGIN_SNAP_ARCHIVE = 607
+POINT_SNAPS = frozenset(('coincident', 'midpoint', PROJECTED_ORIGIN_COINCIDENT))
 RELATIVE_DIRECTIONS = frozenset(('parallel', 'perpendicular'))
 TANGENCY_SNAPS = frozenset(('tangent_line_circle', 'tangent_line_arc'))
 
@@ -131,6 +133,11 @@ def resolve_line_placement(raw, base, targets, references, tolerance, frame, ove
         if distances[nearest] < tolerance**2:
             target = targets[nearest]
             if frame is None or np.linalg.norm(frame.resolved(target.point, overrides) - target.point) <= 1e-7:
+                if target.kind == PROJECTED_ORIGIN_COINCIDENT and any(
+                        other.kind == PROJECTED_ORIGIN_COINCIDENT and other.reference != target.reference
+                        and abs(math.sqrt(distances[index]) - math.sqrt(distances[nearest])) <= 1e-8
+                        for index, other in enumerate(targets) if distances[index] < tolerance**2):
+                    return LinePlacement(target.point)
                 return target
 
     if frame is None:

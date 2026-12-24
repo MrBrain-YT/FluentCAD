@@ -9,6 +9,7 @@ from UI.model.profiles import build_profiles
 from UI.model.constraints import (Constraint, DRIVING_DIMENSIONS, SketchConstraintConflict,
                                   TANGENT_DIMENSIONS, solve_constraints)
 from UI.model.sketch_projection_curves import named_sketch_curves
+from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class ParametricSketch:
     live_blend_projections: frozenset = frozenset()
     unresolved_section_curves: frozenset = frozenset()
     reference_section_curves: frozenset = frozenset()
+    origin_snap_points: tuple = ()
 
     @cached_property
     def whole_sketch_extrude_indices(self):
@@ -54,10 +56,13 @@ class ParametricSketch:
 
     @cached_property
     def line_snaps(self):
-        from UI.model.sketch_line_snap import collect_line_snaps
+        from UI.model.sketch_line_snap import LinePlacement, collect_line_snaps
 
         segments = ((start, end, reference['points']) for reference, (start, end) in self.axis_segments)
-        return collect_line_snaps(segments, history=True)
+        targets, references = collect_line_snaps(segments, history=True)
+        origins = tuple(LinePlacement(np.asarray(point), PROJECTED_ORIGIN_COINCIDENT, identifier, True)
+                        for identifier, point in self.origin_snap_points)
+        return targets + origins, references
 
     @cached_property
     def line_tangent_curves(self):
@@ -119,11 +124,21 @@ def bake_released_ellipse_axes(params, state, released):
 
 
 def build_sketch(plane, entities, number, points=None, constraints=None, linked_geometry=(), detached_geometry=(),
-                 offsets=None, corners=None, mirrors=None, patterns=None, *, text_parameters=None):
+                 offsets=None, corners=None, mirrors=None, patterns=None, *, text_parameters=None, origins=None):
     if not isinstance(entities, list) or len(entities) > 1000:
         raise ValueError('Sketch entities must be a list with at most 1000 items.')
     solved = None
     named_points = {}
+    origins = origins or {}
+    origin_positions = {}
+    origin_targets = []
+    for identifier, (point, live) in origins.items():
+        local = tuple(plane.to_local_coords(point))
+        if not all(map(math.isfinite, local)) or abs(local[2]) > 1e-7:
+            raise ValueError('The projected component origin is not a finite point in this sketch.')
+        origin_positions[identifier] = local[:2]
+        if live:
+            origin_targets.append((identifier, tuple(point)))
     if points or constraints:
         if not isinstance(points, dict) or not points or len(points) > 1000:
             raise ValueError('Constrained sketches require named points.')
@@ -277,6 +292,10 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                           and has_edited_fit_geometry(item)]
         from UI.model.sketch_dimensions import validate_radial_reference_display
 
+        bound_origin_endpoints = set()
+        line_endpoints = {name for item in entities if isinstance(item, dict) and item.get('type') == 'line'
+                          and isinstance(item.get('points'), list) and len(item['points']) >= 2
+                          for name in item['points'] if isinstance(name, str)}
         for entry in constraints or []:
             if not isinstance(entry, dict) or not isinstance(entry.get('kind'), str) or not isinstance(entry.get('entities'), list):
                 raise ValueError('Invalid sketch constraint.')
@@ -286,6 +305,18 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Only sketch dimensions can be reference measurements.')
             value = entry.get('value')
             constraint_entities = entry['entities']
+            if entry['kind'] == PROJECTED_ORIGIN_COINCIDENT:
+                if (len(constraint_entities) != 2 or not all(isinstance(ref, str) for ref in constraint_entities)
+                        or value is not None):
+                    raise ValueError('A projected origin constraint needs a line endpoint and an origin link.')
+                endpoint, identifier = constraint_entities
+                if endpoint not in line_endpoints or endpoint not in named_points or endpoint in bound_origin_endpoints:
+                    raise ValueError('Choose an unbound named line endpoint for the projected origin.')
+                if identifier not in origin_positions:
+                    raise ValueError('The line endpoint still requires its linked component origin.')
+                parsed.append(Constraint('fixed', (endpoint,), origin_positions[identifier]))
+                bound_origin_endpoints.add(endpoint)
+                continue
             fit_geometry_relations = ('point_sliding_spline', 'tangent_spline_line', 'curvature_spline_line')
             if (entry['kind'] not in fit_geometry_relations and fitted_sources
                     and any(fit_curve_dependency(constraint_entities, index, names) for index, names in fitted_sources)):
@@ -804,4 +835,5 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                             suppressed_pattern_instances=suppressed_pattern_instances,
                             blend_projected_edges=blend_projections,
                             live_blend_projections=frozenset(live_blend_projections),
-                            unresolved_section_curves=stale_sections, reference_section_curves=sections)
+                            unresolved_section_curves=stale_sections, reference_section_curves=sections,
+                            origin_snap_points=tuple(origin_targets))

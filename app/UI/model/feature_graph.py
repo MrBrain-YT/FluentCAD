@@ -753,11 +753,32 @@ class FeatureGraph:
         if not 0 <= index < len(constraints) or constraints[index]['kind'] not in DIMENSION_NAMES:
             raise ValueError('Choose an active sketch dimension.')
         edit(constraints[index])
+        return self._with_replaced_result_state(feature, params)
+
+    def with_flat_pattern_settings(self, feature_id, settings):
+        """Update a manufacturing-only result without replacing the folded BReps."""
+        from UI.model.sheet_flat_pattern import SHEET_FLAT_PATTERN_KIND, flat_pattern_input, flat_pattern_parameters
+
+        feature = next((item for item in self._features if item.id == feature_id), None)
+        if (feature is None or feature.kind != SHEET_FLAT_PATTERN_KIND or feature.suppressed
+                or feature.id not in self.results):
+            raise ValueError('The selected saved flat pattern is unavailable.')
+        # Manufacturing settings do not publish model aliases. Protect any
+        # explicitly dependent feature rather than copying a stale result.
+        if any(feature.id in feature_dependencies(item) for item in self._features if item is not feature):
+            raise ValueError('This change would break a later sheet operation.')
+        params = flat_pattern_parameters(**settings)
+        result = flat_pattern_input(self, feature.input_id).develop(params['k'])
+        candidate = self._with_replaced_result_state(feature, params)
+        candidate.results[feature.id] = result
+        return candidate
+
+    def _with_replaced_result_state(self, feature, params):
         candidate = copy(self)
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
         for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
-                     'model_dimension_values', 'drilled_threads', 'fillet_patch_groups'):
+                    'model_dimension_values', 'drilled_threads', 'fillet_patch_groups'):
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
 
@@ -1372,6 +1393,12 @@ class FeatureGraph:
                                 for item in features[:index])):
                         raise ValueError('Select a valid earlier construction plane for the form.')
                     result = build_form_plane(args, source)
+                elif feature.kind == 'faceted_mesh_surface':
+                    from UI.model.document_mesh_faceted_surface import build_faceted_surface
+
+                    if feature.input_id is not None:
+                        raise ValueError('A native faceted sheet must not have an input feature.')
+                    result=build_faceted_surface(args)
                 elif feature.kind == 'bezier_surface':
                     from UI.model.bezier_surface import bezier_surface
 
@@ -2160,6 +2187,7 @@ class FeatureGraph:
                         blocked[feature.id] = f'Linked source {min(inactive)} is suppressed or blocked.'
                         continue
                     linked = []
+                    origins = {}
                     blend_projection_names = {support['edge'] for entity in args.get('entities', ())
                                               if isinstance(entity, dict) and entity.get('type') == 'curve_blend'
                                               for support in entity.get('supports', ()) if isinstance(support, dict)
@@ -2210,8 +2238,12 @@ class FeatureGraph:
                             except OriginPlacementReview as exc:
                                 geometry = cached_origin_point(link, source)
                                 link_issues.setdefault(feature.id, {})[link['id']] = str(exc)
+                                live = False
                             else:
                                 link['fallback'] = freeze_sketch_geometry(geometry, source)
+                                live = True
+                            point, = geometry.points
+                            origins[link['id']] = point, live
                             linked.append(geometry)
                             continue
                         if link['kind'] == 'sketch_curve' and (prefixes := getattr(
@@ -2248,7 +2280,7 @@ class FeatureGraph:
                     result = build_sketch(source, args.get('entities'), number, args.get('points'), args.get('constraints'),
                                           linked, independent, offsets=args.get('offsets'), corners=args.get('corners'),
                                           mirrors=args.get('mirrors'), patterns=args.get('patterns'),
-                                          text_parameters=text_parameters)
+                                          text_parameters=text_parameters, origins=origins)
                     if 'inline_spatial_curves' in args:
                         from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
                         result = with_inline_spatial_geometry(result, args['inline_spatial_curves'], variables=quantities)

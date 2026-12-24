@@ -115,8 +115,9 @@ from UI.main.pipe_dialog import PipeDialog
 from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
-from UI.model.export import export_body
-from UI.model.sketch_dxf import DXF_SKETCH_KINDS, export_sketch_dxf, import_sketch_dxf
+from UI.main.step_export import export_step_command
+from UI.model.sketch_dxf import DXF_SKETCH_KINDS, import_sketch_dxf
+from UI.main.sketch_dxf_export import save_sketch_dxf_command
 from UI.model.solid_operations import import_step_body
 from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
@@ -210,6 +211,8 @@ class LayoutManager:
         self.action_manager.sketch_snap_hint_callback = self.sketch_snap_hint.show_snap
         self.panel_inputs = PanelInputs(self)
         self.setup_cad_viewport()
+        from UI.main.viewport_panel_visibility import ViewportPanelVisibility
+        self.viewport_panels = ViewportPanelVisibility(self)
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
         self.section_analysis = SectionController(self)
@@ -284,11 +287,7 @@ class LayoutManager:
         self.register_sketch_clipboard_shortcuts()
         self.register_component_clipboard_shortcuts()
         self.update_tool_state()
-        for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
-                                    ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
-                                    ('Redo (alternate)', 'Ctrl+Shift+Z', self.action_manager.redo_solid)]:
-            shortcut = self.register_shortcut(name, key, callback)
-            self.shortcuts.append(shortcut)
+        self.register_model_history_shortcuts()
         self.register_compute_shortcut()
         view_names = ("top", "bottom", "front", "back", "right", "left", "isometric")
         for index, name in enumerate(view_names, 1):
@@ -547,6 +546,9 @@ class LayoutManager:
         self.shortcuts.extend((canvas, browser))
 
     def toggle_view_cube(self):
+        if (panels := getattr(self, 'viewport_panels', None)) is not None:
+            panels.toggle('cube')
+            return
         self.navigation_cube.setVisible(self.navigation_cube.isHidden())
         self.operation_panel.queue_reposition()
         if (palette := getattr(self, 'sketch_palette', None)) is not None:
@@ -565,6 +567,26 @@ class LayoutManager:
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             self.sketch_shortcuts.append(shortcut)
+
+    def register_model_history_shortcuts(self):
+        for name, key, redo in (('Undo', 'Ctrl+Z', False), ('Redo', 'Ctrl+Y', True),
+                                ('Redo (alternate)', 'Ctrl+Shift+Z', True)):
+            shortcut = self.register_shortcut(name, key, lambda redo=redo: self.apply_model_history(
+                redo=redo, from_shortcut=True))
+            self.shortcuts.append(shortcut)
+
+    def apply_model_history(self, *, redo=False, from_shortcut=False):
+        if from_shortcut:
+            from UI.main.history_shortcut_context import route_focused_editor_history
+
+            if route_focused_editor_history(redo=redo):
+                return True
+        if (getattr(getattr(self, 'panel_inputs', None), 'active_dialog', None) is not None
+                or getattr(self, 'timeline_preview', None) is not None):
+            self.report_status('Finish or cancel the current operation before changing model history.')
+            return False
+        manager = self.action_manager
+        return manager.redo_solid() if redo else manager.undo_solid()
 
     def register_file_save_shortcuts(self):
         from UI.main.file_save_shortcuts import FILE_SAVE_ACTIONS, FILE_SAVE_DEFAULTS, file_save_bindings
@@ -2310,8 +2332,14 @@ class LayoutManager:
                                            if feature.kind == DERIVE_SKETCH_KIND else 'Break Derived Parameter Link…'
                                            if feature.kind == PARAMETER_PIN_KIND else 'Break Derive Link…')
             detach_derive.setEnabled(self._direct_model_allowed())
-        edits = [action for action in (primary_edit, detach_derive, animate_joint, animate_link, contact_drive, edit_profile)
-                 if action is not None]
+        from UI.main.drawing_view_position import POSITIONABLE_DRAWING_VIEWS, position_drawing_view
+        position_view = None
+        if feature.kind in POSITIONABLE_DRAWING_VIEWS and feature.id in graph.results:
+            position_view = menu.addAction('Position Drawing View on Sheet…')
+            position_view.setObjectName('timelinePositionDrawingView')
+            position_view.setEnabled(self._direct_model_allowed())
+        edits = [action for action in (primary_edit, position_view, detach_derive, animate_joint, animate_link,
+                                       contact_drive, edit_profile) if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
                   [export_dxf_action] if export_dxf_action is not None else [],
@@ -2377,6 +2405,9 @@ class LayoutManager:
                 return
             if chosen == export_dxf_action:
                 self.save_sketch_dxf(feature.id)
+                return
+            if position_view is not None and chosen == position_view:
+                position_drawing_view(self, feature.id)
                 return
             if redefine_plane_action is not None and chosen == redefine_plane_action:
                 self.redefine_project_sketch_plane(feature.id)
@@ -6613,59 +6644,27 @@ class LayoutManager:
         return True
 
     def export_dxf(self):
-        graph = self.action_manager.parametric_graph
-        sketches = [feature for feature in graph.features if feature.kind in DXF_SKETCH_KINDS
-                    and feature.id in graph.results] if graph is not None else []
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        sketches = [(row, feature) for row, feature in enumerate(graph.features, 1)
+                    if feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results] if graph is not None else []
         if not sketches:
             self.report_status('Create a parametric sketch before exporting DXF.')
-            return
-        labels = [f'{index + 1}. {feature.name}' for index, feature in enumerate(sketches)]
-        label, ok = self.panel_inputs.getItem(self.window, 'Export Sketch DXF', 'Sketch', labels, len(labels) - 1, False)
-        if not ok:
-            return
-        self.save_sketch_dxf(sketches[labels.index(label)].id)
+            return False
+        labels = {f'{row}. {feature.name}': feature.id for row, feature in sketches}
+        label, ok = self.panel_inputs.getItem(self.window, 'Export Sketch DXF', 'Sketch', list(labels),
+                                             len(labels) - 1, False)
+        if not ok or label not in labels:
+            return False
+        if (self.action_manager is not manager or manager.parametric_graph is not graph
+                or getattr(getattr(self, 'documents', None), 'current', None) is not document):
+            self.report_status('The selected sketch or history marker changed. Choose the sketch again.')
+            return False
+        return self.save_sketch_dxf(labels[label])
 
     def save_sketch_dxf(self, feature_id, *, history_preview=None):
-        graph = self.action_manager.parametric_graph
-        source = next(((row, item) for row, item in enumerate(graph.features, 1)
-                       if item.id == feature_id and item.kind in DXF_SKETCH_KINDS), None) if graph else None
-        if source is None or feature_id not in graph.results:
-            return
-        row, feature = source
-        sketch = graph.results[feature_id]
-
-        def source_is_current():
-            if self.action_manager.parametric_graph is not graph or graph.results.get(feature_id) is not sketch:
-                return False
-            return (history_preview is None
-                    or (self.timeline_preview is history_preview and history_preview.graph is graph
-                        and row <= self.timeline_widget.marker_row))
-
-        if not source_is_current():
-            return
-        unsafe = '<>:"/\\|?*'
-        filename = ''.join('_' if char in unsafe or ord(char) < 32 else char for char in feature.name)
-        filename = (filename.strip(' .') or 'Sketch') + '.dxf'
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self.window, 'Save As DXF', filename, 'DXF drawing (*.dxf)')
-        if not path:
-            return
-        path = Path(path)
-        if not path.suffix:
-            path = path.with_suffix('.dxf')
-            if path.exists() and QtWidgets.QMessageBox.question(
-                    self.window, 'Save As DXF', f'Replace {path.name}?',
-                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                    QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
-                return
-        if not source_is_current():
-            self.report_status('The selected sketch or history marker changed. Choose the sketch again.')
-            return
-        try:
-            export_sketch_dxf(sketch, path)
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self.window, 'Save As DXF', str(exc))
-        else:
-            self.report_status(f'Exported sketch: {path.name}')
+        return save_sketch_dxf_command(self, feature_id, history_preview=history_preview)
 
     def insert_svg(self):
         from UI.main.insert_svg_dialog import insert_svg_command
@@ -8530,8 +8529,8 @@ class LayoutManager:
         actions.addWidget(file_button)
         actions.addWidget(bar_button('save', 'Save model (Ctrl+S)', lambda: self.command_actions['save'].trigger()))
         for key, title, callback in (
-                ('undo', 'Undo solid operation (Ctrl+Z)', self.action_manager.undo_solid),
-                ('redo', 'Redo solid operation (Ctrl+Y)', self.action_manager.redo_solid)):
+                ('undo', 'Undo solid operation (Ctrl+Z)', lambda: self.apply_model_history()),
+                ('redo', 'Redo solid operation (Ctrl+Y)', lambda: self.apply_model_history(redo=True))):
             action = QtGui.QAction(tool_icon(key), title, bar)
             action.triggered.connect(callback)
             self.global_actions.append(action)
@@ -8936,7 +8935,9 @@ class LayoutManager:
         self.sketch_dimension_editor = SketchDimensionEditor(
             self.plotter, translate=lambda phrase: self.shell_language.text(phrase)
             if getattr(self, "shell_language", None) is not None else phrase)
-        self.sketch_snap_hint = SketchSnapHint(self.plotter)
+        self.sketch_snap_hint = SketchSnapHint(
+            self.plotter, translate=lambda phrase: self.shell_language.text(phrase)
+            if getattr(self, "shell_language", None) is not None else phrase)
         self.operation_panel = OperationPanel(self.viewport)
         panel_layout = QtWidgets.QVBoxLayout(self.operation_panel)
         panel_layout.setContentsMargins(1, 1, 1, 1)
@@ -10164,8 +10165,11 @@ class LayoutManager:
         self.browser_panel.reposition()
         self.browser_panel.search_toggle.setChecked(False)
         self.browser_panel.search.clear()
-        self.navigation.setVisible(True)
-        self.navigation_cube.setVisible(True)
+        if (panels := getattr(self, 'viewport_panels', None)) is not None:
+            panels.reset()
+        else:
+            self.navigation.setVisible(True)
+            self.navigation_cube.setVisible(True)
         self.set_navigation_mode(None)
         self.operation_title.setChecked(True)
         self.update_tool_state()
@@ -10195,7 +10199,10 @@ class LayoutManager:
             self.navigation.sync_overflow_indicator()
 
     def toggle_navigation(self):
-        self.navigation.setVisible(self.navigation.isHidden())
+        if (panels := getattr(self, 'viewport_panels', None)) is not None:
+            panels.toggle('navigation')
+        else:
+            self.navigation.setVisible(self.navigation.isHidden())
         
     def setup_cad_viewport(self):
         self.plotter.set_background("#CECECE", top="#CECECE")
@@ -11879,25 +11886,6 @@ class LayoutManager:
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
-        def export_model():
-            part = getattr(self.action_manager, "current_part", None)
-            if part is None:
-                QtWidgets.QMessageBox.information(self.window, "Export", "Create a solid body first.")
-                return
-            path, selected = QtWidgets.QFileDialog.getSaveFileName(
-                self.window, "Export model", "", "STEP model (*.step);;STL mesh (*.stl)")
-            if not path:
-                return
-            suffix = Path(path).suffix.lower()
-            format_name = 'stl' if suffix == '.stl' else 'step' if suffix in ('.step', '.stp') else ('stl' if selected.startswith('STL') else 'step')
-            if not suffix:
-                path += '.' + format_name
-            try:
-                export_body(part, path, format_name)
-                self.window.statusBar().showMessage(f"Exported: {path}", 5000)
-            except Exception as exc:
-                QtWidgets.QMessageBox.warning(self.window, "Export", str(exc))
-
         def import_step():
             if not self.require_snapshot_mode():
                 return
@@ -11976,7 +11964,7 @@ class LayoutManager:
             ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),
-            ("export", "Export STEP / STL", export_model),
+            ("export", "Export STEP", lambda: export_step_command(self)),
             ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
             ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
             ("import", "Import STEP as new body", import_step),
@@ -12130,12 +12118,14 @@ class LayoutManager:
         ])
         self.global_actions.extend(standard.actions())
 
+        from UI.main.viewport_panel_visibility import edit_viewport_panels
         appearance = self.view_menu.addMenu('Workspace Appearance')
         self.add_menu_commands(appearance, [
             ('theme_system', 'Theme: System', lambda: self.set_theme('system')),
             ('theme_light', 'Theme: Light', lambda: self.set_theme('light')),
             ('theme_dark', 'Theme: Dark', lambda: self.set_theme('dark')),
             ('preferences', 'Preferences…', self.open_preferences),
+            ('viewport_panel_settings', 'Viewport Panels…', lambda: edit_viewport_panels(self)),
             ('reset_workspace', 'Reset workspace layout', self.reset_workspace_layout),
         ])
         self.global_actions.extend(appearance.actions())

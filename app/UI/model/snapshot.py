@@ -74,6 +74,10 @@ from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
 from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
                                      has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
+from UI.model.drawing_detail_view import MANUAL_DETAIL_ARCHIVE, MANUAL_DETAIL_DESTINATION
+from UI.model.drawing_section_view import MANUAL_SECTION_ARCHIVE, MANUAL_SECTION_DESTINATION
+from UI.model.sheet_base_flange import RULE_BEND_RELIEF,RULE_BEND_RELIEF_ARCHIVE
+from UI.model.document_mesh_faceted_surface import FACETED_SURFACE_ARCHIVE,FACETED_SURFACE_KIND
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
 from UI.model.manifold_surface_stitch import MANIFOLD_STITCH_ARCHIVE_VERSION, MANIFOLD_STITCH_MODE
 from UI.model.cavity_surface_stitch import CAVITY_STITCH_ARCHIVE,CAVITY_STITCH_MODE
@@ -1261,6 +1265,7 @@ from UI.model.extended_line_conic_point import EXTENDED_LINE_CONIC_ARCHIVE, POIN
 from UI.model.extended_arc_line_point import EXTENDED_ARC_LINE_ARCHIVE, POINT_EXTENDED_ARC_LINE
 from UI.model.conic_center_point import CONIC_CENTER_ARCHIVE, POINT_CONIC_CENTER
 from UI.model.conic_face_center import CONIC_FACE_CENTER_ARCHIVE, POINT_CONIC_FACE_CENTER
+from UI.model.sketch_line_snap import PROJECTED_ORIGIN_COINCIDENT, PROJECTED_ORIGIN_SNAP_ARCHIVE
 from UI.model.closed_conic_path import (
     CLOSED_PATH_PLANE_ARCHIVE,CLOSED_PATH_POINT_ARCHIVE,PLANE_CLOSED_PATH,POINT_CLOSED_PATH,
 )
@@ -1275,7 +1280,7 @@ from UI.model.closed_solid_path import CLOSED_SOLID_CHAIN_ARCHIVE, PLANE_CLOSED_
 from UI.model.closed_spline_path import CLOSED_SPLINE_ARCHIVE, PLANE_CLOSED_SPLINE, POINT_CLOSED_SPLINE
 
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, PROJECTED_ORIGIN_SNAP_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
 
 
 def _sketch_construction_archive_version(manifest):
@@ -1332,6 +1337,11 @@ def _sketch_construction_archive_version(manifest):
                 required = (118 if isinstance(refs, list) and refs and isinstance(refs[0], dict)
                             and refs[0].get('kind') == 'edge' else 117 if 'object_offset' in args else 116)
             version = max(version, required)
+    if any(entry.get('kind') == PROJECTED_ORIGIN_COINCIDENT
+           for args in _feature_records(manifest, 'planar_sketch')
+           for entry in (args.get('constraints') if isinstance(args.get('constraints'), list) else ())
+           if isinstance(entry, dict)):
+        version = max(version, PROJECTED_ORIGIN_SNAP_ARCHIVE)
     return version
 
 
@@ -1339,11 +1349,12 @@ from UI.model.form_box import (FORM_BOX_INWARD_UV, FORM_BOX_INWARD_UV_ARCHIVE,
                                FORM_BOX_AXIS_KNOTS, FORM_BOX_AXIS_KNOTS_ARCHIVE)
 
 from UI.model.form_warped_bridge import WARPED_BRIDGE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE, CURVATURE_BRIDGE_ARCHIVE
-from UI.model.form_shared_box import (SHARED_VOLUME_CAGE, SHARED_BOX_ARCHIVE, SHARED_EXTENDED_CAGE, SHARED_EXTENDED_ARCHIVE)
+from UI.model.form_shared_box import (SHARED_VOLUME_CAGE, SHARED_BOX_ARCHIVE, SHARED_EXTENDED_CAGE, SHARED_EXTENDED_ARCHIVE,
+                                     SHARED_CREASE_CAGE, SHARED_CREASE_ARCHIVE)
 from UI.model.multi_rail_patch import (MULTI_RAILS, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINTS, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAILS, NATIVE_RAIL_PATCH_ARCHIVE)
 
 _FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211, FORM_BOX_INWARD_UV_ARCHIVE,
-                           FORM_BOX_AXIS_KNOTS_ARCHIVE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE_ARCHIVE, SHARED_BOX_ARCHIVE, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAIL_PATCH_ARCHIVE, SHARED_EXTENDED_ARCHIVE)
+                           FORM_BOX_AXIS_KNOTS_ARCHIVE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE_ARCHIVE, SHARED_BOX_ARCHIVE, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAIL_PATCH_ARCHIVE, SHARED_EXTENDED_ARCHIVE, SHARED_CREASE_ARCHIVE)
 
 
 def _form_archive_version(manifest):
@@ -1363,7 +1374,8 @@ def _form_archive_version(manifest):
                             else RAIL_POINT_PATCH_ARCHIVE if kind == 'patch_rectangular_bezier_rail' and RAIL_POINTS in args
                             else MULTI_RAIL_PATCH_ARCHIVE if kind == 'patch_rectangular_bezier_rail' and MULTI_RAILS in args else 150)
             elif kind == 'form_box':
-                required = (SHARED_EXTENDED_ARCHIVE if SHARED_EXTENDED_CAGE in args else
+                required = (SHARED_CREASE_ARCHIVE if SHARED_CREASE_CAGE in args else
+                            SHARED_EXTENDED_ARCHIVE if SHARED_EXTENDED_CAGE in args else
                             SHARED_BOX_ARCHIVE if SHARED_VOLUME_CAGE in args else
                             FORM_BOX_AXIS_KNOTS_ARCHIVE if FORM_BOX_AXIS_KNOTS in args else
                             FORM_BOX_INWARD_UV_ARCHIVE if FORM_BOX_INWARD_UV in args else 151)
@@ -1399,10 +1411,15 @@ def _legacy_drawing_archive_version(manifest):
     return 82
 
 _DRAWING_ANNOTATIONS_ARCHIVE_VERSION = 258
-_DRAWING_ARCHIVE_VERSIONS = (144, 157, 159, 164, 166, 216, _DRAWING_ANNOTATIONS_ARCHIVE_VERSION)
+_DRAWING_ARCHIVE_VERSIONS = (144, 157, 159, 164, 166, 216, _DRAWING_ANNOTATIONS_ARCHIVE_VERSION,
+                             MANUAL_DETAIL_ARCHIVE, MANUAL_SECTION_ARCHIVE)
 
 
 def _drawing_archive_version(manifest):
+    if any(MANUAL_SECTION_DESTINATION in args for args in _feature_records(manifest, 'drawing_section_view')):
+        return MANUAL_SECTION_ARCHIVE
+    if any(MANUAL_DETAIL_DESTINATION in args for args in _feature_records(manifest, 'drawing_detail_view')):
+        return MANUAL_DETAIL_ARCHIVE
     if (has_component_manifest(manifest, ('drawing_annotations',))
             or any(args.get('axis') == 'oblique' for args in _feature_records(manifest, 'drawing_section_view'))):
         return _DRAWING_ANNOTATIONS_ARCHIVE_VERSION
@@ -2208,7 +2225,8 @@ from UI.model.sheet_corner_relief import ASYMMETRIC_RELIEF_ARCHIVE
 from UI.model.sheet_perimeter_relief import PERIMETER_RELIEF, PERIMETER_RELIEF_ARCHIVE
 
 _SHEET_ARCHIVE_VERSIONS = (145, 146, 147, 148, 152, 153, 158, 167, 168, 169, 180, 181, 182, 183, 214,
-                           TEARDROP_HEM_ARCHIVE, CLOSED_HEM_ARCHIVE, ASYMMETRIC_RELIEF_ARCHIVE, PERIMETER_RELIEF_ARCHIVE)
+                           TEARDROP_HEM_ARCHIVE, CLOSED_HEM_ARCHIVE, ASYMMETRIC_RELIEF_ARCHIVE, PERIMETER_RELIEF_ARCHIVE,
+                           RULE_BEND_RELIEF_ARCHIVE)
 
 
 def _sheet_archive_version(manifest):
@@ -2235,8 +2253,11 @@ def _sheet_archive_version(manifest):
                        else 147 if args.get('base_cutouts') is True
                        else 146 if relieved else 0)
     for args in _feature_records(manifest, 'sheet_base_flange'):
-        if isinstance(rule := args.get('rule'), dict) and {'bend_radius', 'k_factor'} & rule.keys():
-            required = max(required, 167)
+        if isinstance(rule:=args.get('rule'),dict):
+            if {'bend_radius','k_factor'}&rule.keys():
+                required=max(required,167)
+            if RULE_BEND_RELIEF in rule:
+                required=max(required,RULE_BEND_RELIEF_ARCHIVE)
     if any(_feature_records(manifest, 'sheet_line_bend')):
         required = max(required, 168)
     for args in _feature_records(manifest, 'sheet_corner_relief'):
@@ -2663,6 +2684,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     if _has_face_pattern_manifest(manifest):
         manifest['version'] = 79
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
+                              FACETED_SURFACE_ARCHIVE if has_component_manifest(manifest,(FACETED_SURFACE_KIND,)) else 0,
                               MATERIAL_IDENTITY_ARCHIVE if material_identity_archive_used(manifest) else 0,
                               _advanced_projection_archive_version(manifest),
                               DESIGN_INTENT_ARCHIVE_VERSION if _uses_typed_design_capabilities(manifest) else 0,
@@ -3218,7 +3240,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                 raise ValueError('The project metadata exceeds the preview limit.')
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), FACETED_SURFACE_ARCHIVE, *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
                                                                          ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
@@ -3338,6 +3360,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            uses_faceted_surface=has_component_manifest(manifest,(FACETED_SURFACE_KIND,))
+            if version<=FACETED_SURFACE_ARCHIVE and uses_faceted_surface!=(version==FACETED_SURFACE_ARCHIVE):
+                raise ValueError('Invalid native faceted sheet archive version.')
             if (version <= ORIGIN_PLACEMENT_REVIEW_ARCHIVE and
                     _uses_origin_placement_review(manifest) != (version == ORIGIN_PLACEMENT_REVIEW_ARCHIVE)):
                 raise ValueError('Invalid component origin placement review archive version.')
@@ -3381,6 +3406,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SPLINE_SURFACE_REVOLVE_ARCHIVE
                     and _uses_spline_surface_revolve(manifest) != (version == SPLINE_SURFACE_REVOLVE_ARCHIVE)):
                 raise ValueError('Unsupported spline Surface Revolve archive.')
+            if version < SHARED_CREASE_ARCHIVE and any(
+                    SHARED_CREASE_CAGE in args for args in _feature_records(manifest, 'form_box')):
+                raise ValueError('Unsupported shared crease Form archive version.')
             construction_version = _sketch_construction_archive_version(manifest)
             if version < CLOSED_SOLID_CHAIN_ARCHIVE and construction_version == CLOSED_SOLID_CHAIN_ARCHIVE:
                 raise ValueError('Unsupported closed solid chain construction archive.')

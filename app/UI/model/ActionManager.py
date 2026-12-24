@@ -45,7 +45,8 @@ from UI.model.sketch_constraints import (
     add_automatic_coincidences, arc_placement_constraints, line_placement_constraints, line_points, segment_reference,
 )
 from UI.model.sketch_arc_snap import arc_start_supports, nearest_arc_start
-from UI.model.sketch_line_snap import POINT_SNAPS, TANGENCY_SNAPS, collect_line_snaps, draft_line_segments, resolve_line_placement
+from UI.model.sketch_line_snap import (POINT_SNAPS, PROJECTED_ORIGIN_COINCIDENT, TANGENCY_SNAPS,
+                                     collect_line_snaps, draft_line_segments, resolve_line_placement)
 from UI.model.sketch_tangent_snap import circle_center_name, draft_tangent_curves
 from UI.model.transforms import body_index_for_face
 from UI.model.feature_graph import Feature, FeatureGraph
@@ -4366,6 +4367,7 @@ class ActionManager():
             self.constraint_glyph_actor = None
         glyph_positions, glyph_labels = [], []
         symbols = {'coincident': 'Coincident', 'midpoint': 'Midpoint', 'horizontal': 'Horizontal', 'vertical': 'Vertical',
+                   PROJECTED_ORIGIN_COINCIDENT: 'Linked component origin',
                    'parallel': 'Parallel', 'perpendicular': 'Perpendicular',
                    'tangent_line_circle': 'Tangent', 'tangent_line_arc': 'Tangent',
                    'fixed': 'Fixed', 'distance': 'D', 'horizontal_distance': 'DX', 'vertical_distance': 'DY'}
@@ -5325,6 +5327,9 @@ class ActionManager():
         return True
 
     def undo_solid(self):
+        if self.interaction_locked:
+            self.status_callback('Finish or cancel the current operation before changing model history.')
+            return False
         if self.sketch_editing and self._restore_constraint_change():
             return True
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
@@ -5382,6 +5387,9 @@ class ActionManager():
         return True
 
     def redo_solid(self):
+        if self.interaction_locked:
+            self.status_callback('Finish or cancel the current operation before changing model history.')
+            return False
         if self.sketch_editing and self._restore_constraint_change(redo=True):
             return True
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:

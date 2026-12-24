@@ -193,14 +193,16 @@ class FlatPatternWorkflowTest(unittest.TestCase):
         history = tuple(manager.graph_undo)
         camera = tuple(plotter.camera_position)
         update = owner.command_actions['sheet_flat_pattern_update']
-        with patch('UI.main.sheet_flat_pattern_dialog.flat_pattern_input', side_effect=ValueError('bad source')):
+        with (patch('UI.main.sheet_flat_pattern_dialog.flat_pattern_input', side_effect=ValueError('bad source')),
+              patch('UI.main.sheet_flat_pattern_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Rejected)):
             update.trigger()
         self.assertIn('bad source', owner.report_status.call_args.args[0])
         self.assertIs(live.results[linked.id], stale)
-        update.trigger()
+        with patch('UI.main.sheet_flat_pattern_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted):
+            update.trigger()
         self.assertEqual(live.results[linked.id], expected)
         self.assertIsNot(live.results[linked.id], stale)
-        self.assertEqual(owner.report_status.call_args.args[0], 'Flat patterns updated: 1')
+        self.assertEqual(owner.report_status.call_args.args[0], 'Flat patterns updated: 1 · Already current: 0')
         self.assertEqual(live.to_data(), before)
         self.assertEqual(tuple(manager.graph_undo), history)
         self.assertIs(manager.current_part, folded)

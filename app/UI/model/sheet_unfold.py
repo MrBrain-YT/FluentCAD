@@ -102,6 +102,34 @@ def sheet_source_frame(base, edge, results, values_for, k, *, stationary='base')
     return FoldFrame(spec, pattern, origin, across, span, plane.z_dir if positive else -plane.z_dir, stationary)
 
 
+
+def stationary_leg_for_face(frame, face):
+    """Resolve a broad skin of one straight leg, not a rim or bend surface."""
+    if face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Select a planar face on a straight sheet panel.')
+    normal = face.normal_at()
+    vertices = tuple(vertex.center() for vertex in face.vertices())
+    t = frame.spec.thickness
+    width = frame.spec.width
+    tolerance = max(1.e-7, 1.e-10 * max(width, frame.spec.straight, frame.pattern.bend_start))
+    matches = []
+    for side, lo, hi in (('base', -frame.pattern.bend_start, 0.), ('flange', 0., frame.spec.straight)):
+        if not vertices or hi - lo <= tolerance:
+            continue
+        origin, tangent, axis = frame.leg(side)
+        if abs(abs(normal.dot(axis)) - 1.) > 1.e-8:
+            continue
+        points = tuple(vertex - origin for vertex in vertices)
+        for depth in (0., t):
+            if all(lo - tolerance <= point.dot(tangent) <= hi + tolerance
+                   and -tolerance <= point.dot(frame.span) <= width + tolerance
+                   and abs(point.dot(axis) - depth) <= tolerance for point in points):
+                matches.append(side)
+    if len(matches) != 1:
+        raise ValueError('Select a broad face belonging to one unambiguous straight panel.')
+    return matches[0]
+
+
 def _prism(corners, travel):
     return cad.Solid.extrude(cad.Face(cad.Wire.make_polygon(corners, close=True)), travel)
 

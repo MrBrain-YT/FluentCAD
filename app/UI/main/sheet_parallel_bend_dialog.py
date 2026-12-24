@@ -1,10 +1,12 @@
 """Review sorted native bend lines and preview a multi-bend strip below ViewCube."""
 from dataclasses import dataclass
 
+import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.move_display_preview import MoveDisplayPreview
-from UI.main.panel_inputs import run_viewport_tool
+from UI.main.panel_inputs import PanelInputs, run_viewport_tool
+from UI.main.sheet_line_scene_pick import BendLineScenePicker
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.feature_graph import Feature
 from UI.model.sheet_line_bend import line_bend_station
@@ -80,7 +82,7 @@ class BendRow:
 
 
 class ParallelBendDialog(QtWidgets.QDialog):
-    def __init__(self, choices, revision, unit, default_radius, build, clear, parent=None, *, tr=lambda x: x):
+    def __init__(self, choices, revision, unit, default_radius, build, clear, parent=None, *, tr=lambda x: x, pick_in_view=False):
         super().__init__(parent)
         self.setObjectName('parallelBendDialog')
         self.setProperty('anchorUnderCube', True)
@@ -100,7 +102,17 @@ class ParallelBendDialog(QtWidgets.QDialog):
         layout.addWidget(note)
         form = QtWidgets.QFormLayout()
         form.addRow(tr('Bend line'), self.picks)
-        form.addRow(self.add)
+        self.add_in_view = QtWidgets.QPushButton(tr('Add bend from view'))
+        self.add_in_view.setObjectName('parallelBendAddFromView')
+        self.add_in_view.setCheckable(True)
+        if pick_in_view:
+            add_controls = QtWidgets.QHBoxLayout()
+            add_controls.addWidget(self.add)
+            add_controls.addWidget(self.add_in_view)
+            form.addRow(add_controls)
+        else:
+            self.add_in_view.hide()
+            form.addRow(self.add)
         self.stationary = QtWidgets.QComboBox()
         self.stationary.setObjectName('parallelBendStationary')
         self.stationary.currentIndexChanged.connect(self._invalidate)
@@ -148,6 +160,7 @@ class ParallelBendDialog(QtWidgets.QDialog):
         self.rows.append(row)
 
     def _refresh(self, stationary=None):
+        self.add_in_view.setChecked(False)
         self.rows.sort(key=lambda row: row.pick.station)
         for index, row in enumerate(self.rows):
             row.widget.setTitle(self.tr('Bend {number}').format(number=index + 1))
@@ -177,6 +190,22 @@ class ParallelBendDialog(QtWidgets.QDialog):
 
     def _update_add(self, *_):
         self.add.setEnabled(self.picks.currentIndex() >= 0 and len(self.rows) < MAX_PARALLEL_BENDS)
+        self.add_in_view.setEnabled(bool(self.available_scene_choices()))
+
+    def available_scene_choices(self):
+        if len(self.rows) >= MAX_PARALLEL_BENDS:
+            return ()
+        occupied = tuple(row.pick for row in self.rows)
+        return tuple(choice for choice in self.choices if all(
+            choice.axis == old.axis and abs(choice.station - old.station) > 1.e-7 for old in occupied))
+
+    def add_scene_choice(self, identity):
+        choice = next((choice for choice in self.available_scene_choices() if choice.key == identity), None)
+        if choice is None:
+            return False
+        self._add_row(choice, radius=self.default_radius)
+        self._refresh()
+        return True
 
     def _add_selected(self):
         key = self.picks.currentData()
@@ -200,6 +229,7 @@ class ParallelBendDialog(QtWidgets.QDialog):
             self.message.clear()
 
     def _review(self, show):
+        self.add_in_view.setChecked(False)
         self._invalidate()
         try:
             self.candidate = self.build(dict(lines=[row.args() for row in self.rows],
@@ -245,6 +275,22 @@ def open_parallel_bend(owner, *, edit_id=None, distance=False):
     plotter = manager.plotter
     preview_name = 'sheet-parallel-bend-preview'
     compare = None
+    hosted = getattr(owner, 'panel_inputs', None)
+    source_actor = plotter.actors.get('main_part') if isinstance(plotter, QtWidgets.QWidget) else None
+    scene_picker = None
+    if (not distance and editing is None and isinstance(hosted, PanelInputs) and source_actor is not None
+            and source_actor.GetVisibility() and manager.operation_scene_click is None):
+        admitted = {choice.key for choice in choices}
+        rows = []
+        sketch_ids = dict.fromkeys(choice.sketch for choice in choices)
+        for sketch_id in sketch_ids:
+            for key, edge in prefix.results[sketch_id].projectable_curves:
+                if (identity := (sketch_id, key)) in admitted:
+                    points = tuple(np.asarray(tuple(edge.position_at(t))) for t in (0., 1.))
+                    rows.append((identity, *points))
+        scene_picker = BendLineScenePicker(manager, manager.current_part, sheet.plane, rows)
+        if not scene_picker.available:
+            scene_picker = None
 
     def clear():
         nonlocal compare
@@ -291,9 +337,56 @@ def open_parallel_bend(owner, *, edit_id=None, distance=False):
 
         dialog = PositionBendDialog(bounds, draft_args, unit, radius, build, clear, owner.window, tr=tr)
     else:
-        dialog = ParallelBendDialog(choices, draft_args, unit, radius, build, clear, owner.window, tr=tr)
+        dialog = ParallelBendDialog(choices, draft_args, unit, radius, build, clear, owner.window, tr=tr,
+                                    pick_in_view=scene_picker is not None)
+    original = graph.to_data()
+    prompt = 'Choose a highlighted line to add a parallel bend.'
+
+    def pick_intact():
+        return (current() and manager.document_units == unit and manager.active_component_occurrence is None
+                and graph.to_data() == original and manager.plotter is plotter
+                and plotter.actors.get('main_part') is source_actor)
+
+    def toggle_scene(checked):
+        if not checked:
+            scene_picker.clear()
+            return
+        if not pick_intact():
+            dialog.reject()
+            return
+        dialog._invalidate()
+        scene_picker.show(choice.key for choice in dialog.available_scene_choices())
+        dialog.message.setText(tr(prompt))
+
+    def pick_scene():
+        if hosted.active_dialog is not dialog or not dialog.add_in_view.isChecked():
+            return False
+        if not pick_intact():
+            dialog.reject()
+            return True
+        scenes = (getattr(owner, 'mesh_scene', None), getattr(owner, 'surface_body_scene', None))
+        occluders = tuple(actor for scene in scenes if scene is not None for actor in scene.actors.values())
+        identity = scene_picker.hit(occluders)
+        if identity is None or not dialog.add_scene_choice(identity):
+            dialog.message.setText(tr(prompt))
+        return True
+
+    if scene_picker is not None:
+        dialog.add_in_view.toggled.connect(toggle_scene)
+
     try:
-        accepted = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+        try:
+            if scene_picker is not None:
+                was_locked = manager.interaction_locked
+                manager.interaction_locked = True
+                manager.operation_scene_click = pick_scene
+            accepted = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+        finally:
+            if scene_picker is not None:
+                scene_picker.clear()
+                if manager.operation_scene_click is pick_scene:
+                    manager.operation_scene_click = None
+                    manager.interaction_locked = was_locked
         if (not accepted or dialog.candidate is None or not current() or manager.document_units != unit
                 or not owner._direct_model_allowed() or dialog.candidate.to_data() == graph.to_data()):
             return False
