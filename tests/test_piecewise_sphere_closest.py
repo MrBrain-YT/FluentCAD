@@ -183,7 +183,9 @@ class PiecewiseSphereWorkflowTest(unittest.TestCase):
         row,=session.review_rows
         self.assertEqual(row.pieces,3)
         session.original_mode=PIECEWISE_SPHERE_CLOSEST
-        session.original_round_recipe=(session.preview_link['section_topology'],session.preview_link['section_roles'])
+        session.original_round_recipe = (
+            session.preview_link['section_topology'], session.preview_link['section_roles'],
+            session.preview_link.get('section_ring'))
         kept,rebuilt=session._build_link(index,graph,'closest',None)
         self.assertEqual(kept['section_roles'],session.preview_link['section_roles'])
         self.assertEqual(len(rebuilt.edges),3)

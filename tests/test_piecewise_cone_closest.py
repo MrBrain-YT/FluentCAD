@@ -180,10 +180,13 @@ class PiecewiseConeWorkflowTest(unittest.TestCase):
         row,=session.review_rows
         self.assertEqual(row.pieces,3)
         session.original_mode=PIECEWISE_CONE_CLOSEST
-        session.original_round_recipe=(session.preview_link['section_topology'],session.preview_link['section_roles'])
+        session.original_round_recipe = (
+            session.preview_link['section_topology'], session.preview_link['section_roles'],
+            session.preview_link.get('section_ring'))
         kept,rebuilt=session._build_link(index,graph,'closest',None)
         self.assertEqual(kept['section_roles'],session.preview_link['section_roles'])
         self.assertEqual(len(rebuilt.edges),3)
-        session.original_round_recipe=(kept['section_topology'],['end-middle','inside-middle','inside-top'])
+        session.original_round_recipe = (
+            kept['section_topology'], ['end-middle', 'inside-middle', 'inside-top'], kept.get('section_ring'))
         with self.assertRaisesRegex(ValueError,'original round boundary roles'):
             session._build_link(index,graph,'closest',None)

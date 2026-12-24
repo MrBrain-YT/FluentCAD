@@ -108,10 +108,13 @@ class SurfaceGroupRelinkViewportTest(unittest.TestCase):
     def open(self):
         def run(dialog):
             def choose():
-                dialog.table.selectAll()
-                QtTest.QTest.mouseClick(dialog.relink_group, QtCore.Qt.LeftButton)
+                try:
+                    dialog.table.selectAll()
+                    QtTest.QTest.mouseClick(dialog.relink_group, QtCore.Qt.LeftButton)
+                finally:
+                    if dialog.result() != QtWidgets.QDialog.Accepted:
+                        dialog.reject()
             QtCore.QTimer.singleShot(0, choose)
-            QtCore.QTimer.singleShot(800, dialog.reject)
             return dialog.exec()
         self.owner.panel_inputs = SimpleNamespace(exec_dialog=run)
         self.assertTrue(self.owner.manage_lost_projections())

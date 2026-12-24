@@ -182,12 +182,14 @@ class PiecewiseCylinderWorkflowTest(unittest.TestCase):
         self.assertEqual(len(session.section_actors['1:1']),3)
         self.assertEqual(graph.feature_step(output.id).parameters.get('links'),None)
         session.original_mode=PIECEWISE_CYLINDER_CLOSEST
-        session.original_round_recipe=(
-            session.preview_link['section_topology'],session.preview_link['section_roles'])
+        session.original_round_recipe = (
+            session.preview_link['section_topology'], session.preview_link['section_roles'],
+            session.preview_link.get('section_ring'))
         kept,replacement=session._build_link(index,graph,'closest',None)
         self.assertEqual(kept['section_roles'],session.preview_link['section_roles'])
         self.assertEqual(len(replacement.edges),3)
-        session.original_round_recipe=(kept['section_topology'],['end-middle','inside-middle','inside-top'])
+        session.original_round_recipe = (
+            kept['section_topology'], ['end-middle', 'inside-middle', 'inside-top'], kept.get('section_ring'))
         with self.assertRaisesRegex(ValueError,'must keep the original round boundary roles'):
             session._build_link(index,graph,'closest',None)
 

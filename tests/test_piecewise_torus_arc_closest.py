@@ -224,7 +224,9 @@ class ToroidalArcViewportTest(unittest.TestCase):
         self.assertTrue(all(actor.GetProperty().GetOpacity()==1. for actor in session.preview))
         self.assertEqual(manager.history_edit_graph.to_data(),before)
         session.original_mode=PIECEWISE_TORUS_ARC_CLOSEST
-        session.original_round_recipe=(session.preview_link['section_topology'],session.preview_link['section_roles'])
+        session.original_round_recipe = (
+            session.preview_link['section_topology'], session.preview_link['section_roles'],
+            session.preview_link.get('section_ring'))
         kept,rebuilt=session._build_link(index,graph,'closest',None)
         self.assertEqual(kept['section_roles'],session.preview_link['section_roles'])
         self.assertEqual(len(rebuilt.edges),3)

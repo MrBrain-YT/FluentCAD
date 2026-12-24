@@ -235,7 +235,9 @@ class ToroidalClosestViewportTest(unittest.TestCase):
         row, = session.review_rows
         self.assertEqual(row.pieces, 2)
         session.original_mode = PIECEWISE_TORUS_CLOSEST
-        session.original_round_recipe = (session.preview_link['section_topology'], session.preview_link['section_roles'])
+        session.original_round_recipe = (
+            session.preview_link['section_topology'], session.preview_link['section_roles'],
+            session.preview_link.get('section_ring'))
         kept, restored = session._build_link(face, graph, 'closest', None)
         self.assertEqual(kept['section_roles'], session.preview_link['section_roles'])
         self.assertEqual(len(restored.edges), 2)

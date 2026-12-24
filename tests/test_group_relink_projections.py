@@ -168,10 +168,15 @@ class GroupRelinkViewportTest(unittest.TestCase):
     def open_group(self):
         def run(dialog):
             def choose():
-                dialog.table.selectAll()
-                QtTest.QTest.mouseClick(dialog.relink_group, QtCore.Qt.LeftButton)
+                try:
+                    dialog.table.selectAll()
+                    QtTest.QTest.mouseClick(dialog.relink_group, QtCore.Qt.LeftButton)
+                finally:
+                    # Selection can enter the event loop while redrawing. Do not
+                    # let a separate timeout reject a review during that redraw.
+                    if dialog.result() != QtWidgets.QDialog.Accepted:
+                        dialog.reject()
             QtCore.QTimer.singleShot(0, choose)
-            QtCore.QTimer.singleShot(1200, dialog.reject)
             return dialog.exec()
 
         self.owner.panel_inputs = SimpleNamespace(exec_dialog=run)
