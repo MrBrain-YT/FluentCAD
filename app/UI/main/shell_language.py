@@ -2371,8 +2371,19 @@ _RU = {
 
     'Use two curves with matching monotone stations, or independent ranges with linear station progression.':
         'Используйте кривые с совпадающими монотонными станциями либо разные интервалы с линейным продвижением.',
+    'Use matching monotone stations, or let a linear station law follow a monotone native spline.':
+        'Используйте совпадающие монотонные станции или одну кривую с линейными станциями и один монотонный сплайн.',
+    'Could not bracket the native spline station.': 'Не удалось ограничить интервал станции исходного сплайна.',
+    'Composing the sketch station laws exceeds the native degree budget.':
+        'Совмещение станций выходит за пределы поддерживаемой степени сплайна.',
+    'The composed sketch station has unstable native weights.':
+        'После совмещения станций веса сплайна численно неустойчивы.',
     'Choose two open native spline or line curves in nonparallel sketches.':
         'Выберите два открытых сплайна или отрезка в непараллельных эскизах.',
+    'Choose two open native line, conic arc or spline curves in nonparallel sketches.':
+        'Выберите два незамкнутых отрезка, дуги коник или сплайна в непараллельных эскизах.',
+    'Open conic arcs require the composed sketch station recipe.':
+        'Для незамкнутых дуг коник нужен режим пересечения с совмещением станций.',
     'Each curve must advance along the common sketch station axis.':
         'Каждая кривая должна продвигаться вдоль общей оси плоскостей эскизов.',
     'A shared sketch station law must advance strictly without turning back.':
@@ -2658,6 +2669,10 @@ _RU = {
     'Choose a row to highlight a curve. Apply keeps every listed curve.': 'Выберите строку, чтобы подсветить кривую. При применении сохраняется весь список.',
     'Intersection preview: {chains} curves, {pieces} native edges. Click to select.': 'Кривых: {chains}. Рёбер: {pieces}. Щёлкните для выбора.',
     'Intersection preview: {chains} curves, {pieces} native edges. Click Apply Intersection.': 'Кривых: {chains}. Рёбер: {pieces}. Нажмите «Применить пересечение».',
+    'Exact synchronized section. Native edges: {pieces}. Click Apply Intersection.':
+        'Точное пересечение по общим станциям. Рёбер: {pieces}. Нажмите «Применить пересечение».',
+    'Exact synchronized section. Native edges: {pieces}. Click to select.':
+        'Точное пересечение по общим станциям. Рёбер: {pieces}. Щёлкните для выбора.',
     'Intersection curve': 'Кривая пересечения',
     'Intersection curves': 'Кривые пересечения',
     'Curve': 'Кривая',
@@ -2703,6 +2718,14 @@ _RU = {
     'Click the previewed face to select it.': 'Щёлкните по грани с предварительным просмотром.',
     'Point to a supported face to preview the curve.': 'Наведите на подходящую грань для просмотра кривой.',
     'Select a source curve and a target face before applying.': 'Перед применением выберите исходную кривую и целевую грань.',
+    'Select a named curve from the source sketch.': 'Выберите именованную кривую исходного эскиза.',
+    'Select a straight segment of the source sketch.': 'Выберите прямой отрезок исходного эскиза.',
+    'Click more faces to add them, or click a selected face to remove it.':
+        'Щёлкните по грани, чтобы добавить её. Повторный щелчок уберёт её из выбора.',
+    'Select at most 12 target faces per projection.': 'Для одной проекции можно выбрать не более 12 граней.',
+    'Surface projection relinked.': 'Связь проекции восстановлена.',
+    'Surface projection added. Continue selecting or click Done.':
+        'Проекция добавлена. Продолжите выбор или нажмите «Готово».',
     'Select a planar, cylindrical, spherical or conical solid face for Closest Point.': 'Для режима «Ближайшая точка» выберите плоскую, цилиндрическую, сферическую или коническую грань.',
     'Select a planar, cylindrical, spherical, conical or toroidal solid face for Intersection Curve.': 'Для пересечения выберите плоскую, цилиндрическую, сферическую, коническую или тороидальную грань.',
     'Planar Closest Point requires a planar face.': 'Для этой проекции по ближайшим точкам требуется плоская грань.',
@@ -2714,6 +2737,128 @@ _RU = {
     'The section includes disconnected tangent points.': 'Сечение содержит отдельные точки касания.',
     'The section direction is ambiguous at the source curve.': 'Не удалось однозначно определить направление кривой на исходном эскизе.',
     'Choose a replacement curve and face. The original projection mode is kept.': 'Выберите новую кривую и грань. Режим проекции останется прежним.',
+    'Choose faces on any eligible target feature. Apply saves all curves together.':
+        'Выбирайте грани на подходящих объектах. Применение сохраняет все кривые вместе.',
+    'The selected target no longer has a projectable face.':
+        'У выбранного объекта больше нет грани для проекции.',
+    'Feature for face picking': 'Объект для выбора граней',
+    'Selected target faces': 'Выбранные целевые грани',
+    'Target feature': 'Целевой объект',
+    'Remove Selected Face': 'Убрать выбранную грань',
+    'Clear Target Faces': 'Очистить целевые грани',
+    '{target} · Face {face} · {curve}': '{target} · Грань {face} · {curve}',
+    'This curve produces no projected edges on the face.': 'Эта кривая не даёт проекции на выбранную грань.',
+    'The projection was rejected.': 'Проекция отклонена.',
+    'Curve and target': 'Кривая и целевой объект',
+    'Projection result': 'Результат проекции',
+    'Projection pair diagnostics': 'Диагностика пар проекции',
+    'Selected pair details': 'Подробности выбранной пары',
+    'Source {source} · {target} · Face {face}': 'Источник {source} · {target} · Грань {face}',
+    '{count} projected edges': 'Спроецировано рёбер: {count}',
+    'Rejected': 'Отклонено',
+    'This pair is ready. Apply waits for every pair.': 'Эта пара готова. Для применения нужны все пары.',
+    '{failed} of {count} projection pairs failed. No curves have been applied.':
+        'Не удалось построить пар: {failed} из {count}. Ни одна кривая не применена.',
+    'Projection pair {source}/{face} failed. Check the pair diagnostics.':
+        'Не удалось построить пару {source}/{face}. Подробности в диагностике пар.',
+    'Independent surface preview: {count} curves. Applying keeps exact copies without source links.':
+        'Независимый предпросмотр: {count} кривых. При применении сохранятся точные копии без связей.',
+    'Keep at most 256 native edges in one independent projection.':
+        'За одну независимую проекцию можно сохранить не более 256 исходных рёбер.',
+    'Independent surface curves kept. Continue selecting or click Done.':
+        'Независимые кривые сохранены. Продолжите выбор или нажмите «Готово».',
+    'Keep the projection associative, or turn this off to retain exact independent curves.':
+        'Оставьте связь с источником или отключите её, чтобы сохранить точные независимые кривые.',
+    'Keep Independent Curves': 'Сохранить независимые кривые',
+    'Vector source': 'Источник направления',
+    'World XYZ values': 'Координаты XYZ модели',
+    'Direction on the construction feature': 'Направление опорного объекта',
+    'Along the construction axis': 'Вдоль опорной оси',
+    'Resolved world vector': 'Направление в координатах модели',
+    'Resolved world vector: ({x}, {y}, {z})': 'Направление в координатах модели: ({x}, {y}, {z})',
+    'The construction feature for the projection direction is unavailable.':
+        'Опора направления проекции недоступна.',
+    'Invalid construction direction reference.': 'Недопустимая ссылка на направление проекции.',
+    'Only Along Vector can use a construction direction.': 'Опорное направление доступно только в режиме «Вдоль вектора».',
+    'Relink must keep the original construction direction.': 'Перепривязка должна сохранить исходную опору направления.',
+    'Invalid straight sketch direction reference.': 'Недопустимая ссылка на прямой отрезок направления.',
+    'The named straight segment for the projection direction is unavailable.':
+        'Именованный прямой отрезок направления недоступен.',
+    'The projection direction segment has collapsed.': 'Отрезок направления выродился.',
+    'Straight segment {number}': 'Прямой отрезок {number}',
+    'Name in the source sketch: {name}': 'Имя в исходном эскизе: {name}',
+    'Repair Direction…': 'Восстановить направление…',
+    'Repair Projection Direction': 'Восстановление направления проекции',
+    'Repair the direction without changing the source curve or target face.':
+        'Восстановите направление, не меняя исходную кривую и целевую грань.',
+    'All selected projections share a missing direction.': 'У всех выбранных проекций потеряно общее направление.',
+    'Select projections with the same missing direction to repair together.':
+        'Для совместного восстановления выберите проекции с одним потерянным направлением.',
+    'The new direction must come from before the receiving sketch.':
+        'Новое направление должно быть создано до принимающего эскиза.',
+    'Choose a replacement direction': 'Выберите новое направление',
+    'Apply Repaired Direction': 'Применить новое направление',
+    'The sketch changed. Reopen projection direction repair.':
+        'Эскиз изменился. Откройте восстановление направления заново.',
+    'Choose an earlier direction. The source curves and faces will stay linked.':
+        'Выберите ранее созданное направление. Связи с исходными кривыми и гранями сохранятся.',
+    'Direction ready for {count} projections. Orange: saved curves. Turquoise: rebuilt curves.':
+        'Подготовлено проекций: {count}. Оранжевым показаны сохранённые кривые, бирюзовым — перестроенные.',
+    'Projection direction repaired. Source curves and faces were kept.':
+        'Направление восстановлено. Исходные кривые и грани не изменились.',
+    'Use the Last Working Vector': 'Использовать последнее рабочее направление',
+    'Keep the source and face links, but do not follow a direction guide.':
+        'Сохранить связи с кривой и гранью, не отслеживая опору направления.',
+    'The direction will remain fixed in world coordinates.':
+        'Направление не будет меняться в координатах модели.',
+    'Show Target Face Outlines': 'Показывать контуры целевых граней',
+    'Show the boundaries of selected faces even when choosing another target feature.':
+        'Показывать границы выбранных граней даже при выборе другого целевого объекта.',
+    'Show World Direction Arrow': 'Показывать стрелку направления',
+    'Show the actual projection direction at the selected source curve.':
+        'Показывать фактическое направление проекции у выбранной исходной кривой.',
+    'Planar face {number} normal': 'Нормаль плоской грани {number}',
+    'Straight model edge {number}': 'Прямое ребро модели {number}',
+    'The model direction requires a stable body-local reference.':
+        'Для направления нужна однозначная ссылка в координатах тела.',
+    'Invalid direction orientation in the model feature.': 'Недопустимая ориентация направления на модели.',
+    'Invalid model direction reference.': 'Недопустимая ссылка на направление модели.',
+    'Only a native planar face can supply its surface normal.': 'Нормаль можно взять только с плоской грани.',
+    'Select a straight model edge or a planar model face.': 'Выберите прямое ребро или плоскую грань модели.',
+    'The model reference has no saved direction orientation.': 'В ссылке модели нет сохранённой ориентации.',
+    'The owning body of the projection direction is unavailable.': 'Тело, задающее направление, недоступно.',
+    'The original model direction edge must remain straight.': 'Ребро направления должно остаться прямым.',
+    'Choose a native face or edge on the earlier model feature.': 'Выберите грань или ребро более раннего объекта.',
+    'The model direction orientation became ambiguous.': 'Ориентация направления модели стала неоднозначной.',
+    'Use This Direction as World XYZ': 'Скопировать направление в XYZ модели',
+    'Copy the current vector to editable values without following the direction feature.':
+        'Скопировать текущий вектор для редактирования без связи с опорой направления.',
+    'Pick Direction on Model': 'Выбрать направление на модели',
+    'Cancel Direction Pick': 'Отменить выбор направления',
+    'No supported model geometry of this type can be picked.': 'На модели нет подходящей геометрии этого типа.',
+    'Pick a planar face for its normal.': 'Выберите плоскую грань, чтобы взять её нормаль.',
+    'Pick a straight edge for its direction.': 'Выберите прямое ребро, чтобы взять его направление.',
+    'Model direction selected. Apply only when the projection preview is ready.':
+        'Направление модели выбрано. Применяйте после проверки предпросмотра.',
+    'Finish or cancel the model direction pick before applying.':
+        'Завершите или отмените выбор направления перед применением.',
+    'Review Curve and Face Pairs': 'Проверить пары кривых и граней',
+    'All pairs are included unless you explicitly uncheck them.':
+        'Все пары включены, пока вы явно не отключите отдельные пары.',
+    'Include': 'Включить',
+    'Excluded': 'Исключена',
+    'You excluded this pair. Check Include to review it again.':
+        'Вы исключили эту пару. Чтобы проверить её снова, включите её.',
+    'Include at least one curve and face pair before applying.':
+        'Перед применением включите хотя бы одну пару кривой и грани.',
+    '{included} projection pairs ready. {excluded} pairs were excluded by you.':
+        'Готовых пар: {included}. Вы исключили пар: {excluded}.',
+    'Excluded by you: {count}.': 'Вы исключили пар: {count}.',
+    '{count} pairs included. Excluded by you: {excluded}.':
+        'Включено пар: {count}. Вы исключили: {excluded}.',
+    'Include All Pairs': 'Включить все пары',
+    'Include Only the Selected Curve': 'Оставить только выбранную кривую',
+    'Include Only the Selected Face': 'Оставить только выбранную грань',
     'Select multiple target faces': 'Выбрать несколько граней',
     'Click faces on the same target to add or remove them. Apply saves all curves together.': 'Щёлкайте по граням одного тела, чтобы добавить или убрать их. Все кривые сохраняются сразу.',
     'No earlier sketch has a compatible named source curve.': 'В более ранних эскизах нет подходящей именованной кривой.',
@@ -3294,7 +3439,208 @@ _RU = {
     'Check coordinate {axis}: {reason}': 'Проверьте координату {axis}: {reason}',
     'The coordinate is outside the supported 3D sketch range.': 'Координата выходит за пределы 3D-эскиза.',
     'Expression must evaluate to length units.': 'Результат выражения должен иметь единицы длины.',
+    'Segment: {name}': 'Отрезок: {name}',
+    'Segment {name}: start ({start}), end ({end})': 'Отрезок {name}: начало ({start}), конец ({end})',
+    'Assembly Context Segment': 'Отрезок контекста сборки',
+    'Refresh this assembly context curve from its source assembly.': 'Обновите эту кривую контекста из исходной сборки.',
+    'Arc: {name}': 'Дуга: {name}',
+    'Arc {name}: start ({start}), through ({through}), end ({end})':
+        'Дуга {name}: начало ({start}), промежуточная точка ({through}), конец ({end})',
+    'Assembly Context Arc': 'Дуга контекста сборки',
+    'Drag a material onto a visible solid, or onto a body or component in the Browser.':
+        'Перетащите материал на видимое тело в сцене или на тело либо компонент в браузере.',
+    'Manage Lost Projections': 'Управление потерянными проекциями',
+    'Lost projection': 'Потерянная проекция',
+    'Previous source': 'Прежний источник',
+    'Unresolved sketch projections': 'Потерянные проекции эскиза',
+    'Highlight shows the last saved geometry, not a current projection.': 'Подсвечена последняя сохранённая геометрия, а не текущая проекция.',
+    'Relink…': 'Связать заново…',
+    'Remove Projection…': 'Удалить проекцию…',
+    'Keep the last saved geometry without its source.': 'Сохранить последнюю геометрию без связи с источником.',
+    'Relink supports compatible edges, vertices, sketch curves, planar faces, and intersection groups.': 'Можно заново связать совместимые рёбра, вершины, кривые эскиза, плоские грани и группы пересечений.',
+    'This projection does not have supported saved curves or points.': 'У этой проекции нет поддерживаемых сохранённых кривых или точек.',
+    'Selected projections: {count}.': 'Выбрано проекций: {count}.',
+    'Relink Group…': 'Связать группу заново…',
+    'Relink the group to review all replacements together.': 'Свяжите группу заново, чтобы проверить все замены вместе.',
+    'Group Relink': 'Перепривязка группы',
+    'Group relink needs supported sketch geometry, surface projections, or intersection groups.':
+        'Для группы доступны поддерживаемая геометрия эскиза, проекции на поверхности и группы пересечений.',
+    'No pair of earlier features matches the saved projection supports.':
+        'В истории не найдена подходящая пара объектов для сохранённых опор проекции.',
+    'Choose a compatible second feature from before the sketch.':
+        'Выберите совместимый второй объект, созданный до эскиза.',
+    'Choose a face with the original native surface type.': 'Выберите грань исходного типа поверхности.',
+    'Choose the two replacement faces. Orange is the last saved section.':
+        'Укажите две новые грани. Оранжевым показано последнее сохранённое пересечение.',
+    'Choose one replacement curve in each sketch. Orange is the last saved section.':
+        'Укажите по новой кривой в обоих эскизах. Оранжевым показано последнее сохранённое пересечение.',
+    'That archived surface projection cannot be staged in a group.':
+        'Эту сохранённую проекцию нельзя подготовить в группе.',
+    'Choose the replacement curve, then a face. Orange is the last saved shape.':
+        'Укажите новую кривую, затем грань. Оранжевым показана последняя сохранённая геометрия.',
+    'Second feature from the Timeline': 'Второй объект из истории построения',
+    'Staged: {source} → {target}': 'Подготовлено: {source} → {target}',
+    'Choose between 2 and 12 different lost projections.': 'Выберите от 2 до 12 разных потерянных проекций.',
+    'Relink at most 12 projections at a time.': 'Перепривязывайте не более 12 проекций за один раз.',
+    'Every projection needs a compatible earlier source in the Timeline.':
+        'Для каждой проекции нужен подходящий более ранний источник в истории построения.',
+    'The sketch changed. Reopen Group Relink.': 'Эскиз изменился. Откройте перепривязку группы заново.',
+    'Choose a compatible earlier source for this projection.': 'Выберите подходящий более ранний источник для этой проекции.',
+    'Click to stage this replacement without changing the sketch.':
+        'Щёлкните, чтобы отложить эту замену без изменений эскиза.',
+    'Click replacement geometry. Orange is the last saved shape.':
+        'Укажите замену на модели. Оранжевым показана последняя сохранённая геометрия.',
+    'That replacement is already projected into the sketch.': 'Эта замена уже спроецирована в эскиз.',
+    'Choose a replacement with the same curve type and projection topology.':
+        'Выберите замену с таким же типом кривой и строением проекции.',
+    'Replacement cleared. No source links have changed.': 'Замена сброшена. Связи не изменились.',
+    'Current picking cancelled. Previously staged replacements remain.':
+        'Выбор отменён. Ранее подготовленные замены сохранены.',
+    'Review the turquoise replacements, then apply them together.':
+        'Проверьте бирюзовые замены и примените их вместе.',
+    '{ready} of {count} replacements ready. Choose another lost projection.':
+        'Подготовлено замен: {ready} из {count}. Выберите другую потерянную проекцию.',
+    'Choose and review a replacement for every projection before applying.':
+        'Перед применением выберите и проверьте замену для каждой проекции.',
+    'Apply All Replacements': 'Применить все замены',
+    'Commit all reviewed replacement sources in one undo step.':
+        'Применить все проверенные источники с возможностью отмены одним действием.',
+    'Replacement source': 'Новый источник',
+    'Review replacement sources': 'Проверка новых источников',
+    'Compare with the last saved geometry': 'Сравнить с последней сохранённой геометрией',
+    'Orange shows the old shape for the selected row. Turquoise shows its staged replacement.':
+        'Оранжевым показана прежняя форма выбранной строки, бирюзовым — подготовленная замена.',
+    'New source from the Timeline': 'Новый источник из истории построения',
+    'Pick Replacement in Scene': 'Указать замену на модели',
+    'Cancel Current Pick': 'Отменить текущий выбор',
+    'Clear Staged Replacement': 'Сбросить подготовленную замену',
+    'Not chosen': 'Не выбрано',
+    'Staged: {source}': 'Подготовлено: {source}',
+    'Picking geometry…': 'Выбор геометрии…',
+    'Choose a source for each row. The sketch changes only when all replacements are applied.':
+        'Укажите источник в каждой строке. Эскиз изменится только после применения всех замен.',
+    'Lost projections repaired in one step.': 'Потерянные проекции восстановлены одним действием.',
+    'Every selection must have supported saved geometry before breaking the group.': 'Чтобы разорвать связи группы, у каждой проекции должна быть поддерживаемая сохранённая геометрия.',
+    'Select one or more lost projections.': 'Выберите одну или несколько потерянных проекций.',
+    'Pick a disk or annulus without split boundaries or extra holes.': 'Выберите диск или кольцо без разделённых границ и лишних отверстий.',
+    'Pick a planar round face parallel to the sketch plane.': 'Выберите круглую плоскую грань, параллельную плоскости эскиза.',
+    'The inner conic must be strictly inside the outer conic without touching or crossing.':
+        'Внутренняя кривая должна целиком лежать внутри внешней, без касаний и пересечений.',
+    'Choose a disk or single-hole face with complete conic boundaries.':
+        'Выберите плоскую грань с замкнутыми окружностями или эллипсами и не более чем одним отверстием.',
+    'Each round face boundary needs a uniquely identifiable complete circle or ellipse.':
+        'Каждая граница должна быть одной полной, однозначно определяемой окружностью или эллипсом.',
+    'Relink must preserve a disk or annulus and its original boundary count.': 'Новая связь должна сохранить диск или кольцо с прежним числом границ.',
+    'Choose a face with complete conics and no more than four holes.':
+        'Выберите грань с полными окружностями или эллипсами и не более чем четырьмя отверстиями.',
+    'Pick a planar face with unsplit conics and at most four holes.':
+        'Выберите плоскую грань с цельными кривыми и не более чем четырьмя отверстиями.',
+    'Holes in a replacement face must be separate and must not contain each other.':
+        'Отверстия на новой грани должны быть раздельными и не могут лежать одно внутри другого.',
+    'Hole centers must lie in separate quadrants away from the sketch axes through the face center.':
+        'Центры отверстий должны лежать в разных квадрантах, не на осях эскиза, проходящих через центр грани.',
+    'Named dimensions update their source parameters without removing the links.':
+        'Именованные размеры меняют параметры исходной детали, не разрывая связи.',
+    '{dimension} · parameter {name}': '{dimension} · параметр {name}',
+    'Edit in Place requires literal dimensions or independent named length parameters.':
+        'Для редактирования на месте нужны числовые размеры или независимые параметры длины.',
+    'A named source dimension must be an independent length literal, not a formula.':
+        'Именованный размер должен быть задан самостоятельным значением длины, а не формулой.',
+    'A named source dimension is also used by another parameter.':
+        'Именованный размер используется и в другом параметре.',
+    'A named extrusion depth also controls the source plane or sketch.':
+        'Именованная глубина выдавливания также управляет исходной плоскостью или эскизом.',
+    'Drawing orientation': 'Ориентация построения',
+    'Sketch axes': 'Оси эскиза',
+    'Use an earlier construction frame for canvas direction, not for typed XYZ.':
+        'Задать направление по более ранней плоскости или системе координат. Ввод XYZ по-прежнему использует оси эскиза.',
+    'The drawing orientation is no longer available. Choose Sketch axes or another frame.':
+        'Ориентация недоступна. Выберите оси эскиза или другую опору.',
+    'Start on reference plane': 'Начать на опорной плоскости',
+    'Put the first canvas point on the selected plane. Typed XYZ still uses the sketch origin.':
+        'Поставить первую точку мышью на выбранную плоскость. Ввод XYZ по-прежнему отсчитывается от начала эскиза.',
+    'The chosen work plane has no finite origin.': 'Не удалось определить начало выбранной рабочей плоскости.',
+    'Embedded 3D curves that move with the sketch: {count}.':
+        'Вместе с эскизом перемещаются встроенные 3D-кривые: {count}.',
+    'Redefine needs 3D curves authored in this sketch without external picks.':
+        'Перенести можно 3D-кривые, построенные в этом эскизе без внешних привязок.',
+    'Blue shows the rebuilt Sweep, Revolve or Pipe bodies.':
+        'Синим показаны перестроенные тела сдвига по траектории, вращения или трубы.',
+    'Refresh stored Reference Objects': 'Обновить сохранённые ссылочные объекты',
+    'Refresh the same reference objects without adding or replacing them.':
+        'Пересчитать прежние ссылочные объекты без добавления и замены.',
+    'Stored references stay unchanged unless you choose to refresh them with this edit.':
+        'Сохранённые ссылки не меняются, если не выбрать их обновление вместе с правкой.',
+    'A stored assembly reference is missing. The existing source geometry is kept.':
+        'Ссылка отсутствует в сборке. Сохранённая геометрия детали остаётся прежней.',
+    'Refresh the stored reference set without substituting other objects.':
+        'Обновите сохранённый набор ссылок без подмены объектов.',
+    'References ready to refresh with this edit: {count}':
+        'Ссылок для обновления вместе с правкой: {count}',
+    'Saved the source, refreshed its Reference Objects and updated the assembly.':
+        'Исходная деталь сохранена, ссылочные объекты и сборка обновлены.',
+    'Closest Point needs a planar ellipse bounded by one complete native rim.':
+        'Для проекции по ближайшим точкам выберите плоскую эллиптическую грань с одним цельным контуром.',
+    'Choose a named straight segment for elliptical disk Closest Point.':
+        'Для проекции на эллиптическую грань выберите прямой отрезок эскиза.',
+    'Could not certify a directed nearest path on the elliptical disk.':
+        'Не удалось подтвердить точную направленную проекцию на эллиптическую грань.',
+    'Outer elliptical boundary': 'Внешняя эллиптическая граница',
+    'The nearest path changed its elliptical boundary roles.':
+        'При пересчёте изменились участки эллиптической границы.',
+    'Elliptical opening {index}': 'Эллиптическое отверстие {index}',
+    'Elliptical opening {opening} · Piece {index}': 'Эллиптическое отверстие {opening} · Участок {index}',
+    'Closest Point is ambiguous along the medial axis of an elliptical opening.':
+        'На оси эллиптического отверстия несколько равноудалённых ближайших точек.',
+    'Select multiple source curves': 'Выбрать несколько исходных кривых',
+    'Choose target faces': 'Выбрать целевые грани',
+    'Source {source} · {curve}': 'Источник {source} · {curve}',
+    'Select at most 48 curve and face pairs for one projection.':
+        'За одну операцию можно спроецировать не более 48 пар «кривая — грань».',
+    'Select at least one source curve before choosing target faces.':
+        'Перед выбором граней выберите хотя бы одну исходную кривую.',
+    'Now select target faces for the reviewed source curves.':
+        'Теперь выберите целевые грани для выбранных кривых.',
+    'Selected source curves: {count}. Click curves to add or remove them, then choose target faces.':
+        'Выбрано кривых: {count}. Щёлкните по кривой, чтобы добавить или убрать её, затем выберите грани.',
+    'Select at most 12 source curves per projection.':
+        'За одну операцию можно выбрать не более 12 исходных кривых.',
+    'Preview ready: {curves} source curves on {faces} target faces. Click Apply Projection.':
+        'Предпросмотр готов: кривых — {curves}, граней — {faces}. Нажмите «Применить проекцию».',
+    'Reference Objects': 'Ссылочные объекты',
+    'Saved the source with the selected Reference Objects and updated the assembly.':
+        'Исходная деталь сохранена со ссылочными объектами, сборка обновлена.',
+    'References are frozen when saved. Use Refresh Assembly Context to update them.':
+        'Ссылки фиксируются при сохранении. Чтобы пересчитать их, обновите контекст сборки.',
+    'Choose up to eight assembly references to save with this edit.':
+        'Выберите до восьми ссылок сборки, которые нужно сохранить вместе с правкой.',
+    'References ready to save with this edit: {count}':
+        'Ссылок для сохранения вместе с правкой: {count}',
+    'Use Refresh Assembly Context for the references already stored in this source.':
+        'Чтобы обновить сохранённые ссылки, выберите «Обновить контекст сборки».',
+    'Assembly Context Circle': 'Окружность контекста сборки',
+    'Circle: {name}': 'Окружность: {name}',
+    'Circle {name}: center ({center}), radius {radius}, normal ({normal})':
+        'Окружность {name}: центр ({center}), радиус {radius}, нормаль ({normal})',
+    'Create a supported construction datum or sketch curve before inserting the component.':
+        'До вставки компонента создайте поддерживаемую вспомогательную геометрию или кривую эскиза.',
+    'Invalid saved assembly context circle.': 'Сохранённая окружность контекста сборки недействительна.',
+    'The saved assembly context circle does not match its occurrence frame.':
+        'Сохранённая окружность не соответствует системе координат экземпляра.',
+    'Create a root construction point, plane, axis or straight 3D segment before insertion.': 'До вставки создайте в корне точку, плоскость, ось или прямой 3D-отрезок.',
     'Invalid arithmetic expression.': 'Некорректное арифметическое выражение.',
+    'Edit sketch dimension in place': 'Редактировать размер прямо на эскизе',
+    'Reference parameter name': 'Имя справочного параметра',
+    'Enter to apply, Esc to cancel.': 'Enter — применить, Esc — отменить.',
+    'Add the measured value without changing the sketch geometry.': 'Добавить измеренное значение без изменения геометрии эскиза.',
+    'Add reference (Driven)  {measurement}': 'Добавить справочный размер  {measurement}',
+    'Only numeric arithmetic, known parameters, and sin, cos or tan are allowed.': 'Допустимы только арифметические операции, известные параметры и функции sin, cos или tan.',
+    'Cannot calculate expression.': 'Не удалось вычислить выражение.',
+    'Enter a positive dimension.': 'Введите положительный размер.',
+    'Enter an angle between −180° and 180°.': 'Введите угол от −180° до 180°.',
+    'Enter a non-zero sweep smaller than 360°.': 'Введите ненулевой угол развёртки меньше 360°.',
+    'This size is already determined by the sketch.': 'Этот размер уже определён зависимостями эскиза.',
+    'This value conflicts with the sketch constraints.': 'Значение противоречит зависимостям эскиза.',
     'Align the view with the current 3D drawing plane without moving sketch geometry.':
         'Направить взгляд перпендикулярно текущей плоскости 3D-эскиза, не меняя геометрию.',
     'Rotate the view, use Look at Plane, or enter XYZ to continue the 3D curve.':
@@ -3354,7 +3700,16 @@ _RU = {
     'Projected source curve': 'Проекция исходной кривой',
     'The nearest path moved to a different circular boundary.':
         'Ближайшая проекция перешла на другую круглую кромку.',
+    'Coordinate system: {frame}.': 'Система координат: {frame}.',
+    'Scale center frame: {frame}.': 'Система координат центра масштаба: {frame}.',
+    'The downstream Scale needs the same independent center and named bodies.':
+        'Для последующего масштабирования нужны тот же независимый центр и те же именованные тела.',
+    'The downstream Scale needs a finite world center.':
+        'Задайте конечные мировые координаты центра последующего масштабирования.',
     'Blue shows the final positioned bodies.': 'Синим показано новое положение тел.',
+    'Review downstream Move, Scale and Mirror': 'Проверить последующие перемещение, масштабирование и отражение',
+    'Keep the world-space placement settings and review the resulting bodies before applying.':
+        'Сохраняет настройки в мировых координатах и показывает итоговое положение тел до применения.',
     '{name}: translation along {support}, {shift} {unit}, bodies: {count}.':
         '{name}: смещение по осям {support}, {shift} {unit}, тел: {count}.',
     '{name}: rotation about {support}, {angle:+.6g}°, bodies: {count}.':
@@ -6657,6 +7012,52 @@ _RU = {
     'Upper boundary': 'Верхняя граница',
     'Face interior': 'Внутри грани',
     'Piece {index}: {type} · {where}': 'Участок {index}: {type} · {where}',
+    '{where} · Piece {index}': '{where} · участок {index}',
+    'Circular opening {opening} · Piece {index}': 'Отверстие №{opening} · участок {index}',
+    'Circular arc': 'Дуга окружности',
+    'The spline is equally close to both sector side boundaries.':
+        'В обе стороны сектора расстояние до сплайна одинаково.',
+    'The spline is equally close to both end rims along the sector side.':
+        'На боковой границе сектора сплайн равноудалён от обеих торцевых кромок.',
+    'The spline no longer projects onto a sector side boundary.':
+        'Сплайн больше не проецируется на боковую границу сектора.',
+    'The spline now projects onto the other sector side boundary.':
+        'Теперь ближайшей стала другая боковая граница сектора.',
+    'A sector spline projection needs one named side boundary.':
+        'Для проекции сплайна нужна одна именованная боковая граница сектора.',
+    'An equatorial sector spline needs an exact angular clamp.':
+        'В проекции экваториального сплайна должна быть указана граница сектора.',
+    'The equatorial spline no longer needs a sector boundary clamp.':
+        'Экваториальный сплайн больше не выходит за границу сектора.',
+    'The equatorial spline reaches the ambiguous middle of the sector gap.':
+        'Сплайн дошёл до точки, равноудалённой от боковых границ сектора.',
+    'The equatorial spline leaves the front half-plane of the chosen sector side.':
+        'Сплайн выходит за пределы передней полуплоскости выбранной границы сектора.',
+    'The equatorial spline now clamps a different sector boundary.':
+        'Теперь проекция экваториального сплайна ограничивается другой границей сектора.',
+    'Could not prove one toroidal ring after clamping the sector angle.':
+        'После ограничения угла не удалось подтвердить одну кольцевую ветвь тора.',
+    'The toroidal ring is equally close to both minor rims.':
+        'Кольцевая ветвь тора равноудалена от обеих малых кромок.',
+    'The equatorial spline now uses a different toroidal ring or rim.':
+        'Теперь сплайн проецируется на другую ветвь тора или на другую малую кромку.',
+    'Relink must keep the original toroidal ring or minor rim.':
+        'При восстановлении связи сохраните исходную ветвь тора или малую кромку.',
+    'An equatorial torus projection needs one stable ring or minor rim.':
+        'Для точной проекции на тор нужна одна устойчивая ветвь или малая кромка.',
+    'Only an equatorial torus projection can store a ring or minor rim.':
+        'Ветвь тора или малую кромку можно сохранить только в экваториальной проекции.',
+    'Outer ring, start rim': 'Внешняя ветвь, начальная кромка',
+    'Outer ring, end rim': 'Внешняя ветвь, конечная кромка',
+    'Inner ring, start rim': 'Внутренняя ветвь, начальная кромка',
+    'Inner ring, end rim': 'Внутренняя ветвь, конечная кромка',
+    'Outer toroidal ring': 'Внешняя ветвь тора',
+    'Inner toroidal ring': 'Внутренняя ветвь тора',
+    'Clamped to start side': 'До начальной границы',
+    'Clamped to end side': 'До конечной границы',
+    'Clamped to both sides': 'До обеих границ',
+    'Ellipse': 'Эллипс',
+    'Bézier curve': 'Кривая Безье',
     'Expand a path to highlight individual pieces. Apply keeps the whole path.':
         'Разверните контур, чтобы подсветить отдельные участки. Применяется весь контур.',
     'Matched polygons with moving bores along an ellipse': 'Согласованные многоугольники с меняющимися отверстиями вдоль эллипса',
@@ -6875,6 +7276,7 @@ _RU = {
     'New Contact Set': 'Добавить набор контактов',
     'New set name': 'Имя нового набора',
     'No other independently placed component is available before this sketch.': 'Перед этим эскизом нет другого независимо размещённого компонента.',
+    'No other component origin is available before this sketch.': 'Перед этим эскизом нет доступного начала координат другого компонента.',
     'Parameters': 'Параметры',
     'Planar face {index}': 'Плоская грань {index}',
     'Position limited by contact XYZ: ({position}) {unit}': 'Положение ограничено контактом XYZ: ({position}) {unit}',
@@ -6885,6 +7287,9 @@ _RU = {
     'STEP model (*.step *.stp)': 'Модель STEP (*.step *.stp)',
     'Saved sets': 'Сохранённые наборы',
     'Select a component origin (world XYZ, mm).': 'Выберите начало координат компонента (мировые XYZ, мм).',
+    'Gold: component origin. Teal: point on the sketch.': 'Золотой: начало координат. Бирюзовый: точка на эскизе.',
+    'Linked occurrence': 'связанный экземпляр',
+    'Original occurrence': 'исходный экземпляр',
     'Select an earlier construction axis.': 'Выберите вспомогательную ось из предыдущего шага.',
     'Select one original independent local root component with no linked or nested copies.': 'Выберите один исходный независимый компонент в корне, без связанных и вложенных копий.',
     'Select one original local root component in the Browser.': 'Выберите один исходный локальный компонент верхнего уровня в браузере модели.',
@@ -6899,6 +7304,8 @@ _RU = {
     'The mirrored component is unavailable.': 'Отражённый компонент недоступен.',
     'The original component membership changed. Create the mirror again.': 'Состав исходного компонента изменился. Создайте отражение заново.',
     'The selected component origin has changed.': 'Выбранное начало координат компонента изменилось.',
+    'The selected component origin has a different parent chain.': 'У выбранного компонента изменилась цепочка родителей.',
+    'Invalid parent chain in component origin projection.': 'Некорректная цепочка родителей в проекции начала координат.',
     'The selected mirror plane is suppressed or blocked.': 'Плоскость отражения подавлена или недоступна.',
     'These dependent steps will also be deleted.': 'Эти зависимые операции тоже будут удалены.',
     'Total extent': 'Общий размах',
@@ -6929,6 +7336,25 @@ _RU = {
     'The local material library changed. Reopen it before saving.':
         'Библиотека материалов изменилась. Откройте её заново перед сохранением.',
     'Could not save the local material library.': 'Не удалось сохранить локальную библиотеку материалов.',
+    'Appearance swatch: Metal': 'Металл',
+    'Appearance swatch: Satin aluminum': 'Матовый алюминий',
+    'Appearance swatch: Brushed steel': 'Шлифованная сталь',
+    'Appearance swatch: Graphite': 'Графит',
+    'Appearance swatch: Copper': 'Медь',
+    'Appearance swatch: Brass': 'Латунь',
+    'Appearance swatch: Plastic': 'Пластик',
+    'Appearance swatch: Ivory': 'Слоновая кость',
+    'Appearance swatch: Crimson': 'Малиновый',
+    'Appearance swatch: Orange': 'Оранжевый',
+    'Appearance swatch: Ocean blue': 'Морской синий',
+    'Appearance swatch: Forest green': 'Лесной зелёный',
+    'Appearance swatch: Violet': 'Фиолетовый',
+    'Appearance swatch: Charcoal': 'Угольный',
+    'Appearance swatch: Matte': 'Матовый',
+    'Appearance swatch: Terracotta': 'Терракотовый',
+    'Appearance swatch: Slate': 'Сланцевый',
+    'Appearance swatch: Sand': 'Песочный',
+    'Appearance swatch: Mint': 'Мятный',
     'No favorite appearances yet.': 'Избранных образцов пока нет.',
     'No colors match your search.': 'По этому запросу ничего не найдено.',
     'Copy to Favorites': 'Копировать в избранное',

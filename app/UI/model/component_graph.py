@@ -375,6 +375,24 @@ def component_projection(graph, end=None):
     return creations, owners
 
 
+def hidden_component_occurrences(records, explicit):
+    """Resolve inherited visibility in the authored parent-before-child order.
+
+    A linked copy shares a definition, not its original's visibility. Only
+    the explicit parent definition of a nested occurrence can hide it.
+    """
+    hidden = set(explicit)
+    if not hidden:
+        return hidden
+    hidden_definitions = set()
+    for record in records.values():
+        occurrence = record.occurrence
+        if occurrence.identity in hidden or occurrence.owner_definition_id in hidden_definitions:
+            hidden.add(occurrence.identity)
+            hidden_definitions.add(record.definition.identity)
+    return hidden
+
+
 def edit_component_properties(graph, occurrence_id, part_number, description):
     creations, _ = component_projection(graph)
     selected = next((key for key, item in creations.items() if item.occurrence.identity == occurrence_id), None)

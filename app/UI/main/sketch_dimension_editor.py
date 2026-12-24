@@ -69,9 +69,10 @@ def _feedback_geometry(view, field, label, button):
 
 
 class SketchDimensionEditor(QtWidgets.QFrame):
-    def __init__(self, view):
+    def __init__(self, view, *, translate=None):
         super().__init__(view)
         self.view = view
+        self.translate = translate or (lambda phrase: phrase)
         self.setObjectName('sketchDimensionEditor')
         _native_overlay(self)
         self.setAccessibleName('Edit sketch dimension in place')
@@ -139,10 +140,16 @@ class SketchDimensionEditor(QtWidgets.QFrame):
             self.field.setMaxLength(64 if name else 256)
             self.field.setText(dimension.get('parameter_name', '') if name else str(initial))
         self.field.setReadOnly(reference and not name)
-        self.field.setPlaceholderText('Reference parameter name' if name else '')
-        title = 'Reference parameter name' if name else DIMENSION_NAMES[dimension['kind']]
-        description = (f'{title}. Enter to apply, Esc to cancel.' if name else
-                       f'{title} ({"°" if angular else unit}). Enter to apply, Esc to cancel.')
+        tr = self.translate
+        self.setAccessibleName(tr('Edit sketch dimension in place'))
+        self.reference_button.setToolTip(tr('Add the measured value without changing the sketch geometry.'))
+        self.field.setPlaceholderText(tr('Reference parameter name') if name else '')
+        title = tr('Reference parameter name' if name else DIMENSION_NAMES[dimension['kind']])
+        keyboard = tr('Enter to apply, Esc to cancel.')
+        if name:
+            description = f'{title}. {keyboard}'
+        else:
+            description = f'{title} ({"°" if angular else tr(unit)}). {keyboard}'
         self.field.setAccessibleName(title)
         self._description = description
         self.field.setToolTip(description)
@@ -190,12 +197,14 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.reference_button.hide()
 
     def _set_feedback(self, message='', offer=None):
+        message = self.translate(message) if message else ''
         self.error.setText(message)
         self.error.setVisible(bool(message))
         if offer is None:
             self._hide_offer()
         else:
-            self.reference_button.setText(f'Add reference (Driven)  {offer}')
+            self.reference_button.setText(self.translate('Add reference (Driven)  {measurement}').format(
+                measurement=offer))
             self.reference_button.setEnabled(True)
             self.reference_button.show()
         description = ' '.join(filter(None,(self._description,message)))

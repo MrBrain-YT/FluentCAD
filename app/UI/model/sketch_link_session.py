@@ -10,13 +10,14 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
 class SketchLinkSession:
-    def __init__(self, manager, command, kind, source_id, replace_id=None, preselected=(), *, repair_lost=False):
+    def __init__(self, manager, command, kind, source_id, replace_id=None, preselected=(), *, repair_lost=False, preview_notice=None):
         self.manager = manager
         self.command = command
         self.kind = kind
         self.source_id = source_id
         self.replace_id = replace_id
         self.repair_lost = repair_lost
+        self.preview_notice = preview_notice
         self.keep_projection_link = True
         self.projection_picker_available = command == 'project' and kind in PROJECT_PICK_KINDS and replace_id is None
         self.independent_projection_available = (command == 'project' and kind in PROJECT_ENTITY_KINDS
@@ -62,6 +63,9 @@ class SketchLinkSession:
         self.hover()
 
     def _report_preview(self):
+        if self.preview_notice is not None:
+            self.manager.status_callback(self.preview_notice)
+            return
         confirm = 'Click or press Enter' if self.preselected else 'Click'
         if self.replace_id:
             message = f'Replacement preview. {confirm} to relink.'
@@ -156,11 +160,11 @@ class SketchLinkSession:
             graph = manager.history_edit_graph
             sketch = graph.results[manager.history_edit_id]
             if self.repair_lost and self.kind == 'face':
-                from UI.model.sketch_face_relink import make_rectangular_face_replacement
+                from UI.model.sketch_face_relink import make_reviewed_face_replacement
                 feature = next(step for step in graph.features if step.id == manager.history_edit_id)
                 original = next(link for link in feature.parameters['links'] if link['id'] == self.replace_id)
                 index, = indices
-                results = [make_rectangular_face_replacement(original, self.source_id, self.shape, index,
+                results = [make_reviewed_face_replacement(original, self.source_id, self.shape, index,
                                                               graph.body_names.get(self.source_id), sketch.plane)]
             else:
                 results = [make_sketch_link(self.command, self.kind, self.source_id, self.shape, index,

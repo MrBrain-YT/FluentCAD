@@ -1,15 +1,19 @@
 """List and transactionally manage unresolved sketch projections."""
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph, sketch_profile_index
-from UI.model.project_to_surface import FACE_PAIR_MODES, SECTION_GROUP_MODES, SKETCH_PAIR_MODES, same_surface_projection, surface_projection_target_id
+from UI.model.project_to_surface import (
+    FACE_PAIR_MODES, INTERSECTION_MODES, PROJECTION_DIRECTION_INVALID_PREFIX, SECTION_GROUP_MODES, SKETCH_PAIR_MODES,
+    same_surface_projection, surface_projection_target_id,
+)
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import restore_sketch_geometry
-from UI.model.sketch_face_relink import rectangular_face_relink_available
+from UI.model.sketch_face_relink import reviewed_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_REFERENCE, resolve_projection_direction
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,13 @@ class LostProjection:
     can_relink: bool
     can_break: bool = False
     surface_projection: bool = False
+    direction_mode: str = ''
+    missing_direction: tuple | None = None
+
+    @property
+    def can_group_relink(self):
+        return self.can_relink and (not self.surface_projection or self.direction_mode.startswith('closest')
+                                    or self.direction_mode in INTERSECTION_MODES)
 
 
 _FREEZABLE_EXACT_CURVES = {
@@ -55,6 +66,25 @@ def _named_curves(edges):
     return result
 
 
+def unresolved_projection_direction(link, results, names, issue):
+    reference = link.get(PROJECTION_DIRECTION_REFERENCE)
+    if not reference:
+        return None
+    if not issue.startswith(PROJECTION_DIRECTION_INVALID_PREFIX):
+        try:
+            resolve_projection_direction(reference, results, names)
+        except ValueError:
+            pass
+        else:
+            return None
+    return (reference['feature_id'], reference.get('axis'), reference.get('curve'), reference.get('model'), reference['sense'])
+
+
+def can_repair_projection_directions(rows):
+    return bool(rows) and len(rows) <= MAX_RELINK_BATCH and rows[0].missing_direction is not None and all(
+        row.missing_direction == rows[0].missing_direction for row in rows)
+
+
 def lost_projections(graph, sketch_id):
     if graph is None or sketch_id not in graph.results:
         return ()
@@ -82,14 +112,15 @@ def lost_projections(graph, sketch_id):
         relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
                   or surface_projection and link['direction_mode'] in SECTION_GROUP_MODES
                   or not surface_projection and link['kind'] == 'face'
-                  and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
+                  and reviewed_face_relink_available(link, graph.results[sketch_id].plane))
         name = source.name if source else 'Missing source'
         if surface_projection and link['direction_mode'] in (*SKETCH_PAIR_MODES, *FACE_PAIR_MODES):
             other = features.get(parent_ids[1])
             name += ' / ' + (other.name if other else 'Missing source')
-        rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink,
+        missing_direction = unresolved_projection_direction(link, graph.results, graph.body_names, issues[identifier]) if surface_projection else None
+        rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink and missing_direction is None,
                                    _can_freeze(fallback, linked_edges, surface_projection=surface_projection),
-                                   surface_projection))
+                                   surface_projection, link.get('direction_mode', ''), missing_direction))
     return tuple(rows)
 
 
@@ -149,47 +180,135 @@ def remove_lost_projection(graph, sketch_id, identifier):
     return remove_lost_projections(graph, sketch_id, (identifier,))
 
 
-def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
-    row, params, index = _current_lost_projection(graph, sketch_id, identifier)
+_RELINK_FIELDS = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
+MAX_RELINK_BATCH = 12
+
+
+def _review_replacement(row, original, replacement, geometry, sketch):
     if not row.can_relink:
-        raise ValueError('Relink here requires a compatible edge, vertex, sketch curve, intersection group or rectangular face.')
-    original = params['links'][index]
+        raise ValueError('Relink here requires a compatible edge, vertex, sketch curve, intersection group or supported planar face.')
     if any(replacement.get(field) != original[field] for field in ('id', 'operation', 'kind')):
         raise ValueError('The replacement must match the original projection type and identity.')
-    last = restore_sketch_geometry(original['fallback'], graph.results[sketch_id].plane, identifier)
+    last = restore_sketch_geometry(original['fallback'], sketch.plane, row.identifier)
     if (len(last.points) != len(geometry.points) or last.spatial != geometry.spatial
             or sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in last.edges) !=
                sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in geometry.edges)):
         raise ValueError('Choose a replacement with the same curve type and projection topology.')
-    fields = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
     if row.surface_projection:
-        if any(replacement.get(key) != original.get(key) for key in ('direction_mode', 'vector', 'section_topology')):
+        if replacement.get('direction_reference') != original.get('direction_reference'):
+            raise ValueError('Relink must keep the original construction direction.')
+        fields = ('direction_mode', 'section_topology') if original.get('direction_reference') else (
+            'direction_mode', 'vector', 'section_topology')
+        if any(replacement.get(key) != original.get(key) for key in fields):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         if replacement.get('section_roles') != original.get('section_roles'):
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
-    if any(item['id'] != identifier and (same_surface_projection(item, replacement) if row.surface_projection
-                                          else all(item.get(key) == replacement.get(key) for key in fields))
-           for item in params['links']):
-        raise ValueError('That replacement is already projected into the sketch.')
+        if replacement.get('section_ring') != original.get('section_ring'):
+            raise ValueError('Relink must keep the original toroidal ring or minor rim.')
     if original['kind'] == 'face' and not row.surface_projection:
-        from UI.model.sketch_face_relink import is_managed_rectangular_face
-        if not is_managed_rectangular_face(replacement):
-            raise ValueError('Pick a rectangular face replacement with stable body-local boundary identities.')
-    params['links'][index] = {**replacement, 'fallback': original['fallback']}
-    candidate = _checked_candidate(graph, sketch_id, (identifier,), params)
-    if original['kind'] == 'face' and not row.surface_projection:
-        before, after = graph.results[sketch_id], candidate.results[sketch_id]
-        for selector in _dependent_profile_selectors(graph, sketch_id):
-            old = before.profile_keys[sketch_profile_index(before, selector)]
-            new = after.profile_keys[sketch_profile_index(after, selector)]
-            if old is None or new != old:
-                raise ValueError('The replacement face cannot keep an exact downstream profile identity.')
-        for name, _ in last.edges:
-            identifier = f'derived:{name}'
-            if any(sum(key == identifier for key, _ in projectable_sketch_curves(sketch)) != 1
-                   for sketch in (before, after)):
-                raise ValueError('The replacement face cannot keep a unique downstream boundary identity.')
+        from UI.model.sketch_face_relink import is_managed_rectangular_face, is_managed_round_face
+        if not (is_managed_rectangular_face(replacement) or is_managed_round_face(replacement)):
+            raise ValueError('Pick a supported planar face with stable body-local boundary identities.')
+        return tuple(name for name, _ in last.edges)
+    return ()
+
+
+def _is_same_replacement(first, second):
+    if first['operation'] == 'project_surface' or second['operation'] == 'project_surface':
+        return same_surface_projection(first, second)
+    return all(first.get(key) == second.get(key) for key in _RELINK_FIELDS)
+
+
+def _prove_relinked_boundaries(graph, candidate, sketch_id, face_boundaries):
+    before, after = graph.results[sketch_id], candidate.results[sketch_id]
+    for selector in _dependent_profile_selectors(graph, sketch_id):
+        old = before.profile_keys[sketch_profile_index(before, selector)]
+        new = after.profile_keys[sketch_profile_index(after, selector)]
+        if old is None or new != old:
+            raise ValueError('The replacement face cannot keep an exact downstream profile identity.')
+    for sketch in (before, after):
+        curves = [key for key, _ in projectable_sketch_curves(sketch)]
+        if any(curves.count(f'derived:{name}') != 1 for name in face_boundaries):
+            raise ValueError('The replacement face cannot keep a unique downstream boundary identity.')
+
+
+def check_lost_relink_pick(graph, sketch_id, identifier, replacement, geometry):
+    row, params, index = _current_lost_projection(graph, sketch_id, identifier)
+    _review_replacement(row, params['links'][index], replacement, geometry, graph.results[sketch_id])
+
+
+def relink_lost_projections(graph, sketch_id, picks):
+    """Resolve the whole reviewed set against one final graph and never mutate the input."""
+    picks = tuple(picks)
+    if len(picks) > MAX_RELINK_BATCH:
+        raise ValueError('Relink at most 12 projections at a time.')
+    identifiers = tuple(identifier for identifier, _, _ in picks)
+    matches, params = _current_lost_projections(graph, sketch_id, identifiers)
+    planned = {identifier: (replacement, geometry) for identifier, replacement, geometry in picks}
+    sketch = graph.results[sketch_id]
+    boundaries = []
+    for row, index in matches:
+        original = params['links'][index]
+        replacement, geometry = planned[row.identifier]
+        boundaries.extend(_review_replacement(row, original, replacement, geometry, sketch))
+        params['links'][index] = {**deepcopy(replacement), 'fallback': original['fallback']}
+
+    # Check the final record set rather than rejecting a replacement based on a
+    # different selected record that is itself about to take a new source.
+    for _, index in matches:
+        if any(index != i and _is_same_replacement(item, params['links'][index])
+               for i, item in enumerate(params['links'])):
+            raise ValueError('That replacement is already projected into the sketch.')
+    candidate = _checked_candidate(graph, sketch_id, identifiers, params)
+    if boundaries:
+        _prove_relinked_boundaries(graph, candidate, sketch_id, boundaries)
     return candidate
+
+
+def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
+    return relink_lost_projections(graph, sketch_id, ((identifier, replacement, geometry),))
+
+
+def repair_projection_directions(graph, sketch_id, identifiers, reference):
+    """Keep the source curve and support face; repair only the lost vector witness."""
+    from UI.model.project_to_surface import rebuild_surface_projection
+
+    matches, params = _current_lost_projections(graph, sketch_id, identifiers)
+    if not can_repair_projection_directions([row for row, _ in matches]):
+        raise ValueError('Select projections with the same missing direction to repair together.')
+    sketch = graph.results[sketch_id]
+    vector = None
+    if reference is not None:
+        vector = resolve_projection_direction(reference, graph.results, graph.body_names)
+        positions = {step.id: i for i, step in enumerate(graph.features)}
+        if positions.get(reference['feature_id'], positions[sketch_id]) >= positions[sketch_id]:
+            raise ValueError('The new direction must come from before the receiving sketch.')
+    rows = []
+    for row, index in matches:
+        original = params['links'][index]
+        source_id, target_id = original['source_id'], surface_projection_target_id(original)
+        replaced = deepcopy(original)
+        if reference is None:
+            # The last validated vector has always been stored in the record.
+            # The explicit fixed-vector option removes only its lost witness.
+            replaced.pop(PROJECTION_DIRECTION_REFERENCE)
+        else:
+            replaced[PROJECTION_DIRECTION_REFERENCE] = deepcopy(reference)
+            replaced['vector'] = list(vector)
+        geometry = rebuild_surface_projection(replaced, graph.results.get(source_id), graph.results.get(target_id),
+                    graph.body_names.get(target_id), source_names=graph.body_names.get(source_id),
+                    direction_results=graph.results, direction_body_names=graph.body_names)
+        # Direction-only repair is allowed even when this projection mode
+        # cannot replace source/face through the normal Relink entry point.
+        _review_replacement(replace(row, can_relink=True), replaced, replaced, geometry, sketch)
+        params['links'][index] = replaced
+        rows.append((row.identifier, geometry))
+    for _, index in matches:
+        if any(i != index and _is_same_replacement(item, params['links'][index])
+               for i, item in enumerate(params['links'])):
+            raise ValueError('That replacement is already projected into the sketch.')
+    candidate = _checked_candidate(graph, sketch_id, tuple(key for key, _ in rows), params)
+    return candidate, tuple(rows)
 
 
 def _prove_frozen_profile_geometry(graph, candidate, sketch_id):

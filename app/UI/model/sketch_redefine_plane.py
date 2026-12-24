@@ -32,6 +32,11 @@ class SketchRedefinition:
     reprojected_links: tuple = ()
     resized_extrusions: tuple = ()
     retained_moves: tuple = ()
+    moved_inline_curves: tuple = ()
+    sweeps: tuple = ()
+    revolutions: tuple = ()
+    pipes: tuple = ()
+    rigid_consumer_ids: tuple = ()
 
 
 class SketchFrameChange:
@@ -76,6 +81,29 @@ def _fixed_spatial_curves(params, sketch):
     return curves
 
 
+def _review_inline_spatial_curves(params, sketch):
+    """Only 3D curves owned by this sketch, with no external pick or shape cache."""
+    from UI.model.inline_spatial_geometry import CURVE_MINIMUM, SPATIAL_COORDINATE_LINKS
+
+    records = params.get('inline_spatial_curves',())
+    names = set()
+    for record in records:
+        if (not isinstance(record,dict) or set(record)-{'id','kind','points',SPATIAL_COORDINATE_LINKS}
+                or not isinstance(identity := record.get('id'),str) or not identity
+                or record.get('kind') not in CURVE_MINIMUM or not isinstance(points := record.get('points'),list)
+                or any(not isinstance(point,list) or len(point) != 3 for point in points)):
+            raise ValueError('Redefine needs 3D curves authored in this sketch without external picks.')
+        count = len(points)-1 if record['kind'] == 'line' else 1
+        keys = {f'inline3d:{identity}:{index}' for index in range(count)}
+        if keys & names:
+            raise ValueError('The 3D sketch curves do not have distinct native identities.')
+        names.update(keys)
+    if (len(sketch.inline_spatial_edges) != len(names)
+            or {key for key,_ in sketch.inline_spatial_edges} != names):
+        raise ValueError('Cannot trace every embedded 3D edge to its original sketch coordinates.')
+    return tuple(record['id'] for record in records)
+
+
 def _named_sketch(graph, sketch_id):
     steps = graph.features
     index = next((i for i, step in enumerate(steps) if step.id == sketch_id), None)
@@ -86,9 +114,10 @@ def _named_sketch(graph, sketch_id):
     result = graph.results[sketch_id]
     linked = params.get('links', ())
     detached = params.get('detached_links', ())
-    if params.get('inline_spatial_curves') or any(link.get('operation') != 'project' for link in linked):
+    if any(link.get('operation') != 'project' for link in linked):
         raise ValueError('Redefine does not move spatial, included, or intersection sketch geometry.')
     _fixed_spatial_curves(params, result)
+    spatial = _review_inline_spatial_curves(params,result)
     if linked and graph.link_issues.get(sketch_id):
         raise ValueError('Resolve the lost projections before redefining the sketch plane.')
 
@@ -97,7 +126,7 @@ def _named_sketch(graph, sketch_id):
         return entity['type'] in _NATIVE_TYPES and bool(refs) and all(isinstance(ref, str) for ref in refs)
 
     if (any(not named(entity) for entity in params.get('entities', ()))
-            or not (params.get('points') or linked or detached)):
+            or not (params.get('points') or linked or detached or spatial)):
         raise ValueError('Choose a sketch with named native geometry or exact planar projections.')
     plane = graph.results.get(step.input_id)
     if not isinstance(plane, cad.Plane):
@@ -124,12 +153,92 @@ def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False):
     return tuple(choices)
 
 
+def _uses_only_owned_inline_path(params,graph,sketch_id):
+    path = params.get('path')
+    edges = {name for name,_ in graph.results[sketch_id].inline_spatial_edges}
+    return (isinstance(path,list) and bool(path)
+            and all(isinstance(ref,list) and len(ref) == 2 and ref[0] == sketch_id
+                    and isinstance(ref[1],str) and ref[1] in edges for ref in path))
+
+
+def _isolated_inline_sweep(steps,graph,sketch_id,step):
+    params = step.parameters
+    allowed = {'path','operation','orientation','fraction','profile','profile_index',
+               'profile_key','profile_count','profile_witness','twist','sweep_taper'}
+    if (step.input_id != sketch_id or step.id not in graph.results
+            or params.keys()-allowed or params.get('operation','new_body') != 'new_body'
+            or params.get('orientation','follow') != 'follow'
+            or params.get('twist',0) != 0 or params.get('sweep_taper',0) != 0
+            or not _uses_only_owned_inline_path(params,graph,sketch_id)
+            or feature_dependencies(step) != {sketch_id}
+            or any(step.id in feature_dependencies(other) for other in steps)):
+        raise ValueError(f'“{step.name}” needs an isolated Sweep using only this sketch’s own profile and embedded 3D path.')
+    return step
+
+
+def _isolated_inline_pipe(steps,graph,sketch_id,step):
+    from UI.model.sketch_pipe import EMBEDDED_PIPE_PATH
+
+    params = step.parameters
+    allowed = {'path','operation','section','size','percent','reverse','thickness',EMBEDDED_PIPE_PATH}
+    if (step.input_id != sketch_id or step.id not in graph.results
+            or params.keys()-allowed or params.get('operation','new_body') != 'new_body'
+            or params.get('section','circular') != 'circular'
+            or not _uses_only_owned_inline_path(params,graph,sketch_id)
+            or feature_dependencies(step) != {sketch_id}
+            or any(step.id in feature_dependencies(other) for other in steps)):
+        raise ValueError(f'“{step.name}” needs an isolated circular Pipe using only this sketch’s embedded 3D path.')
+    return step
+
+
+def _isolated_sketch_revolve(steps,graph,sketch_id,step):
+    args = step.parameters
+    allowed = {'angle','second_angle','reverse','full_revolution','operation','sketch_axis','axis_selection',
+               'profile','profile_index','profile_key','profile_count','profile_witness'}
+    axis = args.get('axis_selection')
+    local = (
+        axis is None and args.get('sketch_axis') in ('horizontal','vertical')
+        or args.get('sketch_axis') is None and isinstance(axis,dict) and (
+            axis.get('kind') == 'sketch_line' or
+            axis.get('kind') == 'sketch_curve' and axis.get('feature_id') == sketch_id))
+    if (not local or step.input_id != sketch_id or step.id not in graph.results
+            or args.keys()-allowed or args.get('operation','new_body') != 'new_body'
+            or feature_dependencies(step) != {sketch_id}
+            or any(step.id in feature_dependencies(other) for other in steps)):
+        raise ValueError(f'“{step.name}” needs an isolated Revolve using only an axis and profile owned by this sketch.')
+    return step
+
+
+def _review_revolved_axis(graph,candidate,step,transform):
+    from UI.model.operation_geometry import revolution_axis
+
+    selection = step.parameters.get('axis_selection')
+    if selection is None:
+        return  # horizontal/vertical intrinsic to both sketch planes
+    old_start,old_axis = revolution_axis(selection,graph.results[step.input_id],results=graph.results)
+    new_start,new_axis = revolution_axis(selection,candidate.results[step.input_id],results=candidate.results)
+    moved_start = transform.point(cad.Vector(old_start))
+    moved_axis = transform.point(cad.Vector(old_start)+cad.Vector(old_axis))-moved_start
+    if ((moved_start-cad.Vector(new_start)).length > _TOLERANCE
+            or (moved_axis.normalized()-cad.Vector(new_axis).normalized()).length > 1.e-8):
+        raise ValueError('The Revolve axis did not keep the same directed local geometry.')
+
+
 def _isolated_extrusions(steps, graph, sketch_id, *, allow_moves=False):
     from UI.model.sketch_reprojected_moves import placement_chain
 
-    affected = []
+    affected,sweeps,revolutions,pipes = [],[],[],[]
     for step in steps:
         if sketch_id not in feature_dependencies(step):
+            continue
+        if step.kind == 'sweep':
+            sweeps.append(_isolated_inline_sweep(steps,graph,sketch_id,step))
+            continue
+        if step.kind == 'revolve':
+            revolutions.append(_isolated_sketch_revolve(steps,graph,sketch_id,step))
+            continue
+        if step.kind == 'pipe':
+            pipes.append(_isolated_inline_pipe(steps,graph,sketch_id,step))
             continue
         p = step.parameters
         incompatible = ('base_id', 'target', 'start', 'second_target', 'affected', 'curves', 'profile_faces', 'thickness')
@@ -140,7 +249,16 @@ def _isolated_extrusions(steps, graph, sketch_id, *, allow_moves=False):
             raise ValueError(f'“{step.name}” is not an isolated closed-profile, fixed-distance New Body extrusion.')
         chain = placement_chain(steps, graph, step, enabled=allow_moves)
         affected.append((step, chain))
-    return tuple(affected)
+    return tuple(affected),tuple(sweeps),tuple(revolutions),tuple(pipes)
+
+
+def can_review_redefine_placements(graph, sketch_id):
+    """Offer the optional review only for a supported downstream chain."""
+    try:
+        extrusions,_,_,_ = _isolated_extrusions(graph.features,graph,sketch_id,allow_moves=True)
+        return any(chain for _,chain in extrusions)
+    except (ValueError, RuntimeError):
+        return False
 
 
 def _overlap(shape, other, measure):
@@ -225,7 +343,7 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
                 or any(not np.allclose(point, b.points[name], rtol=0., atol=1.e-9) for name, point in a.points.items())):
             return False
     for group in ('projectable_curves', 'linked_edges', 'detached_edges', 'offset_edges', 'corner_edges',
-                  'mirror_edges', 'pattern_edges'):
+                  'mirror_edges', 'pattern_edges', 'inline_spatial_edges'):
         if reprojecting and group == 'linked_edges':
             continue
         original, moved = (tuple((name, edge) for name, edge in getattr(sketch, group)
@@ -239,6 +357,10 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
         if len(before) != len(after) or any((transform.point(point) - moved).length > _TOLERANCE
                                             for point, moved in zip(before, after)):
             return False
+    before, after = old.inline_spatial_points, new.inline_spatial_points
+    if len(before) != len(after) or any((transform.point(cad.Vector(a))-cad.Vector(b)).length > _TOLERANCE
+                                       for a,b in zip(before,after,strict=True)):
+        return False
     for group in ('mirror_points', 'pattern_points'):
         before, after = getattr(old, group), getattr(new, group)
         if len(before) != len(after) or any(name != other or (transform.point(point) - moved).length > _TOLERANCE
@@ -251,8 +373,10 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
     return reprojecting or all(_same_moved_geometry(face, moved, transform, 'area') for face, moved in profiles)
 
 
-def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, allow_reproject=False):
+def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, allow_reproject=False,
+                          allow_placements=False):
     from UI.model.sketch_plane_reprojection import review_live_reprojection, review_resized_extrusion
+    from UI.model.sketch_reprojected_moves import review_placement
     steps, _, sketch, source = _named_sketch(graph, sketch_id)
     choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient)
     choice = next((item for item in choices if item.identifier == plane_id), None)
@@ -262,13 +386,14 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         raise ValueError('Choose an earlier, different parallel datum plane with the same local axes.')
     original = graph.results[sketch_id]
     fixed = _fixed_spatial_curves(sketch.parameters, original)
+    spatial = _review_inline_spatial_curves(sketch.parameters,original)
     target = graph.results[plane_id]
     for edge in fixed.values():
         bounds = target.to_local_coords(edge).bounding_box()
         if max(abs(bounds.min.Z), abs(bounds.max.Z)) <= 1.e-6:
             raise ValueError('The new plane would turn a fixed 3D curve into a planar profile boundary.')
-    extrusions = _isolated_extrusions(steps, graph, sketch_id,
-                                    allow_moves=allow_reproject and bool(sketch.parameters.get('links')))
+    extrusions,sweeps,revolutions,pipes = _isolated_extrusions(steps, graph, sketch_id,
+                                    allow_moves=allow_placements or allow_reproject and bool(sketch.parameters.get('links')))
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, input_id=plane_id)
     if (graph.latest_solid_id != candidate.latest_solid_id or candidate.blocked.keys() - graph.blocked.keys()
@@ -287,6 +412,23 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         if original.linked_edges or original.linked_points:
             raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
         raise ValueError('Cannot preserve local coordinates, constraints, or exact profile identities on this plane.')
+    for step in (*sweeps,*revolutions,*pipes):
+        if step.kind == 'revolve':
+            _review_revolved_axis(graph,candidate,step,transform)
+        if step.kind != 'pipe':
+            old_index = sketch_profile_index(original,step.parameters)
+            new_index = sketch_profile_index(changed,step.parameters)
+            key = original.profile_keys[old_index]
+            if (key is None or key != changed.profile_keys[new_index]
+                    or step.parameters.get('profile_key',key) != key):
+                raise ValueError(f'Cannot preserve the selected profile identity for “{step.name}”.')
+        old_solids = graph.results[step.id].solids()
+        new_solids = candidate.results[step.id].solids()
+        if (len(old_solids) != 1 or len(new_solids) != 1
+                or graph.body_names[step.id] != candidate.body_names[step.id]
+                or not _same_moved_geometry(old_solids[0],new_solids[0],transform,'volume')):
+            label = {'sweep':'Sweep','revolve':'Revolve','pipe':'Pipe'}[step.kind]
+            raise ValueError(f'“{step.name}” did not rebuild as the same exact {label} body on the new plane.')
     resized, moves = [], []
     for step, chain in extrusions:
         pairs = []
@@ -304,15 +446,19 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                 raise ValueError(f'Cannot preserve the extruded body identity for “{step.name}”.')
             resized.append(review_resized_extrusion(step, old, new, pairs, source, changed.plane, _overlap,
                                                      variables=graph.values_for(step.id, typed=True)))
-            if chain:
-                from UI.model.sketch_reprojected_moves import review_placement
-                moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
+            moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
             continue
-        if chain:
+        if chain and not allow_placements:
             raise ValueError('The downstream placement can only be reviewed with a genuinely resized linked extrusion.')
         if (not old or len(old) != len(new) or graph.body_names[step.id] != candidate.body_names[step.id]
                 or any(not _same_moved_geometry(a, b, transform, 'volume') for a, b in zip(old, new))):
             raise ValueError(f'“{step.name}” did not rebuild as the same exact body on the new plane.')
+        # Prove the extrusion is the same solid in the new sketch frame
+        # first. Then prove the unchanged world-space placement recipe on
+        # both complete solids; the final center alone is not evidence.
+        moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
     return SketchRedefinition(candidate, choice.shift, tuple(step.name for step, _ in extrusions),
                               transform.rotation, transform.tilt, tuple(fixed),
-                              () if review is None else review.link_ids, tuple(resized), tuple(moves))
+                              () if review is None else review.link_ids, tuple(resized), tuple(moves),spatial,
+                              tuple(step.name for step in sweeps),tuple(step.name for step in revolutions),
+                              tuple(step.name for step in pipes),tuple(step.id for step in (*sweeps,*revolutions,*pipes)))

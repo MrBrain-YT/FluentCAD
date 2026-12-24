@@ -15,7 +15,8 @@ from UI.model.component_extrude_scope import active_extrude_targets
 from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
-    PIPE_CURVE_TYPES, PIPE_KIND, pipe_input_edges, pipe_input_id, pipe_tangent_expansion, section_pipe_paths,
+    EMBEDDED_PIPE_PATH, PIPE_CURVE_TYPES, PIPE_KIND, is_embedded_pipe_path,
+    pipe_input_edges, pipe_input_id, pipe_tangent_expansion, section_pipe_paths,
 )
 from UI.model.plane_along_path import path_plane_references
 from UI.model.parametric_sketch import ParametricSketch
@@ -64,7 +65,7 @@ class PipeDialog(QtWidgets.QDialog):
             if not isinstance(result, ParametricSketch):
                 continue
             try:
-                curves = {(sketch_id, token): edge for token, edge in candidate_curves(result, spatial_sections=True).items()
+                curves = {(sketch_id, token): edge for token, edge in candidate_curves(result, spatial_sections=True, embedded_spatial=True).items()
                           if edge.geom_type in PIPE_CURVE_TYPES}
             except (ValueError, RuntimeError):
                 continue
@@ -325,7 +326,8 @@ class PipeDialog(QtWidgets.QDialog):
 
     def _extend_tangent(self):
         try:
-            expanded = pipe_tangent_expansion([list(ref) for ref in self.path], self.source.results)
+            expanded = pipe_tangent_expansion([list(ref) for ref in self.path],self.source.results,
+                                              embedded_spatial=is_embedded_pipe_path(self.path))
         except (ValueError, RuntimeError) as exc:
             self.timer.stop()
             self.refresh()
@@ -408,6 +410,8 @@ class PipeDialog(QtWidgets.QDialog):
             params['solid_path'] = self.solid_path
         else:
             params['path'] = [list(ref) for ref in self.path]
+            if is_embedded_pipe_path(self.path):
+                params[EMBEDDED_PIPE_PATH] = True
         if self.base_id:
             params['base_id'] = self.base_id
         if self.hollow.isChecked():
@@ -430,7 +434,7 @@ class PipeDialog(QtWidgets.QDialog):
         if 'path' in params:
             source = self.source.results[source_id]
             names = {'derived:' + name for name in source.reference_section_curves}
-            if not any(token in names for _, token in params['path']):
+            if not is_embedded_pipe_path(params['path']) and not any(token in names for _,token in params['path']):
                 return source.plane
         edge = edges[0]
         tangent = edge.tangent_at(0).normalized()

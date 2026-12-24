@@ -1,11 +1,14 @@
 """Show separately selectable source, rim and straight boundary pieces."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
 import pyvista as pv
 
 from UI.main.sketch_intersection_review import SketchIntersectionReview
+from UI.main.shell_language import ShellLanguage
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature
 from UI.model.project_to_surface import SurfaceProjectionReferenceLost, rebuild_surface_projection
@@ -22,15 +25,41 @@ class PlanarOpeningReviewTest(unittest.TestCase):
     def setUp(self):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
-    def viewport(self, graph, receiver, source, patch, repair_id=None):
+    def viewport(self, graph, receiver, source, patch, repair_id=None, translate=str):
         plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
         self.addCleanup(plotter.close)
         manager = ActionManager(plotter)
         manager.history_edit_graph, manager.history_edit_id = graph, receiver.id
         session = SketchSurfaceProjectionSession(manager, source.id, patch.id, lambda: ('closest', None),
-                                                 repair_id=repair_id)
+                                                 repair_id=repair_id, translate=translate)
         self.addCleanup(session.close)
         return session
+
+    def test_status_for_target_selection_limit_uses_the_real_shell_language(self):
+        owner = SimpleNamespace(window=QtWidgets.QMainWindow())
+        self.addCleanup(owner.window.close)
+        language = ShellLanguage(owner)
+        language.locale = 'Russian'
+        graph, _, support, upper, source = disk_model('line')
+        receiver = Feature.create('Receiving sketch', 'planar_sketch', {'entities': []}, upper.id)
+        graph = graph.inserting(len(graph.features), [receiver])
+        session = self.viewport(graph, receiver, source, support, translate=language.text)
+        messages = []
+        session.manager.status_callback = messages.append
+        session.reset_selection()
+        self.assertEqual(messages[-1], 'Выберите именованную кривую исходного эскиза.')
+        session.source = next(iter(session.lines))
+        session.multiple_faces = True
+        session.faces = list(range(session.max_target_faces))
+        before = (list(session.faces), session.manager.history_edit_graph.to_data())
+        # Force the count guard before face geometry is inspected.
+        with patch.object(session, '_picked_target', return_value=session.max_target_faces):
+            self.assertFalse(session.apply())
+            self.assertEqual(messages[-1], 'Для одной проекции можно выбрать не более 12 граней.')
+            language.locale = 'English'
+            self.assertFalse(session.apply())
+            self.assertEqual(messages[-1], 'Select at most 12 target faces per projection.')
+        self.assertEqual((session.faces, session.manager.history_edit_graph.to_data()), before)
 
     def test_native_preview_labels_both_holes_and_highlights_only_requested_piece(self):
         graph, _, patch, upper, source = disk_model('line')

@@ -78,6 +78,23 @@ def _visible_projection(vertices, project):
     return data
 
 
+def _rank_spatial_snap(screen, candidates, *, ratio):
+    if not math.isfinite(ratio) or ratio <= 0.:
+        return None
+    valid = np.isfinite(screen).all(axis=1) & (screen[:,2] >= 0.) & (screen[:,2] <= 1.)
+    if not valid[0]:
+        return None
+    distances = np.linalg.norm(screen[1:,:2]-screen[0,:2],axis=1)
+    eligible = np.flatnonzero(valid[1:] & (distances <= 11.*ratio))
+    if not len(eligible):
+        return None
+    nearest = int(eligible[np.argmin(distances[eligible])])
+    tied = eligible[distances[eligible]-distances[nearest] <= .75*ratio]
+    if np.any(np.linalg.norm(candidates[tied]-candidates[nearest],axis=1) > 1.e-6):
+        return None
+    return nearest
+
+
 def pick_spatial_handle(vertices, pointer, project, *, ratio=1., allow_axes=True):
     """Select an endpoint disc or a visibly projected convex plane patch.
 
@@ -138,6 +155,7 @@ class SpatialSketchManipulator:
         self.anchor = self.axes = None
         self.plane = self.locked = self.hovered = None
         self.axes_interactive = True
+        self.snap_marker = None
         self.stamp = None
         self.observer = self.renderer.AddObserver('StartEvent', self._before_render)
 
@@ -252,6 +270,55 @@ class SpatialSketchManipulator:
         self._sync_geometry()
         return pick_spatial_handle(self.vertices, cursor, self.project, ratio=self.ratio, allow_axes=allow_axes)
 
+    def mark_snap(self, point=None):
+        if point is None:
+            if self.snap_marker is not None:
+                self.snap_marker[1].VisibilityOff()
+            return
+        if self.snap_marker is None:
+            mesh = pv.PolyData(np.asarray([point],dtype=float))
+            mapper = vtkPolyDataMapper()
+            mapper.SetInputData(mesh)
+            mapper.ScalarVisibilityOff()
+            actor = vtkActor()
+            actor.SetMapper(mapper)
+            actor.PickableOff()
+            actor.UseBoundsOff()
+            actor.GetProperty().LightingOff()
+            actor.GetProperty().SetRenderPointsAsSpheres(True)
+            actor.GetProperty().SetColor(*pv.Color('#ffd166').float_rgb)
+            self.overlay.AddActor(actor)
+            self.snap_marker = mesh,actor
+        mesh,actor = self.snap_marker
+        mesh.points = np.asarray([point],dtype=float)
+        actor.GetProperty().SetPointSize(12.*self.ratio)
+        actor.VisibilityOn()
+
+    def snap(self, pointer, candidates):
+        # Transform all points in one batch; mouse movement must stay cheap
+        # even when the active sketch has many thousands of spatial points.
+        candidates = np.asarray(candidates,dtype=float).reshape(-1,3)
+        points = np.vstack((pointer,candidates))
+        renderer = self.renderer
+        width,height = renderer.GetSize()
+        if min(width,height) <= 0:
+            return None
+        camera = renderer.GetActiveCamera()
+        projection = camera.GetCompositeProjectionTransformMatrix(renderer.GetTiledAspectRatio(),0.,1.)
+        matrix = np.array([[projection.GetElement(i,j) for j in range(4)] for i in range(4)])
+        clip = points@matrix[:,:3].T+matrix[:,3]
+        screen = np.full((len(points),3),np.nan)
+        valid = np.isfinite(clip).all(axis=1) & (clip[:,3] > 1.e-10)
+        screen[valid] = clip[valid,:3]/clip[valid,3,None]
+        size = np.asarray([width,height])
+        origin = np.asarray(renderer.GetOrigin())
+        screen[:,:2] = (screen[:,:2]+1.)*size*.5+origin
+        inside = ((screen[:,:2] >= origin) & (screen[:,:2] < origin+size)).all(axis=1)
+        # The constrained pointer can be just outside the viewport while
+        # the mouse itself still lies inside it. Only visible points snap.
+        screen[1:][~inside[1:]] = np.nan
+        return _rank_spatial_snap(screen,candidates,ratio=self.ratio)
+
     def axis_plane(self, axis):
         return drawing_plane_for_axis(axis, self.plane, self.vertices, self.project, ratio=self.ratio)
 
@@ -260,6 +327,9 @@ class SpatialSketchManipulator:
         for _, actor in self.actors.values():
             self.overlay.RemoveActor(actor)
         self.actors.clear()
+        if self.snap_marker is not None:
+            self.overlay.RemoveActor(self.snap_marker[1])
+            self.snap_marker = None
         self.vertices.clear()
         self.anchor = self.axes = self.stamp = None
 

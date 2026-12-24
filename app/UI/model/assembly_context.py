@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from math import isclose
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,12 +17,28 @@ CONTEXT_PLANE_METHOD = 'assembly_context_plane'
 CONTEXT_PLANE_ARCHIVE = 206
 CONTEXT_AXIS_METHOD = 'assembly_context_axis'
 CONTEXT_AXIS_ARCHIVE = 207
+CONTEXT_SEGMENT_METHOD = 'assembly_context_segment'
+CONTEXT_SEGMENT_ARCHIVE = 572
+CONTEXT_ARC_METHOD = 'assembly_context_arc'
+CONTEXT_ARC_ARCHIVE = 573
+CONTEXT_CIRCLE_METHOD = 'assembly_context_circle'
+CONTEXT_CIRCLE_ARCHIVE = 574
 MAX_CONTEXT_POINTS = 8
 MULTI_CONTEXT_ARCHIVE = 184
 _COMMON = frozenset({'method', 'occurrence', 'definition', 'source', 'basename', 'anchor', 'offset', 'angles'})
 _FIELDS = _COMMON | {'assembly_point', 'local_point'}
 _PLANE_FIELDS = _COMMON | {'assembly_plane', 'local_plane'}
 _AXIS_FIELDS = _COMMON | {'assembly_axis', 'local_axis'}
+_SEGMENT_FIELDS = _COMMON | {'assembly_segment', 'local_segment'}
+_ARC_FIELDS = _COMMON | {'assembly_arc', 'local_arc'}
+_CIRCLE_FIELDS = _COMMON | {'assembly_circle', 'local_circle'}
+CONTEXT_CURVE_METHODS = (CONTEXT_SEGMENT_METHOD, CONTEXT_ARC_METHOD, CONTEXT_CIRCLE_METHOD)
+_CONTEXT_KIND_METHODS = {'datum_point': (CONTEXT_POINT_METHOD,), 'datum_plane': (CONTEXT_PLANE_METHOD,),
+                         'datum_axis': (CONTEXT_AXIS_METHOD,), 'spatial_sketch': CONTEXT_CURVE_METHODS}
+
+
+def is_context_feature(feature):
+    return feature.parameters.get('method') in _CONTEXT_KIND_METHODS.get(feature.kind,())
 
 
 def _source_local(point, offset, angles):
@@ -112,6 +129,94 @@ def replay_context_axis(feature):
                for a, b in zip(saved, evaluated, strict=True)):
         raise ValueError('The saved assembly context axis does not match its occurrence frame.')
     return cad.Axis(*args['local_axis'])
+
+
+def _valid_segment_data(segment, limit):
+    from UI.model.external_component import _finite_vector
+
+    return (isinstance(segment,list) and len(segment) == 2
+            and all(_finite_vector(point,limit) for point in segment)
+            and (cad.Vector(segment[1])-cad.Vector(segment[0])).length > 1.e-6)
+
+
+def replay_context_segment(feature):
+    """A bounded frozen 3D reference, not an infinite axis or solved sketch."""
+    from UI.model.spatial_sketch import build_spatial_sketch
+
+    args = feature.parameters
+    if (not _valid_context_header(feature,_SEGMENT_FIELDS,CONTEXT_SEGMENT_METHOD)
+            or not _valid_segment_data(args['assembly_segment'],1.e6)
+            or not _valid_segment_data(args['local_segment'],4.e6)):
+        raise ValueError('Invalid saved assembly context segment.')
+    expected = [_source_local(point,args['offset'],args['angles']) for point in args['assembly_segment']]
+    if not all(isclose(a,b,rel_tol=0.,abs_tol=1.e-8) for one,two in zip(expected,args['local_segment'],strict=True)
+               for a,b in zip(one,two,strict=True)):
+        raise ValueError('The saved assembly context segment does not match its occurrence frame.')
+    groups = [{'id':'context','curve':'line','points':args['local_segment'],'point_ids':['Start','End']}]
+    return build_spatial_sketch({'groups':groups},float,{},{})
+
+
+def _valid_arc_data(points, limit):
+    from UI.model.external_component import _finite_vector
+
+    if not isinstance(points,list) or len(points) != 3 or any(not _finite_vector(point,limit) for point in points):
+        return False
+    a,b,c = (cad.Vector(point) for point in points)
+    sides = ((b-a).length,(c-b).length,(c-a).length)
+    return min(sides) > 1.e-6 and (b-a).cross(c-a).length > 1.e-9*max(sides)**2
+
+
+def replay_context_arc(feature):
+    from UI.model.spatial_sketch import build_spatial_sketch
+
+    args = feature.parameters
+    if (not _valid_context_header(feature,_ARC_FIELDS,CONTEXT_ARC_METHOD)
+            or not _valid_arc_data(args['assembly_arc'],1.e6) or not _valid_arc_data(args['local_arc'],4.e6)):
+        raise ValueError('Invalid saved assembly context arc.')
+    expected = [_source_local(point,args['offset'],args['angles']) for point in args['assembly_arc']]
+    if not all(isclose(a,b,rel_tol=0.,abs_tol=1.e-8) for one,two in zip(expected,args['local_arc'],strict=True)
+               for a,b in zip(one,two,strict=True)):
+        raise ValueError('The saved assembly context arc does not match its occurrence frame.')
+    groups = [{'id':'context','curve':'arc','points':args['local_arc'],'point_ids':['Start','Through','End']}]
+    return build_spatial_sketch({'groups':groups},float,{},{})
+
+
+def _circle_data(edge):
+    center = edge.arc_center
+    radial = (edge.position_at(0.) - center).normalized()
+    normal = radial.cross(edge.tangent_at(0.)).normalized()
+    return [list(center), list(radial), list(normal), edge.radius]
+
+
+def _valid_circle_data(value, limit):
+    return (isinstance(value, list) and len(value) == 4 and _valid_plane_data(value[:3], limit)
+            and type(value[3]) in (int,float) and 1.e-6 < value[3] <= 1.e6)
+
+
+def _circle_in_source(value, offset, angles):
+    return [*_local_frame_data(value[:3], offset, angles), value[3]]
+
+
+def replay_context_circle(feature):
+    from UI.model.spatial_sketch import SpatialSketch
+
+    args = feature.parameters
+    if (not _valid_context_header(feature, _CIRCLE_FIELDS, CONTEXT_CIRCLE_METHOD)
+            or not _valid_circle_data(args['assembly_circle'], 1.e6)
+            or not _valid_circle_data(args['local_circle'], 4.e6)):
+        raise ValueError('Invalid saved assembly context circle.')
+    saved = args['local_circle']
+    expected = _circle_in_source(args['assembly_circle'], args['offset'], args['angles'])
+    if (saved[3] != expected[3]
+            or any(not isclose(a, b, rel_tol=0., abs_tol=1.e-8)
+                   for pair in zip(saved[:3], expected[:3], strict=True)
+                   for a, b in zip(*pair, strict=True))):
+        raise ValueError('The saved assembly context circle does not match its occurrence frame.')
+    center, radial, normal, radius = saved
+    circle = cad.Edge.make_circle(radius, cad.Plane(center, x_dir=radial, z_dir=normal))
+    if not circle.is_closed or not circle.is_valid:
+        raise ValueError('Invalid saved assembly context circle.')
+    return SpatialSketch(cad.Plane.XY, (), inline_spatial_edges=(('context-circle',circle),))
 
 
 def _literal_primitive(step):
@@ -242,8 +347,264 @@ def eligible_assembly_planes(graph, key):
             if isinstance(value, cad.Plane)}
 
 
+def _authored_context_points(points, count, quantities, measured_names, *, coordinate_count=3,
+                             expected='length'):
+    """Resolve document lengths only, never geometry picks or measured values."""
+    from UI.model.expressions import evaluate_expression, expression_dependencies, model_expression
+
+    if not isinstance(points,list) or len(points) != count:
+        return None
+    resolved = []
+    for point in points:
+        if not isinstance(point,list) or len(point) != coordinate_count:
+            return None
+        row = []
+        for value in point:
+            if type(value) in (int,float):
+                row.append(value)
+                continue
+            if not isinstance(value,str):
+                return None
+            try:
+                names = expression_dependencies(value)
+                if not names <= quantities.keys() or names & measured_names or not model_expression(value):
+                    return None
+                row.append(evaluate_expression(value,quantities,expected=expected))
+            except ValueError:
+                return None
+        resolved.append(row)
+    return resolved
+
+
+def _curve_group_anchor(feature_id, group_id):
+    """Key a curve to its authored group, never to its current row."""
+    if not isinstance(group_id,str) or not group_id or not group_id.isprintable():
+        return None
+    token = 'spatial-context:' + json.dumps((feature_id,group_id),ensure_ascii=True,separators=(',',':'))
+    return token if len(token) <= 128 else None
+
+
+def _authored_spatial_edge(group, result, quantities, measured_names, family, *, multiple):
+    if (not isinstance(group,dict) or set(group)-{'id','curve','points','point_ids'}
+            or group.get('curve','line') != family):
+        return None
+    count = 3 if family == 'arc' else 2
+    points = _authored_context_points(group.get('points'),count,quantities,measured_names)
+    valid = _valid_arc_data if family == 'arc' else _valid_segment_data
+    if not valid(points,1.e6):
+        return None
+    if multiple:
+        group_id = group.get('id','')
+        names = group.get('point_ids',[f'{group_id}P{i+1}' for i in range(count)])
+        if (not isinstance(names,list) or len(names) != count
+                or any(not isinstance(name,str) or name not in result.point_positions for name in names)):
+            return None
+        native = tuple(result.point_positions[name] for name in names)
+    else:
+        native = result.spatial_points
+    if len(native) != count or any(not isclose(value,actual,rel_tol=0.,abs_tol=1.e-9)
+                                   for desired,solved in zip(points,native,strict=True)
+                                   for value,actual in zip(desired,solved,strict=True)):
+        return None
+    shape = cad.Edge.make_three_point_arc(*points) if family == 'arc' else cad.Edge.make_line(*points)
+    return shape if shape.is_valid and not shape.is_closed else None
+
+
+def _eligible_assembly_curve(graph, key, family):
+    """Only earlier free-standing open lines or arcs with stable source IDs."""
+    from UI.model.feature_graph import resolve_parameters
+    from UI.model.spatial_sketch import SpatialSketch
+
+    quantities = resolve_parameters(graph.parameters,quantities=True)
+    reserved = {step.id for step in graph.features}
+    segments, measured_names = {}, set()
+    for step in graph.features:
+        if step.id == key:
+            return segments
+        measured_names.update(graph.measurements.get(step.id,{}))
+        if (step.kind != 'spatial_sketch' or step.input_id is not None or step.suppressed
+                or not isinstance(result := graph.results.get(step.id),SpatialSketch)):
+            continue
+        args = step.parameters
+        if 'groups' in args:
+            if (set(args)-{'groups','constraints'} or args.get('constraints',[]) != []
+                    or not isinstance(groups := args['groups'],list) or not 1 <= len(groups) <= 16):
+                continue
+        elif not set(args)-{'curve','points'}:
+            groups = (args,)
+        else:
+            continue
+        multiple = len(groups) > 1
+        for index,group in enumerate(groups,1):
+            if not isinstance(group,dict):
+                continue
+            anchor = _curve_group_anchor(step.id,group.get('id')) if multiple else step.id
+            if anchor is None or multiple and anchor in reserved or anchor in segments:
+                continue
+            shape = _authored_spatial_edge(group,result,quantities,measured_names,family,multiple=multiple)
+            if shape is not None:
+                label = f'{step.name} / {index}' if multiple else step.name
+                segments[anchor] = label,shape
+    return {}
+
+
+def _verified_root_plane(feature, geometry, quantities, measured_names):
+    from UI.model.external_component import _finite_vector
+    from UI.model.user_coordinate_system import USER_FRAME, coordinate_frame
+
+    if (feature.kind != 'datum_plane' or feature.input_id is not None
+            or not isinstance(geometry,cad.Plane) or not _valid_plane_data(_plane_data(geometry),1.e6)):
+        return False
+    args = feature.parameters
+    if args.get('method') == USER_FRAME:
+        # Only a document-root frame: no body vertex, context datum or
+        # moving edge for its origin or alignments.
+        if (set(args)-{'method','references','angles','offsets'}
+                or args.get('references') != [{'kind':'coordinates','point':[0.,0.,0.]}]):
+            return False
+        angles = _authored_context_points([args.get('angles',[0.,0.,0.])],1,quantities,measured_names,expected='angle')
+        offsets = _authored_context_points([args.get('offsets',[0.,0.,0.])],1,quantities,measured_names)
+        if (angles is None or offsets is None or not _finite_vector(angles[0],360.)
+                or not _finite_vector(offsets[0],1.e6)):
+            return False
+        verified = coordinate_frame((0.,0.,0.),angles=angles[0],offsets=offsets[0])
+    else:
+        if (set(args)-{'origin','normal','x_dir','display_extent'}
+                or any(not _finite_vector(args[name],1.e6) for name in ('normal','x_dir') if name in args)):
+            return False
+        origin = _authored_context_points([args.get('origin',[0.,0.,0.])],1,quantities,measured_names)
+        if origin is None or not _finite_vector(origin[0],1.e6):
+            return False
+        verified = cad.Plane(origin[0],x_dir=args.get('x_dir'),z_dir=args.get('normal',[0.,0.,1.]))
+    return all(isclose(expected,actual,rel_tol=0.,abs_tol=1.e-9)
+               for one,two in zip(_plane_data(verified),_plane_data(geometry),strict=True)
+               for expected,actual in zip(one,two,strict=True))
+
+
+def _authored_planar_edge(step, sketch, plane, quantities, measured_names, family):
+    from UI.model.sketch_projection_curves import projectable_sketch_curves
+
+    if family == 'circle':
+        return _authored_planar_circle(step, sketch, plane, quantities, measured_names)
+    args = step.parameters
+    if (set(args)-{'points','entities','constraints'} or args.get('constraints',[]) != []
+            or not isinstance(entities := args.get('entities'),list) or len(entities) != 1
+            or not isinstance(entity := entities[0],dict) or set(entity) != {'type','points'}
+            or entity['type'] != family or not isinstance(labels := entity['points'],list)
+            or not all(isinstance(label,str) for label in labels)
+            or len(set(labels)) != len(labels) or len(labels) != (3 if family == 'arc' else 2)
+            or not isinstance(table := args.get('points'),dict) or set(table) != set(labels)):
+        return None
+    raw = _authored_context_points([table[label] for label in labels],len(labels),quantities,
+                                   measured_names,coordinate_count=2)
+    if raw is None or any(abs(coordinate) > 1.e6 for point in raw for coordinate in point):
+        return None
+    if (not hasattr(sketch,'constraint_status') or sketch.constraint_status is None
+            or not all(isclose(value,actual,rel_tol=0.,abs_tol=1.e-9)
+                       for label,row in zip(labels,raw,strict=True)
+                       for value,actual in zip(row,sketch.constraint_status.points[label],strict=True))):
+        return None
+    # The native sketch uses a plane but the receiving context stores
+    # the bounded, directed edge in assembly coordinates. Verify the
+    # exact authored segment/arc, including the authored arc branch.
+    world = [list(plane.from_local_coords((*point,0.))) for point in raw]
+    valid = _valid_arc_data if family == 'arc' else _valid_segment_data
+    if not valid(world,1.e6):
+        return None
+    if family == 'arc':
+        start,end,through = world
+        expected = cad.Edge.make_three_point_arc(start,through,end)
+        kind = cad.GeomType.CIRCLE
+    else:
+        expected = cad.Edge.make_line(*world)
+        kind = cad.GeomType.LINE
+    candidates = projectable_sketch_curves(sketch)
+    if len(candidates) != 1:
+        return None
+    _, native = candidates[0]
+    if (not native.is_valid or native.is_closed or native.geom_type != kind
+            or not isclose(native.length,expected.length,rel_tol=0.,abs_tol=1.e-8)
+            or any((native.position_at(t)-expected.position_at(t)).length > 1.e-8 for t in (0.,1.))):
+        return None
+    if kind == cad.GeomType.CIRCLE and (not isclose(native.radius,expected.radius,rel_tol=0.,abs_tol=1.e-8)
+            or (native.arc_center-expected.arc_center).length > 1.e-8
+            or (native.position_at(.5)-expected.position_at(.5)).length > 1.e-8):
+        return None
+    return native
+
+
+def _authored_planar_circle(step, sketch, plane, quantities, measured_names):
+    from UI.model.external_component import _finite_vector
+    from UI.model.sketch_projection_curves import projectable_sketch_curves
+
+    args = step.parameters
+    if (set(args) - {'points','entities','constraints'} or args.get('constraints',[]) != []
+            or not isinstance(entities := args.get('entities'),list) or len(entities) != 1
+            or not isinstance(entity := entities[0],dict) or set(entity) != {'type','center','radius'}
+            or entity['type'] != 'circle' or not isinstance(label := entity['center'],str)
+            or not isinstance(table := args.get('points'),dict) or set(table) != {label}):
+        return None
+    rows = _authored_context_points([table[label]], 1, quantities, measured_names, coordinate_count=2)
+    radii = _authored_context_points([[entity['radius']]], 1, quantities, measured_names, coordinate_count=1)
+    if rows is None or not _finite_vector([*rows[0], 0.], 1.e6) or radii is None:
+        return None
+    radius = radii[0][0]
+    if not 1.e-6 < radius <= 1.e6:
+        return None
+    center = plane.from_local_coords((*rows[0], 0.))
+    candidates = projectable_sketch_curves(sketch)
+    if len(candidates) != 1:
+        return None
+    _, native = candidates[0]
+    if (not native.is_valid or not native.is_closed or native.geom_type != cad.GeomType.CIRCLE
+            or not isclose(native.radius, radius, rel_tol=0., abs_tol=1.e-8)
+            or (native.arc_center - center).length > 1.e-8):
+        return None
+    frame = _circle_data(native)
+    if (not _valid_circle_data(frame, 1.e6)
+            or cad.Vector(frame[2]).cross(plane.z_dir).length > 1.e-9):
+        return None
+    return native
+
+
+def eligible_assembly_planar_curves(graph, key, family):
+    """A single authored line, arc or circle on an earlier document-owned frame."""
+    from UI.model.feature_graph import resolve_parameters
+
+    if family not in ('line','arc','circle'):
+        return {}
+    quantities = resolve_parameters(graph.parameters,quantities=True)
+    eligible, planes, measured_names = {}, {}, set()
+    for step in graph.features:
+        if step.id == key:
+            return eligible
+        measured_names.update(graph.measurements.get(step.id,{}))
+        geometry = graph.results.get(step.id)
+        if step.suppressed or geometry is None:
+            continue
+        if _verified_root_plane(step,geometry,quantities,measured_names):
+            planes[step.id] = geometry
+            continue
+        if step.kind != 'planar_sketch' or step.input_id not in planes:
+            continue
+        native = _authored_planar_edge(step,geometry,planes[step.input_id],quantities,measured_names,family)
+        if native is not None:
+            eligible[step.id] = step.name,native
+    return {}
+
+
+def eligible_assembly_segments(graph,key):
+    return {**_eligible_assembly_curve(graph,key,'line'),**eligible_assembly_planar_curves(graph,key,'line')}
+
+
+def eligible_assembly_arcs(graph,key):
+    return {**_eligible_assembly_curve(graph,key,'arc'),**eligible_assembly_planar_curves(graph,key,'arc')}
+
+
 def eligible_assembly_references(graph, key):
-    return {**eligible_assembly_points(graph, key), **eligible_assembly_frames(graph, key)}
+    return {**eligible_assembly_points(graph,key), **eligible_assembly_frames(graph,key),
+            **eligible_assembly_segments(graph,key), **eligible_assembly_arcs(graph,key),
+            **eligible_assembly_planar_curves(graph,key,'circle')}
 
 
 @dataclass(frozen=True)
@@ -266,6 +627,9 @@ class ContextSession:
         return self.stage_many((anchor,))
 
     def stage_many(self, anchors):
+        return self._stage_revision(anchors, self.source)
+
+    def _stage_revision(self, anchors, source):
         from UI.model.external_component import prepare_external_update, revision_from_graph
         from UI.model.external_edit_in_place import repack_editable_snapshot
         from UI.model.feature_graph import Feature
@@ -296,6 +660,24 @@ class ContextSession:
                 local = _local_frame_data(world, args['offset'], args['angles'])
                 payload.update(assembly_axis=world, local_axis=local)
                 label = 'Assembly Context Axis' if len(anchors) == 1 else f'Context Axis · {name}'[:128]
+            elif isinstance(geometry,cad.Edge) and geometry.geom_type == cad.GeomType.CIRCLE and geometry.is_closed:
+                kind, method = 'spatial_sketch', CONTEXT_CIRCLE_METHOD
+                world = _circle_data(geometry)
+                local = _circle_in_source(world, args['offset'], args['angles'])
+                payload.update(assembly_circle=world, local_circle=local)
+                label = 'Assembly Context Circle' if len(anchors) == 1 else f'Context Circle · {name}'[:128]
+            elif isinstance(geometry,cad.Edge) and geometry.geom_type == cad.GeomType.CIRCLE:
+                kind, method = 'spatial_sketch', CONTEXT_ARC_METHOD
+                world = [list(geometry.position_at(parameter)) for parameter in (0.,.5,1.)]
+                local = [list(_source_local(point,args['offset'],args['angles'])) for point in world]
+                payload.update(assembly_arc=world,local_arc=local)
+                label = 'Assembly Context Arc' if len(anchors) == 1 else f'Context Arc · {name}'[:128]
+            elif isinstance(geometry,cad.Edge) and geometry.geom_type == cad.GeomType.LINE:
+                kind, method = 'spatial_sketch', CONTEXT_SEGMENT_METHOD
+                world = [list(geometry.position_at(parameter)) for parameter in (0.,1.)]
+                local = [list(_source_local(point,args['offset'],args['angles'])) for point in world]
+                payload.update(assembly_segment=world,local_segment=local)
+                label = 'Assembly Context Segment' if len(anchors) == 1 else f'Context Segment · {name}'[:128]
             else:
                 kind, method = 'datum_point', CONTEXT_POINT_METHOD
                 local = _source_local(geometry, args['offset'], args['angles'])
@@ -307,7 +689,7 @@ class ContextSession:
                 changes.append(step)
             else:
                 step = previous[anchor]
-                if step.kind != kind:
+                if step.kind != kind or step.parameters['method'] != method:
                     raise ValueError('The original assembly reference changed its geometry type.')
                 if payload != step.parameters:
                     step = replace(step, parameters=payload)
@@ -316,19 +698,25 @@ class ContextSession:
             local_geometry.append(local)
         if not changes:
             return None
-        updated = (self.source.replacing_many({step.id: step for step in changes}) if previous
-                   else self.source.inserting(len(self.source.features), changes))
-        ids = self.source.body_names[self.source.latest_solid_id]
+        updated = (source.replacing_many({step.id: step for step in changes}) if previous
+                   else source.inserting(len(source.features), changes))
+        ids = source.body_names[source.latest_solid_id]
         count = len(ids)
         if (any(step.id not in updated.results for step in ordered_steps)
-                or set(updated.blocked) - set(self.source.blocked)
-                or updated.latest_solid_id != self.source.latest_solid_id
+                or set(updated.blocked) - set(source.blocked)
+                or updated.latest_solid_id != source.latest_solid_id
+                or updated.latest_solid is not source.latest_solid
                 or updated.body_names[updated.latest_solid_id] != ids
-                or any(updated.body_material(i) != self.source.body_material(i) for i in range(count))):
+                or any(updated.body_material(i) != source.body_material(i) for i in range(count))):
             raise ValueError('The updated context would break source geometry or change a source body identity.')
         has_plane = any(step.kind == 'datum_plane' for step in ordered_steps)
         has_axis = any(step.kind == 'datum_axis' for step in ordered_steps)
-        version = (CONTEXT_AXIS_ARCHIVE if has_axis else CONTEXT_PLANE_ARCHIVE if has_plane
+        has_segment = any(step.parameters['method'] == CONTEXT_SEGMENT_METHOD for step in ordered_steps)
+        has_arc = any(step.parameters['method'] == CONTEXT_ARC_METHOD for step in ordered_steps)
+        has_circle = any(step.parameters['method'] == CONTEXT_CIRCLE_METHOD for step in ordered_steps)
+        version = (CONTEXT_CIRCLE_ARCHIVE if has_circle else CONTEXT_ARC_ARCHIVE if has_arc else
+                   CONTEXT_SEGMENT_ARCHIVE if has_segment else
+                   CONTEXT_AXIS_ARCHIVE if has_axis else CONTEXT_PLANE_ARCHIVE if has_plane
                    else MULTI_CONTEXT_ARCHIVE if len(ordered_steps) > 1 else 69)
         data = repack_editable_snapshot(self.source_data, self.source, updated, version=version)
         revision = revision_from_graph(self.path.name, data, updated)
@@ -375,9 +763,7 @@ def begin_context(parent, key, selected, assembly_path=None, *, refresh=False):
 
     saved = _active_external(parent, key)
     path, stamp, _, graph, units, data = read_pinned_source(parent, key, selected, assembly_path)
-    methods = {'datum_point': CONTEXT_POINT_METHOD, 'datum_plane': CONTEXT_PLANE_METHOD, 'datum_axis': CONTEXT_AXIS_METHOD}
-    existing = [item for item in graph.features if item.kind in methods
-                and item.parameters.get('method') == methods[item.kind]]
+    existing = [item for item in graph.features if is_context_feature(item)]
     if existing:
         if (not 1 <= len(existing) <= MAX_CONTEXT_POINTS
                 or len({step.parameters['anchor'] for step in existing}) != len(existing)

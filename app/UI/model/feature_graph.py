@@ -196,11 +196,14 @@ def feature_dependencies(feature):
     if isinstance(base := args.get('base_id'), str):
         dependencies.add(base)
     if feature.kind in ('datum_plane','datum_axis','datum_point'):
-        from UI.model.component_datum_scope import read_datum_scope,COMPONENT_LOCAL_DATUM
+        from UI.model.component_datum_scope import read_datum_scope,COMPONENT_LOCAL_DATUM,FRAME_PARENT_PATH
         if (scope:=read_datum_scope(args)) is not None:
             dependencies.add(scope[0])
         if args.get('method')==COMPONENT_LOCAL_DATUM and isinstance(witness:=args.get('frame_witness'),str):
             dependencies.add(witness)
+            if isinstance(path:=args.get(FRAME_PARENT_PATH),list):
+                dependencies.update(pair[0] for pair in path if isinstance(pair,list) and len(pair)==2
+                                    and isinstance(pair[0],str))
     if feature.kind=='revolve':
         from UI.model.component_revolve_scope import COMPONENT_REVOLVE_SCOPE
         if isinstance(scope:=args.get(COMPONENT_REVOLVE_SCOPE),dict) and isinstance(scope.get('component'),str):
@@ -310,11 +313,14 @@ def feature_dependencies(feature):
         if scope := read_sketch_scope(args):
             dependencies.add(scope[0])
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
-        dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
-                            and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
+        from UI.model.sketch_component_origin import KIND, origin_dependency_ids
+        dependencies.update(dep for link in args['links'] if isinstance(link, dict) and link.get('kind') == KIND
+                            for dep in origin_dependency_ids(link))
         dependencies.update(target['feature_id'] for link in args['links'] if isinstance(link, dict)
                             and isinstance(target := (link.get('target_sketch') or link.get('target_face')), dict)
                             and isinstance(target.get('feature_id'), str))
+        from UI.model.sketch_projection_direction import projection_direction_dependency
+        dependencies.update(axis for link in args['links'] if (axis := projection_direction_dependency(link)))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
     if feature.kind == 'patch_rectangular_bezier_rail':
@@ -564,6 +570,16 @@ class FeatureGraph:
 
     def feature_step(self, feature_id):
         return deepcopy(next((feature for feature in self._features if feature.id == feature_id), None))
+
+    def feature_precedes(self, earlier_id, later_id):
+        """Check Timeline order without copying feature parameters for a viewport pick."""
+        seen = False
+        for step in self._features:
+            if step.id == later_id:
+                return seen
+            if step.id == earlier_id:
+                seen = True
+        return False
 
     def construction_method(self, feature_id):
         feature = next((item for item in self._features if item.id == feature_id), None)
@@ -2079,6 +2095,15 @@ class FeatureGraph:
                     if width <= 0 or height <= 0:
                         raise ValueError('Sketch dimensions must be positive.')
                     result = cad.Face.make_rect(width, height, source)
+                elif feature.kind == 'spatial_sketch' and args.get('method') == 'assembly_context_circle':
+                    from UI.model.assembly_context import replay_context_circle
+                    result = replay_context_circle(feature)
+                elif feature.kind == 'spatial_sketch' and args.get('method') == 'assembly_context_arc':
+                    from UI.model.assembly_context import replay_context_arc
+                    result = replay_context_arc(feature)
+                elif feature.kind == 'spatial_sketch' and args.get('method') == 'assembly_context_segment':
+                    from UI.model.assembly_context import replay_context_segment
+                    result = replay_context_segment(feature)
                 elif feature.kind == 'spatial_sketch':
                     from UI.model.spatial_sketch import build_spatial_sketch
                     ids = {ref['feature_id'] for ref in geometry_references(args)}
@@ -2109,15 +2134,21 @@ class FeatureGraph:
                     dependencies = {link['source_id'] for link in links}
                     dependencies.update(surface_projection_target_id(link) for link in links
                                         if link['operation'] == 'project_surface')
-                    dependencies.update(link['pose_source'] for link in links if link['kind'] == 'component_origin')
+                    from UI.model.sketch_projection_direction import (
+                        PROJECTION_DIRECTION_REFERENCE, projection_direction_dependency, resolve_projection_direction,
+                    )
+
+                    dependencies.update(axis for link in links if (axis := projection_direction_dependency(link)))
+                    from UI.model.sketch_component_origin import KIND as ORIGIN_KIND, ORIGIN_FRAME_MODELS, origin_dependency_ids
+                    dependencies.update(dep for link in links if link['kind'] == ORIGIN_KIND
+                                        for dep in origin_dependency_ids(link))
                     if feature.id in dependencies or (dependencies & all_ids) - seen:
                         raise ValueError('A sketch link points to a later feature or creates a cycle.')
                     inactive = {link['source_id'] for link in links
                                 if link['source_id'] in blocked and 'fallback' not in link}
-                    from UI.model.sketch_component_origin import ORIGIN_WITNESS
-                    inactive.update(source for link in links if link['kind'] == 'component_origin'
-                                    and link.get('pose_model') == ORIGIN_WITNESS
-                                    for source in (link['source_id'], link['pose_source']) if source in blocked)
+                    inactive.update(source for link in links if link['kind'] == ORIGIN_KIND
+                                    and link.get('pose_model') in ORIGIN_FRAME_MODELS
+                                    for source in {link['source_id'], *origin_dependency_ids(link)} if source in blocked)
                     if inactive:
                         blocked[feature.id] = f'Linked source {min(inactive)} is suppressed or blocked.'
                         continue
@@ -2133,7 +2164,7 @@ class FeatureGraph:
                             try:
                                 geometry = rebuild_surface_projection(
                                     link, results.get(source_id), results.get(target_id), body_names.get(target_id),
-                                    source_names=body_names.get(source_id))
+                                    source_names=body_names.get(source_id), direction_results=results, direction_body_names=body_names)
                             except SurfaceProjectionReferenceLost as exc:
                                 if 'fallback' not in link:
                                     raise
@@ -2156,6 +2187,9 @@ class FeatureGraph:
                                 link_issues.setdefault(feature.id, {})[link['id']] = str(exc)
                             else:
                                 link['fallback'] = freeze_sketch_geometry(geometry, source)
+                                if reference := link.get(PROJECTION_DIRECTION_REFERENCE):
+                                    # Retain the last vector that actually produced a valid projection.
+                                    link['vector'] = list(resolve_projection_direction(reference, results, body_names))
                             linked.append(geometry)
                             continue
                         if link['kind'] == 'component_origin':

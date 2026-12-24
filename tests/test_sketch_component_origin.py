@@ -28,9 +28,9 @@ class SketchComponentOriginTest(unittest.TestCase):
         sketch = Feature.create('Target sketch', 'planar_sketch', {'entities': []}, plane.id)
         graph = graph.inserting(len(graph.features), [active, plane, sketch])
         occurrence = active.parameters['occurrence_id']
-        self.assertFalse(origin_choices(graph, sketch.id, other.parameters['occurrence_id']))
+        self.assertEqual(list(origin_choices(graph, sketch.id, other.parameters['occurrence_id'])), [active.id])
         self.assertEqual(list(origin_choices(graph, sketch.id, occurrence)), [other.id])
-        self.assertFalse(origin_choices(graph, motion.id, occurrence))
+        self.assertEqual(origin_choices(graph, motion.id, occurrence)[other.id][3], (0., 0., 0.))
         manager, _ = viewport_fixture.SketchSceneConstraintsTest.viewport(self, sketch, graph)
         owner = owner_fixture.IndependentSketchProjectionTest.owner(self, manager)
         owner.window = QtWidgets.QMainWindow()

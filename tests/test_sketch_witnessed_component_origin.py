@@ -43,9 +43,9 @@ class WitnessedOriginLinkTest(TestCase):
         graph, joint = joined(base, moving, fixed)
         source_occ = source.parameters['occurrence_id']
         target_occ = target.parameters['occurrence_id']
-        self.assertNotIn(source.id, origin_choices(base, None, target_occ))
+        self.assertEqual(origin_choices(base, None, target_occ)[source.id][3], (0., 0., 0.))
         self.assertNotIn(source.id, origin_choices(graph, None, source_occ))
-        choice, = origin_choices(graph, None, target_occ, detailed=True).values()
+        choice = origin_choices(graph, None, target_occ, detailed=True)[source.id]
         label, occurrence, pose, xyz, mode = choice
         self.assertEqual((label, occurrence, pose, mode), ('Moving Holder', source_occ, joint.id, ORIGIN_WITNESS))
         link = make_origin_link(source.id, source_occ, pose, pose_model=mode)

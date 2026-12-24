@@ -16,12 +16,15 @@ import vtk
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from UI.main.appearance_dialog import ASSET_PREFIX, ASSET_ROLE, COLOR_MIME, DEFAULT_SWATCH, AppearanceDialog
+from UI.main.appearance_dialog import (
+    ASSET_PREFIX, ASSET_ROLE, BUILTIN_NAME_ROLE, COLOR_MIME, COLOR_ROLE, DEFAULT_SWATCH, AppearanceDialog,
+)
 from UI.main.appearance_favorites import FAVORITES_KEY
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
 from UI.main.body_coloring import COLOR_ARRAY, body_face_owners, configure_body_coloring
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
+from UI.main.shell_language import ShellLanguage
 from UI.model.ActionManager import ActionManager
 from UI.model.appearance_palette import edit_appearance_palette, remove_appearance_swatch, replace_applied_color
 from UI.model.body_appearance import resolve_body_styles
@@ -609,6 +612,45 @@ class AppearancePanelTest(unittest.TestCase):
         self.assertEqual(visible, ['Brass'])
         dialog.search.setText('unrecognized paint')
         self.assertFalse(dialog.empty_library.isHidden())
+        dialog.reject()
+
+    def test_builtin_swatch_search_is_bilingual_but_favorites_keep_canonical_name(self):
+        language = ShellLanguage(self.owner)
+        self.addCleanup(self.app.removeEventFilter, language)
+        language.locale = 'Russian'
+        self.owner.shell_language = language
+        case_settings = self.enterContext(tempfile.TemporaryDirectory())
+        self.owner.settings = QtCore.QSettings(str(Path(case_settings, 'appearance.ini')), QtCore.QSettings.IniFormat)
+        dialog = self.open({('body', 0)})
+        for query in ('металл латунь', 'metal brass', 'metal латунь', '#bf9e59'):
+            with self.subTest(query=query):
+                dialog.search.setText(query)
+                match, = [dialog.library.item(i) for i in range(dialog.library.count())
+                          if not dialog.library.item(i).isHidden()]
+                self.assertEqual(match.text(), 'Латунь')
+                self.assertEqual(match.data(COLOR_ROLE), '#bf9e59')
+                self.assertEqual(match.data(BUILTIN_NAME_ROLE), 'Brass')
+        chosen = []
+
+        def favorite():
+            menu = self.app.activePopupWidget()
+            if not isinstance(menu, QtWidgets.QMenu):
+                return
+            try:
+                action = next((action for action in menu.actions()
+                               if action.text() in ('Copy to Favorites', 'Копировать в избранное')), None)
+                if action is not None:
+                    chosen.append(action.text())
+                    action.trigger()
+            finally:
+                menu.close()
+
+        with patch.object(dialog.library, 'itemAt', return_value=match):
+            QtCore.QTimer.singleShot(0, favorite)
+            dialog._show_swatch_menu(QtCore.QPoint(), library=True)
+        self.assertEqual(len(chosen), 1)
+        self.assertEqual(dialog.favorites.load(), [{'name': 'Brass', 'color': '#bf9e59'}])
+        self.owner.settings.sync()
         dialog.reject()
 
     def test_custom_appearance_menu_and_checked_opacity_follow_multiselection(self):

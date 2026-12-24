@@ -8878,7 +8878,9 @@ class LayoutManager:
         self.sketch_precision = SketchPrecisionEditor(self.plotter, self.finish_sketch_interaction, self.cancel_selection)
         from UI.main.sketch_polygon_sides import SketchPolygonSides
         self.sketch_polygon_sides = SketchPolygonSides(self.plotter)
-        self.sketch_dimension_editor = SketchDimensionEditor(self.plotter)
+        self.sketch_dimension_editor = SketchDimensionEditor(
+            self.plotter, translate=lambda phrase: self.shell_language.text(phrase)
+            if getattr(self, "shell_language", None) is not None else phrase)
         self.sketch_snap_hint = SketchSnapHint(self.plotter)
         self.operation_panel = OperationPanel(self.viewport)
         panel_layout = QtWidgets.QVBoxLayout(self.operation_panel)
@@ -9795,7 +9797,12 @@ class LayoutManager:
         manager.install_parametric_graph(candidate, allow_empty=True)
 
     def open_spatial_sketch(self, feature=None):
+        from UI.model.assembly_context import CONTEXT_CURVE_METHODS
+
         manager = self.action_manager
+        if feature is not None and feature.parameters.get('method') in CONTEXT_CURVE_METHODS:
+            self.report_status('Refresh this assembly context curve from its source assembly.')
+            return
         if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             self.report_status('Finish the active sketch before opening a 3D sketch.')
             return
@@ -11141,7 +11148,7 @@ class LayoutManager:
             return False
 
     def manage_materials(self):
-        from UI.main.material_component_drop import MaterialBrowserDrop
+        from UI.main.material_component_drop import MaterialBrowserDrop, MaterialViewportTarget
         from UI.main.material_library_dialog import MaterialLibraryDialog
         from UI.main.panel_inputs import PanelInputs, run_viewport_tool
         from UI.model.component_material import component_material_target
@@ -11194,8 +11201,14 @@ class LayoutManager:
         if (active is None and part is not None and browser is not None and isinstance(bridge, PanelInputs)
                 and self._direct_model_allowed()
                 and any(key[0] in ('body', 'component') and can_target(key) for key in browser.object_rows)):
-            binding = MaterialBrowserDrop(browser, dialog, can_target)
-            dialog.table.setToolTip(translate('Drag a material onto a body or component in the Browser to review the assignment.'))
+            scene_target = (MaterialViewportTarget(self,manager,browser)
+                            if getattr(self,'scene_selection',None) is not None and getattr(manager,'plotter',None) is not None
+                            else None)
+            binding = MaterialBrowserDrop(browser, dialog, can_target, scene_target=scene_target)
+            tooltip = ('Drag a material onto a visible solid, or onto a body or component in the Browser.'
+                       if scene_target is not None else
+                       'Drag a material onto a body or component in the Browser to review the assignment.')
+            dialog.table.setToolTip(translate(tooltip))
         try:
             accepted = run_viewport_tool(self, dialog) == QtWidgets.QDialog.Accepted
             dropped = dialog.material_drop
@@ -12507,7 +12520,8 @@ class LayoutManager:
             if current():
                 manager.set_history_selection([('link', identifier) for identifier in identifiers])
 
-        dialog = LostProjectionDialog(rows, self.window, highlight)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        dialog = LostProjectionDialog(rows, self.window, highlight, translate=translate)
         for i, row in enumerate(rows):
             if row.identifier == initial_id:
                 dialog.table.setCurrentItem(dialog.table.topLevelItem(i), 0, QtCore.QItemSelectionModel.ClearAndSelect)
@@ -12523,6 +12537,39 @@ class LayoutManager:
             return False
         count = len(identifiers)
         try:
+            if action == 'repair_direction':
+                from UI.main.sketch_projection_direction_repair import SketchProjectionDirectionRepair
+
+                editor = SketchProjectionDirectionRepair(manager, graph, sketch_id, identifiers, self.window, translate)
+                try:
+                    approved = self.panel_inputs.exec_dialog(editor) == QtWidgets.QDialog.Accepted
+                    candidate = editor.candidate if approved and current() and editor.current() else None
+                finally:
+                    editor.clear_preview()
+                    editor.deleteLater()
+                if candidate is None:
+                    return False
+                manager.record_sketch_constraint_change(candidate)
+                manager.history_edit_graph = candidate
+                manager.history_selection = None
+                manager.render_history_sketch()
+                self.report_status(translate('Projection direction repaired. Source curves and faces were kept.'))
+                return True
+            if action == 'relink_group':
+                from UI.main.sketch_group_relink_panel import SketchGroupRelinkPanel
+                from UI.model.sketch_group_relink_session import SketchGroupRelinkSession
+
+                session = SketchGroupRelinkSession(manager, identifiers, translate)
+                try:
+                    panel = SketchGroupRelinkPanel(session, self.stop_sketch_modifier, self.plotter.setFocus, translate)
+                    manager.sketch_modifier = session
+                    self.show_sketch_modifier_panel(panel)
+                except Exception:
+                    session.close()
+                    if manager.sketch_modifier is session:
+                        manager.sketch_modifier = None
+                    raise
+                return True
             if action == 'relink':
                 identifier, = identifiers
                 row = next(item for item in rows if item.identifier == identifier)
@@ -12605,7 +12652,8 @@ class LayoutManager:
             QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
     def project_sketch_component_origin(self):
-        from UI.model.sketch_component_origin import origin_choices
+        from UI.main.sketch_origin_preview import SketchOriginPreview, preview_plane
+        from UI.model.sketch_component_origin import LINKED_ORIGIN_WITNESS, SHARED_ROOT_ORIGIN_WITNESS, origin_choices
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         manager = self.action_manager
@@ -12616,21 +12664,41 @@ class LayoutManager:
         key = manager.history_edit_id
         graph = manager.history_edit_graph if key is not None else manager.parametric_graph
         active = manager.active_component_occurrence
-        choices = origin_choices(graph, key, active)
+        choices = origin_choices(graph, key, active, detailed=True)
         if not choices:
-            self.report_status(tr('No other independently placed component is available before this sketch.'))
+            self.report_status(tr('No other component origin is available before this sketch.'))
             return False
-        labels = {f'{i}. {choice[0]} · ({", ".join(f"{n:.3f}" for n in choice[3])})': source
-                  for i, (source, choice) in enumerate(choices.items(), 1)}
-        choice, accepted = self.panel_inputs.getItem(self.window, tr('Project Component Origin…'),
-                                                      tr('Select a component origin (world XYZ, mm).'),
-                                                      list(labels), 0, False)
+        labels = {}
+        for i, (source, choice) in enumerate(choices.items(), 1):
+            name = choice[0]
+            if choice[4] == LINKED_ORIGIN_WITNESS:
+                name += f" ({tr('Linked occurrence')})"
+            elif choice[4] == SHARED_ROOT_ORIGIN_WITNESS:
+                name += f" ({tr('Original occurrence')})"
+            xyz = ', '.join(f'{n:.3f}' for n in choice[3])
+            labels[f'{i}. {name} · ({xyz})'] = source
+        def current():
+            return (self.action_manager is manager and manager.sketch_editing
+                    and manager.history_edit_id == key and manager.active_component_occurrence == active
+                    and (manager.history_edit_graph if key is not None else manager.parametric_graph) is graph)
+
+        preview = SketchOriginPreview(manager, preview_plane(manager, graph, key))
+
+        def highlight(label):
+            source = labels.get(label)
+            preview.show(choices[source][3] if source is not None and current() else None)
+
+        try:
+            choice, accepted = self.panel_inputs.getItem(
+                self.window, tr('Project Component Origin…'),
+                tr('Select a component origin (world XYZ, mm).') + '\n'
+                + tr('Gold: component origin. Teal: point on the sketch.'),
+                list(labels), 0, False, on_current=highlight)
+        finally:
+            preview.close()
         if not accepted or choice not in labels:
             return False
-        if (self.action_manager is not manager or not manager.sketch_editing
-                or manager.history_edit_id != key or manager.active_component_occurrence != active
-                or (manager.history_edit_graph if key is not None else manager.parametric_graph) is not graph
-                or origin_choices(graph, key, active) != choices):
+        if not current() or origin_choices(graph, key, active, detailed=True) != choices:
             self.report_status(tr('The selected component origin has changed.'))
             return False
         source = labels[choice]
@@ -12654,7 +12722,7 @@ class LayoutManager:
 
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
-        from UI.model.exact_affine_sketch_section import EXACT_AFFINE_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION
+        from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES, EXACT_STATION_SKETCH_MODES
         from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
@@ -12766,6 +12834,7 @@ class LayoutManager:
             if target_id is None or not current():
                 return False
 
+            direction_reference = None
             apply = 'Relink' if original else 'Apply Intersection' if intersection or sketch_pair or face_pair else 'Apply Projection'
             panel = SketchModifierPanel(title, tr(apply), self.stop_sketch_modifier)
             panel.done_button.setText(tr('Done'))
@@ -12809,7 +12878,8 @@ class LayoutManager:
                 def settings():
                     if original_mode in SPLINE_SPLINE_SECTION_MODES or exact_both is not None and exact_both.isChecked():
                         return 'intersection_exact_spline_spline', None
-                    if original_mode == EXACT_EXTRUDED_FACE_SECTION or exact_extruded is not None and exact_extruded.isChecked():
+                    if (original_mode in EXACT_STATION_EXTRUDED_MODES
+                            or exact_extruded is not None and exact_extruded.isChecked()):
                         return 'intersection_exact_extruded_pair', None
                     enabled = original_mode in EXACT_SPLINE_FACE_PAIR_MODES or exact is not None and exact.isChecked()
                     return ('intersection_exact_spline_pair' if enabled else 'intersection_group'), None
@@ -12826,7 +12896,7 @@ class LayoutManager:
                     all_segments.toggled.connect(panel.refresh)
                     exact = QtWidgets.QCheckBox(tr('Exact shared-station sketch intersection'))
                     exact.setObjectName('sketchIntersectionExactAffine')
-                    exact.setToolTip(tr('Use two curves with matching monotone stations, or independent ranges with linear station progression.'))
+                    exact.setToolTip(tr('Use matching monotone stations, or let a linear station law follow a monotone native spline.'))
                     panel.form.addRow(exact)
                     exact.toggled.connect(lambda active: all_segments.setEnabled(not active))
                     exact.toggled.connect(panel.refresh)
@@ -12835,7 +12905,7 @@ class LayoutManager:
                     if original is None:
                         return ('intersection_exact_affine_sketch' if exact.isChecked() else
                                 'intersection_group' if all_segments.isChecked() else 'intersection_sketches'), None
-                    if original_mode == EXACT_AFFINE_SKETCH_SECTION:
+                    if original_mode in EXACT_STATION_SKETCH_MODES:
                         return 'intersection_exact_affine_sketch', None
                     return 'intersection_group' if original_mode in SECTION_GROUP_MODES else 'intersection_sketches', None
             elif original:
@@ -12875,7 +12945,21 @@ class LayoutManager:
                 combo.setObjectName('sketchSurfaceProjectionDirection')
                 combo.setToolTip(tr('For a toroidal face, choose Closest Point.'))
                 panel.label_field(tr('Direction'), combo)
-                fields = tuple(panel.number(tr(f'World {axis}'), value, -1000000., 1000000.)
+                from UI.main.sketch_projection_vector_source import SketchProjectionVectorSource
+                from UI.model.sketch_projection_direction import construction_projection_directions
+
+                vector_source = SketchProjectionVectorSource(construction_projection_directions(graph, edit_id),
+                    lambda: manager.history_edit_graph if manager.history_edit_id is not None else manager.parametric_graph, tr)
+                panel.form.addRow(vector_source)
+                vector_arrow = QtWidgets.QCheckBox(tr('Show World Direction Arrow'))
+                vector_arrow.setObjectName('sketchProjectionShowVectorArrow')
+                vector_arrow.setToolTip(tr('Show the actual projection direction at the selected source curve.'))
+                panel.form.addRow(vector_arrow)
+                vector_arrow.toggled.connect(lambda enabled: panel.session.set_vector_arrow(enabled)
+                                              if panel.session is not None else None)
+                direction_reference = vector_source.reference
+
+                fields = tuple(panel.number(tr(f'World {axis}'), value, -1000000., 1000000., decimals=12)
                                for axis, value in zip('XYZ', (0., 0., -1.)))
 
                 guides = QtWidgets.QCheckBox(tr('Show closest endpoint guides'))
@@ -12886,28 +12970,98 @@ class LayoutManager:
                                        if panel.session is not None else None)
 
                 def mode_changed():
+                    along_vector = combo.currentData() == 'vector'
+                    if not along_vector and panel.session is not None:
+                        panel.session.cancel_model_direction_pick()
+                    panel.form.setRowVisible(vector_source, along_vector)
+                    panel.form.setRowVisible(vector_arrow, along_vector)
+                    manual = along_vector and vector_source.reference() is None
                     for field in fields:
-                        vector_active = combo.currentData() == 'vector'
-                        field.setEnabled(vector_active)
-                        panel.form.setRowVisible(field, vector_active)
+                        field.setEnabled(manual)
+                        panel.form.setRowVisible(field, manual)
                     guides.setEnabled(combo.currentData() == 'closest')
                     panel.form.setRowVisible(guides, combo.currentData() == 'closest')
                     panel.refresh()
 
                 combo.currentIndexChanged.connect(mode_changed)
+                vector_source.changed.connect(mode_changed)
+
+                def copy_world_xyz(values):
+                    for field, value in zip(fields, values, strict=True):
+                        with QtCore.QSignalBlocker(field):
+                            field.setValue(value)
+                    vector_source.feature.setCurrentIndex(0)
+                    mode_changed()
+
+                vector_source.use_xyz.connect(copy_world_xyz)
+
+                def pick_model_direction(identifier, kind):
+                    if panel.session is not None and panel.session.start_model_direction_pick(
+                            identifier, kind, vector_source.accept_model_pick, vector_source.set_pick_active):
+                        self.plotter.setFocus()
+
+                vector_source.pick_requested.connect(pick_model_direction)
+                vector_source.pick_cancelled.connect(lambda: panel.session.cancel_model_direction_pick()
+                                                     if panel.session is not None else None)
                 mode_changed()
 
                 def settings():
                     mode = combo.currentData()
                     return mode, tuple(field.value() for field in fields) if mode == 'vector' else None
 
+            target_catalog, target_picker = {}, None
+            if original is None and not (intersection or sketch_pair or face_pair):
+                target_catalog = {step.id: step.name for step in manager.sketch_link_sources('projection_face')
+                                  if step.id in valid_targets}
             if original is None and not sketch_pair and not face_pair:
                 multiple = QtWidgets.QCheckBox(tr('Select multiple target faces'))
                 multiple.setObjectName('sketchProjectionMultipleFaces')
-                multiple.setToolTip(tr('Click faces on the same target to add or remove them. Apply saves all curves together.'))
+                multiple.setToolTip(tr('Choose faces on any eligible target feature. Apply saves all curves together.')
+                                    if len(target_catalog) > 1 else
+                                    tr('Click faces on the same target to add or remove them. Apply saves all curves together.'))
                 panel.form.addRow(multiple)
                 multiple.toggled.connect(lambda enabled: panel.session.set_multiple_faces(enabled)
                                          if panel.session is not None else None)
+                if len(target_catalog) > 1:
+                    from UI.main.sketch_projection_targets import SketchProjectionTargets
+                    target_picker = SketchProjectionTargets(target_catalog, target_id, tr, getattr(self.plotter, 'setFocus', None))
+                    panel.form.addRow(target_picker)
+                    panel.form.setRowVisible(target_picker, False)
+                    multiple.toggled.connect(lambda enabled: panel.form.setRowVisible(target_picker, enabled))
+            if original is None and not (intersection or sketch_pair or face_pair):
+                multiple_sources = QtWidgets.QCheckBox(tr('Select multiple source curves'))
+                multiple_sources.setObjectName('sketchProjectionMultipleSources')
+                panel.form.addRow(multiple_sources)
+                destination = QtWidgets.QPushButton(tr('Choose target faces'))
+                destination.setObjectName('sketchProjectionChooseTargetFaces')
+                panel.form.addRow(destination)
+                destination.setVisible(False)
+                destination.clicked.connect(lambda: panel.call('finish_source_selection'))
+                multiple_sources.toggled.connect(destination.setVisible)
+                multiple_sources.toggled.connect(lambda checked: panel.session.set_multiple_sources(checked)
+                                                if panel.session is not None else None)
+            if original is None and not (intersection or sketch_pair or face_pair):
+                keep_projection = QtWidgets.QCheckBox(tr('Projection Link'))
+                keep_projection.setObjectName('sketchSurfaceProjectionLink')
+                keep_projection.setChecked(True)
+                keep_projection.setToolTip(tr('Keep the projection associative, or turn this off to retain exact independent curves.'))
+                panel.form.addRow(keep_projection)
+
+                def update_projection_link(enabled):
+                    if panel.session is not None and panel.session.set_projection_link(enabled):
+                        panel.apply_button.setText(tr('Apply Projection' if enabled else 'Keep Independent Curves'))
+
+                keep_projection.toggled.connect(update_projection_link)
+            pair_review = None
+            if original is None and not (intersection or sketch_pair or face_pair):
+                from UI.main.sketch_projection_pair_review import SketchProjectionPairReview
+                pair_review = SketchProjectionPairReview(target_catalog, tr, panel)
+                review_pairs = QtWidgets.QCheckBox(tr('Review Curve and Face Pairs'))
+                review_pairs.setObjectName('sketchProjectionReviewPairs')
+                review_pairs.setToolTip(tr('All pairs are included unless you explicitly uncheck them.'))
+                review_pairs.toggled.connect(pair_review.set_show_all)
+                panel.form.addRow(review_pairs)
+                panel.form.addRow(pair_review)
             from UI.main.sketch_intersection_review import SketchIntersectionReview
 
             review = SketchIntersectionReview(tr, panel, projected=not (intersection or sketch_pair or face_pair))
@@ -12916,7 +13070,12 @@ class LayoutManager:
                                    'Reselect Both Curves' if sketch_pair else 'Reselect Curve and Face'), 'reset_selection')
             manager.start_sketch_surface_projection(source_id, target_id, settings,
                                                     repair_id=repair_id, sketch_pair=sketch_pair, face_pair=face_pair,
-                                                    translate=tr)
+                                                    translate=tr, target_catalog=target_catalog,
+                                                    direction_reference=direction_reference)
+            if target_picker is not None:
+                target_picker.attach(manager.sketch_modifier)
+            if pair_review is not None:
+                pair_review.attach(manager.sketch_modifier)
             review.attach(manager.sketch_modifier)
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))

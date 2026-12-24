@@ -1,0 +1,91 @@
+"""Read-only source and support restrictions from an archived projection."""
+from dataclasses import dataclass
+from functools import cached_property
+
+from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES, EXACT_STATION_SKETCH_MODES
+from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+from UI.model.project_to_surface import (
+    CURTAIN_GROUP_MODES, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, FACE_PAIR_MODES,
+    INTERSECTION_MODES, SECTION_GROUP_MODES, SKETCH_PAIR_MODES,
+)
+from UI.model.sketch_projection_support import projection_support_faces
+from UI.model.sketch_surface_projection_session import available_projection_curves
+
+
+def _native_geometry(reference):
+    return reference.get('local', reference)['geometry']
+
+
+@dataclass(frozen=True)
+class GroupSurfaceRepairPlan:
+    archived: dict
+
+    @cached_property
+    def mode(self):
+        return self.archived['direction_mode']
+
+    @property
+    def sketch_pair(self):
+        return self.mode in SKETCH_PAIR_MODES
+
+    @property
+    def face_pair(self):
+        return self.mode in FACE_PAIR_MODES
+
+    @property
+    def source_kind(self):
+        return 'projection_face' if self.face_pair else 'sketch_curve'
+
+    @property
+    def target_kind(self):
+        return 'sketch_curve' if self.sketch_pair else 'projection_face'
+
+    @cached_property
+    def face_kinds(self):
+        if self.sketch_pair:
+            return None, None
+        if self.face_pair:
+            return tuple(_native_geometry(self.archived[field]) for field in ('source_face', 'target_face'))
+        return None, _native_geometry(self.archived['target_face'])
+
+    @cached_property
+    def settings(self):
+        mode = self.mode
+        if mode in SPLINE_SPLINE_SECTION_MODES:
+            fixed = 'intersection_exact_spline_spline'
+        elif mode in EXACT_STATION_EXTRUDED_MODES:
+            fixed = 'intersection_exact_extruded_pair'
+        elif mode in EXACT_SPLINE_FACE_PAIR_MODES:
+            fixed = 'intersection_exact_spline_pair'
+        elif mode in EXACT_STATION_SKETCH_MODES:
+            fixed = 'intersection_exact_affine_sketch'
+        elif mode in EXACT_SPLINE_SECTION_MODES:
+            fixed = 'intersection_exact_spline'
+        elif mode in (*CURTAIN_GROUP_MODES, *FACE_PAIR_MODES, *SKETCH_PAIR_MODES) and mode in SECTION_GROUP_MODES:
+            fixed = 'intersection_group'
+        elif mode.startswith('closest'):
+            fixed = 'closest'
+        else:
+            raise ValueError('That archived surface projection cannot be staged in a group.')
+        return fixed, None
+
+    @property
+    def section(self):
+        return self.mode in INTERSECTION_MODES
+
+    def allowed(self, graph, step, *, target):
+        result = graph.results[step.id]
+        native_type = self.face_kinds[target]
+        if native_type is not None:
+            return any(face.geom_type.name == native_type for face in projection_support_faces(result))
+        if self.sketch_pair and getattr(result, 'plane', None) is None:
+            return False
+        return bool(available_projection_curves(result, None if target else self.mode))
+
+    def allows_pair(self, graph, source_id, target_id):
+        if source_id == target_id:
+            return False
+        if not self.sketch_pair:
+            return True
+        first, second = (getattr(graph.results.get(key), 'plane', None) for key in (source_id, target_id))
+        return first is not None and second is not None and first.z_dir.cross(second.z_dir).length >= .01

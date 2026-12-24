@@ -64,7 +64,9 @@ from UI.model.sketch_intersection_groups import (
     has_native_planar_topology, has_nested_section_topology,
 )
 from UI.model.sketch_spline_meridian_closest import (
+    EQUATORIAL_SECTOR_ARCHIVE, EQUATORIAL_SECTOR_MODES,
     MERIDIAN_SPLINE_ARCHIVE, MERIDIAN_SPLINE_MODES, PARALLEL_SPLINE_ARCHIVE, PARALLEL_SPLINE_MODES,
+    SECTOR_SPLINE_ARCHIVE, SECTOR_SPLINE_MODES,
 )
 from UI.model.sketch_trimmed_round_closest import NEW_ROUND_PATCH_ARCHIVE_MODES, ROUND_PATCH_PROJECTION_VERSION
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
@@ -94,10 +96,18 @@ from UI.model.shell_region_bookmark import (
 )
 from UI.model.component_opacity import COMPONENT_OPACITY_ARCHIVE_VERSION, validate_component_opacities
 from UI.model.component_origin_frame import COMPONENT_ORIGIN_ARCHIVE_VERSION, validate_component_origins
-from UI.model.sketch_component_origin import ORIGIN_WITNESS, ORIGIN_WITNESS_ARCHIVE
+from UI.model.sketch_component_origin import (
+    LINKED_ORIGIN_ARCHIVE, LINKED_ORIGIN_WITNESS, NESTED_ORIGIN_ARCHIVE, NESTED_ORIGIN_WITNESS,
+    ORIGIN_WITNESS, ORIGIN_WITNESS_ARCHIVE, SHARED_ROOT_ORIGIN_ARCHIVE, SHARED_ROOT_ORIGIN_WITNESS,
+)
 from UI.model.sketch_projection_support import SURFACE_SUPPORT_PROJECTION_ARCHIVE, SURFACE_SUPPORT_REFERENCE
 from UI.model.sketch_rectangle_closest import PLANAR_RECTANGLE_CLOSEST, PLANAR_RECTANGLE_CLOSEST_ARCHIVE
 from UI.model.sketch_disk_closest import PLANAR_DISK_CLOSEST, PLANAR_DISK_CLOSEST_ARCHIVE
+from UI.model.sketch_elliptic_disk_closest import (
+    PLANAR_ELLIPTIC_DISK_CLOSEST,PLANAR_ELLIPTIC_DISK_ARCHIVE,
+    PLANAR_ELLIPTIC_OPENINGS_CLOSEST,PLANAR_ELLIPTIC_OPENINGS_ARCHIVE,
+    PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST,PLANAR_ELLIPTIC_CONIC_OPENINGS_ARCHIVE,
+)
 from UI.model.sketch_convex_closest import PLANAR_CONVEX_CLOSEST, PLANAR_CONVEX_CLOSEST_ARCHIVE
 from UI.model.sketch_conic_polygon_closest import PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_CONVEX_ARCHIVE
 from UI.model.sketch_conic_pierced_region import PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_PIERCED_ARCHIVE
@@ -239,7 +249,10 @@ from UI.model.spline_iso_vector import (
     CONIC_OPENING_SPLIT_CHARTS, CONIC_SPLINE_OPENINGS_ARCHIVE, CONIC_SPLINE_SPLIT, CONIC_SPLINE_SPLIT_ARCHIVE,
     CURVES_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_SPLIT, WEIGHTED_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT_ARCHIVE,
 )
-from UI.model.component_datum_scope import COMPONENT_DATUM_ARCHIVE,component_datum_archive_used
+from UI.model.component_datum_scope import (
+    COMPONENT_DATUM_ARCHIVE, NESTED_COMPONENT_DATUM_ARCHIVE, component_datum_archive_used,
+    nested_component_datum_archive_used,
+)
 from UI.model.sweep_guide_certificate import CERTIFIED_GUIDE_SURFACE, exact_guide_ref
 from UI.model.sweep_interior_guide import INTERIOR_GUIDE_ARCHIVE,interior_guide_archive_used
 from UI.model.sweep_round_guide_path import ROUND_GUIDE_PATH_ARCHIVE, round_guide_path_archive_used
@@ -971,6 +984,11 @@ def _uses_placed_primitive(manifest):
 from UI.model.exact_spline_section import EXACT_SPLINE_CURTAIN_ARCHIVE, EXACT_SPLINE_CURTAIN_MODES
 from UI.model.exact_affine_sketch_section import (
     EXACT_AFFINE_SKETCH_SECTION, EXACT_AFFINE_SKETCH_SECTION_ARCHIVE,
+    EXACT_COMPOSED_SKETCH_SECTION, EXACT_COMPOSED_SKETCH_SECTION_ARCHIVE,
+    EXACT_REDUCED_SKETCH_SECTION, EXACT_REDUCED_SKETCH_SECTION_ARCHIVE,
+    EXACT_COMPOSED_EXTRUDED_SECTION, EXACT_COMPOSED_EXTRUDED_SECTION_ARCHIVE,
+    EXACT_NATIVE_CHART_EXTRUDED_SECTION, EXACT_NATIVE_CHART_EXTRUDED_ARCHIVE,
+    EXACT_REDUCED_EXTRUDED_SECTION, EXACT_REDUCED_EXTRUDED_SECTION_ARCHIVE,
     EXACT_EXTRUDED_FACE_SECTION, EXACT_EXTRUDED_FACE_SECTION_ARCHIVE,
 )
 from UI.model.exact_spline_plane_section import (
@@ -1015,6 +1033,9 @@ _PROJECTION_ARCHIVE_MODES = (
     (GENERATED_SECTION_ARCHIVE, GENERATED_SECTION_MODES),
     (PLANAR_RECTANGLE_CLOSEST_ARCHIVE, (PLANAR_RECTANGLE_CLOSEST,)),
     (PLANAR_DISK_CLOSEST_ARCHIVE, (PLANAR_DISK_CLOSEST,)),
+    (PLANAR_ELLIPTIC_DISK_ARCHIVE, (PLANAR_ELLIPTIC_DISK_CLOSEST,)),
+    (PLANAR_ELLIPTIC_OPENINGS_ARCHIVE, (PLANAR_ELLIPTIC_OPENINGS_CLOSEST,)),
+    (PLANAR_ELLIPTIC_CONIC_OPENINGS_ARCHIVE, (PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST,)),
     (PLANAR_CONVEX_CLOSEST_ARCHIVE, (PLANAR_CONVEX_CLOSEST,)),
     (PLANAR_CONIC_CONVEX_ARCHIVE,(PLANAR_CONIC_CONVEX_CLOSEST,)),
     (PLANAR_CONIC_REGION_ARCHIVE,(PLANAR_CONIC_REGION_CLOSEST,)),
@@ -1028,6 +1049,8 @@ _PROJECTION_ARCHIVE_MODES = (
     (PLANAR_SPLINE_ROUND_ARCHIVE,PLANAR_SPLINE_ROUND_MODES),
     (SPLINE_CYLINDER_ARCHIVE,(SPLINE_CYLINDER_CLOSEST,)),
     (MERIDIAN_SPLINE_ARCHIVE, MERIDIAN_SPLINE_MODES),
+    (SECTOR_SPLINE_ARCHIVE, SECTOR_SPLINE_MODES),
+    (EQUATORIAL_SECTOR_ARCHIVE, EQUATORIAL_SECTOR_MODES),
     (PARALLEL_SPLINE_ARCHIVE, PARALLEL_SPLINE_MODES),
     (PLANAR_POLYGON_CLOSEST_ARCHIVE, (PLANAR_POLYGON_CLOSEST,)),
     (PLANAR_ANNULUS_CLOSEST_ARCHIVE, (PLANAR_ANNULUS_CLOSEST,)),
@@ -1043,7 +1066,12 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_SPLINE_FACE_PAIR_ARCHIVE, EXACT_SPLINE_CONVEX_PAIR_MODES),
     (EXACT_SPLINE_REGION_PAIR_ARCHIVE, EXACT_SPLINE_REGION_PAIR_MODES),
     (EXACT_AFFINE_SKETCH_SECTION_ARCHIVE, (EXACT_AFFINE_SKETCH_SECTION,)),
+    (EXACT_COMPOSED_SKETCH_SECTION_ARCHIVE, (EXACT_COMPOSED_SKETCH_SECTION,)),
+    (EXACT_REDUCED_SKETCH_SECTION_ARCHIVE, (EXACT_REDUCED_SKETCH_SECTION,)),
     (EXACT_EXTRUDED_FACE_SECTION_ARCHIVE, (EXACT_EXTRUDED_FACE_SECTION,)),
+    (EXACT_COMPOSED_EXTRUDED_SECTION_ARCHIVE, (EXACT_COMPOSED_EXTRUDED_SECTION,)),
+    (EXACT_NATIVE_CHART_EXTRUDED_ARCHIVE, (EXACT_NATIVE_CHART_EXTRUDED_SECTION,)),
+    (EXACT_REDUCED_EXTRUDED_SECTION_ARCHIVE, (EXACT_REDUCED_EXTRUDED_SECTION,)),
     (EXACT_SPLINE_SPLINE_SECTION_ARCHIVE, (EXACT_SPLINE_SPLINE_SECTION,)),
     (EXACT_SPLINE_SPLINE_V_ARCHIVE, (EXACT_SPLINE_SPLINE_V_SECTION,)),
     (EXACT_SPLINE_SPLINE_SEAM_ARCHIVE, SPLINE_SPLINE_SEAM_MODES),
@@ -1055,7 +1083,10 @@ _PROJECTION_ARCHIVE_MODES = (
     (PIECEWISE_TORUS_ARCHIVE, (PIECEWISE_TORUS_CLOSEST,)),
     (PIECEWISE_TORUS_ARC_ARCHIVE, (PIECEWISE_TORUS_ARC_CLOSEST,)),
 )
-_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
+from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_ARCHIVE, PROJECTION_DIRECTION_REFERENCE
+
+
+_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, PROJECTION_DIRECTION_ARCHIVE, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
                                           *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
 
@@ -1076,10 +1107,10 @@ def _has_detached_intersection_group(manifest):
     return False
 
 
-def _uses_witnessed_origin_links(manifest):
+def _uses_witnessed_origin_links(manifest, mode=ORIGIN_WITNESS):
     return any(isinstance(links := args.get('links'), list)
                and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
-                       and link.get('pose_model') == ORIGIN_WITNESS for link in links)
+                       and link.get('pose_model') == mode for link in links)
                for args in _feature_records(manifest, 'planar_sketch'))
 
 
@@ -1121,8 +1152,39 @@ def _uses_nested_intersection(manifest, test=has_nested_section_topology):
                for args in _feature_records(manifest, 'planar_sketch'))
 
 
+from UI.model.sketch_face_relink import (ROUND_FACE_RELINK, ROUND_FACE_RELINK_ARCHIVE,
+                                         ROUND_FACE_SUPPORT, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE)
+
+
+def _round_face_relink_present(manifest, key, *, multiple=False):
+    return any(isinstance(links := args.get('links'),list)
+               and any(isinstance(link,dict) and key in link and
+                       (not multiple or isinstance(link.get('anchors'),list) and len(link['anchors']) > 2) for link in links)
+               for args in _feature_records(manifest,'planar_sketch'))
+
+
+from UI.model.sketch_pipe import EMBEDDED_PIPE_ARCHIVE, EMBEDDED_PIPE_PATH
+
+
+def _uses_embedded_pipe_path(manifest):
+    return any(EMBEDDED_PIPE_PATH in args for args in _feature_records(manifest,'pipe'))
+
+
+def _uses_projection_construction_direction(manifest):
+    return any(isinstance(links := args.get('links'), list)
+               and any(isinstance(link, dict) and link.get('operation') == 'project_surface'
+                       and PROJECTION_DIRECTION_REFERENCE in link for link in links)
+               for args in _feature_records(manifest, 'planar_sketch'))
+
+
 def _advanced_projection_archive_version(manifest):
     occurrence_version = ORIGIN_WITNESS_ARCHIVE if _uses_witnessed_origin_links(manifest) else 0
+    if _uses_witnessed_origin_links(manifest, LINKED_ORIGIN_WITNESS):
+        occurrence_version = LINKED_ORIGIN_ARCHIVE
+    if _uses_witnessed_origin_links(manifest, NESTED_ORIGIN_WITNESS):
+        occurrence_version = NESTED_ORIGIN_ARCHIVE
+    if _uses_witnessed_origin_links(manifest, SHARED_ROOT_ORIGIN_WITNESS):
+        occurrence_version = SHARED_ROOT_ORIGIN_ARCHIVE
     detached_group_version = 261 if _has_detached_intersection_group(manifest) else 0
     version = max((version for version, modes in _PROJECTION_ARCHIVE_MODES
                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), default=0)
@@ -1133,6 +1195,16 @@ def _advanced_projection_archive_version(manifest):
     native_pair_version = NESTED_NATIVE_SECTION_ARCHIVE if _uses_nested_intersection(manifest, has_native_planar_topology) else 0
     version = max(version, detached_group_version, occurrence_version, surface_support_version,
                   freeform_pair_version, generated_pair_version, nested_pair_version, native_pair_version)
+    if _uses_projection_construction_direction(manifest):
+        version = max(version, PROJECTION_DIRECTION_ARCHIVE)
+    if _round_face_relink_present(manifest, ROUND_FACE_RELINK):
+        version = max(version, ROUND_FACE_RELINK_ARCHIVE)
+    if _round_face_relink_present(manifest, ROUND_FACE_SUPPORT):
+        version = max(version, ROUND_FACE_SUPPORT_ARCHIVE)
+    if _round_face_relink_present(manifest, ROUND_FACE_RELINK, multiple=True):
+        version = max(version, ROUND_FACE_MULTI_ARCHIVE)
+    if _uses_embedded_pipe_path(manifest):
+        version = max(version, EMBEDDED_PIPE_ARCHIVE)
     if version < 96 and any(isinstance(links := args.get('links'), list)
                              and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
                                      for link in links)
@@ -1151,11 +1223,14 @@ from UI.model.closed_conic_path import (
 
 from UI.model.closed_fit_path import CLOSED_FIT_ARCHIVE, PLANE_CLOSED_FIT, POINT_CLOSED_FIT
 from UI.model.closed_mixed_path import CLOSED_MIXED_ARCHIVE, PLANE_CLOSED_MIXED, POINT_CLOSED_MIXED
+from UI.model.assembly_context import (CONTEXT_ARC_ARCHIVE, CONTEXT_ARC_METHOD,
+                                      CONTEXT_CIRCLE_ARCHIVE, CONTEXT_CIRCLE_METHOD,
+                                      CONTEXT_SEGMENT_ARCHIVE, CONTEXT_SEGMENT_METHOD)
 from UI.model.closed_solid_path import CLOSED_SOLID_CHAIN_ARCHIVE, PLANE_CLOSED_SOLID, POINT_CLOSED_SOLID
 from UI.model.closed_spline_path import CLOSED_SPLINE_ARCHIVE, PLANE_CLOSED_SPLINE, POINT_CLOSED_SPLINE
 
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
 
 
 def _sketch_construction_archive_version(manifest):
@@ -1190,9 +1265,12 @@ def _sketch_construction_archive_version(manifest):
         ('datum_point', POINT_TWO_CONICS): 204,
         ('datum_plane', CONTEXT_PLANE_METHOD): CONTEXT_PLANE_ARCHIVE,
         ('datum_axis', CONTEXT_AXIS_METHOD): CONTEXT_AXIS_ARCHIVE,
+        ('spatial_sketch', CONTEXT_SEGMENT_METHOD): CONTEXT_SEGMENT_ARCHIVE,
+        ('spatial_sketch', CONTEXT_ARC_METHOD): CONTEXT_ARC_ARCHIVE,
+        ('spatial_sketch', CONTEXT_CIRCLE_METHOD): CONTEXT_CIRCLE_ARCHIVE,
     }
     version = MULTI_CONTEXT_ARCHIVE if _assembly_context_point_count(manifest) > 1 else 0
-    for kind in ('datum_plane', 'datum_axis', 'datum_point'):
+    for kind in ('datum_plane', 'datum_axis', 'datum_point', 'spatial_sketch'):
         for args in _feature_records(manifest, kind):
             method = args.get('method')
             if not isinstance(method, str):
@@ -2572,6 +2650,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               CONIC_SPLINE_OPENINGS_ARCHIVE if _uses_conic_openings_split(manifest) else 0,
                               CURVES_SPLINE_OPENINGS_ARCHIVE if _uses_spline_iso_split(manifest, CURVES_SPLINE_OPENINGS_SPLIT) else 0,
                               COMPONENT_DATUM_ARCHIVE if component_datum_archive_used(manifest) else 0,
+                              NESTED_COMPONENT_DATUM_ARCHIVE if nested_component_datum_archive_used(manifest) else 0,
                               STEPPED_ROUND_ARCHIVE if _uses_stepped_round_offsets(manifest) else 0,
                               SPATIAL_COORDINATE_LINK_ARCHIVE if _uses_spatial_coordinate_links(manifest) else 0,
                               CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE if _uses_cylindrical_bore_cap_offset(manifest) else 0,
@@ -3061,7 +3140,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
-                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
+                                                                         ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
                                                                          _GROUND_ARCHIVE_VERSION,
@@ -3099,7 +3178,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          MESH_ATTACHMENT_ARCHIVE_VERSION,
                                                                          MIXED_FIT_HANDLES_ARCHIVE, PERIODIC_FIT_TANGENTS_ARCHIVE, PERIODIC_FIT_CURVATURES_ARCHIVE,
                                                                          MESH_COMPONENT_POSE_ARCHIVE,
-                                                                         ORIGIN_WITNESS_ARCHIVE,
+                                                                         ORIGIN_WITNESS_ARCHIVE, LINKED_ORIGIN_ARCHIVE,
+                                                                         NESTED_ORIGIN_ARCHIVE, SHARED_ROOT_ORIGIN_ARCHIVE,
+                                                                         NESTED_COMPONENT_DATUM_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
                                                                          ARC_RADIUS_ARCHIVE,NATIVE_RADIUS_ARCHIVE,NATIVE_CHORD_ARCHIVE,RATIONAL_RADIUS_ARCHIVE,CLOSED_POLYGON_RING_ARCHIVE,CLOSED_POLYGON_BORE_ARCHIVE,CLOSED_POLYGON_CORNERS_ARCHIVE,CLOSED_POLYGON_RESAMPLE_ARCHIVE,CLOSED_POLYGON_MULTI_BORE_ARCHIVE,ELLIPTICAL_POLYGON_RING_ARCHIVE,ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE,ELLIPTICAL_POLYGON_BORE_ARCHIVE,ELLIPTICAL_POLYGON_COMBINED_ARCHIVE,NATIVE_LOFT_BORE_ARCHIVE,NATIVE_OPEN_LOFT_BORE_ARCHIVE,*MODE_ARCHIVES,
                                                                          CIRCULAR_CHAMFER_ARCHIVE,
@@ -3168,6 +3249,16 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= SHARED_ROOT_ORIGIN_ARCHIVE
+                    and _uses_witnessed_origin_links(manifest, SHARED_ROOT_ORIGIN_WITNESS)
+                    != (version == SHARED_ROOT_ORIGIN_ARCHIVE)):
+                raise ValueError('Invalid original occurrence origin projection archive version.')
+            if (version <= NESTED_ORIGIN_ARCHIVE
+                    and _uses_witnessed_origin_links(manifest, NESTED_ORIGIN_WITNESS) != (version == NESTED_ORIGIN_ARCHIVE)):
+                raise ValueError('Invalid nested occurrence origin projection archive version.')
+            if (version <= LINKED_ORIGIN_ARCHIVE
+                    and _uses_witnessed_origin_links(manifest, LINKED_ORIGIN_WITNESS) != (version == LINKED_ORIGIN_ARCHIVE)):
+                raise ValueError('Invalid linked occurrence origin projection archive version.')
             if (version <= ORIGIN_WITNESS_ARCHIVE
                     and _uses_witnessed_origin_links(manifest) != (version == ORIGIN_WITNESS_ARCHIVE)):
                 raise ValueError('Invalid occurrence frame projection archive version.')
@@ -3403,6 +3494,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= HEAL_ADVANCED_PARTITIONS_VERSION
                     and _uses_advanced_seam_heal(manifest) != (version == HEAL_ADVANCED_PARTITIONS_VERSION)):
                 raise ValueError('Invalid advanced seam healing archive version.')
+            if (version <= NESTED_COMPONENT_DATUM_ARCHIVE
+                    and nested_component_datum_archive_used(manifest) != (version == NESTED_COMPONENT_DATUM_ARCHIVE)):
+                raise ValueError('Invalid nested component construction archive version.')
             if (version <= COMPONENT_DATUM_ARCHIVE
                     and component_datum_archive_used(manifest)!=(version==COMPONENT_DATUM_ARCHIVE)):
                 raise ValueError('Invalid component construction archive version.')
@@ -3928,7 +4022,8 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                 raise ValueError('Unsupported native surface archive data.')
             projection_version = _advanced_projection_archive_version(manifest)
             if (version < projection_version or
-                    (version in _PROJECTION_ARCHIVE_VERSIONS and version != projection_version)):
+                    ((version in _PROJECTION_ARCHIVE_VERSIONS or version in (ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE))
+                     and version != projection_version)):
                 raise ValueError('Unsupported surface projection archive data.')
             if (version < construction_version or
                     (version in _CONSTRUCTION_ARCHIVE_VERSIONS and version != construction_version)):

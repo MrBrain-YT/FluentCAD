@@ -2,6 +2,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
+import build123d as cad
 import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
@@ -52,6 +53,20 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.look_plane.setToolTip('Align the view with the current 3D drawing plane without moving sketch geometry.')
         self.look_plane.clicked.connect(self.look_at_plane)
         form.addRow('Drawing plane', plane_controls)
+        self.orientation = QtWidgets.QComboBox()
+        self.orientation.setObjectName('spatialDrawingOrientation')
+        self.orientation.setAccessibleName('Drawing orientation')
+        self.orientation.setToolTip('Use an earlier construction frame for canvas direction, not for typed XYZ.')
+        self.orientation.addItem('Sketch axes',None)
+        self.orientation.currentIndexChanged.connect(self.change_orientation)
+        form.addRow('Drawing orientation',self.orientation)
+        self.start_on_reference = QtWidgets.QCheckBox('Start on reference plane')
+        self.start_on_reference.setObjectName('spatialStartOnReferencePlane')
+        self.start_on_reference.setToolTip(
+            'Put the first canvas point on the selected plane. Typed XYZ still uses the sketch origin.')
+        self.start_on_reference.setEnabled(False)
+        self.start_on_reference.toggled.connect(lambda _checked: self.change_plane(self.plane.currentText()))
+        form.addRow(self.start_on_reference)
         view_controls = QtWidgets.QHBoxLayout()
         view_controls.addWidget(self.look_plane)
         self.look_3d = QtWidgets.QPushButton('3D View')
@@ -127,8 +142,11 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.stop()
         with QtCore.QSignalBlocker(self.checkbox):
             self.checkbox.setChecked(False)
-        with QtCore.QSignalBlocker(self.plane):
+        with QtCore.QSignalBlocker(self.plane), QtCore.QSignalBlocker(self.orientation):
             self.plane.setCurrentIndex(0)
+            self.orientation.setCurrentIndex(0)
+        with QtCore.QSignalBlocker(self.start_on_reference):
+            self.start_on_reference.setChecked(False)
         for field in self.coordinates:
             field.setValue(0.)
         self.live_coordinates.setChecked(False)
@@ -204,10 +222,68 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.coordinate_units.setToolTip(self._translate(
             'You can enter arithmetic or a project parameter. The calculated coordinate is stored.'))
 
+    def _orientation_options(self):
+        graph = self.manager.history_edit_graph
+        sketch_id = self.manager.history_edit_id
+        if not isinstance(graph,FeatureGraph) or not isinstance(sketch_id,str):
+            return ()
+        sketch = graph.feature_step(sketch_id)
+        if sketch is None:
+            return ()
+        options = []
+        for index,feature in enumerate(graph.features,1):
+            if feature.id == sketch_id:
+                return tuple(options)
+            if (feature.id != sketch.input_id and feature.kind == 'datum_plane' and not feature.suppressed
+                    and isinstance(graph.results.get(feature.id),cad.Plane)):
+                options.append((feature.id,f'{index}. {feature.name}'))
+        return ()
+
+    def _refresh_orientations(self):
+        rows = ((None,self._translate('Sketch axes')),*self._orientation_options())
+        current = tuple((self.orientation.itemData(i),self.orientation.itemText(i))
+                        for i in range(self.orientation.count()))
+        if current == rows:
+            return
+        chosen = self.orientation.currentData()
+        with QtCore.QSignalBlocker(self.orientation):
+            self.orientation.clear()
+            for key,name in rows:
+                self.orientation.addItem(name,key)
+            self.orientation.setCurrentIndex(max(0,self.orientation.findData(chosen)))
+        self.orientation.setEnabled(len(rows) > 1)
+        if chosen is not None and self.orientation.currentData() != chosen:
+            self.change_orientation()
+
+    def _orientation_reference(self):
+        identity = self.orientation.currentData()
+        if identity is None:
+            return None
+        graph = self.manager.history_edit_graph
+        plane = graph.results.get(identity) if isinstance(graph,FeatureGraph) else None
+        if not isinstance(plane,cad.Plane) or not graph.feature_precedes(identity,self.manager.history_edit_id):
+            raise ValueError('The drawing orientation is no longer available. Choose Sketch axes or another frame.')
+        return plane
+
+    def _working_axes(self, sketch_axes):
+        if (plane := self._orientation_reference()) is None:
+            return sketch_axes
+        axes = np.array((tuple(plane.x_dir),tuple(plane.y_dir),tuple(plane.z_dir)),dtype=float)
+        if not np.isfinite(axes).all() or not np.allclose(axes@axes.T,np.eye(3),rtol=0.,atol=1.e-9):
+            raise ValueError('The drawing orientation is no longer available. Choose Sketch axes or another frame.')
+        return axes
+
+    def change_orientation(self, *_):
+        with QtCore.QSignalBlocker(self.axis_lock), QtCore.QSignalBlocker(self.start_on_reference):
+            self.axis_lock.setCurrentIndex(0)
+            self.start_on_reference.setChecked(False)
+        self.change_plane(self.plane.currentText())
+
     def refresh(self):
         if not self.enabled:
             return
         self.refresh_coordinate_units()
+        self._refresh_orientations()
         records = self._records()
         keys = tuple((item['id'], item['kind']) for item in records)
         if self._display_record_ids != keys:
@@ -261,10 +337,19 @@ class InlineSpatialSketch(QtWidgets.QWidget):
     def anchor(self):
         return np.asarray(self.points[-1], dtype=float) if self.points else np.zeros(3)
 
+    def _working_anchor(self, origin, axes):
+        if (not self.points and self.start_on_reference.isChecked()
+                and (reference := self._orientation_reference()) is not None):
+            center = np.asarray(tuple(reference.origin),dtype=float)
+            if not np.isfinite(center).all():
+                raise ValueError('The chosen work plane has no finite origin.')
+            return center
+        return origin+self.anchor@axes
+
     def _orient(self, direction, up):
         manager = self.manager
         origin, axes = self.basis()
-        center = origin + self.anchor @ axes
+        center = self._working_anchor(origin,axes)
         camera = manager.plotter.camera
         distance = max(float(camera.GetDistance()), 1.)
         camera.focal_point = center
@@ -288,6 +373,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             with QtCore.QSignalBlocker(self.axis_lock):
                 self.axis_lock.setCurrentIndex(0)
         self.axis_lock.setEnabled(available)
+        self.start_on_reference.setEnabled(self.orientation.currentData() is not None and not self.points)
 
     def _axis_lock_changed(self):
         if self.active:
@@ -306,23 +392,37 @@ class InlineSpatialSketch(QtWidgets.QWidget):
     def look_at_plane(self):
         if not self.enabled or not self.manager.sketch_editing:
             return
-        _, axes = self.basis()
+        _, sketch_axes = self.basis()
+        try:
+            axes = self._working_axes(sketch_axes)
+        except ValueError as exc:
+            self.manager.status_callback(self._translate(str(exc)))
+            return
         i, j, _ = PLANE_AXES[self.plane.currentText()]
         self._orient(np.cross(axes[i], axes[j]), axes[j])
 
     def inspect_view(self):
         if not self.enabled or not self.manager.sketch_editing:
             return
-        _, axes = self.basis()
+        _, sketch_axes = self.basis()
+        try:
+            axes = self._working_axes(sketch_axes)
+        except ValueError as exc:
+            self.manager.status_callback(self._translate(str(exc)))
+            return
         direction = np.sum(axes, axis=0)
         self._orient(direction / np.linalg.norm(direction), axes[2])
 
     def _point_at_cursor(self):
         manager = self.manager
-        origin, axes = self.basis()
+        if self.manipulator is not None:
+            self.manipulator.mark_snap()
+        origin, sketch_axes = self.basis()
+        axes = self._working_axes(sketch_axes)
         _, _, normal = PLANE_AXES[self.plane.currentText()]
-        anchor = self.anchor
-        world = manager._screen_to_drawing_plane(origin + anchor @ axes, axes[normal])
+        center = self._working_anchor(origin,sketch_axes)
+        anchor = axes @ (center-origin) if axes is not sketch_axes else self.anchor
+        world = manager._screen_to_drawing_plane(center,axes[normal])
         point = axes @ (world - origin)
         point[normal] = anchor[normal]
         locked = self.axis_lock.currentData()
@@ -330,7 +430,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             index for index in range(3) if index != normal)
         fixed = [index for index in range(3) if index not in varying]
         point[fixed] = anchor[fixed]
-        if manager.snap_to_points:
+        if manager.snap_to_points and self.manipulator is not None:
             sketch = manager.history_edit_graph.results[manager.history_edit_id]
             candidates = list(sketch.inline_spatial_points)
             candidates.extend(manager._history_snap_points())
@@ -338,18 +438,23 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                 local = (np.asarray(candidates) - origin) @ axes.T
                 admissible = local[np.all(np.abs(local[:, fixed] - anchor[fixed]) <= 1e-6, axis=1)]
                 if len(admissible):
-                    distances = np.linalg.norm(admissible - point, axis=1)
-                    nearest = int(np.argmin(distances))
-                    if distances[nearest] <= max(.01, manager.plotter.camera.parallel_scale * .022):
-                        point[list(varying)] = admissible[nearest, list(varying)]
-                        return point
+                    # In a perspective view equal world distances project to
+                    # different visual distances. Snap relative to the cursor
+                    # already constrained to this plane and optional axis.
+                    nearest = self.manipulator.snap(origin+point@axes,origin+admissible@axes)
+                    if nearest is not None:
+                        point[list(varying)] = admissible[nearest,list(varying)]
+                        self.manipulator.mark_snap(origin+point@axes)
+                        return point if axes is sketch_axes else sketch_axes@(point@axes)
         if manager.snap_to_grid:
             step = manager.grid_step
             for index in varying:
                 point[index] = round(point[index] / step) * step
-        return point
+        return point if axes is sketch_axes else sketch_axes@(point@axes)
 
     def _update_preview(self, pointer):
+        if pointer is None and self.manipulator is not None:
+            self.manipulator.mark_snap()
         coordinates = self.points if pointer is None else [*self.points, pointer]
         if len(coordinates) < 2:
             if self.pending_preview is not None:
@@ -379,10 +484,17 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             if self.manipulator is None:
                 self.manipulator = SpatialSketchManipulator(
                     self.manager.plotter, overlay_renderer=self.manager._viewport_overlay_renderer())
-            origin, axes = self.basis()
-            center = origin + self.anchor @ axes
-            self.manipulator.configure(center, axes, self.plane.currentText(), self.axis_lock.currentData(),
-                                       axes_interactive=self.can_lock_axis)
+            origin, sketch_axes = self.basis()
+            try:
+                axes = self._working_axes(sketch_axes)
+                center = self._working_anchor(origin,sketch_axes)
+            except ValueError as exc:
+                self.manipulator.close()
+                self.manipulator = None
+                self.manager.status_callback(self._translate(str(exc)))
+            else:
+                self.manipulator.configure(center,axes,self.plane.currentText(),self.axis_lock.currentData(),
+                                           axes_interactive=self.can_lock_axis)
         elif self.manipulator is not None:
             self.manipulator.close()
             self.manipulator = None
@@ -428,13 +540,19 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                 self.manager.status_callback(f'{label}: {translate(message)}')
             else:
                 self.manager.status_callback('Pick the next 3D point or enter its coordinates.')
-        if target is not None or not self.points:
+        if target is not None:
             self._update_preview(None)
         else:
             try:
                 self._update_preview(self._point_at_cursor())
             except ValueError:
                 self._update_preview(None)
+        self.manager.plotter.render()
+
+    def clear_cursor_preview(self):
+        if self.manipulator is not None:
+            self.manipulator.set_hover(None)
+        self._update_preview(None)
         self.manager.plotter.render()
 
     def click(self):

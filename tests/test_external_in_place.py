@@ -20,7 +20,7 @@ from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.snapshot import load_snapshot, save_snapshot
 
 
-def prism_source(distance, *, symmetric=False, measurement='half', hole=True, taper=0., opposite=None):
+def prism_source(distance, *, symmetric=False, measurement='half', hole=True, taper=0., opposite=None, parameters=None):
     plane = Feature.create('XY stock datum', 'datum_plane', {'origin': [0., 0., 2.]})
     entities = [{'type': 'line', 'points': ['a', 'b', 'c', 'd', 'a']}]
     if hole:
@@ -29,7 +29,7 @@ def prism_source(distance, *, symmetric=False, measurement='half', hole=True, ta
         'entities': entities,
         'points': {'a': [-4., -3.], 'b': [4., -3.], 'c': [4., 3.], 'd': [-4., 3.], 'hole': [0., 0.]},
     }, plane.id)
-    prefix = FeatureGraph([plane, sketch], {'depth': 4.}, design_intent=PART_DESIGN)
+    prefix = FeatureGraph([plane, sketch], {'depth': 4.} if parameters is None else parameters, design_intent=PART_DESIGN)
     preview = prefix.results[sketch.id]
     index = max(range(len(preview.profiles)), key=lambda i: preview.profiles[i].area)
     params = {'distance': distance, 'operation': 'new_body', 'offset': 1., 'taper': taper,
@@ -157,8 +157,8 @@ class ExternalInPlaceModelTest(TestCase):
     def test_unsupported_extrusion_laws_and_dependent_source_steps_do_not_stage(self):
         source, _, _ = prism_source(4., hole=False)
         cases = (
-            (prism_source('depth', hole=False)[0], 'literal distance'),
-            (prism_source(4., hole=False, opposite='depth')[0], 'positive literal depth'),
+            (prism_source('depth*2', hole=False)[0], 'independent named'),
+            (prism_source(4., hole=False, opposite='depth+1')[0], 'independent named'),
             (prism_source(4., hole=False, taper=2.)[0], 'untapered root Extrude'),
             (source.inserting(3, [Feature.create('Do not delete later datum', 'datum_plane', {})]),
              'other source operations'),

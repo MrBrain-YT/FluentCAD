@@ -208,11 +208,16 @@ def dimension_label_at(manager, *, cursor=None, labels=None):
     ratio = _pixel_ratio(manager.plotter)
     text = getattr(manager, 'history_dimension_text', {})
     for index, (world, label) in (manager.history_dimension_labels if labels is None else labels).items():
+        actor = text.get(index)
+        # The inline input temporarily replaces its native text actor.
+        # That invisible label must not steal a neighboring dimension's pick.
+        if actor is not None and not actor.GetVisibility():
+            continue
         renderer.SetWorldPoint(*world, 1.)
         renderer.WorldToDisplay()
         px, py, pz = renderer.GetDisplayPoint()
         dx, dy = x - px, y - py
-        if (actor := text.get(index)) is not None:
+        if actor is not None:
             theta = math.radians(actor.GetTextProperty().GetOrientation())
             c, s = math.cos(theta), math.sin(theta)
             dx, dy = c * dx + s * dy, -s * dx + c * dy
@@ -230,13 +235,14 @@ class DimensionProjection:
         self.manager = manager
         self.renderer = manager.plotter.renderer
         self.dimensions = {}
-        self.stamp = None
+        self.stamp = self.palette_stamp = None
         self.observer = self.renderer.AddObserver('StartEvent', self._before_render)
 
     def add(self, index, annotation, kind):
         dimension = DimensionActors(self.manager, annotation, kind=kind)
         self.dimensions[index] = dimension, annotation
         self.stamp = self._stamp()
+        self.palette_stamp = self._palette_stamp()
         return dimension.actors, dimension.label
 
     def update_annotation(self, index, annotation):
@@ -255,15 +261,26 @@ class DimensionProjection:
                 tuple(round(value, 10) for value in camera.GetViewUp()), _pixel_ratio(self.manager.plotter), renderer.GetBackground(),
                 renderer.GetBackground2(), renderer.GetGradientBackground())
 
+    def _palette_stamp(self):
+        if not self.renderer.GetGradientBackground():
+            return None
+        camera = self.renderer.GetActiveCamera()
+        # A parallel pan does not change screen-sized arrow geometry,
+        # but the label moves across this viewport's gradient.
+        return (camera.GetPosition(), camera.GetWindowCenter(), self.renderer.GetOrigin())
+
     def _before_render(self, *_):
         stamp = self._stamp()
-        if stamp == self.stamp:
+        palette = self._palette_stamp()
+        geometry_changed = stamp != self.stamp
+        if not geometry_changed and palette == self.palette_stamp:
             return
-        self.stamp = stamp
+        self.stamp, self.palette_stamp = stamp, palette
         selected = self.manager.history_selection_items
         hover = self.manager.hover_target
         for index, (dimension, annotation) in self.dimensions.items():
-            dimension.update(self.manager, annotation)
+            if geometry_changed:
+                dimension.update(self.manager, annotation)
             target = ('constraint', index)
             self.manager._style_history_annotation(index, selected=target in selected, hover=target == hover)
 
@@ -281,6 +298,7 @@ class PlacedDimensionDrag:
         self.projection = manager.history_dimension_projection
         feature = next(item for item in self.graph.features if item.id == self.feature_id)
         self.dimension = feature.parameters['constraints'][index]
+        self.centered_angle = self.dimension['kind'] == 'angle' and self.dimension.get('centered_angle_label') is True
         self.state = self.graph.results[self.feature_id].constraint_status
         self.variables = self.graph.values_for(self.feature_id)
         self.original = self.projection.dimensions[index][1]
@@ -314,7 +332,15 @@ class PlacedDimensionDrag:
                                               precision=getattr(manager, 'dimension_precision', None))
         except (ValueError, RuntimeError):
             return False
-        if self.placement is not None and np.array_equal(position, self.placement):
+        if self.centered_angle:
+            # The authored bisector, not the pointer's incidental angle,
+            # is the position this label will actually have on the arc.
+            position = np.asarray(annotation[0])
+            last = self.anchor if self.placement is None else self.placement
+            if np.allclose(position,last,rtol=0.,atol=1.e-8):
+                self.placement = last
+                return True
+        elif self.placement is not None and np.array_equal(position,self.placement):
             return True
         self.placement = position
         self.projection.update_annotation(self.index, annotation)
@@ -322,7 +348,9 @@ class PlacedDimensionDrag:
         return True
 
     def cancel(self, *, render=True):
-        if self.placement is not None and self._owns_projection():
+        changed = (self.placement is not None and (not self.centered_angle
+                   or not np.allclose(self.anchor,self.placement,rtol=0.,atol=1.e-8)))
+        if changed and self._owns_projection():
             self.projection.update_annotation(self.index, self.original)
             if render:
                 self.manager.plotter.render()

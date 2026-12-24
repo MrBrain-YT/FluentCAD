@@ -173,9 +173,12 @@ class SceneSelectionGesture(QtCore.QObject):
         if watched is not self.viewport:
             return False
         kind = event.type()
+        spatial = getattr(self.manager,'inline_spatial_session',None)
         if kind in (QtCore.QEvent.Leave, QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate,
                     QtCore.QEvent.UngrabMouse):
             self.manager.clear_scene_hover()
+            if spatial is not None:
+                spatial.clear_cursor_preview()
             self.hold_timer.stop()
             if kind != QtCore.QEvent.Leave or self.component_drag is not None:
                 self.cancel()
@@ -184,10 +187,14 @@ class SceneSelectionGesture(QtCore.QObject):
             if self.shape == 'paint' or self.component_drag is not None:
                 self.cancel()
             self.manager.clear_scene_hover()
+            if spatial is not None:
+                spatial.clear_cursor_preview()
         if kind == QtCore.QEvent.MouseButtonPress:
             if self.navigation_press(event):
                 self.cancel()
                 self.manager.clear_scene_hover()
+                if spatial is not None:
+                    spatial.clear_cursor_preview()
                 return False
             if self.component_drag is not None:
                 self.cancel()

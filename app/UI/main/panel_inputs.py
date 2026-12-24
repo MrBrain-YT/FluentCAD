@@ -105,14 +105,22 @@ class PanelInputs:
         dialog.setInputMode(mode)
         return dialog
 
-    def getItem(self, parent, title, label, items, current=0, editable=True, *args, **kwargs):
+    def getItem(self, parent, title, label, items, current=0, editable=True, *args, on_current=None, **kwargs):
         dialog = self._input(title, label, QtWidgets.QInputDialog.TextInput)
         dialog.setComboBoxItems(items)
         dialog.setComboBoxEditable(editable)
         if items:
             dialog.setTextValue(items[current])
-        accepted = self.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
-        return dialog.textValue(), accepted
+        if on_current is not None:
+            dialog.textValueChanged.connect(on_current)
+        try:
+            if on_current is not None:
+                on_current(dialog.textValue())
+            accepted = self.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
+            return dialog.textValue(), accepted
+        finally:
+            if on_current is not None:
+                dialog.textValueChanged.disconnect(on_current)
 
     def getText(self, parent, title, label, *args, text='', **kwargs):
         dialog = self._input(title, label, QtWidgets.QInputDialog.TextInput)

@@ -4,7 +4,9 @@ Two planar curves are extended in their different sketch-normal
 directions. The cross of those normals defines a shared station axis.
 Affine station spans can be clipped against independent source knots.
 Nonlinear station spans may instead share an identical, strictly monotone
-station law. Polynomial controls then use a fixed 2×2 linear solve.
+station law. The separately versioned composed recipe aligns independent
+knots at exact stations, and can substitute one rational station into an
+affine span. Polynomial controls then use a fixed 2×2 linear solve.
 Rational spans use the same solve on homogeneous controls with the exact
 product of their denominators. Station identities are checked in the
 Bernstein basis.
@@ -16,20 +18,43 @@ import build123d as cad
 import numpy as np
 from OCP.BRep import BRep_Tool
 
-from UI.model.parallel_sweep_native import BezierSpan, _spans, certify_monotone_projection
+from UI.model.parallel_sweep_native import BezierSpan, _span_controls, _spans, certify_monotone_projection
 from UI.model.bernstein_section_clipping import finite_extrusion_intervals, restrict_controls
-from UI.model.sweep_curved_rail import _split_controls
 from UI.model.variable_ring_loft import bernstein_product
 
 EXACT_AFFINE_SKETCH_SECTION = 'curtain_sketch_exact_affine'
 EXACT_AFFINE_SKETCH_SECTION_ARCHIVE = 458
+EXACT_COMPOSED_SKETCH_SECTION = 'curtain_sketch_exact_composed'
+EXACT_COMPOSED_SKETCH_SECTION_ARCHIVE = 566
+EXACT_REDUCED_SKETCH_SECTION = 'curtain_sketch_exact_station_reduced'
+EXACT_REDUCED_SKETCH_SECTION_ARCHIVE = 570
+EXACT_STATION_SKETCH_MODES = (EXACT_AFFINE_SKETCH_SECTION, EXACT_COMPOSED_SKETCH_SECTION, EXACT_REDUCED_SKETCH_SECTION)
 EXACT_EXTRUDED_FACE_SECTION = 'exact_extruded_face_pair'
 EXACT_EXTRUDED_FACE_SECTION_ARCHIVE = 459
+EXACT_COMPOSED_EXTRUDED_SECTION = 'exact_composed_extruded_face_pair'
+EXACT_COMPOSED_EXTRUDED_SECTION_ARCHIVE = 567
+EXACT_NATIVE_CHART_EXTRUDED_SECTION = 'exact_native_chart_extruded_face_pair'
+EXACT_NATIVE_CHART_EXTRUDED_ARCHIVE = 569
+EXACT_REDUCED_EXTRUDED_SECTION = 'exact_station_reduced_extruded_face_pair'
+EXACT_REDUCED_EXTRUDED_SECTION_ARCHIVE = 571
+EXACT_STATION_EXTRUDED_MODES = (EXACT_EXTRUDED_FACE_SECTION, EXACT_COMPOSED_EXTRUDED_SECTION,
+                              EXACT_NATIVE_CHART_EXTRUDED_SECTION, EXACT_REDUCED_EXTRUDED_SECTION)
 _TOL = 1.e-7
 _MIN_STATION_RUN = 1.e-6
 _MAX_PIECES = 16
 _MAX_NATIVE_DEGREE = 10
+_MAX_COMPOSED_RESULT_DEGREE = 24
 _MIN_WEIGHT = 1.e-8
+_BASE_SOURCE_KINDS = (cad.GeomType.LINE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+_OPEN_CONIC_KINDS = (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE)
+
+
+class SketchStationLawMismatch(ValueError):
+    """The historical shared parameter recipe cannot pair these stations."""
+
+
+class SketchNativeChartRequired(ValueError):
+    """The original native U parameter cannot be replaced by linear world station."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,16 +63,7 @@ class _StationSpan:
     high: float
     controls: np.ndarray
     affine: bool
-
-    def trim(self, low, high):
-        scale = self.high-self.low
-        a = max(0., (low-self.low)/scale)
-        b = min(1., (high-self.low)/scale)
-        if not 0. <= a < b <= 1.:
-            raise ValueError('The two sketch spans do not have a common station interval.')
-        front, _ = _split_controls(self.controls, b)
-        _, interval = _split_controls(front, a/b)
-        return interval
+    native_u: tuple[float, float] | None = None
 
 
 def _elevate(controls, count):
@@ -70,12 +86,16 @@ def _points(controls):
     return controls[:, :3]/controls[:, 3:4]
 
 
-def _read_source(edge, origin, normal, axis):
-    spans = _spans((edge,))
+def _read_source(edge, origin, normal, axis, *, chart=None):
+    if chart is not None:
+        directed = _native_chart_curve(chart, edge)
+    else:
+        directed = tuple((span, None) for span in _spans((edge,)))
+    spans = tuple(span for span, _ in directed)
     if len(spans) > _MAX_PIECES:
         raise ValueError('Exact Sketch Intersection exceeds the native span budget.')
     result, directions = [], []
-    for span in spans:
+    for span, native_u in directed:
         if len(span.poles)-1 > _MAX_NATIVE_DEGREE:
             raise ValueError('Exact Sketch Intersection exceeds the native curve degree budget.')
         poles = np.asarray([tuple(pole) for pole in span.poles])-origin
@@ -110,9 +130,10 @@ def _read_source(edge, origin, normal, axis):
         controls = np.column_stack((poles*weights[:, None], weights))
         directions.append(delta > 0.)
         if delta > 0.:
-            result.append(_StationSpan(float(station[0]), float(station[-1]), controls, affine))
+            result.append(_StationSpan(float(station[0]), float(station[-1]), controls, affine, native_u))
         else:
-            result.append(_StationSpan(float(station[-1]), float(station[0]), controls[::-1], affine))
+            result.append(_StationSpan(float(station[-1]), float(station[0]), controls[::-1], affine,
+                                       native_u[::-1] if native_u is not None else None))
     if len(set(directions)) != 1:
         raise ValueError('The source curve reverses along the common sketch station axis.')
     ordered = result if directions[0] else result[::-1]
@@ -122,6 +143,53 @@ def _read_source(edge, origin, normal, axis):
         if abs(prior.high-following.low) > _TOL or np.linalg.norm(endpoint-next_point) > _TOL:
             raise ValueError('Exact Sketch Intersection found a gap in the native curve stations.')
     return tuple(ordered), directions[0]
+
+
+def _reduce_station_span(span, axis):
+    """Recognize a straight or quadratic *geometric* law in linear station.
+
+    The input may have a nonlinear rational parameter. Endpoints and one
+    exact endpoint tangent determine the candidate quadratic. It is used
+    only when homogeneous Bernstein coefficient identity proves the
+    entire original curve lies on that same station law.
+    """
+    if span.affine or span.native_u is not None:
+        return span
+    source = span.controls
+    points = _points(source)
+    width = span.high-span.low
+    step = points[1]-points[0]
+    last_step = points[-1]-points[-2]
+    first_ds, last_ds = float(step@axis),float(last_step@axis)
+    if max(first_ds,last_ds) <= max(1.e-10,width*1.e-7):
+        return span
+    if first_ds >= last_ds:
+        middle = points[0]+step*(.5*width/first_ds)
+    else:
+        middle = points[-1]-last_step*(.5*width/last_ds)
+    # Use a scale-aware geometric certificate, not a fit to samples.
+    # W² shares a positive Bernstein denominator with both expressions.
+    weights = source[:,3]
+    numerator = (source[:,:3]@axis - span.low*weights)/width
+    other = weights-numerator
+    basis = np.asarray((bernstein_product(other,other),
+                        2.*np.asarray(bernstein_product(other,numerator)),
+                        bernstein_product(numerator,numerator))).T
+    denom = np.asarray(bernstein_product(weights,weights))
+    raw = np.column_stack([bernstein_product(source[:,i],weights) for i in range(3)])
+    expected = basis@np.vstack((points[0],middle,points[-1]))
+    if (not np.isfinite(expected).all() or min(denom) <= 0.
+            or np.max(np.linalg.norm((raw-expected)/denom[:,None],axis=1)) > _TOL*.25):
+        return span
+    # A straight candidate gets the minimal degree only when the same
+    # coefficient proof also certifies its linear control net.
+    linear_mid = .5*(points[0]+points[-1])
+    linear = basis@np.vstack((points[0],linear_mid,points[-1]))
+    if np.max(np.linalg.norm((raw-linear)/denom[:,None],axis=1)) <= _TOL*.25:
+        reduced = points[[0,-1]]
+    else:
+        reduced = np.vstack((points[0],middle,points[-1]))
+    return _StationSpan(span.low,span.high,np.column_stack((reduced,np.ones(len(reduced)))),True)
 
 
 def _same_denominator(p, q):
@@ -136,12 +204,82 @@ def _same_denominator(p, q):
     return first, second, denominator
 
 
-def _paired_intervals(first, second):
-    if not all(span.affine for span in (*first, *second)):
+def _parameter_at_station(span, station, axis):
+    if station <= span.low + 2.e-11:
+        return 0.
+    if station >= span.high - 2.e-11:
+        return 1.
+    # _read_source certified a strictly monotone rational station.
+    # Solve its unique bracket without sampling a polyline or fitting a
+    # replacement curve. Only the trim parameter is numerical.
+    values = span.controls[:, :3] @ axis - station * span.controls[:, 3]
+    first, last = 0., 1.
+    if values[0] >= 0. or values[-1] <= 0.:
+        raise SketchStationLawMismatch('Could not bracket the native spline station.')
+    for _ in range(52):
+        center = (first + last) * .5
+        work = values.copy()
+        while len(work) > 1:
+            work = work[:-1]*(1.-center) + work[1:]*center
+        if work[0] < 0.:
+            first = center
+        else:
+            last = center
+    return (first + last) * .5
+
+
+def _bernstein_powers(coefficients, degree):
+    powers = [np.ones(1)]
+    for _ in range(degree):
+        powers.append(np.asarray(bernstein_product(powers[-1], coefficients)))
+    return powers
+
+
+def _compose_station(outer, inner, low, high, axis):
+    # The clipped outer span has affine station in its own parameter.
+    # Substitute the inner rational station into each Bernstein basis
+    # polynomial. N/D denotes normalized station in the common interval.
+    degree, inner_degree = len(outer)-1, len(inner)-1
+    if (degree + 1) * inner_degree > _MAX_COMPOSED_RESULT_DEGREE:
+        raise ValueError('Composing the sketch station laws exceeds the native degree budget.')
+    denominator = inner[:, 3]
+    numerator = (inner[:, :3] @ axis - low*denominator) / (high-low)
+    left = _bernstein_powers(denominator - numerator, degree)
+    right = _bernstein_powers(numerator, degree)
+    result = np.zeros((degree * inner_degree + 1, 4))
+    for index, control in enumerate(outer):
+        basis = np.asarray(bernstein_product(left[degree-index], right[index])) * math.comb(degree, index)
+        result += basis[:, None] * control
+    weights = result[:, 3]
+    if (not np.isfinite(result).all() or min(weights) <= 0.
+            or min(weights) / max(weights) < _MIN_WEIGHT):
+        raise ValueError('The composed sketch station has unstable native weights.')
+    return result / max(weights)
+
+
+def _clip_span(span, start, stop, axis):
+    if span.affine:
+        width = span.high - span.low
+        low = max(0., (start - span.low) / width)
+        high = min(1., (stop - span.low) / width)
+    else:
+        low = _parameter_at_station(span, start, axis)
+        high = _parameter_at_station(span, stop, axis)
+    native_u = None
+    if span.native_u is not None:
+        one, two = span.native_u
+        native_u = ((1.-low)*one+low*two, (1.-high)*one+high*two)
+        if abs(native_u[1]-native_u[0]) <= 1.e-12:
+            raise ValueError('The original native U interval is too short to certify.')
+    return restrict_controls(span.controls, low, high), native_u
+
+
+def _paired_intervals(first, second, axis, *, allow_composed=False):
+    if not allow_composed and not all(span.affine for span in (*first, *second)):
         if len(first) != len(second) or any(
                 max(abs(a.low-b.low), abs(a.high-b.high)) > _TOL for a,b in zip(first,second,strict=True)):
-            raise ValueError('Non-affine curves must share the same native station law and span limits.')
-        return tuple((a.controls,b.controls) for a,b in zip(first,second,strict=True))
+            raise SketchStationLawMismatch('Non-affine curves must share the same native station law and span limits.')
+        return tuple((a.controls,b.controls,None,None) for a,b in zip(first,second,strict=True))
     pairs = []
     i = j = 0
     while i < len(first) and j < len(second):
@@ -150,21 +288,36 @@ def _paired_intervals(first, second):
         if stop > start + _TOL:
             if stop-start <= _MIN_STATION_RUN:
                 raise ValueError('A shared curve station interval is too short to retain safely.')
-            pairs.append((left.trim(start, stop), right.trim(start, stop)))
+            p, u1 = _clip_span(left, start, stop, axis)
+            q, u2 = _clip_span(right, start, stop, axis)
+            if left.affine and not right.affine:
+                p = _compose_station(p, q, start, stop, axis)
+            elif right.affine and not left.affine:
+                q = _compose_station(q, p, start, stop, axis)
+            # A nonlinear span keeps its exact native parameter after
+            # restriction. An affine one can instead recover its parameter
+            # from station, including after substitution of its counterpart.
+            pairs.append((p, q, (u1, left.affine, start, stop) if u1 else None,
+                                (u2, right.affine, start, stop) if u2 else None))
         boundary = min(left.high, right.high)
-        # Round-off at coincident source knots is not an independent native
-        # station: advance both when their common join differs within tolerance.
         i += left.high <= boundary+_TOL
         j += right.high <= boundary+_TOL
     return tuple(pairs)
 
 
 def exact_affine_sketch_intersection(first, first_normal, second, second_normal, *, finite_travels=None,
-                                     finite_openings=(), finite_chart_openings=()):
-    if (any(not isinstance(edge, cad.Edge) or edge.is_closed or not edge.is_valid for edge in (first, second))
-            or first.geom_type not in (cad.GeomType.LINE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
-            or second.geom_type not in (cad.GeomType.LINE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE)):
+                                     finite_openings=(), finite_chart_openings=(), allow_composed=False,
+                                     native_charts=(None, None), native_chart_openings=(), allow_station_reduction=False):
+    if any(not isinstance(edge, cad.Edge) or edge.is_closed or not edge.is_valid for edge in (first, second)):
         raise ValueError('Choose two open native spline or line curves in nonparallel sketches.')
+    kinds = (first.geom_type, second.geom_type)
+    if any(kind not in (*_BASE_SOURCE_KINDS, *_OPEN_CONIC_KINDS) for kind in kinds):
+        raise ValueError('Choose two open native line, conic arc or spline curves in nonparallel sketches.')
+    allow_composed = allow_composed or allow_station_reduction
+    if not allow_composed and any(kind in _OPEN_CONIC_KINDS for kind in kinds):
+        # The explicit exact command may now select the composed recipe,
+        # but replaying a historical affine record must not broaden it.
+        raise SketchStationLawMismatch('Open conic arcs require the composed sketch station recipe.')
     n1, n2 = _normal(first_normal), _normal(second_normal)
     cosine = float(n1 @ n2)
     cross = np.cross(n1, n2)
@@ -179,21 +332,24 @@ def exact_affine_sketch_intersection(first, first_normal, second, second_normal,
         if not stop-start > _MIN_STATION_RUN:
             raise ValueError('The extrusion opening has no stable transverse station range.')
         holes.append((owner,start,stop,begin,finish))
-    a, forward = _read_source(first, origin, n1, axis)
-    b, _ = _read_source(second, origin, n2, axis)
+    a, forward = _read_source(first, origin, n1, axis, chart=native_charts[0])
+    b, _ = _read_source(second, origin, n2, axis, chart=native_charts[1])
+    if allow_station_reduction:
+        a = tuple(_reduce_station_span(span,axis) for span in a)
+        b = tuple(_reduce_station_span(span,axis) for span in b)
     low, high = max(a[0].low, b[0].low), min(a[-1].high, b[-1].high)
     if high-low <= _MIN_STATION_RUN:
         raise ValueError('The two curves do not overlap over a finite common station interval.')
     intersections, clipped = [], []
     projector = (n1-cosine*n2)/(magnitude*magnitude)
     second_projector = (cosine*n1-n2)/(magnitude*magnitude)
-    for p,q in _paired_intervals(a,b):
+    for p,q,u1,u2 in _paired_intervals(a,b,axis,allow_composed=allow_composed):
         p, q, weights = _same_denominator(p,q)
         delta = q-p
         # p+α*n1=q+β*n2 on the common positive denominator. A bounded
         # coefficient residual checks equality of station law everywhere.
         if np.max(np.abs(delta @ axis)/weights) > 3.*_TOL:
-            raise ValueError('The curves do not share the same native station law.')
+            raise SketchStationLawMismatch('The curves do not share the same native station law.')
         travel = delta @ projector
         result = np.column_stack((p+travel[:, None]*n1, weights))
         if (not np.isfinite(result).all() or len(intersections) >= _MAX_PIECES
@@ -205,14 +361,20 @@ def exact_affine_sketch_intersection(first, first_normal, second, second_normal,
         if finite_travels is not None:
             travel2 = delta @ second_projector
             station = result[:,:3] @ axis
+            chart_u = (u1, u2)
+            base_weights = weights
+            elevate_for_u = any(chart_u[owner] is not None and not chart_u[owner][1]
+                                for owner, _, _ in native_chart_openings)
+            if elevate_for_u:
+                # Multiplication of affine native U(t) by W(t) raises
+                # only the clipping equations, not the geometric section.
+                def elevate(column):
+                    return _elevate(column[:, None], len(column) + 1)[:, 0]
+
+                travel, travel2, station, weights = (elevate(column) for column in (travel, travel2, station, weights))
             windows, ellipses, concave = [], [], []
-            for owner,start,stop,begin,finish in holes:
-                flow = travel if owner == 0 else travel2
-                windows.append((station-start*weights,stop*weights-station,flow-begin*weights,finish*weights-flow))
-            for owner,base,u0,v0,slope,opening in finite_chart_openings:
-                offset = (np.asarray(tuple(base))-origin) @ axis
-                u = (station-offset*weights)/slope + u0*weights
-                v = (travel if owner == 0 else travel2) + v0*weights
+
+            def clip_opening(u, v, opening):
                 if isinstance(opening,_ConcaveUVOpening):
                     concave.append(opening.inequalities(u,v,weights))
                 elif hasattr(opening,'planes'):
@@ -221,6 +383,25 @@ def exact_affine_sketch_intersection(first, first_normal, second, second_normal,
                     x,y = u-opening.center[0]*weights, v-opening.center[1]*weights
                     ellipses.append(tuple((nu*x+nv*y)/radius
                                          for (nu,nv),radius in zip(opening.axes,opening.radii,strict=True)))
+
+            for owner,start,stop,begin,finish in holes:
+                flow = travel if owner == 0 else travel2
+                windows.append((station-start*weights,stop*weights-station,flow-begin*weights,finish*weights-flow))
+            for owner,base,u0,v0,slope,opening in finite_chart_openings:
+                offset = (np.asarray(tuple(base))-origin) @ axis
+                u = (station-offset*weights)/slope + u0*weights
+                v = (travel if owner == 0 else travel2) + v0*weights
+                clip_opening(u, v, opening)
+            for owner, v0, opening in native_chart_openings:
+                if chart_u[owner] is None:
+                    raise ValueError('The extrusion opening lost its certified native U interval.')
+                (begin, finish), affine, span_low, span_high = chart_u[owner]
+                if affine:
+                    u = begin*weights + ((finish-begin)/(span_high-span_low))*(station-span_low*weights)
+                else:
+                    u = np.asarray(bernstein_product(base_weights, (begin, finish)))
+                v = (travel if owner == 0 else travel2) + v0*weights
+                clip_opening(u, v, opening)
             for a0,b0 in finite_extrusion_intervals(travel,travel2,weights,finite_travels,windows,ellipses,concave):
                 clipped.append(restrict_controls(result,a0,b0))
                 if len(clipped) > _MAX_PIECES:
@@ -297,11 +478,68 @@ def _affine_extrusion_u(support, axis):
         denominator=_elevate(weights[:,None],count+1)[:,0]
         exact=bernstein_product(weights,(slope*(start-u0),slope*(stop-u0)))
         if np.max(np.abs(numerator-exact)/denominator) > _TOL:
-            raise ValueError('Oblique extrusion openings require an affine native U station chart.')
+            raise SketchNativeChartRequired('Oblique extrusion openings require an affine native U station chart.')
     return base,u0,v0,slope
 
 
-def exact_extruded_face_intersection(first, second):
+def _native_chart_curve(support, edge):
+    """Carry original U bounds through exact conversion of the actual generator."""
+    from OCP.Geom import Geom_BSplineCurve, Geom_BezierCurve
+    from OCP.GeomConvert import GeomConvert_BSplineCurveToBezierCurve
+
+    u0, u1, v0, _ = support.trim
+    curve = support.geometry.VIso(v0)
+    if not isinstance(curve, (Geom_BSplineCurve, Geom_BezierCurve)):
+        raise ValueError('Native U opening clipping requires a parameter-preserving spline generator.')
+    domain = curve.FirstParameter(), curve.LastParameter()
+    if not domain[0]-_TOL <= u0 < u1 <= domain[1]+_TOL:
+        raise ValueError('The native extrusion U interval is out of its original spline domain.')
+    placement = support.location.Transformation()
+    if isinstance(curve, Geom_BezierCurve):
+        # Segmentation of a Bezier resets its public parameter to [0,1].
+        # Keep the original range beside the exact restricted controls.
+        span = _span_controls(curve)
+        values = np.asarray([tuple(point) for point in span.poles])
+        weights = np.asarray(span.weights)
+        controls = np.column_stack((values * weights[:, None], weights))
+        width = domain[1]-domain[0]
+        clipped = restrict_controls(controls, max(0., (u0-domain[0])/width), min(1., (u1-domain[0])/width))
+        native = [(BezierSpan(tuple(cad.Vector(*point) for point in _points(clipped)),
+                              tuple(clipped[:,3]/max(clipped[:,3]))), (u0,u1))]
+    else:
+        # Unlike a trimmed Bezier converted generically to BSpline, Segment
+        # on a copied BSpline retains its original U knot clock.
+        spline = curve.Copy()
+        spline.Segment(u0, u1)
+        converter = GeomConvert_BSplineCurveToBezierCurve(spline)
+        knots = tuple(spline.Knot(i) for i in range(1,spline.NbKnots()+1))
+        if (len(knots) != converter.NbArcs()+1 or not 2 <= len(knots) <= _MAX_PIECES+1
+                or abs(knots[0]-u0) > _TOL or abs(knots[-1]-u1) > _TOL):
+            raise ValueError('Could not preserve the native U bounds of every extrusion span.')
+        native = [(_span_controls(converter.Arc(index)), bounds)
+                  for index,bounds in enumerate(zip(knots,knots[1:]),1)]
+    pieces = []
+    for span,bounds in native:
+        world = tuple(cad.Vector(pole.to_pnt().Transformed(placement).Coord()) for pole in span.poles)
+        endpoints = tuple(cad.Vector(curve.Value(value).Transformed(placement).Coord()) for value in bounds)
+        if any((found-expected).length > _TOL for found,expected in zip((world[0],world[-1]),endpoints,strict=True)):
+            raise ValueError('The exact spline conversion did not retain original native U endpoints.')
+        if bounds[1]-bounds[0] <= 1.e-10:
+            raise ValueError('The original native U interval is too short to certify.')
+        pieces.append((BezierSpan(world,span.weights),bounds))
+    first, last = pieces[0][0].poles[0], pieces[-1][0].poles[-1]
+    near, far = edge.position_at(0.), edge.position_at(1.)
+    forward = (first-near).length <= _TOL and (last-far).length <= _TOL
+    backward = (first-far).length <= _TOL and (last-near).length <= _TOL
+    if forward == backward:
+        raise ValueError('Could not determine a unique direction for the native extrusion generator.')
+    if backward:
+        pieces = [(span.reversed(), bounds[::-1]) for span,bounds in reversed(pieces)]
+    return tuple(pieces)
+
+
+def exact_extruded_face_intersection(first, second, *, allow_composed=False, allow_native_chart=False,
+                                    allow_station_reduction=False):
     """Section of two complete rectangular spline-extrusion faces.
 
     Each selected face must be regular and its actual trim must be the
@@ -353,7 +591,11 @@ def exact_extruded_face_intersection(first, second):
                 if ellipse is not None:
                     charts.append(ellipse)
                 else:
-                    polygon = _native_convex_polygon(adaptors,bounds,padding)
+                    polygon = _native_convex_polygon(adaptors,bounds,padding,
+                                                     allow_straight_splines=allow_native_chart)
+                    if (polygon is None and not allow_native_chart
+                            and _native_convex_polygon(adaptors,bounds,padding,allow_straight_splines=True) is not None):
+                        raise SketchNativeChartRequired('This extrusion opening requires the certified native spline chart.')
                     if isinstance(polygon,ConcaveOpening):
                         perimeter = _oriented_uv_polygon(adaptors,padding*.125)
                         if perimeter is None:
@@ -367,7 +609,9 @@ def exact_extruded_face_intersection(first, second):
 
     a,n1,l1,holes1,support1,charts1 = native(first,0)
     b,n2,l2,holes2,support2,charts2 = native(second,1)
-    charts = []
+    charts, native_openings, native_charts = [], [], [None, None]
+    if allow_native_chart and not (charts1 or charts2):
+        raise ValueError('The original native U section needs an oblique or conic opening.')
     if charts1 or charts2:
         shared = n1.cross(n2)
         if shared.length <= .01:
@@ -375,7 +619,14 @@ def exact_extruded_face_intersection(first, second):
         shared = shared.normalized()
         for owner,(support,groups) in enumerate(((support1,charts1),(support2,charts2))):
             if groups:
-                affine = _affine_extrusion_u(support,shared)
-                charts.extend((owner,*affine,opening) for opening in groups)
+                if allow_native_chart:
+                    native_charts[owner] = support
+                    native_openings.extend((owner, support.trim[2], opening) for opening in groups)
+                else:
+                    affine = _affine_extrusion_u(support,shared)
+                    charts.extend((owner,*affine,opening) for opening in groups)
     return exact_affine_sketch_intersection(a,n1,b,n2,finite_travels=(l1,l2),finite_openings=(*holes1,*holes2),
-                                            finite_chart_openings=charts)
+                                            finite_chart_openings=charts,
+                                            allow_composed=allow_composed or allow_native_chart,
+                                            native_charts=native_charts, native_chart_openings=native_openings,
+                                            allow_station_reduction=allow_station_reduction)

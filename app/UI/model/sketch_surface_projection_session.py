@@ -7,20 +7,31 @@ import build123d as cad
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.exact_spline_plane_section import roles_can_pair, section_support_role, section_support_roles
 from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+from UI.model.exact_affine_sketch_section import (
+    EXACT_COMPOSED_EXTRUDED_SECTION, EXACT_COMPOSED_SKETCH_SECTION, EXACT_NATIVE_CHART_EXTRUDED_SECTION,
+    EXACT_REDUCED_EXTRUDED_SECTION, EXACT_REDUCED_SKETCH_SECTION,
+    EXACT_STATION_EXTRUDED_MODES, EXACT_STATION_SKETCH_MODES,
+)
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.sketch_trimmed_round_closest import ROUND_PATCH_PROJECTION_MODES
+from UI.model.sketch_projection_batch import ProjectionPairCache, review_projection_pairs
+from UI.model.sketch_projection_support_overlay import (
+    ProjectionDirectionWitnessOverlay, ProjectionSupportOverlay, ProjectionVectorArrow,
+)
+from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_REFERENCE, resolve_projection_direction
 from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_CLOSEST
 from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_CLOSEST
 from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_CLOSEST
 from UI.model.sketch_piecewise_torus_closest import PIECEWISE_TORUS_ARC_CLOSEST, PIECEWISE_TORUS_CLOSEST
+from UI.model.sketch_spline_meridian_closest import EQUATORIAL_SECTOR_MODES, SECTOR_SPLINE_MODES
 from UI.model.sketch_eccentric_planar_region import (
     ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_PLANAR_MODES, ECCENTRIC_SEGMENT_CLOSEST, ECCENTRIC_SPLINE_CLOSEST,
 )
 from UI.model.project_to_surface import (
     AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
     EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
-    LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES,
+    LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, ELLIPTIC_CLOSEST_MODES, PLANAR_ELLIPTIC_DISK_CLOSEST, PLANAR_ELLIPTIC_OPENINGS_CLOSEST, PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
     named_surface_projection_lines, allowed_affine_spline_source, same_surface_projection,
 )
@@ -32,6 +43,7 @@ class SectionPreviewPiece:
     native_type: str
     role: str
     length: float
+    ring: str = ''
 
 
 @dataclass(frozen=True)
@@ -44,6 +56,9 @@ class SectionPreviewRow:
     length: float
     nesting_depth: int | None = None
     details: tuple[SectionPreviewPiece, ...] = ()
+    source_number: int | None = None
+    target_name: str = ''
+    face_number: int | None = None
 
 
 def ordered_opening_roles(roles):
@@ -55,24 +70,72 @@ def _planar_role_colors(roles):
     palette = ('#49d1bb', '#ba95ec', '#a6cf63', '#ef92b1')
     opening = ordered_opening_roles(roles)
     colors = {role: palette[i % len(palette)] for i, role in enumerate(opening)}
-    return {**colors, 'outer': '#f0a74c', 'projected': '#73aaf2', 'polygon': '#ecc668'}
+    return {**colors, 'outer': '#f0a74c', 'ellipse_outer': '#f0a74c', 'projected': '#73aaf2', 'polygon': '#ecc668'}
 
 
 from UI.model.sketch_projection_support import projection_support_faces, projection_support_shape
 
 
+def straight_projection_source(mode):
+    return mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
+                    *VECTOR_ROUND_MODES, *EXACT_SPLINE_SECTION_MODES)
+
+
+def available_projection_curves(sketch, mode=None):
+    named = named_surface_projection_lines if straight_projection_source(mode) else named_surface_projection_curves
+    curves = dict(named(sketch))
+    if mode in AFFINE_SPLINE_VECTOR_MODES:
+        curves = {name: edge for name, edge in curves.items()
+                      if allowed_affine_spline_source(mode, edge)}
+    if mode in CIRCULAR_CLOSEST_MODES:
+        curve_types = ('CIRCLE','ELLIPSE') if mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
+            'ELLIPSE',) if mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)
+        curves = {name: edge for name, edge in curves.items() if edge.geom_type.name in curve_types}
+    if mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+        curves={name:edge for name,edge in curves.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
+    if mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
+        curves = {name: edge for name, edge in curves.items() if edge.geom_type.name != 'LINE'}
+    return curves
+
+
 class SketchSurfaceProjectionSession:
     command = 'project_surface'
     max_target_faces = 12
+    max_source_curves = 12
+    max_batch_projections = 48
 
-    def __init__(self, manager, source_id, target_id, settings, *, repair_id=None, sketch_pair=False, face_pair=False, translate=str):
+    def __init__(self, manager, source_id, target_id, settings, *, repair_id=None, sketch_pair=False, face_pair=False, translate=str, repair_face_kinds=None, target_catalog=None, direction_reference=None):
         self.manager = manager
         self.translate = translate
         self.source_id, self.target_id = source_id, target_id
         self.settings = settings
+        self.direction_reference = direction_reference
+        self.fixed_direction_reference = None
+        self.repair_face_kinds = repair_face_kinds
         self.sketch_pair, self.face_pair = sketch_pair, face_pair
         graph = manager.history_edit_graph
         self.repair_id = repair_id
+        self.target_catalog = dict(target_catalog or {})
+        if repair_id is not None or sketch_pair or face_pair or target_id not in self.target_catalog:
+            self.target_catalog.clear()
+        self.target_review_callback = None
+        self.target_outline = ProjectionSupportOverlay(manager)
+        self.vector_arrow = ProjectionVectorArrow(manager)
+        self.direction_witness = ProjectionDirectionWitnessOverlay(manager)
+        self.direction_picker = None
+        self.direction_pick_result = None
+        self.direction_pick_state = None
+        self.show_vector_arrow = False
+        self.show_target_outlines = True
+        self.focused_target = None
+        self.keep_projection_link = True
+        self.pair_review_callback = None
+        self.pair_findings = ()
+        self.excluded_pairs = set()
+        self.pair_cache = ProjectionPairCache(self.max_batch_projections)
+        self.multiple_sources = False
+        self.selecting_sources = False
+        self.sources = []
         self.edit_context = (graph, manager.history_edit_id)
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
         self.original_mode = None
@@ -84,28 +147,18 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
-            if self.original_mode in (*PIECEWISE_ROUND_CLOSEST_MODES, *CIRCULAR_BOUNDARY_ROLE_MODES):
-                self.original_round_recipe = deepcopy((original['section_topology'],original['section_roles']))
+            self.fixed_direction_reference = original.get(PROJECTION_DIRECTION_REFERENCE)
+            if self.original_mode in (*PIECEWISE_ROUND_CLOSEST_MODES, *CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES,
+                                       *SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES):
+                self.original_round_recipe = deepcopy((original['section_topology'], original['section_roles'],
+                                                       original.get('section_ring')))
             if self.original_mode in (*ECCENTRIC_PLANAR_MODES, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST):
                 self.original_polygon_topology = deepcopy(original['section_topology'])
-        straight_only = self.original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
-                                               *VECTOR_ROUND_MODES, *EXACT_SPLINE_SECTION_MODES)
-        named = named_surface_projection_lines if straight_only else named_surface_projection_curves
+        straight_only = straight_projection_source(self.original_mode)
         self.source_hint = ('Select a straight segment of the source sketch.' if straight_only
                             else 'Select a named curve from the source sketch.')
         self.source_mesh = self.source_actor = None
-        self.lines = {} if face_pair else dict(named(graph.results[source_id]))
-        if self.original_mode in AFFINE_SPLINE_VECTOR_MODES:
-            self.lines = {name: edge for name, edge in self.lines.items()
-                          if allowed_affine_spline_source(self.original_mode, edge)}
-        if self.original_mode in CIRCULAR_CLOSEST_MODES:
-            curve_types = ('CIRCLE','ELLIPSE') if self.original_mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
-                'ELLIPSE',) if self.original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)
-            self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name in curve_types}
-        if self.original_mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
-            self.lines={name:edge for name,edge in self.lines.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
-        if self.original_mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
-            self.lines = {name: edge for name, edge in self.lines.items() if edge.geom_type.name != 'LINE'}
+        self.lines = {} if face_pair else available_projection_curves(graph.results[source_id], self.original_mode)
         if not self.lines and not face_pair:
             raise ValueError('Choose an earlier sketch containing supported named curves.')
         if face_pair:
@@ -131,6 +184,7 @@ class SketchSurfaceProjectionSession:
         self.closest_guides = False
         self.faces = []
         self.preview_links = ()
+        self.preview_geometry = ()
         self.preview = []
         self.section_actors = {}
         self.section_piece_actors = {}
@@ -147,6 +201,62 @@ class SketchSurfaceProjectionSession:
     def set_review_callback(self, callback):
         self.review_callback = callback
         callback(self.review_rows)
+
+    def set_pair_review_callback(self, callback):
+        self.pair_review_callback = callback
+        callback(self.pair_findings)
+
+    def _active_sources(self):
+        if self.multiple_sources:
+            return tuple(self.sources)
+        return () if self.source is None else (self.source,)
+
+    def _active_faces(self):
+        if self.multiple_faces:
+            return tuple(self.faces)
+        return () if self.face is None else (self.face,)
+
+    def _prune_excluded_pairs(self):
+        sources = self._active_sources()
+        targets = tuple(self._face_feature(face) for face in self._active_faces())
+        clear = {key for key in self.excluded_pairs if key[0] not in sources or key[1:] not in targets}
+        self.excluded_pairs.difference_update(clear)
+
+    def set_projection_pair_included(self, key, included):
+        if (self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id)
+                or self.direction_picker is not None or type(included) is not bool
+                or not any(row.key == key for row in self.pair_findings)):
+            return False
+        if included:
+            self.excluded_pairs.discard(key)
+        else:
+            self.excluded_pairs.add(key)
+        self._preview_faces(self._active_faces())
+        return True
+
+    def set_projection_pair_scope(self, scope, focus=None):
+        if (self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id)
+                or self.direction_picker is not None or not self.pair_findings):
+            return False
+        keys = {row.key for row in self.pair_findings}
+        if scope == 'all':
+            unwanted = set()
+        elif scope == 'source' and focus in keys:
+            unwanted = {key for key in keys if key[0] != focus[0]}
+        elif scope == 'face' and focus in keys:
+            unwanted = {key for key in keys if key[1:] != focus[1:]}
+        else:
+            return False
+        self.excluded_pairs = unwanted
+        self._preview_faces(self._active_faces())
+        return True
+
+    def _review_pairs(self, findings):
+        if findings == self.pair_findings:
+            return
+        self.pair_findings = findings
+        if self.pair_review_callback is not None:
+            self.pair_review_callback(findings)
 
     def _review(self, rows):
         self.review_rows = tuple(rows)
@@ -167,7 +277,7 @@ class SketchSurfaceProjectionSession:
         if render and self.section_actors:
             self.manager.plotter.render()
 
-    def clear_preview(self, render=True, *, notify_review=True):
+    def clear_preview(self, render=True, *, notify_review=True, notify_pairs=True):
         for actor in self.preview:
             self.manager.plotter.remove_actor(actor, render=False)
         changed = bool(self.preview)
@@ -177,12 +287,20 @@ class SketchSurfaceProjectionSession:
         self.highlighted_section = None
         if notify_review:
             self._review(())
+        if notify_pairs:
+            self._review_pairs(())
         self.preview_key = self.preview_link = None
         self.preview_links = ()
+        self.preview_geometry = ()
         if render and changed:
             self.manager.plotter.render()
 
     def close(self):
+        self.cancel_model_direction_pick()
+        self.pair_cache.reset()
+        self.direction_witness.clear(render=False)
+        self.vector_arrow.clear(render=False)
+        self.target_outline.clear(render=False)
         self.clear_preview(render=False)
         target = self.target_actors if self.sketch_pair else (self.target_actor,)
         source = (self.source_actor,) if self.face_pair else tuple(self.actors)
@@ -221,25 +339,227 @@ class SketchSurfaceProjectionSession:
         picker = self.manager._pick_actor(self.target_actors, tolerance=.008)
         return self.target_actors.get(picker.GetActor()) if picker is not None else None
 
-    def _build_link(self, face, graph, mode, vector):
+    @property
+    def cross_feature_targets(self):
+        return self.multiple_faces and len(self.target_catalog) > 1
+
+    def set_projection_link(self, enabled):
+        if (self.repair_id is not None or self.sketch_pair or self.face_pair
+                or self.settings()[0] not in ('normal', 'vector', 'closest')):
+            return False
+        enabled = bool(enabled)
+        if enabled == self.keep_projection_link:
+            return True
+        self.keep_projection_link = enabled
+        self.hover()
+        return True
+
+    def start_model_direction_pick(self, feature_id, kind, accept, active=None):
+        from UI.model.sketch_projection_direction_picker import SketchProjectionDirectionPicker
+
+        manager = self.manager
+        graph = manager.history_edit_graph
+        if (self.edit_context != (graph, manager.history_edit_id)
+                or self.settings()[0] != 'vector' or self.repair_id is not None
+                or self.sketch_pair or self.face_pair or kind not in ('model_face', 'model_edge')):
+            return False
+        earlier = []
+        for step in graph.features:
+            if step.id == manager.history_edit_id:
+                break
+            earlier.append(step.id)
+        if feature_id not in earlier:
+            self.status('Choose a native face or edge on the earlier model feature.')
+            return False
+        self.cancel_model_direction_pick()
+        try:
+            self.direction_picker = SketchProjectionDirectionPicker(manager, feature_id, graph.results.get(feature_id), kind)
+        except (ValueError, RuntimeError) as exc:
+            self.status(str(exc))
+            return False
+        self.direction_pick_result = accept
+        self.direction_pick_state = active
+        if active is not None:
+            active(True)
+        self.status('Pick a planar face for its normal.' if kind == 'model_face'
+                    else 'Pick a straight edge for its direction.')
+        return True
+
+    def cancel_model_direction_pick(self):
+        if self.direction_picker is None:
+            return False
+        picker, self.direction_picker = self.direction_picker, None
+        picker.close()
+        callback, self.direction_pick_state = self.direction_pick_state, None
+        self.direction_pick_result = None
+        if callback is not None:
+            callback(False)
+        return True
+
+    def _apply_model_direction_pick(self):
+        picker = self.direction_picker
+        if (index := picker.picked()) is None:
+            return False
+        accept = self.direction_pick_result
+        feature, kind = picker.feature_id, picker.kind
+        self.cancel_model_direction_pick()
+        if accept(feature, kind, index):
+            self.refresh_preview()
+            self.status('Model direction selected. Apply only when the projection preview is ready.')
+        return False
+
+    def set_vector_arrow(self, enabled):
+        self.show_vector_arrow = bool(enabled)
+        self._refresh_vector_arrow()
+
+    def _refresh_vector_arrow(self):
+        graph = self.manager.history_edit_graph
+        if self.edit_context != (graph, self.manager.history_edit_id):
+            self.direction_witness.clear()
+            self.vector_arrow.clear()
+            return
+        mode, vector = self.settings()
+        reference = (self.fixed_direction_reference or (self.direction_reference() if self.direction_reference else None)
+                     if mode == 'vector' else None)
+        if self.show_vector_arrow and reference and reference.get('model') is not None:
+            self.direction_witness.refresh(reference['feature_id'], reference['sense'], reference['model'], graph)
+        else:
+            self.direction_witness.clear()
+        edge = self.lines.get(self.source)
+        if not self.show_vector_arrow or mode != 'vector' or edge is None or self.selecting_sources:
+            self.vector_arrow.clear()
+            return
+        try:
+            if reference is not None:
+                vector = resolve_projection_direction(reference, graph.results, graph.body_names)
+            else:
+                if vector is None or cad.Vector(vector).length <= 1.e-8:
+                    self.vector_arrow.clear()
+                    return
+        except (TypeError, ValueError, RuntimeError):
+            self.vector_arrow.clear()
+            return
+        self.vector_arrow.refresh(edge, vector)
+
+    def _target_choice(self, face):
+        return (self.target_id, face) if self.cross_feature_targets else face
+
+    def _face_feature(self, choice):
+        if isinstance(choice, tuple):
+            return choice
+        return self.target_id, choice
+
+    def set_target_review_callback(self, callback):
+        self.target_review_callback = callback
+        self._publish_targets()
+
+    def _publish_targets(self):
+        self._prune_excluded_pairs()
+        if self.focused_target not in self.faces:
+            self.focused_target = None
+        if self.target_review_callback is not None:
+            self.target_review_callback(tuple(self.faces if self.cross_feature_targets else ()))
+        self._refresh_target_outlines()
+
+    def _refresh_target_outlines(self, hovered=None):
+        if (not self.show_target_outlines or not self.cross_feature_targets
+                or self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id)):
+            self.target_outline.clear()
+            return
+        if self.source is None or self.selecting_sources:
+            hovered = None
+        focus = self.focused_target if self.focused_target in self.faces else None
+        choices = tuple(self.faces)
+        if not choices and hovered is None:
+            self.target_outline.clear()
+            return
+        self.target_outline.refresh(self.manager.history_edit_graph, choices, self.target_id, focus=focus, hover=hovered)
+
+    def focus_target_face(self, choice):
+        selected = choice if choice in self.faces else None
+        if self.focused_target != selected:
+            self.focused_target = selected
+            self._refresh_target_outlines()
+
+    def set_target_outlines(self, enabled):
+        self.show_target_outlines = bool(enabled)
+        self._refresh_target_outlines()
+
+    def set_target_feature(self, feature_id):
+        if (not self.cross_feature_targets or feature_id not in self.target_catalog
+                or self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id)):
+            return False
+        if feature_id == self.target_id:
+            return True
+        graph = self.manager.history_edit_graph
+        shape = graph.results.get(feature_id)
+        support = projection_support_shape(shape)
+        if support is None:
+            self.status('The selected target no longer has a projectable face.')
+            return False
+        try:
+            mesh = b123d_to_pro_mesh(support)
+            actor = self.manager.plotter.add_mesh(mesh, color='#778a9b', opacity=.35,
+                                                  pickable=True, reset_camera=False, render=False)
+        except (ValueError, RuntimeError) as exc:
+            self.status(str(exc))
+            return False
+        self.manager.plotter.remove_actor(self.target_actor, render=False)
+        self.target_id, self.target_shape = feature_id, shape
+        self.target_mesh, self.target_actor = mesh, actor
+        self._refresh_target_outlines()
+        self.manager.refresh_camera_clipping()
+        self.preview_key = None
+        self.hover()
+        self.manager.plotter.render()
+        return True
+
+    def remove_target_face(self, choice):
+        if (not self.cross_feature_targets or choice not in self.faces
+                or self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id)):
+            return False
+        self.faces.remove(choice)
+        self._publish_targets()
+        self._preview_faces(tuple(self.faces))
+        return True
+
+    def clear_target_faces(self):
+        if (not self.cross_feature_targets or
+                self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id)):
+            return False
+        self.faces.clear()
+        self._publish_targets()
+        self._preview_faces(())
+        return True
+
+    def _build_link(self, face, graph, mode, vector, *, source=None):
+        source = self.source if source is None else source
         if self.face_pair:
             return make_face_pair_intersection(
-                self.source_id, graph.results[self.source_id], graph.body_names.get(self.source_id), self.source,
+                self.source_id, graph.results[self.source_id], graph.body_names.get(self.source_id), source,
                 self.target_id, graph.results[self.target_id], graph.body_names.get(self.target_id), face,
                 link_id=self.repair_id, exact_spline=mode == 'intersection_exact_spline_pair',
                 exact_extruded=mode == 'intersection_exact_extruded_pair',
+                preserve_exact_extruded=self.original_mode if self.original_mode in EXACT_STATION_EXTRUDED_MODES else None,
                 exact_spline_spline=mode in SPLINE_SPLINE_SECTION_MODES,
                 preserve_spline_spline=self.original_mode if self.original_mode in SPLINE_SPLINE_SECTION_MODES else None,
                 preserve_exact_pair=self.original_mode if self.original_mode in EXACT_SPLINE_FACE_PAIR_MODES else None)
         if self.sketch_pair:
             return make_sketch_curve_intersection(
-                self.source_id, graph.results[self.source_id], self.source,
+                self.source_id, graph.results[self.source_id], source,
                 self.target_id, graph.results[self.target_id], face, link_id=self.repair_id,
                 all_pieces=mode == 'intersection_group',
-                exact_affine=mode == 'intersection_exact_affine_sketch')
+                exact_affine=mode == 'intersection_exact_affine_sketch',
+                preserve_exact_mode=self.original_mode if self.original_mode in EXACT_STATION_SKETCH_MODES else None)
+        target_id, face = self._face_feature(face)
+        reference = None
+        if mode == 'vector':
+            reference = self.fixed_direction_reference or (self.direction_reference() if self.direction_reference else None)
+            if reference is not None:
+                vector = resolve_projection_direction(reference, graph.results, graph.body_names)
         link, geometry = make_surface_projection(
-            self.source_id, graph.results[self.source_id], self.source,
-            self.target_id, graph.results[self.target_id], face, graph.body_names.get(self.target_id), vector,
+            self.source_id, graph.results[self.source_id], source,
+            target_id, graph.results[target_id], face, graph.body_names.get(target_id), vector,
             closest=mode == 'closest', intersection=mode in ('intersection', 'intersection_curtain', 'intersection_group', 'intersection_exact_spline'), link_id=self.repair_id,
             all_pieces=mode == 'intersection_group',
             exact_spline_section=mode == 'intersection_exact_spline',
@@ -256,6 +576,9 @@ class SketchSurfaceProjectionSession:
             preserve_eccentric=self.original_mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
             preserve_rectangle=self.original_mode == PLANAR_RECTANGLE_CLOSEST,
             preserve_disk=self.original_mode == PLANAR_DISK_CLOSEST,
+            preserve_elliptic_disk=self.original_mode == PLANAR_ELLIPTIC_DISK_CLOSEST,
+            preserve_elliptic_openings=self.original_mode == PLANAR_ELLIPTIC_OPENINGS_CLOSEST,
+            preserve_conic_elliptic_openings=self.original_mode == PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST,
             preserve_convex=self.original_mode == PLANAR_CONVEX_CLOSEST,
             preserve_conic_convex=self.original_mode==PLANAR_CONIC_CONVEX_CLOSEST,
             preserve_conic_region=self.original_mode==PLANAR_CONIC_REGION_CLOSEST,
@@ -271,10 +594,13 @@ class SketchSurfaceProjectionSession:
             preserve_annulus=self.original_mode == PLANAR_ANNULUS_CLOSEST,
             preserve_segment_pierced=self.original_mode == PLANAR_SEGMENT_PIERCED_CLOSEST,
             preserve_eccentric_planar=self.original_mode if self.original_mode in ECCENTRIC_PLANAR_MODES else None)
+        if reference is not None:
+            link[PROJECTION_DIRECTION_REFERENCE] = dict(reference)
         if self.original_mode is not None and link['direction_mode'] != self.original_mode:
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         if (self.original_round_recipe is not None
-                and self.original_round_recipe != (link.get('section_topology'),link.get('section_roles'))):
+                and self.original_round_recipe != (link.get('section_topology'), link.get('section_roles'),
+                                                   link.get('section_ring'))):
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
         if (self.original_polygon_topology is not None
                 and self.original_polygon_topology != link.get('section_topology')):
@@ -296,35 +622,93 @@ class SketchSurfaceProjectionSession:
         mode, vector = self.settings()
         intersection = self.sketch_pair or self.face_pair or mode in ('intersection', 'intersection_curtain', 'intersection_group', 'intersection_exact_spline')
         apply_label = 'Apply Intersection' if intersection else 'Apply Projection'
-        key = (id(graph), self.source, faces, mode, vector, self.multiple_faces, self.face,
-               tuple(self.faces), self.closest_guides)
+        active_sources = self._active_sources()
+        direction = (self.fixed_direction_reference or (self.direction_reference() if self.direction_reference else None)
+                     if mode == 'vector' else None)
+        resolved = None
+        if direction is not None:
+            try:
+                resolved = resolve_projection_direction(direction, graph.results, graph.body_names)
+            except ValueError:
+                pass  # The native pair builders report the unavailable reference.
+        observed_targets = tuple(id(graph.results.get(self._face_feature(face)[0])) for face in faces)
+        geometry_key = (id(graph.results.get(self.source_id)), observed_targets)
+        key = (id(graph), active_sources, faces, mode, vector, direction, resolved, geometry_key, self.multiple_faces,
+               self.face, tuple(self.faces), self.target_id, self.keep_projection_link,
+               frozenset(self.excluded_pairs), self.closest_guides)
         if key == self.preview_key:
             return
         had_preview = bool(self.preview)
+        explicit_batch = (not intersection and (self.multiple_sources or self.multiple_faces)
+                          and bool(active_sources and faces) and (self.face is not None or bool(self.faces)))
         same_path = self.preview_key is not None and self.preview_key[:-1] == key[:-1]
         saved_rows = self.review_rows if same_path else ()
         selected = self.highlighted_section if same_path else None
-        self.clear_preview(render=False, notify_review=not same_path)
+        self.clear_preview(render=False, notify_review=not same_path, notify_pairs=not explicit_batch)
         self.preview_key = key
         if self.face_pair and self.source is not None:
             self.preview.extend(self._outline_source(self.source))
-        if self.source is not None and faces:
+        if active_sources and faces:
             try:
-                pairs = [self._build_link(face, graph, mode, vector) for face in faces]
+                if len(active_sources)*len(faces) > self.max_batch_projections:
+                    raise ValueError('Select at most 48 curve and face pairs for one projection.')
+                pair_slots = [(source_index, face_index)
+                              for source_index in range(len(active_sources))
+                              for face_index in range(len(faces))]
+                if explicit_batch:
+                    self.pair_cache.begin((id(graph), mode, vector, direction, resolved))
+
+                    def build(source, face):
+                        target_id, index = self._face_feature(face)
+
+                        def compute():
+                            if self.multiple_sources:
+                                return self._build_link(face, graph, mode, vector, source=source)
+                            return self._build_link(face, graph, mode, vector)
+
+                        return self.pair_cache.build((source, target_id, index),
+                            graph.results.get(self.source_id), graph.results.get(target_id), compute)
+
+                    pairs, findings = review_projection_pairs(active_sources, faces, build, self._face_feature,
+                        limit=self.max_batch_projections, excluded=self.excluded_pairs)
+                    self._review_pairs(findings)
+                    pair_slots = [slot for slot, result in zip(pair_slots, findings, strict=True) if result.included]
+                    if not pairs:
+                        failure = next((row for row in findings if row.included and not row.usable), None)
+                        if failure is None:
+                            self.status('Include at least one curve and face pair before applying.')
+                        else:
+                            self.manager.status_callback(self.translate(
+                                'Projection pair {source}/{face} failed. Check the pair diagnostics.'
+                            ).format(source=failure.source_number, face=failure.face_number))
+                        if had_preview:
+                            manager.plotter.render()
+                        return
+                elif self.multiple_sources:
+                    pairs = [self._build_link(face, graph, mode, vector, source=source)
+                             for source in active_sources for face in faces]
+                else:
+                    pairs = [self._build_link(face, graph, mode, vector) for face in faces]
                 self.preview_links = tuple(link for link, _ in pairs)
+                self.preview_geometry = tuple(geometry for _, geometry in pairs)
                 self.preview_link = self.preview_links[0]
                 groups = [link['section_topology'] for link, _ in pairs if link['direction_mode'] in SECTION_GROUP_MODES]
                 rows, circular_results = [], []
-                for support, (link, geometry) in enumerate(pairs, 1):
+                for (source_number, support), (link, geometry) in zip(pair_slots, pairs, strict=True):
+                    source = active_sources[source_number]
+                    support_choice = faces[support]
+                    target_id, face_index = self._face_feature(support_choice)
+                    target_label = self.target_catalog.get(target_id, '') if self.cross_feature_targets else ''
+                    support += 1
                     topology = link.get('section_topology', ())
-                    if self.closest_guides and link['direction_mode'] in (*ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
-                        self._closest_path_guides(self.lines[self.source], geometry.edges)
+                    if self.closest_guides and link['direction_mode'] in (*ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                        self._closest_path_guides(self.lines[source], geometry.edges)
                     by_branch = {}
                     roles = link.get('section_roles', ())
-                    colors = (_planar_role_colors(roles) if link['direction_mode'] in CIRCULAR_BOUNDARY_ROLE_MODES
+                    colors = (_planar_role_colors(roles) if link['direction_mode'] in (*CIRCULAR_BOUNDARY_ROLE_MODES,*ELLIPTIC_CLOSEST_MODES)
                               else {})
                     for piece_index, (name, edge) in enumerate(geometry.edges):
-                        color = '#d77a22'
+                        color = '#d77a22' if self.keep_projection_link else '#3998c6'
                         if topology:
                             branch = int(name.split(':')[-2])
                             color = ('#d77a22', '#39b5ab', '#bc85de', '#90b557')[(branch - 1) % 4]
@@ -335,32 +719,52 @@ class SketchSurfaceProjectionSession:
                         if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                             circular_results.append(edge)
                             if self.closest_guides:
-                                self._closest_guides(self.lines[self.source], edge)
-                        if topology:
-                            by_branch.setdefault(branch, []).append((actor, edge.length, edge.geom_type.name))
-                    if topology and (self.face is not None or self.faces):
-                        for branch, certificate in enumerate(topology, 1):
-                            group = by_branch[branch]
-                            key = f'{support}:{branch}'
+                                self._closest_guides(self.lines[source], edge)
+                        by_branch.setdefault(branch if topology else 1, []).append((actor, edge.length, edge.geom_type.name))
+                    if (topology or self.cross_feature_targets) and (self.face is not None or self.faces):
+                        certificates = topology or ({'closed': len(geometry.edges) == 1 and geometry.edges[0][1].is_closed},)
+                        for branch, certificate in enumerate(certificates, 1):
+                            group = by_branch.get(branch, ())
+                            if not group:
+                                continue
+                            if self.cross_feature_targets:
+                                key = f'{source_number+1}/{target_id}/{face_index}:{branch}'
+                            else:
+                                key = f'{source_number+1}/{support}:{branch}' if self.multiple_sources else f'{support}:{branch}'
                             details = ()
                             if len(topology) == 1 and len(roles) == len(group):
                                 details = tuple(
-                                    SectionPreviewPiece(f'{key}/{i}', native, role, length)
+                                    SectionPreviewPiece(f'{key}/{i}', native,
+                                        link.get('section_ring', role) if role == 'unclamped-azimuth' else role,
+                                        length, link.get('section_ring', ''))
                                     for i, ((_, length, native), role) in enumerate(zip(group, roles, strict=True), 1)
                                 )
                                 self.section_piece_actors.update(
                                     (detail.key, (actor,)) for detail, (actor, _, _) in zip(details, group, strict=True))
                             rows.append(SectionPreviewRow(key, support, branch, certificate['closed'],
                                                           len(group), sum(length for _, length, _ in group),
-                                                          certificate.get('nesting_depth'), details))
+                                                          certificate.get('nesting_depth'), details,
+                                                          source_number+1 if self.multiple_sources else None,
+                                                          target_label, face_index+1 if target_label else None))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:
                     self.highlight_section(selected, render=False)
-                if groups:
+                if not self.keep_projection_link and (self.face is not None or self.faces):
+                    self.manager.status_callback(self.translate(
+                        'Independent surface preview: {count} curves. Applying keeps exact copies without source links.'
+                    ).format(count=sum(len(geometry.edges) for _, geometry in pairs)))
+                elif groups:
                     pieces = sum(len(chain['types']) for group in groups for chain in group)
                     chains = sum(map(len, groups))
-                    if intersection:
+                    if any(link['direction_mode'] in (EXACT_COMPOSED_SKETCH_SECTION, EXACT_COMPOSED_EXTRUDED_SECTION,
+                                                      EXACT_NATIVE_CHART_EXTRUDED_SECTION, EXACT_REDUCED_SKETCH_SECTION,
+                                                      EXACT_REDUCED_EXTRUDED_SECTION)
+                           for link, _ in pairs):
+                        prompt = ('Exact synchronized section. Native edges: {pieces}. Click Apply Intersection.'
+                                  if self.face is not None
+                                  else 'Exact synchronized section. Native edges: {pieces}. Click to select.')
+                    elif intersection:
                         prompt = ('Intersection preview: {chains} curves, {pieces} native edges. Click Apply Intersection.'
                                   if self.face is not None or self.faces else
                                   'Intersection preview: {chains} curves, {pieces} native edges. Click to select.')
@@ -369,6 +773,14 @@ class SketchSurfaceProjectionSession:
                                   if self.face is not None or self.faces else
                                   'Closest path preview: {chains} curves, {pieces} native edges. Click to select.')
                     manager.status_callback(self.translate(prompt).format(chains=chains, pieces=pieces))
+                elif self.excluded_pairs:
+                    self.manager.status_callback(self.translate(
+                        '{included} projection pairs ready. {excluded} pairs were excluded by you.'
+                    ).format(included=len(pairs), excluded=sum(not row.included for row in self.pair_findings)))
+                elif self.multiple_sources:
+                    self.manager.status_callback(self.translate(
+                        'Preview ready: {curves} source curves on {faces} target faces. Click Apply Projection.'
+                    ).format(curves=len(active_sources),faces=len(faces)))
                 elif circular_results and len(circular_results) == len(pairs):
                     unit = manager.document_units
                     length = sum(edge.length for edge in circular_results) / LENGTH_UNITS[unit]
@@ -423,9 +835,66 @@ class SketchSurfaceProjectionSession:
                 self.preview.append(self.manager.draw_sketch_edge(cad.Edge.make_line(point, target), '#85b6cf', 2,
                                                                   pickable=False))
 
+    def set_multiple_sources(self, enabled):
+        if self.repair_id is not None or self.sketch_pair or self.face_pair:
+            return
+        if self.settings()[0] not in ('normal','vector','closest'):
+            return
+        enabled = bool(enabled)
+        if self.multiple_sources == enabled:
+            return
+        self.multiple_sources = enabled
+        self.selecting_sources = enabled
+        self.sources = [self.source] if enabled and self.source is not None else []
+        self.face = None
+        self.faces.clear()
+        self.excluded_pairs.clear()
+        self._publish_targets()
+        self.clear_preview()
+        self.hover()
+
+    def finish_source_selection(self):
+        if not self.multiple_sources or not self.selecting_sources or not self.sources:
+            if self.multiple_sources:
+                self.status('Select at least one source curve before choosing target faces.')
+            return False
+        self.selecting_sources = False
+        self.source = self.sources[0]
+        self.clear_preview()
+        self._refresh_vector_arrow()
+        self.status('Now select target faces for the reviewed source curves.')
+        return True
+
+    def _hover_sources(self):
+        target = self._picked_source()
+        key = ('source batch',tuple(self.sources),target)
+        if key == self.preview_key:
+            return
+        self.clear_preview(render=False)
+        self.preview_key = key
+        for token in self.sources:
+            self.preview.append(self.manager.draw_sketch_edge(self.lines[token],'#49b8aa',4,pickable=False))
+        if target is not None and target not in self.sources:
+            self.preview.append(self.manager.draw_sketch_edge(self.lines[target],'#d77a22',4,pickable=False))
+        self.manager.plotter.render()
+        self.manager.status_callback(self.translate(
+            'Selected source curves: {count}. Click curves to add or remove them, then choose target faces.'
+        ).format(count=len(self.sources)))
+
     def hover(self):
         if self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id):
+            self.cancel_model_direction_pick()
+            self.target_outline.clear(render=False)
+            self.vector_arrow.clear(render=False)
+            self.direction_witness.clear(render=False)
             self.clear_preview()
+            return
+        if self.direction_picker is not None:
+            self.direction_picker.hover()
+            return
+        self._refresh_vector_arrow()
+        if self.selecting_sources:
+            self._hover_sources()
             return
         if self.source is None:
             key = self._picked_source()
@@ -443,12 +912,24 @@ class SketchSurfaceProjectionSession:
                 self.manager.plotter.render()
         else:
             selected = tuple(self.faces) if self.multiple_faces else (() if self.face is None else (self.face,))
-            face = self._picked_target() if not selected else None
-            self._preview_faces(selected or (() if face is None else (face,)))
+            face = self._picked_target() if self.cross_feature_targets or not selected else None
+            choice = self._target_choice(face) if face is not None else None
+            if self.cross_feature_targets:
+                self._refresh_target_outlines(choice)
+            self._preview_faces(selected or (() if choice is None else (choice,)))
 
     refresh_preview = hover
 
     def _accept_exact_pair_pick(self, index, *, first):
+        if self.repair_face_kinds is not None:
+            expected = self.repair_face_kinds[0 if first else 1]
+            if expected is not None:
+                graph = self.manager.history_edit_graph
+                shape = graph.results[self.source_id] if first else self.target_shape
+                faces = projection_support_faces(shape)
+                if not 0 <= index < len(faces) or faces[index].geom_type.name != expected:
+                    self.status('Choose a face with the original native surface type.')
+                    return False
         mode = self.settings()[0]
         if self.face_pair and mode in SPLINE_SPLINE_SECTION_MODES:
             graph=self.manager.history_edit_graph
@@ -479,6 +960,22 @@ class SketchSurfaceProjectionSession:
         if self.edit_context != (self.manager.history_edit_graph, self.manager.history_edit_id):
             self.clear_preview()
             return False
+        if self.direction_picker is not None:
+            return self._apply_model_direction_pick()
+        if self.selecting_sources:
+            picked = self._picked_source()
+            if picked is not None:
+                if picked in self.sources:
+                    self.sources.remove(picked)
+                elif len(self.sources) < self.max_source_curves:
+                    self.sources.append(picked)
+                else:
+                    self.status('Select at most 12 source curves per projection.')
+                    return False
+                self.source = self.sources[0] if self.sources else None
+                self._prune_excluded_pairs()
+                self._hover_sources()
+            return False
         if self.source is None:
             picked = self._picked_source()
             if picked is not None and not self._accept_exact_pair_pick(picked, first=True):
@@ -486,6 +983,7 @@ class SketchSurfaceProjectionSession:
             self.source = picked
             if self.source is not None:
                 self.clear_preview()
+                self._refresh_vector_arrow()
                 self._face_pick_stage(True)
                 if self.face_pair:
                     self.preview.extend(self._outline_source(self.source))
@@ -497,40 +995,60 @@ class SketchSurfaceProjectionSession:
         if (face := self._picked_target()) is not None:
             if not self._accept_exact_pair_pick(face, first=False):
                 return False
-            if self.multiple_faces and face in self.faces:
-                self.faces.remove(face)
+            choice = self._target_choice(face)
+            if self.multiple_faces and choice in self.faces:
+                self.faces.remove(choice)
             elif self.multiple_faces:
                 if len(self.faces) >= self.max_target_faces:
                     self.status('Select at most 12 target faces per projection.')
                     return False
-                self.faces.append(face)
+                self.faces.append(choice)
             else:
                 self.face = face
+            self._publish_targets()
             self._preview_faces(tuple(self.faces) if self.multiple_faces else (self.face,))
         return False
 
     def set_multiple_faces(self, enabled):
         if self.repair_id is not None or self.sketch_pair or self.face_pair:
             return
-        self.multiple_faces = bool(enabled)
-        if self.multiple_faces:
-            self.faces = [] if self.face is None else [self.face]
+        enabled = bool(enabled)
+        if enabled == self.multiple_faces:
+            return
+        self.multiple_faces = enabled
+        self.excluded_pairs.clear()
+        if enabled:
+            self.faces = [] if self.face is None else [self._target_choice(self.face)]
             self.face = None
         else:
-            self.face = self.faces[0] if self.faces else None
+            self.face = next((index for feature, index in map(self._face_feature, self.faces)
+                              if feature == self.target_id), None)
             self.faces.clear()
+        self._publish_targets()
         self.hover()
 
     def reset_selection(self):
+        self.cancel_model_direction_pick()
+        self.pair_cache.reset()
         self.source = self.face = None
+        self.vector_arrow.clear(render=False)
+        self.sources.clear()
+        self.selecting_sources = self.multiple_sources
         self._face_pick_stage(False)
         self.faces.clear()
+        self._publish_targets()
         self.clear_preview()
         self.status('Select a curve from the first sketch (blue).' if self.sketch_pair
                                      else self.source_hint)
 
     def confirm(self):
-        faces = tuple(self.faces) if self.multiple_faces else (() if self.face is None else (self.face,))
+        if self.direction_picker is not None:
+            self.status('Finish or cancel the model direction pick before applying.')
+            return False
+        if self.selecting_sources:
+            self.finish_source_selection()
+            return False
+        faces = self._active_faces()
         if not faces or self.source is None:
             self.status('Select one curve in each sketch before applying.' if self.sketch_pair
                         else 'Select both support faces before applying.' if self.face_pair
@@ -540,7 +1058,9 @@ class SketchSurfaceProjectionSession:
             self.status('The sketch changed. Reopen the projection tool.')
             return False
         self._preview_faces(faces)
-        if len(self.preview_links) != len(faces):
+        sources = self._active_sources()
+        count = sum((key, *self._face_feature(face)) not in self.excluded_pairs for key in sources for face in faces)
+        if not count or len(self.preview_links) != count:
             return False
         manager = self.manager
         graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
@@ -566,24 +1086,40 @@ class SketchSurfaceProjectionSession:
             return False
         links.extend(self.preview_links)
         try:
+            if not self.keep_projection_link and sum(len(part.edges) for part in self.preview_geometry) > 256:
+                raise ValueError('Keep at most 256 native edges in one independent projection.')
             candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
             candidate.edit(sketch_id, parameters=params)
             if (candidate.blocked.keys() - graph.blocked.keys()
                     or any(issues.keys() - graph.link_issues.get(key, {}).keys()
                            for key, issues in candidate.link_issues.items())):
                 raise ValueError('Projection would leave a dependent feature or projected link unresolved.')
+            if not self.keep_projection_link:
+                from UI.model.sketch_lost_projections import detach_sketch_links
+
+                # Author a checked provisional result, then freeze its exact
+                # rebuilt 3D geometry. Never install the provisional links in
+                # history: one Undo removes the whole independent projection.
+                candidate = detach_sketch_links(candidate, sketch_id, tuple(link['id'] for link in self.preview_links))
         except (ValueError, RuntimeError) as exc:
             self.status(str(exc))
             return False
-        self._install(candidate, 'Spatial intersection added. Continue selecting or click Done.' if self.sketch_pair or self.face_pair
+        self._install(candidate, 'Independent surface curves kept. Continue selecting or click Done.'
+                      if not self.keep_projection_link else
+                      'Spatial intersection added. Continue selecting or click Done.' if self.sketch_pair or self.face_pair
                       else 'Surface projection added. Continue selecting or click Done.')
         return True
 
     def _install(self, candidate, message):
         manager = self.manager
+        self.pair_cache.reset()
         self.source = self.face = None
+        self.vector_arrow.clear(render=False)
+        self.sources.clear()
+        self.selecting_sources = self.multiple_sources
         self._face_pick_stage(False)
         self.faces.clear()
+        self._publish_targets()
         self.clear_preview(render=False)
         manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate

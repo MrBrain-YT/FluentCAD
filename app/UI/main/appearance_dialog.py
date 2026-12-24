@@ -36,6 +36,8 @@ COLOR_ROLE = QtCore.Qt.UserRole + 1
 PRESET_ROLE = COLOR_ROLE + 2
 ASSET_ROLE = COLOR_ROLE + 3
 FINISH_ROLE = COLOR_ROLE + 4
+BUILTIN_NAME_ROLE = COLOR_ROLE + 5
+BUILTIN_SEARCH_ROLE = COLOR_ROLE + 6
 COLOR_MIME = 'application/x-fluentcad-appearance-rgb'
 DEFAULT_SWATCH = b'default'
 ASSET_PREFIX = b'asset:'
@@ -306,6 +308,11 @@ class AppearanceDialog(QtWidgets.QDialog):
             button.setAutoDefault(False)
         layout.addWidget(self.buttons)
 
+    def _builtin_label(self, text):
+        key = f'Appearance swatch: {text}'
+        translated = self.translate(key)
+        return text if translated == key else translated
+
     def _populate_library(self):
         self.library.clear()
         if self.library_source.currentIndex() == 1:
@@ -316,8 +323,10 @@ class AppearanceDialog(QtWidgets.QDialog):
                 self._show_swatch_finish(swatch, item.get('finish'))
         else:
             for section, label, color in PALETTE:
-                item = self.library.add_swatch(label, color, section)
-                item.setData(COLOR_ROLE + 1, section)
+                item = self.library.add_swatch(self._builtin_label(label), color, self._builtin_label(section))
+                item.setData(PRESET_ROLE, section)
+                item.setData(BUILTIN_NAME_ROLE, label)
+                item.setData(BUILTIN_SEARCH_ROLE, f'{section} {label}')
         self._filter_library(self.search.text())
 
     def _filter_library(self, value):
@@ -325,7 +334,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         visible = 0
         for index in range(self.library.count()):
             item = self.library.item(index)
-            matches = all(word in item.toolTip().casefold() for word in terms)
+            searchable = ' '.join((item.toolTip(), item.data(BUILTIN_SEARCH_ROLE) or '')).casefold()
+            matches = all(word in searchable for word in terms)
             item.setHidden(not matches)
             visible += matches
         self.empty_library.setText(self.translate(
@@ -725,11 +735,12 @@ class AppearanceDialog(QtWidgets.QDialog):
             else:
                 menu.addAction('Save Color to Design…', lambda: self._new_asset(color, label, finish=finish))
             if self.favorites.available:
-                key = favorite_key(label, color, finish)
+                favorite_name = item.data(BUILTIN_NAME_ROLE) or label
+                key = favorite_key(favorite_name, color, finish)
                 favored = any(favorite_key(entry['name'], entry['color'], entry.get('finish')) == key for entry in self.favorites.load())
                 menu.addSeparator()
                 menu.addAction('Remove from Favorites' if favored else 'Copy to Favorites',
-                               lambda: self._manage_favorite(label, color, remove=favored, finish=finish))
+                               lambda: self._manage_favorite(favorite_name, color, remove=favored, finish=finish))
         try:
             menu.exec(source.viewport().mapToGlobal(position))
         finally:
@@ -993,7 +1004,15 @@ class AppearanceDialog(QtWidgets.QDialog):
                 self._show_drop_faces()
                 event.ignore()
                 return True
-            targets = self.targets if target in self.targets else {target}
+            targets = set(self.targets) if target in self.targets else {target}
+            if self._face_mode:
+                # A Browser visibility change can outlive this panel's
+                # multiselection. Hover and drop must agree on visible faces.
+                targets = {face for face in targets if self._body_from_face(face) is not None}
+                if not targets:
+                    self._show_drop_faces()
+                    event.ignore()
+                    return True
             if kind == QtCore.QEvent.DragMove:
                 self._show_drop_faces(targets if self._face_mode else ())
             elif kind == QtCore.QEvent.Drop:

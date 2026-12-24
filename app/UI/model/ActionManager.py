@@ -2368,7 +2368,8 @@ class ActionManager():
         links = list(params.get('links', []))
         if any(link['kind'] == KIND and link['occurrence'] == occurrence for link in links):
             raise ValueError('That component origin is already projected in this sketch.')
-        params['links'] = [*links, make_origin_link(source_id, occurrence, pose, pose_model=choice[4])]
+        params['links'] = [*links, make_origin_link(
+            source_id, occurrence, pose, pose_model=choice[4], parent_path=choice[5] if len(choice) > 5 else None)]
         candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
         candidate.edit(key, parameters=params)
         if (key not in candidate.results or candidate.blocked.keys() - graph.blocked.keys()
@@ -2382,7 +2383,7 @@ class ActionManager():
         return True
 
     def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None, sketch_pair=False, face_pair=False,
-                                       translate=str):
+                                       translate=str, target_catalog=None, direction_reference=None):
         from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
@@ -2394,13 +2395,17 @@ class ActionManager():
             raise ValueError('Choose two different sketches earlier in the Timeline.' if sketch_pair
                              else 'Choose two different solid or surface features earlier in the Timeline.' if face_pair
                              else 'Choose a source sketch and target body earlier in the Timeline.')
+        eligible = {item.id for item in self.sketch_link_sources('projection_face')}
+        target_catalog = {key: name for key, name in (target_catalog or {}).items()
+                          if key in eligible and key != source_id}
         if self.history_edit_id is None:
             self.promote_current_sketch(allow_empty=True)
         else:
             self.flush_history_tools()
         self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings,
                                                                 repair_id=repair_id, sketch_pair=sketch_pair, face_pair=face_pair,
-                                                                translate=translate)
+                                                                translate=translate, target_catalog=target_catalog,
+                                                                direction_reference=direction_reference)
 
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None, *, repair_lost=False):
         from UI.model.sketch_link_session import SketchLinkSession

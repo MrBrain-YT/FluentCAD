@@ -134,6 +134,9 @@ def validate_sketch_links(links):
         if operation == 'project_surface':
             from UI.model.project_to_surface import validate_surface_projection
             validate_surface_projection(link)
+        if 'round_face_relink' in link or 'round_face_support' in link:
+            from UI.model.sketch_face_relink import validate_round_face_relink
+            validate_round_face_relink(link)
         anchors = link.get('anchors', [])
         if not isinstance(anchors, list) or len(anchors) > 1000:
             raise ValueError('Invalid linked geometry anchors.')
@@ -332,7 +335,10 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
 
 def rebuild_sketch_link(link, shape, body_names, plane):
     if link['operation'] == 'project' and link['kind'] == 'face':
-        from UI.model.sketch_face_relink import is_managed_rectangular_face, rebuild_rectangular_face_projection
+        from UI.model.sketch_face_relink import (is_managed_rectangular_face, rebuild_rectangular_face_projection,
+                                                is_managed_round_face, rebuild_round_face_projection)
+        if is_managed_round_face(link):
+            return rebuild_round_face_projection(link, shape, body_names, plane)
         if is_managed_rectangular_face(link):
             return rebuild_rectangular_face_projection(link, shape, body_names, plane)
     raw_edges, points = _geometry(link, shape, body_names, plane)

@@ -148,6 +148,10 @@ def _vector(value, label):
     return result
 
 
+class GeometryWitnessNotMatched(ValueError):
+    """No geometry agrees with a valid reference's shape witness."""
+
+
 def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=None, *, allow_topology=False):
     if not isinstance(reference, dict) or reference.get('feature_id') != feature_id:
         raise ValueError('Geometry reference points to a different feature.')
@@ -170,6 +174,8 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
         try:
             index = resolve_reference(local, local_shape, feature_id, tolerance,
                                       allow_topology=reference.get('track_survivors') is True)
+        except GeometryWitnessNotMatched as exc:
+            raise GeometryWitnessNotMatched(f'{kind.title()} of body {name}: {exc}') from exc
         except ValueError as exc:
             raise ValueError(f'{kind.title()} of body {name}: {exc}') from exc
         item = _entities(body, kind)[index]
@@ -234,7 +240,7 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
         if len(survivors) == 1:
             return survivors.pop()
     if not matches:
-        raise ValueError('Referenced geometry could not be matched after rebuild.')
+        raise GeometryWitnessNotMatched('Referenced geometry could not be matched after rebuild.')
     if len(matches) != 1:
         raise ValueError('Geometry reference is ambiguous after rebuild.')
     return matches[0]

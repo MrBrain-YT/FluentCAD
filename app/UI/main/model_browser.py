@@ -2427,7 +2427,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 folder.setData(0, self.BODY_DROP_ROLE, identity)
                 folder.setExpanded(bodies_expanded is not False)
                 body_folders[identity] = folder
-            if identity in origin_frames.roots:
+            if identity in origin_frames.roots or origin_frames.display_frame(identity) is not None:
                 self._add_component_origin_folder(row, identity, origin_expansion.get(identity, False))
             row.setExpanded(expanded)
         construction = groups['Construction planes']
@@ -3232,18 +3232,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return self._manually_hidden_bodies | self._component_hidden_bodies
 
     def _resolve_component_mask(self):
-        hidden = set(self.hidden_components)
-        if not hidden:
+        if not self.hidden_components:
             self._component_hidden_bodies = set()
             return
+        from UI.model.component_graph import hidden_component_occurrences
+
         members = self.manager.project_selection.component_index()[1]
         records, _ = component_projection(self.manager.parametric_graph)
-        hidden_definitions = set()
-        for record in records.values():
-            occurrence = record.occurrence
-            if occurrence.identity in hidden or occurrence.owner_definition_id in hidden_definitions:
-                hidden.add(occurrence.identity)
-                hidden_definitions.add(record.definition.identity)
+        hidden = hidden_component_occurrences(records, self.hidden_components)
         self._component_hidden_bodies = set().union(*(members.get(key, ()) for key in hidden))
 
     def _sync_component_eye(self, item):

@@ -1,10 +1,12 @@
 """Accessible boundary role rows remain usable during live projection review."""
 from dataclasses import replace
 import unittest
+from types import SimpleNamespace
 
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.sketch_intersection_review import SketchIntersectionReview
+from UI.main.shell_language import ShellLanguage
 from UI.model.sketch_surface_projection_session import SectionPreviewPiece, SectionPreviewRow
 
 
@@ -98,3 +100,26 @@ class PiercedReviewPanelTest(unittest.TestCase):
         self.assertIn('Straight boundary', parent.child(0).text(0))
         self.assertNotIn('Circular openings used', self.widget.note.text())
         self.assertFalse(parent.isExpanded())
+
+    def test_russian_opening_rows_put_the_distinct_role_before_elided_details(self):
+        owner = SimpleNamespace(window=QtWidgets.QMainWindow())
+        self.addCleanup(owner.window.close)
+        language = ShellLanguage(owner)
+        language.locale = 'Russian'
+        widget = SketchIntersectionReview(language.text, owner.window, projected=True)
+        widget.setLocale(QtCore.QLocale('ru_RU'))
+        self.addCleanup(widget.close)
+        feed = ReviewFeed()
+        widget.attach(feed)
+        feed.publish(fixture('1:1', 1, ('opening:-90:0', 'projected', 'opening:90:0'), length=3.75))
+        row = widget.rows.topLevelItem(0)
+        self.assertTrue(row.isExpanded())
+        for i, n in ((0, 1), (2, 2)):
+            child = row.child(i)
+            self.assertTrue(child.text(0).startswith(f'Отверстие №{n}'))
+            self.assertIn(f'Круглое отверстие {n}', child.toolTip(0))
+            self.assertIn('Дуга окружности', child.data(0, QtCore.Qt.AccessibleTextRole))
+            self.assertEqual(child.toolTip(1), '1,250 мм')
+            self.assertEqual(child.data(0, QtCore.Qt.UserRole), f'1:1/{i + 1}')
+        widget.rows.setCurrentItem(row.child(2))
+        self.assertEqual(feed.highlights[-1], '1:1/3')

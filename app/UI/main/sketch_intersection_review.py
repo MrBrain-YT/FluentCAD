@@ -11,26 +11,54 @@ _SIDE_LABELS = {
 _END_LABELS = {
     'bottom': 'Lower boundary', 'top': 'Upper boundary',
 }
+_CLAMP_LABELS = {
+    'clamped-start': 'Clamped to start side',
+    'clamped-end': 'Clamped to end side',
+    'clamped-both': 'Clamped to both sides',
+    'outer-minor-start': 'Outer ring, start rim',
+    'outer-minor-end': 'Outer ring, end rim',
+    'inner-minor-start': 'Inner ring, start rim',
+    'inner-minor-end': 'Inner ring, end rim',
+    'outer': 'Outer toroidal ring',
+    'inner': 'Inner toroidal ring',
+}
 _TYPE_LABELS = {
     'LINE': 'Line', 'CIRCLE': 'Circular arc', 'ELLIPSE': 'Ellipse', 'BEZIER': 'Bézier curve', 'BSPLINE': 'Spline',
 }
 
 
-def _piece_label(translate, index, piece, openings):
+def _piece_labels(translate, index, piece, openings):
     if piece.role in openings:
-        where = translate('Circular opening {index}').format(index=openings[piece.role])
+        where = translate('Elliptical opening {index}' if piece.native_type == 'ELLIPSE' else 'Circular opening {index}').format(
+            index=openings[piece.role])
     elif piece.role == 'outer':
         where = translate('Outer circular boundary')
+    elif piece.role == 'ellipse_outer':
+        where = translate('Outer elliptical boundary')
     elif piece.role == 'polygon':
         where = translate('Straight boundary')
     elif piece.role == 'projected':
         where = translate('Projected source curve')
+    elif piece.role in _CLAMP_LABELS:
+        where = translate(_CLAMP_LABELS[piece.role])
     else:
         side, _, end = piece.role.partition('-')
         restrictions = [translate(label) for label in (_SIDE_LABELS.get(side), _END_LABELS.get(end)) if label]
         where = ' / '.join(restrictions) if restrictions else translate('Face interior')
     native = translate(_TYPE_LABELS.get(piece.native_type, piece.native_type))
-    return translate('Piece {index}: {type} · {where}').format(index=index, type=native, where=where)
+    detail = translate('Piece {index}: {type} · {where}').format(index=index, type=native, where=where)
+    if piece.ring and piece.ring != piece.role and piece.ring in _CLAMP_LABELS:
+        detail += ' · ' + translate(_CLAMP_LABELS[piece.ring])
+    # The opening identity is needed for choosing a rim, before the edge
+    # type or piece number. Keep it visible when the dock elides a row.
+    if piece.role in openings:
+        short = translate('Elliptical opening {opening} · Piece {index}' if piece.native_type == 'ELLIPSE' else
+                          'Circular opening {opening} · Piece {index}').format(opening=openings[piece.role],index=index)
+        return short, detail
+    if piece.role in ('outer','ellipse_outer') or piece.role in _CLAMP_LABELS:
+        short = translate('{where} · Piece {index}').format(where=where, index=index)
+        return short, detail
+    return detail, detail
 
 
 def _reviewed_openings(rows):
@@ -42,7 +70,12 @@ def _reviewed_openings(rows):
 
 
 def _has_circular_boundary(row):
-    return any(piece.role == 'outer' or piece.role.startswith('opening:') for piece in row.details)
+    return any(piece.role in ('outer','ellipse_outer') or piece.role.startswith('opening:') for piece in row.details)
+
+
+def _shows_boundary_by_default(row):
+    return _has_circular_boundary(row) or (
+        len(row.details) == 1 and (row.details[0].role in _SIDE_LABELS or row.details[0].role in _CLAMP_LABELS))
 
 
 class SketchIntersectionReview(QtWidgets.QWidget):
@@ -113,8 +146,13 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 else:
                     state = tr('Closed curve') if row.closed else tr('Open curve')
                     label = tr('Curve {index}: {type}').format(index=row.branch, type=state)
-                if any(record.support != row.support for record in rows):
+                if row.target_name:
+                    label = tr('{target} · Face {face} · {curve}').format(
+                        target=row.target_name, face=row.face_number, curve=label)
+                elif any(record.support != row.support for record in rows):
                     label = tr('Face {face} · {curve}').format(face=row.support, curve=label)
+                if row.source_number is not None:
+                    label = tr('Source {source} · {curve}').format(source=row.source_number,curve=label)
                 locale = self.locale()
                 length = locale.toString(row.length, 'f', 3)
                 item = QtWidgets.QTreeWidgetItem([label, length])
@@ -126,13 +164,18 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 opening_roles = ordered_opening_roles(piece.role for piece in row.details)
                 openings = {role: i for i, role in enumerate(opening_roles, 1)}
                 for i, piece in enumerate(row.details, 1):
-                    text = _piece_label(tr, i, piece, openings)
-                    child = QtWidgets.QTreeWidgetItem([text, locale.toString(piece.length, 'f', 3)])
+                    text, detail = _piece_labels(tr, i, piece, openings)
+                    length_text = locale.toString(piece.length, 'f', 3)
+                    units_text = tr('{length} mm').format(length=length_text)
+                    child = QtWidgets.QTreeWidgetItem([text, length_text])
                     child.setData(0, QtCore.Qt.UserRole, piece.key)
                     child.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                    child.setToolTip(0, text)
+                    child.setToolTip(0, detail)
+                    child.setToolTip(1, units_text)
+                    child.setData(0, QtCore.Qt.AccessibleTextRole, detail)
+                    child.setData(1, QtCore.Qt.AccessibleTextRole, units_text)
                     item.addChild(child)
-                if row.details and expansion.get(row.key, len(rows) == 1 and _has_circular_boundary(row)):
+                if row.details and expansion.get(row.key, len(rows) == 1 and _shows_boundary_by_default(row)):
                     item.setExpanded(True)
         count = _reviewed_openings(rows)
         if count:

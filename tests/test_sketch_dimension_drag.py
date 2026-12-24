@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.sketch_dimension_session import dimension_palette
 from UI.model.snapshot import load_snapshot, save_snapshot
 
 
@@ -122,6 +123,80 @@ class PlacedDimensionDragTest(unittest.TestCase):
         moved = manager.history_edit_graph.features[-1].parameters['constraints'][0]
         self.assertEqual((moved['entities'], moved['value'], moved['angle_sector']),
                          (original['entities'], original['value'], original['angle_sector']))
+
+
+    def test_centered_angle_does_not_record_a_tangential_move_with_the_same_radius(self):
+        points = {'a':[0.,0.], 'b':[6.,0.], 'c':[0.,0.], 'd':[3.,3.*3**.5]}
+        entities = [{'type':'line','points':refs} for refs in (['a','b'],['c','d'])]
+        original = {'kind':'angle','entities':[['a','b'],['c','d']],'angle_sector':True,
+                    'centered_angle_label':True,'value':60.,'placement':[3.,4.]}
+        manager, sketch, _, _ = self.viewport([original],points,entities)
+        graph = manager.history_edit_graph
+        renderer = manager.plotter.renderer
+
+        def pixel(local):
+            world = manager.get_global_pos_in_sketch(local)
+            renderer.SetWorldPoint(*world,1.)
+            renderer.WorldToDisplay()
+            return renderer.GetDisplayPoint()[:2]
+
+        anchor = np.asarray((2.5*3**.5,2.5))
+        moved = manager.begin_placed_dimension_drag(pixel(anchor))
+        self.assertIsNotNone(moved)
+        with patch.object(manager.plotter,'render',wraps=manager.plotter.render) as render:
+            self.assertFalse(moved.commit(pixel((0.,5.))))
+            render.assert_not_called()
+        self.assertIs(manager.history_edit_graph,graph)
+        self.assertIs(graph.results[sketch.id],manager.history_edit_graph.results[sketch.id])
+        self.assertEqual(graph.feature_step(sketch.id).parameters['constraints'][0],original)
+
+        moved = manager.begin_placed_dimension_drag(pixel(anchor))
+        with patch.object(manager.plotter,'render',wraps=manager.plotter.render) as render:
+            self.assertTrue(moved.update(pixel((0.,7.))))
+            self.assertTrue(moved.update(pixel((0.,5.))))
+            self.assertFalse(moved.commit(pixel((-5.,0.))))
+            self.assertEqual(render.call_count,2)
+
+        moved = manager.begin_placed_dimension_drag(pixel(anchor))
+        self.assertTrue(moved.commit(pixel((0.,7.))))
+        new = manager.history_edit_graph.feature_step(sketch.id).parameters['constraints'][0]
+        np.testing.assert_allclose(new['placement'],(3.5*3**.5,3.5),atol=3.e-8)
+        self.assertEqual({key:value for key,value in new.items() if key != 'placement'},
+                         {key:value for key,value in original.items() if key != 'placement'})
+        self.assertIs(manager.history_edit_graph.results[sketch.id],graph.results[sketch.id])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(),graph.to_data())
+
+
+    def test_parallel_pan_updates_dimension_contrast_without_replacing_native_props(self):
+        manager, _, _, _ = self.viewport(
+            [{'kind':'radius','entities':[['c','@circle:0']],'value':4.,'placement':[4.,3.]}],
+            {'c':[0.,0.]},[{'type':'circle','center':'c','radius':4.}])
+        plotter = manager.plotter
+        plotter.renderer.SetBackground(.08,.11,.15)
+        plotter.renderer.SetBackground2(.69,.73,.79)
+        plotter.renderer.GradientBackgroundOn()
+        plotter.render()
+        dimension, annotation = manager.history_dimension_projection.dimensions[0]
+        line, text = dimension.actors
+        mesh_before = dimension.mesh.points.copy()
+        style = text.GetTextProperty()
+        before = style.GetBackgroundColor()
+        np.testing.assert_allclose(before,dimension_palette(plotter,text)[1],atol=1.e-8)
+        camera = plotter.camera
+        offset = np.asarray(camera.up)*3.5
+        position,focal = np.asarray(camera.position),np.asarray(camera.focal_point)
+        camera.position = tuple(position+offset)
+        camera.focal_point = tuple(focal+offset)
+        with patch.object(dimension,'update',wraps=dimension.update) as update:
+            plotter.render()
+        update.assert_not_called()
+        expected = dimension_palette(plotter,text)[1]
+        self.assertGreater(np.linalg.norm(np.asarray(before)-expected),.05)
+        np.testing.assert_allclose(style.GetBackgroundColor(),expected,atol=1.e-8)
+        np.testing.assert_array_equal(dimension.mesh.points,mesh_before)
+        self.assertEqual(dimension.actors,(line,text))
+        self.assertIs(manager.history_dimension_projection.dimensions[0][1],annotation)
 
 
 if __name__ == '__main__':

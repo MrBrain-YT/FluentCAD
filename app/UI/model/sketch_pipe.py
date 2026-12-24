@@ -8,6 +8,8 @@ from UI.model.sketch_offset import order_offset_chain
 from UI.model.thin_tangent_chain import candidate_curves, resolve_tangent_plan
 
 PIPE_KIND = 'pipe'
+EMBEDDED_PIPE_ARCHIVE = 578
+EMBEDDED_PIPE_PATH = 'embedded_pipe_path'
 PIPE_OPERATIONS = ('new_body', 'join', 'cut', 'intersect')
 PIPE_SECTIONS = ('circular', 'square', 'triangular')
 PIPE_CURVE_TYPES = (cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE)
@@ -32,7 +34,7 @@ def pipe_path_source(path):
     return path[0][0]
 
 
-def pipe_path(path, results, *, reverse=False):
+def pipe_path(path, results, *, reverse=False, embedded_spatial=False):
     """Resolve the selected finite chain without inferring replacements."""
     if type(reverse) is not bool:
         raise ValueError('Choose a valid pipe direction.')
@@ -40,7 +42,7 @@ def pipe_path(path, results, *, reverse=False):
     keys = [ref[1] for ref in path]
     if len(set(keys)) != len(keys):
         raise ValueError('The same pipe path segment was selected twice.')
-    curves = candidate_curves(results.get(sketch_id), wanted=set(keys), spatial_sections=True)
+    curves = candidate_curves(results.get(sketch_id), wanted=set(keys), spatial_sections=True, embedded_spatial=embedded_spatial)
     if any(key not in curves for key in keys):
         raise ValueError('A pipe path segment is missing, ambiguous or is construction geometry.')
     try:
@@ -75,16 +77,16 @@ def section_pipe_paths(sketch_id, sketch, eligible):
 
 
 
-def pipe_tangent_expansion(path, results):
+def pipe_tangent_expansion(path, results, *, embedded_spatial=False):
     """Expand a reviewable selection; a saved Pipe never auto-adds new curves."""
     sketch_id = pipe_path_source(path)
-    plan, _ = resolve_tangent_plan(path, sketch_id, results, spatial_sections=True)
+    plan, _ = resolve_tangent_plan(path, sketch_id, results, spatial_sections=True, embedded_spatial=embedded_spatial)
     if len(plan.paths) != 1:
         raise ValueError('Select seed curves on one tangent chain.')
     # The first clicked curve defines the traversal. Explicit, full membership
     # is saved only after the user applies the reviewed preview.
     expanded = [path[0], *(ref for ref in plan.references if ref != path[0])]
-    pipe_path(expanded, results)
+    pipe_path(expanded, results, embedded_spatial=embedded_spatial)
     return expanded
 
 
@@ -254,8 +256,17 @@ def apply_pipe(tool, operation, base, names=(), body_ids=None):
     return result, tuple(range(len(output)))
 
 
+def is_embedded_pipe_path(path):
+    return isinstance(path,(list,tuple)) and any(
+        isinstance(ref,(list,tuple)) and len(ref) == 2 and isinstance(ref[1],str)
+        and ref[1].startswith('inline3d:') for ref in path)
+
+
 def pipe_input_id(args):
     has_sketch, has_edge = 'path' in args, 'solid_path' in args
+    if EMBEDDED_PIPE_PATH in args and (args[EMBEDDED_PIPE_PATH] is not True
+            or not has_sketch or not is_embedded_pipe_path(args['path'])):
+        raise ValueError('An embedded Pipe path requires a saved native 3D sketch segment.')
     if has_sketch == has_edge:
         raise ValueError('Choose a sketch chain or a solid edge for Pipe, not both.')
     if has_sketch:
@@ -277,7 +288,7 @@ def pipe_input_edges(args, results, body_names):
     if type(reverse) is not bool:
         raise ValueError('Choose a valid pipe direction.')
     if 'path' in args:
-        return pipe_path(args['path'], results, reverse=reverse)
+        return pipe_path(args['path'],results,reverse=reverse,embedded_spatial=args.get(EMBEDDED_PIPE_PATH,False))
     edge, start, _ = resolve_path_frame(args['solid_path'], results, body_names, extended=True)
     if edge.geom_type not in PIPE_CURVE_TYPES:
         raise ValueError('Choose an open straight, circular or elliptical solid edge.')

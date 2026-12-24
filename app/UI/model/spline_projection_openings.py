@@ -139,8 +139,69 @@ def _oriented_uv_polygon(adaptors, tolerance):
     return tuple(vertices)
 
 
-def _native_convex_polygon(adaptors, bounds, padding):
-    if not 3 <= len(adaptors) <= 16 or any(adaptor.GetType() != GeomAbs_Line for adaptor in adaptors):
+def _straight_native_pcurve(adaptor, padding):
+    """Certify a spline pcurve as one native straight UV segment.
+
+    Exact surface/solid trims can store a straight pcurve as several
+    positive-weight rational spans. Their complete control hulls must
+    agree with one directed chord; checking samples is insufficient.
+    """
+    if adaptor.GetType() == GeomAbs_Line:
+        return True
+    if adaptor.GetType() not in (GeomAbs_BezierCurve, GeomAbs_BSplineCurve):
+        return False
+    from OCP.Geom2dConvert import Geom2dConvert_BSplineCurveToBezierCurve
+
+    first,last = adaptor.FirstParameter(),adaptor.LastParameter()
+    a,b = adaptor.Value(first).Coord(),adaptor.Value(last).Coord()
+    if not all(map(math.isfinite, (*a,*b,first,last))) or first >= last:
+        return False
+    length = math.dist(a,b)
+    if length <= max(padding,1.e-8):
+        return False
+    dx,dy = (b[0]-a[0])/length,(b[1]-a[1])/length
+    tolerance = min(padding/64., 1.e-9)
+    if adaptor.GetType() == GeomAbs_BezierCurve:
+        curve = adaptor.Bezier().Copy()
+        curve.Segment(first,last)
+        pieces = (curve,)
+    else:
+        curve = adaptor.BSpline().Copy()
+        curve.Segment(first,last)
+        converter = Geom2dConvert_BSplineCurveToBezierCurve(curve)
+        if not 1 <= converter.NbArcs() <= 16:
+            return False
+        pieces = tuple(converter.Arc(i) for i in range(1,converter.NbArcs()+1))
+    previous = 0.
+    for piece in pieces:
+        if not 2 <= piece.NbPoles() <= 13:
+            return False
+        stations = []
+        for index in range(1,piece.NbPoles()+1):
+            weight = piece.Weight(index)
+            u,v = piece.Pole(index).Coord()
+            relative = u-a[0],v-a[1]
+            station = relative[0]*dx+relative[1]*dy
+            normal = relative[0]*dy-relative[1]*dx
+            if (not all(map(math.isfinite,(station,normal,weight))) or weight <= 0.
+                    or abs(normal) > tolerance or not -tolerance <= station <= length+tolerance):
+                return False
+            stations.append(station)
+        if (abs(stations[0]-previous) > tolerance or stations[-1]-stations[0] <= tolerance
+                or any(q < p for p,q in zip(stations,stations[1:]))):
+            return False
+        previous = stations[-1]
+    return abs(previous-length) <= tolerance
+
+
+def _native_convex_polygon(adaptors, bounds, padding, *, allow_straight_splines=False):
+    if not 3 <= len(adaptors) <= 16:
+        return None
+    try:
+        if any(obj.GetType() != GeomAbs_Line
+               and (not allow_straight_splines or not _straight_native_pcurve(obj,padding)) for obj in adaptors):
+            return None
+    except (ValueError, RuntimeError):
         return None
     vertices = _oriented_uv_polygon(adaptors, padding * .125)
     if vertices is None:

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import build123d as cad
 import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
@@ -19,6 +20,8 @@ class AssemblyContextPreview:
         self.actor = self.plotter.actors.get('main_part')
         self.preview = 'external-in-place-preview'
         self.ghost = 'external-in-place-context'
+        self.reference_curves = 'external-in-place-reference-curves'
+        self.reference_points = 'external-in-place-reference-points'
         if self.actor is None or not self.actor.GetVisibility():
             raise ValueError('Show the external body in the assembly before editing it in place.')
         mesh = pv.wrap(self.actor.GetMapper().GetInput())
@@ -57,6 +60,41 @@ class AssemblyContextPreview:
                               pickable=False, reset_camera=False, render=False)
         self.plotter.render()
 
+    def show_references(self, geometries=()):
+        if not self.started or (not geometries and not any(
+                marker in self.plotter.actors for marker in (self.reference_curves,self.reference_points))):
+            return
+        self.plotter.remove_actor(self.reference_curves, render=False)
+        self.plotter.remove_actor(self.reference_points, render=False)
+        lines, points = [], []
+        extent = min(50., max(2., self.context_mesh.length*.06)) if self.context_mesh is not None else 8.
+        for value in geometries:
+            if isinstance(value,cad.Plane):
+                corners = [value.origin + extent*(u*value.x_dir + v*value.y_dir)
+                           for u,v in ((-1,-1),(1,-1),(1,1),(-1,1),(-1,-1))]
+                lines.append(corners)
+            elif isinstance(value,cad.Axis):
+                lines.append([value.position + extent*sign*value.direction for sign in (-1,1)])
+            elif isinstance(value,cad.Edge):
+                count = 2 if value.geom_type == cad.GeomType.LINE else 49
+                lines.append([value.position_at(t/(count-1)) for t in range(count)])
+            else:
+                points.append(tuple(value))
+        if lines:
+            vertices, indices = [], []
+            for line in lines:
+                offset = len(vertices)
+                vertices.extend(map(tuple,line))
+                indices.extend((len(line), *range(offset,offset+len(line))))
+            mesh = pv.PolyData(np.asarray(vertices),lines=np.asarray(indices))
+            self.plotter.add_mesh(mesh, name=self.reference_curves, color='#ffd166', line_width=4,
+                                  pickable=False, reset_camera=False, render=False)
+        if points:
+            self.plotter.add_mesh(pv.PolyData(np.asarray(points)), name=self.reference_points, color='#ffd166',
+                                  point_size=12, render_points_as_spheres=True, pickable=False,
+                                  reset_camera=False, render=False)
+        self.plotter.render()
+
     def set_context_visible(self, visible):
         if self.started and (actor := self.plotter.actors.get(self.ghost)) is not None:
             actor.SetVisibility(visible)
@@ -67,6 +105,8 @@ class AssemblyContextPreview:
             self.started = False
             self.plotter.remove_actor(self.preview, render=False)
             self.plotter.remove_actor(self.ghost, render=False)
+            self.plotter.remove_actor(self.reference_curves, render=False)
+            self.plotter.remove_actor(self.reference_points, render=False)
             self.actor.SetVisibility(self.visibility)
             for actor, visible in self.overlays:
                 actor.SetVisibility(visible)
@@ -95,8 +135,15 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
         guards = []
         if edit.recipe.sketch_id is not None:
             guards.append(tr('The original sketch and extrusion direction are kept.'))
-        if edit.recipe.protected_datums:
-            guards.append(tr('Saved assembly context references are kept and are not refreshed by this edit.'))
+        bindings = edit.recipe.dimension_bindings
+        if any(bindings):
+            guards.append(tr('Named dimensions update their source parameters without removing the links.'))
+        self.refresh_reference_mode = bool(edit.recipe.protected_datums)
+        self.references = (edit.refresh_context_references() if self.refresh_reference_mode
+                           else edit.available_context_references())
+        if self.refresh_reference_mode:
+            guards.append(tr('Stored references stay unchanged unless you choose to refresh them with this edit.')
+                          if self.references else tr('A stored assembly reference is missing. The existing source geometry is kept.'))
         if guards:
             guard_note = QtWidgets.QLabel(' '.join(guards))
             guard_note.setWordWrap(True)
@@ -111,8 +158,41 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
             spin.setValue(value / self.factor)
             spin.setSuffix(' ' + edit.units)
             self.inputs.append(spin)
-            form.addRow(tr(caption), spin)
+            label = tr(caption)
+            if bindings and bindings[index] is not None:
+                label = tr('{dimension} · parameter {name}').format(dimension=label,name=bindings[index].name)
+            form.addRow(label, spin)
         layout.addLayout(form)
+        self.reference_list = None
+        if self.references:
+            from UI.main.assembly_context import context_reference_caption
+
+            self.reference_list = QtWidgets.QListWidget(self)
+            self.reference_list.setObjectName('externalInPlaceReferenceObjects')
+            self.reference_list.setAccessibleName(tr('Reference Objects'))
+            self.reference_list.setMaximumHeight(112)
+            title = 'Refresh stored Reference Objects' if self.refresh_reference_mode else 'Reference Objects'
+            self.reference_group = QtWidgets.QGroupBox(tr(title),self)
+            self.reference_group.setCheckable(True)
+            self.reference_group.setChecked(False)
+            self.reference_group.setToolTip(tr('References are frozen when saved. Use Refresh Assembly Context to update them.'))
+            references_layout = QtWidgets.QVBoxLayout(self.reference_group)
+            references_layout.addWidget(self.reference_list)
+            for key,(name,geometry) in self.references.items():
+                item = QtWidgets.QListWidgetItem(context_reference_caption(name,geometry,tr),self.reference_list)
+                item.setData(QtCore.Qt.ItemDataRole.UserRole,key)
+                if not self.refresh_reference_mode:
+                    item.setCheckState(QtCore.Qt.CheckState.Unchecked)
+            instruction = ('Refresh the same reference objects without adding or replacing them.'
+                           if self.refresh_reference_mode else 'Choose up to eight assembly references to save with this edit.')
+            note = QtWidgets.QLabel(tr(instruction))
+            note.setWordWrap(True)
+            references_layout.addWidget(note)
+            self.reference_list.hide()
+            note.hide()
+            self.reference_group.toggled.connect(self.reference_list.setVisible)
+            self.reference_group.toggled.connect(note.setVisible)
+            layout.addWidget(self.reference_group)
         self.show_context = QtWidgets.QCheckBox(tr('Show surrounding assembly'))
         self.show_context.setObjectName('externalInPlaceShowContext')
         self.show_context.setChecked(True)
@@ -139,10 +219,23 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
         self.timer.timeout.connect(self._preview)
         for spin in self.inputs:
             spin.valueChanged.connect(self._schedule_preview)
+        if self.reference_list is not None:
+            self.reference_group.toggled.connect(self._schedule_preview)
+            self.reference_list.itemChanged.connect(self._schedule_preview)
+
+    def _chosen_references(self):
+        if self.reference_list is None or not self.reference_group.isChecked():
+            return ()
+        if self.refresh_reference_mode:
+            return tuple(self.references)
+        return tuple(item.data(QtCore.Qt.ItemDataRole.UserRole)
+                     for row in range(self.reference_list.count())
+                     if (item := self.reference_list.item(row)).checkState() == QtCore.Qt.CheckState.Checked)
 
     def _schedule_preview(self):
         self.candidate = None
         self.save.setEnabled(False)
+        self.preview.show_references()
         self.timer.start()
 
     def _restore_source_preview(self):
@@ -161,19 +254,28 @@ class ExternalInPlaceDialog(QtWidgets.QDialog):
             # their exact source value rather than altering another dimension.
             values = tuple(old if abs(value - old) <= self.factor * 5.01e-11 else value
                            for value, old in zip(values, self.edit.dimensions, strict=True))
-            self.candidate = self.edit.stage(values)
+            references = self._chosen_references()
+            refresh = bool(references and self.refresh_reference_mode)
+            self.candidate = self.edit.stage(values,anchors=() if refresh else references,refresh_context=refresh)
             if self.candidate is None:
                 self._restore_source_preview()
-                self.message.clear()
+                self.message.setText(self.tr('The assembly context references are already up to date.') if refresh else '')
                 return
             self.preview.show(self.candidate.graph.latest_solid.solids()[self.body_index])
-            self.message.setText(self.tr('Preview source volume: {volume} {units}³').format(
-                volume=f'{self.candidate.revision.volume / self.factor**3:.8g}', units=self.edit.units))
+            message = self.tr('Preview source volume: {volume} {units}³').format(
+                volume=f'{self.candidate.revision.volume / self.factor**3:.8g}', units=self.edit.units)
+            if self.candidate.reference_ids:
+                self.preview.show_references([self.references[key][1] for key in references])
+                notice = ('References ready to refresh with this edit: {count}' if self.candidate.refreshed_context else
+                          'References ready to save with this edit: {count}')
+                message += '\n' + self.tr(notice).format(count=len(references))
+            self.message.setText(message)
             self.save.setEnabled(True)
         except (OSError, RuntimeError, ValueError) as exc:
             self.candidate = None
             self.save.setEnabled(False)
             self.message.setText(self.tr(str(exc)))
+            self.preview.show_references()
             self._restore_source_preview()
 
     def done(self, result):
@@ -239,5 +341,8 @@ def edit_in_place(owner, saved, context, prior):
         owner.report_status(tr('The source was saved, but the assembly update did not finish. '
                                'Review the assembly and use Update from File if it still shows the old revision.'))
         return False
-    owner.report_status(tr('Saved the source and updated this assembly reference.'))
+    message = ('Saved the source, refreshed its Reference Objects and updated the assembly.'
+               if candidate.refreshed_context else 'Saved the source with the selected Reference Objects and updated the assembly.'
+               if candidate.reference_ids else 'Saved the source and updated this assembly reference.')
+    owner.report_status(tr(message))
     return True

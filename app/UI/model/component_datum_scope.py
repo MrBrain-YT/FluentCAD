@@ -7,10 +7,13 @@ import build123d as cad
 from UI.model.component_graph import active_component_creation,valid_component_identity
 from UI.model.component_origin_frame import ComponentOriginFrames
 from UI.model.component_sketch_scope import read_sketch_scope
+from UI.model.sketch_component_origin import validate_origin_parent_chain
 
 COMPONENT_DATUM_SCOPE='component_datum_scope'
 COMPONENT_LOCAL_DATUM='component_local_datum'
 COMPONENT_DATUM_ARCHIVE=377
+NESTED_COMPONENT_DATUM_ARCHIVE=564
+FRAME_PARENT_PATH='frame_parent_path'
 DATUM_KINDS=('datum_plane','datum_axis','datum_point')
 DIRECTIONS={'X':(1,0,0),'Y':(0,1,0),'Z':(0,0,1)}
 PLANES={'XY':('X','Z'),'XZ':('X','Y'),'YZ':('Y','X')}
@@ -49,11 +52,15 @@ def datum_scope_on_prefix(args,features,results):
 
 
 def local_datum_fields(kind,args):
-    if kind not in DATUM_KINDS or args.get('method')!=COMPONENT_LOCAL_DATUM or read_datum_scope(args) is None:
+    scope=read_datum_scope(args)
+    if kind not in DATUM_KINDS or args.get('method')!=COMPONENT_LOCAL_DATUM or scope is None:
         raise ValueError('Invalid local component construction definition.')
     allowed={'method',COMPONENT_DATUM_SCOPE,'frame_witness','coordinates'}
     if kind!='datum_point':
         allowed.add('direction')
+    if FRAME_PARENT_PATH in args:
+        validate_origin_parent_chain(args[FRAME_PARENT_PATH], *scope)
+        allowed.add(FRAME_PARENT_PATH)
     if set(args)!=allowed or not isinstance(args['frame_witness'],str) or not args['frame_witness']:
         raise ValueError('The component construction has no exact frame witness.')
     coords=args['coordinates']
@@ -78,18 +85,37 @@ def component_datum_archive_used(manifest):
     return found
 
 
+def nested_component_datum_archive_used(manifest):
+    from UI.model.snapshot import _feature_records
+
+    return any(args.get('method')==COMPONENT_LOCAL_DATUM and FRAME_PARENT_PATH in args
+               for kind in DATUM_KINDS for args in _feature_records(manifest,kind))
+
+
 def frame_for(graph,occurrence):
+    frame=_frame_info(graph,occurrence)
+    return frame[:2] if frame is not None else None
+
+
+def _frame_info(graph,occurrence):
     if graph is None:
         return None
-    return ComponentOriginFrames(graph).frame_with_witness(occurrence)
+    frames=ComponentOriginFrames(graph)
+    if (source:=frames.nested.get(occurrence)) is not None:
+        nested=frames.nested_frame_with_witness(source)
+        return (nested.witness,nested.location,nested.parents) if nested is not None else None
+    resolved=frames.frame_with_witness(occurrence)
+    return (*resolved,()) if resolved is not None else None
 
 
 def authored_local_datum(graph,occurrence,kind,coords,direction=None):
     scope=datum_scope_for(graph,occurrence)
-    witness=frame_for(graph,occurrence)
+    witness=_frame_info(graph,occurrence)
     if witness is None:
         raise ValueError('This component does not have a verified local construction frame.')
     settings={'method':COMPONENT_LOCAL_DATUM,**scope,'frame_witness':witness[0],'coordinates':list(coords)}
+    if witness[2]:
+        settings[FRAME_PARENT_PATH]=[list(parent) for parent in witness[2]]
     if kind!='datum_point':
         settings['direction']=direction
     local_datum_fields(kind,settings)
@@ -103,8 +129,9 @@ def rebuild_local_datum(kind,args,features,results,body_names,number):
     scope=datum_scope_on_prefix(args,features,results)
     prefix=SimpleNamespace(features=features,results=results,body_names=body_names,
                            solid_id_at=lambda step:FeatureGraph._solid_id(features,results,step))
-    frame=frame_for(prefix,scope[1])
-    if frame is None or frame[0]!=args['frame_witness']:
+    frame=_frame_info(prefix,scope[1])
+    stored=validate_origin_parent_chain(args[FRAME_PARENT_PATH], *scope) if FRAME_PARENT_PATH in args else ()
+    if frame is None or frame[0]!=args['frame_witness'] or frame[2]!=stored:
         raise ValueError('The reviewed component construction frame has changed.')
     placement=cad.Plane(frame[1])
     world=placement.from_local_coords(tuple(number(value,'length') for value in args['coordinates']))

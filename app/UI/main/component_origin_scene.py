@@ -4,6 +4,7 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.component_origin_frame import ComponentOriginFrames
+from UI.model.component_graph import hidden_component_occurrences
 
 
 _COLORS = {'point': '#f0ce60', 'X': '#dd675c', 'Y': '#59b471', 'Z': '#588ad4',
@@ -58,8 +59,9 @@ class ComponentOriginScene:
         if plotter is not self.plotter:
             self.clear()
             self.plotter = plotter
+        excluded = hidden_component_occurrences(index.records, hidden)
         stamp = tuple((identity, tuple(parts)) for identity, parts in flags.items()
-                      if identity in index.roots and identity not in hidden)
+                      if identity not in excluded and index.display_frame(identity) is not None)
         if stamp == self._display or plotter is None:
             return False
         changed = bool(self.actors)
@@ -68,9 +70,7 @@ class ComponentOriginScene:
         amplitude = part.bounding_box().diagonal if part is not None else 24.
         length = max(3., min(80., amplitude * .22))
         for identity, elements in stamp:
-            frame = index.frame(identity)
-            if frame is None:
-                continue
+            frame = index.display_frame(identity)
             for element in elements:
                 actor = plotter.add_mesh(origin_mesh(frame, element, length), color=_COLORS[element],
                                          name=f'component-origin-{identity}-{element}', pickable=False,

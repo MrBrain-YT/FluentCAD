@@ -11,9 +11,13 @@ from UI.model.body_visibility import resolve_body_targets
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import feature_dependencies
 from UI.model.referenced_move import REFERENCED_MOVE
+from UI.model.referenced_scale import REFERENCED_SCALE
 from UI.model.sketch_reprojected_affine import planar_affine_reference
 from UI.model.sketch_reprojected_move_support import (
     SupportedMotion, construction_motion, construction_move_dependencies,
+)
+from UI.model.sketch_reprojected_scale_support import (
+    FixedReferenceScale, independent_scale_dependencies, independent_scale_spec,
 )
 
 
@@ -41,6 +45,8 @@ class ReprojectedScale:
     targets: tuple[str | None, ...]
     factor: float | tuple[float, float, float]
     center: tuple[float, float, float]
+    frame: str | None = None
+    center_frame: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,8 @@ def _could_be_placement(step, source, graph):
         return (deps is not None and source not in deps and feature_dependencies(step) == {source, *deps}
                 and set(args) <= {REFERENCED_MOVE, 'copy', 'body_targets'} and args.get('copy', False) is False
                 and isinstance(refs, list) and bool(refs) and all(isinstance(name, str) and name for name in refs))
+    if step.kind == 'scale' and REFERENCED_SCALE in args:
+        return feature_dependencies(step) == independent_scale_dependencies(args, source, graph)
     if feature_dependencies(step) != {source} or args.get('copy', False) is not False:
         return False
     if step.kind == 'scale':
@@ -171,6 +179,10 @@ def _reviewed_inputs(graph, step):
     if step.kind == 'mirror':
         return names, bodies, moved, _mirror_spec(graph, args, values), tuple(range(len(bodies)))
     if step.kind == 'scale':
+        if REFERENCED_SCALE in args:
+            spec = independent_scale_spec(graph, step, args)
+            selected = resolve_body_targets(args['body_targets'], bodies, names)
+            return names, bodies, moved, spec, selected
         return names, bodies, moved, _scale_spec(args, values), tuple(range(len(bodies)))
     if REFERENCED_MOVE in args:
         motion = construction_motion(graph, step.id, args[REFERENCED_MOVE])
@@ -213,9 +225,10 @@ def _checked_transform(solid, transformation):
 
 
 def _scaled_solid(solid, scale):
-    factor, center = scale
+    factor, center = (scale.factor, scale.center) if isinstance(scale, FixedReferenceScale) else scale
     if isinstance(factor, tuple):
-        return planar_affine_reference(solid, factor, center)
+        axes = scale.frame.axes if isinstance(scale, FixedReferenceScale) and scale.frame else None
+        return planar_affine_reference(solid, factor, center, axes=axes)
     if factor == 1.:
         return solid
     dilation = gp_Trsf()
@@ -268,6 +281,11 @@ def review_placement(before, after, step, overlap):
     if step.kind == 'mirror':
         return ReprojectedMirror(*common, *new[3][:2])
     if step.kind == 'scale':
+        if isinstance(new[3], FixedReferenceScale):
+            scale = new[3]
+            return ReprojectedScale(*common, scale.factor, scale.center,
+                                    scale.frame.name if scale.frame else None,
+                                    scale.center_frame.name if scale.center_frame else None)
         return ReprojectedScale(*common, *new[3])
     if isinstance(new[3], SupportedMotion):
         return ReprojectedSupportMove(*common, new[3])
