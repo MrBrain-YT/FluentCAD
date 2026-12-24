@@ -5,6 +5,7 @@ from UI.model.project_to_surface import (
     closest_projection_of_circle,closest_projection_on_cone,closest_projection_on_sphere,
     closest_projection_on_trimmed_cylinder,closest_projection_arc_on_sector,
 )
+from UI.model.sketch_central_conic_sphere import closest_central_conic_on_sphere
 from UI.model.sketch_cylinder_closest import closest_projection_of_oblique_segment
 from UI.model.sketch_ellipse_cylinder_closest import closest_ellipse_on_cylinder
 from UI.model.sketch_round_vector import complete_sphere
@@ -14,11 +15,18 @@ from UI.model.sketch_trimmed_round_closest import closest_circle_on_radial_patch
 
 CLOSEST_ROUND_CURVES_SPLIT='split_closest_round_curves'
 CLOSEST_ROUND_CURVES_SPLIT_VERSION=365
+CENTRAL_CONIC_SPHERE_SPLIT = 'split_sphere_central_conics'
+CENTRAL_CONIC_SPHERE_SPLIT_VERSION = 596
 MERIDIAN_SPLINE_SPLIT = 'split_meridian_splines'
 MERIDIAN_SPLINE_SPLIT_VERSION = 415
 EQUATORIAL_SPLINE_SPLIT = 'split_equatorial_splines'
 EQUATORIAL_SPLINE_SPLIT_VERSION = 417
 ROUND_CURVE_TARGETS=(cad.GeomType.CYLINDER,cad.GeomType.CONE,cad.GeomType.SPHERE,cad.GeomType.TORUS)
+
+
+def central_conic_sphere_cutter(edge, face):
+    """Project the full source onto the sphere without inventing a boundary cut."""
+    return closest_central_conic_on_sphere(edge, face)
 
 
 def closest_round_split_curve(edge,face):

@@ -147,6 +147,8 @@ class NestedOriginProjectionTest(TestCase):
         manager = ActionManager(None)
         manager.sketch_editing = True
         manager.history_edit_graph, manager.history_edit_id = configured, sketch.id
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
         manager.render_history_sketch = Mock()
         manager.flush_history_tools = Mock()
         self.assertTrue(manager.project_sketch_component_origin(leaf, expected['occurrence'], leaf))

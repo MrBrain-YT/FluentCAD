@@ -98,7 +98,8 @@ from UI.model.component_opacity import COMPONENT_OPACITY_ARCHIVE_VERSION, valida
 from UI.model.component_origin_frame import COMPONENT_ORIGIN_ARCHIVE_VERSION, validate_component_origins
 from UI.model.sketch_component_origin import (
     LINKED_ORIGIN_ARCHIVE, LINKED_ORIGIN_WITNESS, NESTED_ORIGIN_ARCHIVE, NESTED_ORIGIN_WITNESS,
-    ORIGIN_WITNESS, ORIGIN_WITNESS_ARCHIVE, SHARED_ROOT_ORIGIN_ARCHIVE, SHARED_ROOT_ORIGIN_WITNESS,
+    ORIGIN_PLACEMENT_REVIEW, ORIGIN_PLACEMENT_REVIEW_ARCHIVE, ORIGIN_WITNESS, ORIGIN_WITNESS_ARCHIVE,
+    SHARED_ROOT_ORIGIN_ARCHIVE, SHARED_ROOT_ORIGIN_WITNESS,
 )
 from UI.model.sketch_projection_support import SURFACE_SUPPORT_PROJECTION_ARCHIVE, SURFACE_SUPPORT_REFERENCE
 from UI.model.sketch_rectangle_closest import PLANAR_RECTANGLE_CLOSEST, PLANAR_RECTANGLE_CLOSEST_ARCHIVE
@@ -180,6 +181,10 @@ from UI.model.convex_shell_walls import SHELL_FACE_WALLS, SHELL_FACE_WALLS_VERSI
 from UI.model.move_face_groups import (
     MOVE_FACE_GROUPS, MOVE_FACE_GROUPS_VERSION, MOVE_OPENING_GROUPS, MOVE_OPENING_GROUPS_VERSION,
 )
+from UI.model.move_axial_caps import MOVE_AXIAL_CAPS, MOVE_AXIAL_CAPS_ARCHIVE
+from UI.model.move_prismatic_ends import MOVE_PRISMATIC_ENDS, MOVE_PRISMATIC_ENDS_ARCHIVE
+from UI.model.move_round_ends import MOVE_ROUND_ENDS, MOVE_ROUND_ENDS_ARCHIVE
+from UI.model.move_mixed_ends import MOVE_MIXED_ENDS, MOVE_MIXED_ENDS_ARCHIVE
 from UI.model.dual_prismatic_caps import DUAL_CAP_REPLACEMENT, DUAL_CAP_REPLACEMENT_VERSION
 from UI.model.split_body_mixed import NATIVE_GENERATED_EXTENT_ROW, NATIVE_SPLINE_RANGE_ROW
 from UI.model.hinged_split_tool import (
@@ -196,6 +201,8 @@ from UI.model.round_shell_walls import ROUND_SHELL_WALLS, ROUND_SHELL_WALLS_VERS
 from UI.model.draft_round_pair import ROUND_PAIR_ANGLES, ROUND_PAIR_ANGLES_VERSION
 from UI.model.boundary_fill_groups import BOUNDARY_FILL_GROUPS, BOUNDARY_FILL_GROUPS_VERSION
 from UI.model.split_face_tool_options import SPLIT_FACE_TOOL_OPTIONS_VERSION
+from UI.model.split_face_complete_surface import COMPLETE_SURFACE_SPLIT, COMPLETE_SURFACE_SPLIT_VERSION
+from UI.model.sketch_dimensions import RADIAL_REFERENCE_DISPLAY, RADIAL_REFERENCE_DISPLAY_ARCHIVE
 from UI.model.advanced_solid_offsets import ADVANCED_SOLID_OFFSETS, ADVANCED_SOLID_OFFSETS_VERSION
 from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS, HEAL_ADVANCED_PARTITIONS_VERSION
 from UI.model.cone_line_projection import (
@@ -776,6 +783,14 @@ def _feature_records(manifest, kind):
 
 
 
+def _uses_radial_reference_display(manifest):
+    for args in _feature_records(manifest, 'planar_sketch'):
+        rows = args.get('constraints')
+        if isinstance(rows, list) and any(isinstance(row, dict) and RADIAL_REFERENCE_DISPLAY in row for row in rows):
+            return True
+    return False
+
+
 def _uses_polygon_wall_support(manifest):
     used = False
     for args in _feature_records(manifest, 'loft'):
@@ -1004,6 +1019,14 @@ from UI.model.exact_spline_spline_section import (
     EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE, WEIGHTED_SPLINE_SPLINE_MODES,
 )
 from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_ARCHIVE, PIECEWISE_CYLINDER_CLOSEST
+from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_ARCHIVE, CYLINDER_RAIL_SECTION
+from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_ARCHIVE, COAXIAL_ROUND_SECTION
+from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_ARCHIVE, TOROIDAL_ROUND_SECTION
+from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_ARCHIVE, CONIC_SPHERE_BAND_CLOSEST
+from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_ARCHIVE, CONIC_SPHERE_SECTOR_CLOSEST
+from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_ARCHIVE, CENTRAL_CONIC_SPHERE_CLOSEST
+from UI.model.exact_conic_rail_section import CONIC_RAIL_ARCHIVE, CONIC_RAIL_SECTION
+from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_ARCHIVE, CROSS_CYLINDER_SECTION
 from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_ARCHIVE, PIECEWISE_CONE_CLOSEST
 from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_ARCHIVE, PIECEWISE_SPHERE_CLOSEST
 from UI.model.sketch_piecewise_torus_closest import (
@@ -1078,6 +1101,14 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_SPLINE_SPLINE_MIXED_ARCHIVE, (EXACT_SPLINE_SPLINE_MIXED,)),
     (EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE, WEIGHTED_SPLINE_SPLINE_MODES),
     (PIECEWISE_CYLINDER_ARCHIVE, (PIECEWISE_CYLINDER_CLOSEST,)),
+    (CYLINDER_RAIL_ARCHIVE, (CYLINDER_RAIL_SECTION,)),
+    (COAXIAL_ROUND_ARCHIVE, (COAXIAL_ROUND_SECTION,)),
+    (TOROIDAL_ROUND_ARCHIVE, (TOROIDAL_ROUND_SECTION,)),
+    (CROSS_CYLINDER_ARCHIVE, (CROSS_CYLINDER_SECTION,)),
+    (CONIC_RAIL_ARCHIVE, (CONIC_RAIL_SECTION,)),
+    (CENTRAL_CONIC_SPHERE_ARCHIVE, (CENTRAL_CONIC_SPHERE_CLOSEST,)),
+    (CONIC_SPHERE_SECTOR_ARCHIVE, (CONIC_SPHERE_SECTOR_CLOSEST,)),
+    (CONIC_SPHERE_BAND_ARCHIVE, (CONIC_SPHERE_BAND_CLOSEST,)),
     (PIECEWISE_CONE_ARCHIVE, (PIECEWISE_CONE_CLOSEST,)),
     (PIECEWISE_SPHERE_ARCHIVE, (PIECEWISE_SPHERE_CLOSEST,)),
     (PIECEWISE_TORUS_ARCHIVE, (PIECEWISE_TORUS_CLOSEST,)),
@@ -1112,6 +1143,12 @@ def _uses_witnessed_origin_links(manifest, mode=ORIGIN_WITNESS):
                and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
                        and link.get('pose_model') == mode for link in links)
                for args in _feature_records(manifest, 'planar_sketch'))
+
+
+def _uses_origin_placement_review(manifest):
+    return any(isinstance(links := args.get('links'), list) and any(
+        isinstance(link, dict) and link.get('kind') == 'component_origin' and ORIGIN_PLACEMENT_REVIEW in link
+        for link in links) for args in _feature_records(manifest, 'planar_sketch'))
 
 
 def _uses_independent_surface_projection(manifest):
@@ -1185,6 +1222,8 @@ def _advanced_projection_archive_version(manifest):
         occurrence_version = NESTED_ORIGIN_ARCHIVE
     if _uses_witnessed_origin_links(manifest, SHARED_ROOT_ORIGIN_WITNESS):
         occurrence_version = SHARED_ROOT_ORIGIN_ARCHIVE
+    if _uses_origin_placement_review(manifest):
+        occurrence_version = ORIGIN_PLACEMENT_REVIEW_ARCHIVE
     detached_group_version = 261 if _has_detached_intersection_group(manifest) else 0
     version = max((version for version, modes in _PROJECTION_ARCHIVE_MODES
                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), default=0)
@@ -1216,6 +1255,12 @@ def _advanced_projection_archive_version(manifest):
 from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMAL_ARCHIVE
 from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_ARCHIVE
 from UI.model.spline_line_point import LINE_SPLINE_POINT_ARCHIVE, POINT_LINE_SPLINE
+from UI.model.conic_spline_point import CONIC_SPLINE_POINT_ARCHIVE, POINT_CONIC_SPLINE
+from UI.model.extended_line_point import EXTENDED_LINE_POINT_ARCHIVE, POINT_EXTENDED_LINES
+from UI.model.extended_line_conic_point import EXTENDED_LINE_CONIC_ARCHIVE, POINT_EXTENDED_LINE_CONIC
+from UI.model.extended_arc_line_point import EXTENDED_ARC_LINE_ARCHIVE, POINT_EXTENDED_ARC_LINE
+from UI.model.conic_center_point import CONIC_CENTER_ARCHIVE, POINT_CONIC_CENTER
+from UI.model.conic_face_center import CONIC_FACE_CENTER_ARCHIVE, POINT_CONIC_FACE_CENTER
 from UI.model.closed_conic_path import (
     CLOSED_PATH_PLANE_ARCHIVE,CLOSED_PATH_POINT_ARCHIVE,PLANE_CLOSED_PATH,POINT_CLOSED_PATH,
 )
@@ -1230,7 +1275,7 @@ from UI.model.closed_solid_path import CLOSED_SOLID_CHAIN_ARCHIVE, PLANE_CLOSED_
 from UI.model.closed_spline_path import CLOSED_SPLINE_ARCHIVE, PLANE_CLOSED_SPLINE, POINT_CLOSED_SPLINE
 
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
 
 
 def _sketch_construction_archive_version(manifest):
@@ -1251,6 +1296,12 @@ def _sketch_construction_archive_version(manifest):
         ('datum_point', POINT_SPLINE_PLANE): SPLINE_POINT_ARCHIVE,
         ('datum_point', POINT_LINE_CONIC): 178,
         ('datum_point', POINT_LINE_SPLINE): LINE_SPLINE_POINT_ARCHIVE,
+        ('datum_point', POINT_CONIC_SPLINE): CONIC_SPLINE_POINT_ARCHIVE,
+        ('datum_point', POINT_EXTENDED_LINES): EXTENDED_LINE_POINT_ARCHIVE,
+        ('datum_point', POINT_EXTENDED_LINE_CONIC): EXTENDED_LINE_CONIC_ARCHIVE,
+        ('datum_point', POINT_EXTENDED_ARC_LINE): EXTENDED_ARC_LINE_ARCHIVE,
+        ('datum_point', POINT_CONIC_CENTER): CONIC_CENTER_ARCHIVE,
+        ('datum_point', POINT_CONIC_FACE_CENTER): CONIC_FACE_CENTER_ARCHIVE,
         ('datum_point', POINT_CLOSED_PATH): CLOSED_PATH_POINT_ARCHIVE,
         ('datum_plane', PLANE_CLOSED_PATH): CLOSED_PATH_PLANE_ARCHIVE,
         ('datum_point', POINT_CLOSED_SPLINE): CLOSED_SPLINE_ARCHIVE,
@@ -1720,9 +1771,12 @@ def _uses_advanced_seam_heal(manifest):
 
 from UI.model.split_face_round_curves import (CLOSEST_ROUND_CURVES_SPLIT, CLOSEST_ROUND_CURVES_SPLIT_VERSION,
                                             MERIDIAN_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT_VERSION,
-                                            EQUATORIAL_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT_VERSION)
+                                            EQUATORIAL_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT_VERSION,
+                                            CENTRAL_CONIC_SPHERE_SPLIT, CENTRAL_CONIC_SPHERE_SPLIT_VERSION)
 
 
+from UI.model.split_face_spherical_conic_trim import TRIMMED_CONIC_SPHERE_SPLIT, TRIMMED_CONIC_SPHERE_SPLIT_VERSION
+from UI.model.split_face_projected_edges import PLANAR_NATIVE_CONIC_SPLIT, PLANAR_NATIVE_CONIC_SPLIT_VERSION
 from UI.model.native_face_pattern import FACE_MIXED_SEEDS,FACE_MIXED_SEEDS_ARCHIVE
 from UI.model.entity_mirror import MIXED_FACE_MIRROR_ARCHIVE
 
@@ -1953,6 +2007,22 @@ def _uses_move_opening_groups(manifest):
 
 def _uses_move_face_groups(manifest):
     return any(MOVE_FACE_GROUPS in args for args in _feature_records(manifest, 'move_planar_faces'))
+
+
+def _uses_move_axial_caps(manifest):
+    return any(MOVE_AXIAL_CAPS in args for args in _feature_records(manifest, 'move_planar_faces'))
+
+
+def _uses_move_prismatic_ends(manifest):
+    return any(MOVE_PRISMATIC_ENDS in args for args in _feature_records(manifest, 'move_planar_faces'))
+
+
+def _uses_move_round_ends(manifest):
+    return any(MOVE_ROUND_ENDS in args for args in _feature_records(manifest, 'move_planar_faces'))
+
+
+def _uses_move_mixed_ends(manifest):
+    return any(MOVE_MIXED_ENDS in args for args in _feature_records(manifest, 'move_planar_faces'))
 
 
 def _uses_shell_face_walls(manifest):
@@ -2614,6 +2684,11 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               CLOSEST_ROUND_CURVES_SPLIT_VERSION if _uses_closest_round_curves_split(manifest) else 0,
                               MERIDIAN_SPLINE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, MERIDIAN_SPLINE_SPLIT) else 0,
                               EQUATORIAL_SPLINE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, EQUATORIAL_SPLINE_SPLIT) else 0,
+                              CENTRAL_CONIC_SPHERE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, CENTRAL_CONIC_SPHERE_SPLIT) else 0,
+                              TRIMMED_CONIC_SPHERE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, TRIMMED_CONIC_SPHERE_SPLIT) else 0,
+                              PLANAR_NATIVE_CONIC_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, PLANAR_NATIVE_CONIC_SPLIT) else 0,
+                              COMPLETE_SURFACE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, COMPLETE_SURFACE_SPLIT) else 0,
+                              RADIAL_REFERENCE_DISPLAY_ARCHIVE if _uses_radial_reference_display(manifest) else 0,
                               FACE_MIXED_SEEDS_ARCHIVE if _uses_mixed_face_pattern(manifest) else 0,
                               MIXED_FACE_MIRROR_ARCHIVE if _uses_mixed_face_mirror(manifest) else 0,
                               MODELED_TAPER_TAP_ARCHIVE if _uses_modeled_taper_tap(manifest) else 0,
@@ -2687,6 +2762,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               MOVE_CURVED_BLIND_GROUPS_ARCHIVE if _uses_move_curved_blind_groups(manifest) else 0,
                               DUAL_CAP_REPLACEMENT_VERSION if _uses_dual_prismatic_caps(manifest) else 0,
                               MOVE_FACE_GROUPS_VERSION if _uses_move_face_groups(manifest) else 0,
+                              MOVE_AXIAL_CAPS_ARCHIVE if _uses_move_axial_caps(manifest) else 0,
+                              MOVE_PRISMATIC_ENDS_ARCHIVE if _uses_move_prismatic_ends(manifest) else 0,
+                              MOVE_ROUND_ENDS_ARCHIVE if _uses_move_round_ends(manifest) else 0,
+                              MOVE_MIXED_ENDS_ARCHIVE if _uses_move_mixed_ends(manifest) else 0,
                               SHELL_FACE_WALLS_VERSION if _uses_shell_face_walls(manifest) else 0,
                               BOUNDARY_TOOL_OPTIONS_VERSION if _uses_boundary_tool_options(manifest) else 0,
                               COMBINE_BODY_GROUPS_VERSION if _uses_combine_body_groups(manifest) else 0,
@@ -3144,6 +3223,15 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
                                                                          _GROUND_ARCHIVE_VERSION,
+                                                                         MOVE_AXIAL_CAPS_ARCHIVE,
+                                                                         MOVE_PRISMATIC_ENDS_ARCHIVE,
+                                                                         MOVE_ROUND_ENDS_ARCHIVE,
+                                                                         MOVE_MIXED_ENDS_ARCHIVE,
+                                                                         CENTRAL_CONIC_SPHERE_SPLIT_VERSION,
+                                                                         TRIMMED_CONIC_SPHERE_SPLIT_VERSION,
+                                                                         PLANAR_NATIVE_CONIC_SPLIT_VERSION,
+                                                                         COMPLETE_SURFACE_SPLIT_VERSION,
+                                                                         RADIAL_REFERENCE_DISPLAY_ARCHIVE,
                                                                          _MEAN_CURVATURE_ARCHIVE_VERSION,
                                                                          _ASSEMBLY_ARCHIVE_VERSION,
                                                                          _NESTED_ASSEMBLY_ARCHIVE_VERSION,
@@ -3180,6 +3268,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          MESH_COMPONENT_POSE_ARCHIVE,
                                                                          ORIGIN_WITNESS_ARCHIVE, LINKED_ORIGIN_ARCHIVE,
                                                                          NESTED_ORIGIN_ARCHIVE, SHARED_ROOT_ORIGIN_ARCHIVE,
+                                                                         ORIGIN_PLACEMENT_REVIEW_ARCHIVE,
                                                                          NESTED_COMPONENT_DATUM_ARCHIVE,
                                                                          CIRCULAR_CHORD_ARCHIVE,
                                                                          ARC_RADIUS_ARCHIVE,NATIVE_RADIUS_ARCHIVE,NATIVE_CHORD_ARCHIVE,RATIONAL_RADIUS_ARCHIVE,CLOSED_POLYGON_RING_ARCHIVE,CLOSED_POLYGON_BORE_ARCHIVE,CLOSED_POLYGON_CORNERS_ARCHIVE,CLOSED_POLYGON_RESAMPLE_ARCHIVE,CLOSED_POLYGON_MULTI_BORE_ARCHIVE,ELLIPTICAL_POLYGON_RING_ARCHIVE,ELLIPTICAL_POLYGON_CORRESPONDENCE_ARCHIVE,ELLIPTICAL_POLYGON_BORE_ARCHIVE,ELLIPTICAL_POLYGON_COMBINED_ARCHIVE,NATIVE_LOFT_BORE_ARCHIVE,NATIVE_OPEN_LOFT_BORE_ARCHIVE,*MODE_ARCHIVES,
@@ -3249,6 +3338,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version <= ORIGIN_PLACEMENT_REVIEW_ARCHIVE and
+                    _uses_origin_placement_review(manifest) != (version == ORIGIN_PLACEMENT_REVIEW_ARCHIVE)):
+                raise ValueError('Invalid component origin placement review archive version.')
             if (version <= SHARED_ROOT_ORIGIN_ARCHIVE
                     and _uses_witnessed_origin_links(manifest, SHARED_ROOT_ORIGIN_WITNESS)
                     != (version == SHARED_ROOT_ORIGIN_ARCHIVE)):
@@ -3302,6 +3394,18 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                 raise ValueError('Unsupported closed conic path plane archive.')
             if version < CLOSED_PATH_POINT_ARCHIVE and construction_version == CLOSED_PATH_POINT_ARCHIVE:
                 raise ValueError('Unsupported closed conic path point archive.')
+            if version < CONIC_FACE_CENTER_ARCHIVE and construction_version == CONIC_FACE_CENTER_ARCHIVE:
+                raise ValueError('Unsupported native conic face center archive.')
+            if version < CONIC_CENTER_ARCHIVE and construction_version == CONIC_CENTER_ARCHIVE:
+                raise ValueError('Unsupported native conic edge center archive.')
+            if version < EXTENDED_ARC_LINE_ARCHIVE and construction_version == EXTENDED_ARC_LINE_ARCHIVE:
+                raise ValueError('Unsupported extended arc and finite straight-edge point archive.')
+            if version < EXTENDED_LINE_CONIC_ARCHIVE and construction_version == EXTENDED_LINE_CONIC_ARCHIVE:
+                raise ValueError('Unsupported extended straight and finite conic point archive.')
+            if version < EXTENDED_LINE_POINT_ARCHIVE and construction_version == EXTENDED_LINE_POINT_ARCHIVE:
+                raise ValueError('Unsupported extended straight-edge point archive.')
+            if version < CONIC_SPLINE_POINT_ARCHIVE and construction_version == CONIC_SPLINE_POINT_ARCHIVE:
+                raise ValueError('Unsupported native conic-spline point archive.')
             if version < LINE_SPLINE_POINT_ARCHIVE and construction_version == LINE_SPLINE_POINT_ARCHIVE:
                 raise ValueError('Unsupported native straight-spline point archive.')
             if version < SPLINE_POINT_ARCHIVE and construction_version == SPLINE_POINT_ARCHIVE:
@@ -3554,6 +3658,37 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= HOLED_SPLINE_SPLIT_ARCHIVE
                     and generated_split_archive_used(manifest, holed=True) != (version == HOLED_SPLINE_SPLIT_ARCHIVE)):
                 raise ValueError('Invalid retained openings Split Body archive.')
+            if (version <= RADIAL_REFERENCE_DISPLAY_ARCHIVE
+                    and _uses_radial_reference_display(manifest) != (version == RADIAL_REFERENCE_DISPLAY_ARCHIVE)):
+                raise ValueError('Invalid named radial reference display archive version.')
+            if (version <= COMPLETE_SURFACE_SPLIT_VERSION
+                    and _uses_closest_round_curves_split(manifest, COMPLETE_SURFACE_SPLIT)
+                    != (version == COMPLETE_SURFACE_SPLIT_VERSION)):
+                raise ValueError('Invalid complete surface Split Face archive version.')
+            if (version <= PLANAR_NATIVE_CONIC_SPLIT_VERSION
+                    and _uses_closest_round_curves_split(manifest, PLANAR_NATIVE_CONIC_SPLIT)
+                    != (version == PLANAR_NATIVE_CONIC_SPLIT_VERSION)):
+                raise ValueError('Invalid native planar conic Split Face archive version.')
+            if (version <= TRIMMED_CONIC_SPHERE_SPLIT_VERSION
+                    and _uses_closest_round_curves_split(manifest, TRIMMED_CONIC_SPHERE_SPLIT)
+                    != (version == TRIMMED_CONIC_SPHERE_SPLIT_VERSION)):
+                raise ValueError('Invalid trimmed conic sphere Split Face archive version.')
+            if (version <= CENTRAL_CONIC_SPHERE_SPLIT_VERSION
+                    and _uses_closest_round_curves_split(manifest, CENTRAL_CONIC_SPHERE_SPLIT)
+                    != (version == CENTRAL_CONIC_SPHERE_SPLIT_VERSION)):
+                raise ValueError('Invalid central conic sphere Split Face archive version.')
+            if (version <= MOVE_MIXED_ENDS_ARCHIVE
+                    and _uses_move_mixed_ends(manifest) != (version == MOVE_MIXED_ENDS_ARCHIVE)):
+                raise ValueError('Invalid mixed end move archive version.')
+            if (version <= MOVE_ROUND_ENDS_ARCHIVE
+                    and _uses_move_round_ends(manifest) != (version == MOVE_ROUND_ENDS_ARCHIVE)):
+                raise ValueError('Invalid round end move archive version.')
+            if (version <= MOVE_PRISMATIC_ENDS_ARCHIVE
+                    and _uses_move_prismatic_ends(manifest) != (version == MOVE_PRISMATIC_ENDS_ARCHIVE)):
+                raise ValueError('Invalid prismatic end move archive version.')
+            if (version <= MOVE_AXIAL_CAPS_ARCHIVE
+                    and _uses_move_axial_caps(manifest) != (version == MOVE_AXIAL_CAPS_ARCHIVE)):
+                raise ValueError('Invalid native axial cap move archive version.')
             if (version <= GENERATED_SPLIT_ARCHIVE
                     and generated_split_archive_used(manifest)!=(version==GENERATED_SPLIT_ARCHIVE)):
                 raise ValueError('Invalid generated Split Body archive version.')

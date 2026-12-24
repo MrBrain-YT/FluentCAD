@@ -11,8 +11,12 @@ from UI.model.inline_spatial_geometry import (CURVE_MINIMUM, MAX_SPATIAL_POINTS,
                                               choose_coordinate_link_mode, spatial_curve_edges)
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import FeatureGraph, resolve_parameters
+from UI.model.spatial_axis_frame import drawing_frame_along_axis
 from UI.main.spatial_coordinate_field import SpatialCoordinateField
 from UI.main.spatial_sketch_manipulator import PLANE_AXES, SpatialSketchManipulator, handle_hint
+
+
+ORIENTATION_KIND = QtCore.Qt.UserRole + 1
 
 
 CURVE_TITLES = {'line': 'Line', 'arc': '3-point arc', 'fit_spline': 'Fit-point spline'}
@@ -31,6 +35,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.pending_preview = None
         self.manipulator = None
         self._display_record_ids = ()
+        self._axis_selection = None
         self.checkbox = QtWidgets.QCheckBox('3D Sketch')
         self.checkbox.setToolTip('Draw spatial curves in this sketch without finishing it')
         self.checkbox.toggled.connect(self.toggle)
@@ -56,7 +61,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.orientation = QtWidgets.QComboBox()
         self.orientation.setObjectName('spatialDrawingOrientation')
         self.orientation.setAccessibleName('Drawing orientation')
-        self.orientation.setToolTip('Use an earlier construction frame for canvas direction, not for typed XYZ.')
+        self.orientation.setToolTip('Use an earlier construction plane or axis for canvas direction, not for typed XYZ.')
         self.orientation.addItem('Sketch axes',None)
         self.orientation.currentIndexChanged.connect(self.change_orientation)
         form.addRow('Drawing orientation',self.orientation)
@@ -145,8 +150,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         with QtCore.QSignalBlocker(self.plane), QtCore.QSignalBlocker(self.orientation):
             self.plane.setCurrentIndex(0)
             self.orientation.setCurrentIndex(0)
-        with QtCore.QSignalBlocker(self.start_on_reference):
-            self.start_on_reference.setChecked(False)
+        self.change_orientation()
         for field in self.coordinates:
             field.setValue(0.)
         self.live_coordinates.setChecked(False)
@@ -231,52 +235,99 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         if sketch is None:
             return ()
         options = []
-        for index,feature in enumerate(graph.features,1):
+        for index, feature in enumerate(graph.features, 1):
             if feature.id == sketch_id:
                 return tuple(options)
-            if (feature.id != sketch.input_id and feature.kind == 'datum_plane' and not feature.suppressed
-                    and isinstance(graph.results.get(feature.id),cad.Plane)):
-                options.append((feature.id,f'{index}. {feature.name}'))
+            if feature.suppressed:
+                continue
+            geometry = graph.results.get(feature.id)
+            if feature.id != sketch.input_id and feature.kind == 'datum_plane' and isinstance(geometry, cad.Plane):
+                options.append((feature.id, f'{index}. {feature.name}', 'plane'))
+            elif feature.kind == 'datum_axis' and isinstance(geometry, cad.Axis):
+                label = self._translate('Axis: {name}').format(name=feature.name)
+                options.append((feature.id, f'{index}. {label}', 'axis'))
         return ()
 
     def _refresh_orientations(self):
-        rows = ((None,self._translate('Sketch axes')),*self._orientation_options())
-        current = tuple((self.orientation.itemData(i),self.orientation.itemText(i))
-                        for i in range(self.orientation.count()))
-        if current == rows:
-            return
+        rows = [(None, self._translate('Sketch axes'), None), *self._orientation_options()]
         chosen = self.orientation.currentData()
+        stale_axis = (self.active and self.orientation.currentData(ORIENTATION_KIND) == 'axis'
+                      and all(item[0] != chosen for item in rows))
+        if stale_axis:
+            # During a live gesture never silently switch a missing axis to
+            # sketch coordinates. Keep the invalid choice visible and let
+            # the user explicitly choose a new frame.
+            rows.append((chosen, self._translate('Unavailable axis. Choose another orientation.'), 'axis'))
+        current = [(self.orientation.itemData(i), self.orientation.itemText(i),
+                    self.orientation.itemData(i, ORIENTATION_KIND)) for i in range(self.orientation.count())]
+        if current == rows:
+            if self.active and self.orientation.currentData(ORIENTATION_KIND) == 'axis':
+                try:
+                    self._orientation_reference()
+                except ValueError:
+                    self.change_plane(self.plane.currentText())
+            return
         with QtCore.QSignalBlocker(self.orientation):
             self.orientation.clear()
-            for key,name in rows:
-                self.orientation.addItem(name,key)
-            self.orientation.setCurrentIndex(max(0,self.orientation.findData(chosen)))
+            for row, (key, name, kind) in enumerate(rows):
+                self.orientation.addItem(name, key)
+                self.orientation.setItemData(row, kind, ORIENTATION_KIND)
+                if stale_axis and key == chosen:
+                    self.orientation.model().item(row).setEnabled(False)
+            self.orientation.setCurrentIndex(max(0, self.orientation.findData(chosen)))
         self.orientation.setEnabled(len(rows) > 1)
-        if chosen is not None and self.orientation.currentData() != chosen:
+        if stale_axis:
+            self.change_plane(self.plane.currentText())
+        elif chosen is not None and self.orientation.currentData() != chosen:
             self.change_orientation()
 
-    def _orientation_reference(self):
+    @staticmethod
+    def _axis_pose(identity, axis):
+        return identity, tuple(axis.position), tuple(axis.direction)
+
+    def _orientation_reference(self, *, selecting=False):
         identity = self.orientation.currentData()
         if identity is None:
             return None
         graph = self.manager.history_edit_graph
-        plane = graph.results.get(identity) if isinstance(graph,FeatureGraph) else None
-        if not isinstance(plane,cad.Plane) or not graph.feature_precedes(identity,self.manager.history_edit_id):
+        geometry = graph.results.get(identity) if isinstance(graph, FeatureGraph) else None
+        kind = self.orientation.currentData(ORIENTATION_KIND)
+        expected = {'plane': cad.Plane, 'axis': cad.Axis}.get(kind)
+        if (expected is None or not isinstance(geometry, expected)
+                or not graph.feature_precedes(identity, self.manager.history_edit_id)):
             raise ValueError('The drawing orientation is no longer available. Choose Sketch axes or another frame.')
-        return plane
+        if kind == 'axis' and not selecting and self._axis_selection != self._axis_pose(identity, geometry):
+            raise ValueError('The construction axis changed. Reselect it before drawing in the viewport.')
+        return geometry
 
     def _working_axes(self, sketch_axes):
-        if (plane := self._orientation_reference()) is None:
+        if (reference := self._orientation_reference()) is None:
             return sketch_axes
-        axes = np.array((tuple(plane.x_dir),tuple(plane.y_dir),tuple(plane.z_dir)),dtype=float)
-        if not np.isfinite(axes).all() or not np.allclose(axes@axes.T,np.eye(3),rtol=0.,atol=1.e-9):
+        if isinstance(reference, cad.Axis):
+            return drawing_frame_along_axis(tuple(reference.direction), sketch_axes)
+        axes = np.array((tuple(reference.x_dir), tuple(reference.y_dir), tuple(reference.z_dir)), dtype=float)
+        if not np.isfinite(axes).all() or not np.allclose(axes @ axes.T, np.eye(3), rtol=0., atol=1.e-9):
             raise ValueError('The drawing orientation is no longer available. Choose Sketch axes or another frame.')
         return axes
 
     def change_orientation(self, *_):
+        self._axis_selection = None
+        axis = self.orientation.currentData(ORIENTATION_KIND) == 'axis'
+        if axis:
+            try:
+                reference = self._orientation_reference(selecting=True)
+                self._axis_selection = self._axis_pose(self.orientation.currentData(), reference)
+            except ValueError:
+                pass  # The canvas cannot draw while the active orientation is invalid.
         with QtCore.QSignalBlocker(self.axis_lock), QtCore.QSignalBlocker(self.start_on_reference):
             self.axis_lock.setCurrentIndex(0)
             self.start_on_reference.setChecked(False)
+            name = self._translate('Start in a plane through the axis origin' if axis else 'Start on reference plane')
+            hint = self._translate('Put the first canvas point in a plane through the axis origin. Typed XYZ is unchanged.'
+                                   if axis else
+                                   'Put the first canvas point on the selected plane. Typed XYZ still uses the sketch origin.')
+            self.start_on_reference.setText(name)
+            self.start_on_reference.setToolTip(hint)
         self.change_plane(self.plane.currentText())
 
     def refresh(self):
@@ -340,7 +391,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
     def _working_anchor(self, origin, axes):
         if (not self.points and self.start_on_reference.isChecked()
                 and (reference := self._orientation_reference()) is not None):
-            center = np.asarray(tuple(reference.origin),dtype=float)
+            position = reference.position if isinstance(reference, cad.Axis) else reference.origin
+            center = np.asarray(tuple(position), dtype=float)
             if not np.isfinite(center).all():
                 raise ValueError('The chosen work plane has no finite origin.')
             return center
@@ -373,7 +425,13 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             with QtCore.QSignalBlocker(self.axis_lock):
                 self.axis_lock.setCurrentIndex(0)
         self.axis_lock.setEnabled(available)
-        self.start_on_reference.setEnabled(self.orientation.currentData() is not None and not self.points)
+        can_start = False
+        if not self.points:
+            try:
+                can_start = self._orientation_reference() is not None
+            except ValueError:
+                pass
+        self.start_on_reference.setEnabled(can_start)
 
     def _axis_lock_changed(self):
         if self.active:

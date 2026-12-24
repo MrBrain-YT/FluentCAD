@@ -1,13 +1,16 @@
 """Move a native sketch to an earlier datum while preserving local coordinates."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import build123d as cad
 import numpy as np
 
-from UI.model.feature_graph import FeatureGraph, feature_dependencies, sketch_profile_index
+from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies, sketch_profile_index
+from UI.model.sketch_origin_support import ORIGIN_NORMALS, origin_support_parameters
 
 _TOLERANCE = 2.e-7
+_MAX_REDEFINE_SUPPORT_FACES = 96
+_MAX_ADVANCE_STEPS = 64
 _AXES = ('x_dir', 'y_dir', 'z_dir')
 _NATIVE_TYPES = {'line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'}
 
@@ -19,6 +22,40 @@ class PlaneChoice:
     position: int
     shift: tuple
     rotation: float = 0.
+    in_plane_shift: bool = False
+
+
+@dataclass(frozen=True)
+class AdvancedDatum:
+    datum_id: str
+    name: str
+    old_position: int
+    new_position: int
+    affected_ids: tuple
+
+
+@dataclass(frozen=True)
+class PlaneOriginChoice:
+    name: str
+    rotation: float
+    in_plane_shift: bool
+
+    @property
+    def key(self):
+        return f'origin:{self.name}'
+
+
+@dataclass(frozen=True)
+class PlaneFaceChoice:
+    source_id: str
+    source_name: str
+    index: int
+    rotation: float
+    in_plane_shift: bool = False
+
+    @property
+    def key(self):
+        return f'face:{self.source_id}:{self.index}'
 
 
 @dataclass(frozen=True)
@@ -37,6 +74,10 @@ class SketchRedefinition:
     revolutions: tuple = ()
     pipes: tuple = ()
     rigid_consumer_ids: tuple = ()
+    support_face: PlaneFaceChoice | None = None
+    origin_plane: str | None = None
+    in_plane_shift: bool = False
+    advanced_datum: AdvancedDatum | None = None
 
 
 class SketchFrameChange:
@@ -47,6 +88,8 @@ class SketchFrameChange:
         self.parallel = all((getattr(source, axis) - getattr(target, axis)).length <= 1.e-9 for axis in _AXES)
         self.location = target.location * source.location.inverse() if not self.parallel else None
         trace = sum(getattr(source, axis).dot(getattr(target, axis)) for axis in _AXES)
+        self.in_plane_shift = (self.parallel and self.shift.length > _TOLERANCE
+                               and abs(self.shift.dot(source.z_dir)) <= _TOLERANCE)
         self.rotation = 0. if self.parallel else math.degrees(math.acos(max(-1., min(1., (trace - 1.) / 2.))))
         self.tilt = 0. if self.parallel else math.degrees(math.acos(
             max(-1., min(1., source.z_dir.dot(target.z_dir)))))
@@ -134,7 +177,128 @@ def _named_sketch(graph, sketch_id):
     return steps, index, step, plane
 
 
-def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False):
+def _eligible_frame_change(old, new, allow_reorient, allow_coplanar=False):
+    transform = SketchFrameChange(old, new)
+    if transform.parallel:
+        return transform if (abs(transform.shift.dot(old.z_dir)) > _TOLERANCE
+                             or allow_coplanar and transform.in_plane_shift) else None
+    return transform if allow_reorient else None
+
+
+def _face_support_context(graph, sketch_id):
+    steps, position, _, old = _named_sketch(graph, sketch_id)
+    source_id = graph.solid_id_at(position)
+    if source_id is None:
+        return position, old, None, None, ()
+    body = graph.results[source_id]
+    faces = tuple(body.faces())
+    if len(faces) > _MAX_REDEFINE_SUPPORT_FACES:
+        return position, old, None, None, ()
+    source = next(step for step in steps[:position] if step.id == source_id)
+    return position, old, source, body, faces
+
+
+def _planar_face_frame(face):
+    if face.geom_type != cad.GeomType.PLANE or not face.is_valid or face.area <= _TOLERANCE:
+        return None
+    return cad.Plane(origin=face.center(), z_dir=face.normal_at())
+
+
+def compatible_redefine_face_supports(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False):
+    """Offer faces from the solid evaluated just before the sketch, not the current solid."""
+    _, old, source, _, faces = _face_support_context(graph, sketch_id)
+    choices = []
+    for index, face in enumerate(faces):
+        if (plane := _planar_face_frame(face)) is not None:
+            if (change := _eligible_frame_change(old, plane, allow_reorient, allow_coplanar)) is not None:
+                choices.append(PlaneFaceChoice(source.id, source.name, index, change.rotation, change.in_plane_shift))
+    return tuple(choices)
+
+
+def redefine_sketch_plane_from_face(graph, sketch_id, body_id, face_index, *, allow_reorient=False,
+                                    allow_reproject=False, allow_placements=False, allow_coplanar=False,
+                                    support_name='Sketch face support'):
+    """Pin one earlier native face, then use the same checked sketch transaction as for datums."""
+    from UI.model.geometry_references import make_reference, resolve_reference
+
+    position, old, source, body, faces = _face_support_context(graph, sketch_id)
+    if source is None or body_id != source.id or type(face_index) is not int or not 0 <= face_index < len(faces):
+        raise ValueError('Choose a face on the solid evaluated before this sketch.')
+    face = faces[face_index]
+    if (frame := _planar_face_frame(face)) is None:
+        raise ValueError('The selected sketch support must be a nondegenerate planar face.')
+    change = _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)
+    if change is None:
+        raise ValueError('Choose a different face plane or allow rotated or tilted supports.')
+    names = graph.body_names.get(body_id)
+    reference = make_reference(body_id, body, 'face', face_index, body_names=names, body_frame=True)
+    if (reference.get('version') != 3 or reference.get('body_frame') is not True):
+        raise ValueError('The selected face does not have a unique body-local identity.')
+    reference['track_survivors'] = False
+    if resolve_reference(reference, body, body_id, body_names=names) != face_index:
+        raise ValueError('The selected earlier face cannot be referenced unambiguously.')
+    datum = _created_support(support_name, {'face': reference}, body_id)
+    staging = _stage_support(graph, position, datum, frame)
+    plan = redefine_sketch_plane(staging, sketch_id, datum.id, allow_reorient=allow_reorient,
+                                 allow_reproject=allow_reproject, allow_placements=allow_placements,
+                                 allow_coplanar=allow_coplanar)
+    support = PlaneFaceChoice(source.id, source.name, face_index, change.rotation, change.in_plane_shift)
+    return replace(plan, support_face=support)
+
+
+def _created_support(name, parameters, body_id=None):
+    if not isinstance(name, str) or not name.strip() or len(name) > 128:
+        raise ValueError('The sketch support name must contain 1 to 128 characters.')
+    return Feature.create(name, 'datum_plane', parameters, body_id)
+
+
+def _stage_support(graph, position, datum, frame):
+    staging = graph.inserting(position, (datum,))
+    rebuilt_source = staging.results.get(datum.id)
+    if (not isinstance(rebuilt_source, cad.Plane) or (rebuilt_source.origin-frame.origin).length > _TOLERANCE
+            or any((getattr(rebuilt_source, axis)-getattr(frame, axis)).length > 1.e-9 for axis in _AXES)
+            or staging.latest_solid_id != graph.latest_solid_id
+            or staging.blocked != graph.blocked or staging.link_issues != graph.link_issues):
+        raise ValueError('The inserted support changed the reference frame or another model dependency.')
+    return staging
+
+
+def compatible_redefine_origin_supports(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False):
+    """Offer the same directed coordinate frames as creating a new origin sketch."""
+    _, _, _, old = _named_sketch(graph, sketch_id)
+    choices = []
+    for name, normal in ORIGIN_NORMALS.items():
+        frame = cad.Plane(origin=(0., 0., 0.), z_dir=normal)
+        change = _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)
+        if change is not None:
+            choices.append(PlaneOriginChoice(name, change.rotation, change.in_plane_shift))
+    return tuple(choices)
+
+
+def redefine_sketch_plane_from_origin(graph, sketch_id, plane, *, allow_reorient=False, allow_reproject=False,
+                                      allow_placements=False, allow_coplanar=False, support_name=None):
+    steps, position, _, old = _named_sketch(graph, sketch_id)
+    parameters = origin_support_parameters(plane)
+    frame = cad.Plane(origin=(0., 0., 0.), z_dir=parameters['normal'])
+    if _eligible_frame_change(old, frame, allow_reorient, allow_coplanar) is None:
+        raise ValueError('Choose a different origin frame or enable the required rotation or shift.')
+    # Reuse only an active fixed canonical support, never a coincident
+    # dimensioned datum whose expression could move in a later rebuild.
+    datum = next((step for step in steps[:position] if step.kind == 'datum_plane'
+                  and step.input_id is None and step.parameters == parameters
+                  and isinstance(graph.results.get(step.id), cad.Plane)), None)
+    if datum is None:
+        datum = _created_support(plane if support_name is None else support_name, parameters)
+        staging = _stage_support(graph, position, datum, frame)
+    else:
+        staging = graph
+    plan = redefine_sketch_plane(staging, sketch_id, datum.id, allow_reorient=allow_reorient,
+                                 allow_reproject=allow_reproject, allow_placements=allow_placements,
+                                 allow_coplanar=allow_coplanar)
+    return replace(plan, origin_plane=plane)
+
+
+def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False):
     steps, position, sketch, old = _named_sketch(graph, sketch_id)
     choices = []
     for i, step in enumerate(steps[:position]):
@@ -143,14 +307,104 @@ def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False):
         new = graph.results.get(step.id)
         if not isinstance(new, cad.Plane):
             continue
-        transform = SketchFrameChange(old, new)
-        if transform.parallel:
-            if abs(transform.shift.dot(old.z_dir)) <= _TOLERANCE:
-                continue
-        elif not allow_reorient:
+        transform = _eligible_frame_change(old, new, allow_reorient, allow_coplanar)
+        if transform is None:
             continue
-        choices.append(PlaneChoice(step.id, step.name, i + 1, tuple(transform.shift), transform.rotation))
+        choices.append(PlaneChoice(step.id, step.name, i + 1, tuple(transform.shift), transform.rotation, transform.in_plane_shift))
     return tuple(choices)
+
+
+def _advance_context(graph, sketch_id):
+    from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS
+    from UI.model.mesh_component_motion import MESH_COMPONENT_POSE
+    from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
+    from UI.model.component_sketch_scope import read_sketch_scope
+    from UI.model.direct_document_mode import direct_document_root
+    from UI.model.text_user_parameters import split_user_parameters
+
+    steps, position, sketch, old = _named_sketch(graph, sketch_id)
+    numeric, _ = split_user_parameters(graph.parameters)
+    local_values = {name for table in (graph.measurements, graph.model_dimension_values)
+                    for exported in table.values() for name in exported}
+    allowed_values = set(numeric) - local_values
+    barriers = {'component_assign', 'component_create', MESH_COMPONENT_POSE,
+                *COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS}
+    if direct_document_root(graph) is not None or read_sketch_scope(sketch.parameters) is not None:
+        barriers.add('planar_sketch')  # the selected sketch is itself in the landing interval
+    return steps, position, old, allowed_values, barriers
+
+
+def _check_datum_to_advance(step, affected, allowed_values, barriers, protected_ids):
+    from UI.model.expressions import expression_dependencies
+
+    if (step.kind != 'datum_plane' or step.suppressed or step.input_id is not None
+            or set(step.parameters) - {'origin', 'normal', 'x_dir'}
+            or feature_dependencies(step)):
+        raise ValueError('Only an independent later datum with a fixed construction recipe can move earlier.')
+    for vector in step.parameters.values():
+        if not isinstance(vector, (list, tuple)) or len(vector) != 3:
+            raise ValueError('The later datum has an unsupported coordinate recipe.')
+        for scalar in vector:
+            if type(scalar) in (int, float) and math.isfinite(scalar):
+                continue
+            if not isinstance(scalar, str) or expression_dependencies(scalar) - allowed_values:
+                raise ValueError('The later datum may use only numeric document parameters, not local measurements.')
+    if any(item.id in protected_ids for item in affected):
+        raise ValueError('The later datum cannot move through a Timeline group.')
+    if any(item.kind in barriers or item.kind.startswith(('component_', 'joint_')) for item in affected):
+        raise ValueError('The later datum cannot move through assembly or component history.')
+    return tuple(item.id for item in affected)
+
+
+def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False,
+                                     protected_ids=()):
+    """Offer explicitly reorderable later planes without mutating their timeline."""
+    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id)
+    protected = set(protected_ids)
+    choices = []
+    for i in range(position + 1, min(len(steps), position + _MAX_ADVANCE_STEPS + 1)):
+        step = steps[i]
+        target = graph.results.get(step.id)
+        if not isinstance(target, cad.Plane):
+            continue
+        try:
+            _check_datum_to_advance(step, steps[position:i+1], allowed_values, barriers, protected)
+        except (ValueError, OverflowError):
+            continue
+        transform = _eligible_frame_change(old, target, allow_reorient, allow_coplanar)
+        if transform is not None:
+            choices.append(PlaneChoice(step.id, step.name, i + 1, tuple(transform.shift),
+                                       transform.rotation, transform.in_plane_shift))
+    return tuple(choices)
+
+
+def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_reorient=False,
+                                           allow_reproject=False, allow_placements=False, allow_coplanar=False,
+                                           protected_ids=()):
+    """Move exactly one reviewed existing datum before the sketch and commit as one graph."""
+    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id)
+    index = next((i for i, step in enumerate(steps) if step.id == datum_id), None)
+    if index is None or not position < index <= position + _MAX_ADVANCE_STEPS:
+        raise ValueError('Choose an active independent datum within the next 64 Timeline steps.')
+    datum = steps[index]
+    affected_ids = _check_datum_to_advance(datum, steps[position:index+1], allowed_values, barriers,
+                                          set(protected_ids))
+    target = graph.results.get(datum_id)
+    if not isinstance(target, cad.Plane) or _eligible_frame_change(old, target, allow_reorient, allow_coplanar) is None:
+        raise ValueError('The selected later datum is inactive or its change of frame is not allowed.')
+    staging = graph.reordered_range(index, index, position)
+    advanced = staging.results.get(datum_id)
+    if (not isinstance(advanced, cad.Plane) or (advanced.origin-target.origin).length > _TOLERANCE
+            or any((getattr(advanced, axis)-getattr(target, axis)).length > 1.e-9 for axis in _AXES)
+            or staging.results.keys() != graph.results.keys()
+            or staging.latest_solid_id != graph.latest_solid_id or staging.body_names != graph.body_names
+            or staging.measurements != graph.measurements or staging.model_dimension_values != graph.model_dimension_values
+            or staging.blocked != graph.blocked or staging.link_issues != graph.link_issues):
+        raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
+    plan = redefine_sketch_plane(staging, sketch_id, datum_id, allow_reorient=allow_reorient,
+                                 allow_reproject=allow_reproject, allow_placements=allow_placements,
+                                 allow_coplanar=allow_coplanar)
+    return replace(plan, advanced_datum=AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids))
 
 
 def _uses_only_owned_inline_path(params,graph,sketch_id):
@@ -374,11 +628,11 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False):
 
 
 def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, allow_reproject=False,
-                          allow_placements=False):
+                          allow_placements=False, allow_coplanar=False):
     from UI.model.sketch_plane_reprojection import review_live_reprojection, review_resized_extrusion
     from UI.model.sketch_reprojected_moves import review_placement
     steps, _, sketch, source = _named_sketch(graph, sketch_id)
-    choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient)
+    choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient, allow_coplanar=allow_coplanar)
     choice = next((item for item in choices if item.identifier == plane_id), None)
     if choice is None:
         if allow_reorient:
@@ -461,4 +715,5 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                               transform.rotation, transform.tilt, tuple(fixed),
                               () if review is None else review.link_ids, tuple(resized), tuple(moves),spatial,
                               tuple(step.name for step in sweeps),tuple(step.name for step in revolutions),
-                              tuple(step.name for step in pipes),tuple(step.id for step in (*sweeps,*revolutions,*pipes)))
+                              tuple(step.name for step in pipes),tuple(step.id for step in (*sweeps,*revolutions,*pipes)),
+                              in_plane_shift=transform.in_plane_shift)

@@ -114,10 +114,18 @@ def offset_prismatic_cap(body, face, distance, *, coverage=None):
     copy = BRepBuilderAPI_Copy(body.wrapped, True, False)
     if not copy.IsDone() or copy.ModifiedShape(face.wrapped).IsNull():
         raise ValueError('Could not isolate the selected cap for exact editing.')
-    face = cad.Face(copy.ModifiedShape(face.wrapped))
+    source_normal = face.normal_at().normalized()
+    copied_cap = cad.Face(copy.ModifiedShape(face.wrapped))
     body = cad.Solid(copy.Shape())
-    normal = face.normal_at().normalized()
     original = list(body.faces())
+    # ModifiedShape is an identity map and may return FORWARD for a
+    # REVERSED source occurrence. The cap's outward normal must come from
+    # its actual occurrence in the copied solid, in particular on low ends.
+    caps = [item for item in original if item.is_same(copied_cap)]
+    if len(caps) != 1 or caps[0].normal_at().normalized().dot(source_normal) < 1. - 1.e-9:
+        raise ValueError('Could not retain the selected cap orientation in the exact edit.')
+    face, = caps
+    normal = face.normal_at().normalized()
     edges = tuple(face.edges())
     if not edges:
         raise ValueError('The selected cap has no supported perimeter.')

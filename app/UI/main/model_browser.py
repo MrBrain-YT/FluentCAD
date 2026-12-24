@@ -1049,7 +1049,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _show_object_menu(self, position):
         item = self.itemAt(position)
-        menu = (self._component_placement_menu(item) or self._modeling_mode_menu(item)
+        menu = (self._component_origin_projection_menu(item) or self._component_placement_menu(item) or self._modeling_mode_menu(item)
                 or self._section_menu(item) or self._named_view_menu(item)
                 or self._selection_set_menu(item) or self._object_menu(item))
         if menu is not None:
@@ -1057,6 +1057,28 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 menu.exec(self.viewport().mapToGlobal(position))
             finally:
                 menu.deleteLater()
+
+    def _component_origin_projection_menu(self, item):
+        manager = self.manager
+        role = item.data(0, QtCore.Qt.UserRole) if item else None
+        if (not role or role[0] != 'component_origin_part' or role[1][1] != 'point'
+                or manager is None or not manager.sketch_editing):
+            return None
+        from UI.model.sketch_component_origin import origin_choices
+
+        identity = role[1][0]
+        key = manager.history_edit_id
+        graph = manager.history_edit_graph if key is not None else manager.parametric_graph
+        choices = origin_choices(graph, key, manager.active_component_occurrence)
+        if sum(row[1] == identity for row in choices.values()) != 1:
+            return None
+        menu = QtWidgets.QMenu(self)
+        for caption, command in (
+                ('Project Component Origin…', 'project_component_origin'),
+                ('Project Component Origin as Point…', 'project_independent_component_origin')):
+            action = menu.addAction(self._translate(caption))
+            action.triggered.connect(lambda _checked=False, cmd=command: self.command_requested.emit(f'{cmd}:{identity}'))
+        return menu
 
     def _modeling_mode_menu(self,item):
         if item is not self.document or self.manager is None:

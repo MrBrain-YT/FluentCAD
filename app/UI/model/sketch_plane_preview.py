@@ -106,6 +106,9 @@ class SketchPlanePreview:
                         omit_ids={f'derived:{name}' for name in plan.fixed_curves})
                 sketch = plan.graph.results[self.sketch_id]
                 self.pending = sketch_plane_preview_geometry(sketch)
+                if (support := plan.support_face) is not None:
+                    face = self.graph.results[support.source_id].faces()[support.index]
+                    self._add(_wire_preview(tuple(face.edges())), color='#a88bdd', lines=True)
                 self._draw(self.original, '#d6a64f')
                 self._draw(self.pending, '#48cdbb')
                 self._draw_axes(sketch, self.pending)

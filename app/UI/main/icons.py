@@ -764,6 +764,16 @@ def _utility(g, key):
         for x, dx in ((4, 5), (28, -5)):
             for y, dy in ((4, 5), (28, -5)):
                 g.line((x + dx, y), (x, y), (x, y + dy))
+    elif key == 'point_extended_arc':
+        g.arc(5, 6, 21, 21, 35, 155, color=TEAL)
+        g.line((8, 24), (25, 16), color=VIOLET, width=2)
+        g.dot(19, 19, ACCENT)
+    elif key == 'point_extended_edges':
+        g.line((5, 12), (13, 15), color=TEAL, width=2)
+        g.line((13, 15), (22, 18), color=TEAL, dashed=True)
+        g.line((8, 26), (14, 19), color=VIOLET, width=2)
+        g.line((14, 19), (20, 12), color=VIOLET, dashed=True)
+        g.dot(16, 16, ACCENT)
     elif key == 'point_two_edges':
         g.line((5, 12), (27, 21), color=TEAL, width=2)
         g.line((8, 26), (24, 6), color=VIOLET, width=2)

@@ -139,7 +139,24 @@ class SketchIntersectionReview(QtWidgets.QWidget):
             self.rows.clear()
             for row in rows:
                 tr = self.translate
-                if row.nesting_depth == 0:
+                if row.analytic_role:
+                    side, _, index = row.analytic_role.partition(':')
+                    analytic_names = {
+                        'negative': 'Negative-side rail {index}', 'positive': 'Positive-side rail {index}',
+                        'lower': 'Lower circular section {index}', 'upper': 'Upper circular section {index}',
+                        'single': 'Circular section {index}',
+                        'meridian-negative': 'Meridian branch A, arc {index}',
+                        'meridian-positive': 'Meridian branch B, arc {index}',
+                        'difference': 'First elliptical branch, arc {index}',
+                        'sum': 'Second elliptical branch, arc {index}',
+                    }
+                    if side in analytic_names:
+                        label = tr(analytic_names[side]).format(index=index)
+                    else:
+                        sector, _, sense = side.partition('-')
+                        heading = 'Entry rail {index}, sector {sector}' if sense == 'enter' else 'Exit rail {index}, sector {sector}'
+                        label = tr(heading).format(index=index, sector=sector.removeprefix('q'))
+                elif row.nesting_depth == 0:
                     label = tr('Outer section loop')
                 elif row.nesting_depth is not None:
                     label = tr('Inner section loop {index}').format(index=row.nesting_depth)

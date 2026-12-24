@@ -212,7 +212,32 @@ class NativeSketchDimensionTest(TestCase):
         QtTest.QTest.keyClick(self.editor.field,QtCore.Qt.Key_Escape)
         self.assertEqual(self.manager.history_edit_graph.to_data(),self.before)
 
+    def verify_placement_shortcuts(self, projection, identity, after, before_anchor):
+        # Use the real main-window shortcuts after the physical mouse drag.
+        # Neither the VTK label props nor the sketch state may be replaced.
+        graph = self.manager.history_edit_graph
+        original_props = tuple(self.manager.history_dimension_text.values())
+        geometry = graph.results[identity]
+        selected = projection.dimensions[0][0]
+        moved_anchor = np.array(selected.label[0])
+        self.plotter.setFocus()
+        with (patch.object(FeatureGraph, '_build', side_effect=AssertionError('placement must not solve geometry')),
+              patch.object(self.manager, 'render_history_sketch', side_effect=AssertionError('no blank actor frame'))):
+            QtTest.QTest.keySequence(self.plotter, QtGui.QKeySequence('Ctrl+Z'))
+            self.assertEqual(self.manager.history_edit_graph.to_data(), self.before)
+            self.assertIs(self.manager.history_edit_graph.results[identity], geometry)
+            np.testing.assert_array_equal(selected.label[0], before_anchor)
+            QtTest.QTest.keySequence(self.plotter, QtGui.QKeySequence('Ctrl+Y'))
+            self.assertEqual(self.manager.history_edit_graph.to_data(), after)
+            self.assertIs(self.manager.history_edit_graph.results[identity], geometry)
+            np.testing.assert_array_equal(selected.label[0], moved_anchor)
+        self.assertIs(self.manager.history_dimension_projection, projection)
+        self.assertEqual(tuple(self.manager.history_dimension_text.values()), original_props)
+        self.assertFalse(self.editor.active)
+
     def test_native_mouse_drag_moves_label_but_never_drives_a_dimension(self):
+        projection = self.manager.history_dimension_projection
+        before_anchor = np.array(projection.dimensions[0][0].label[0])
         start = self.label_pixel(0)
         self.move_mouse(start)
         self.pointer.button(True)
@@ -227,8 +252,79 @@ class NativeSketchDimensionTest(TestCase):
         self.assertEqual(dimensions[0]['value'],4.)
         self.assertEqual(dimensions[1]['placement'],[4.,6.])
         self.assertFalse(self.editor.active)
-        self.assertTrue(self.manager.undo_solid())
-        self.assertEqual(self.manager.history_edit_graph.to_data(),self.before)
+        self.verify_placement_shortcuts(projection, self.sketch.id,
+                                        self.manager.history_edit_graph.to_data(), before_anchor)
+
+    def test_native_automatic_lower_left_angle_moves_its_inline_editor_hit_target_on_undo_and_redo(self):
+        self.finish_test()
+        plane = Feature.create('Native angle support', 'datum_plane', {})
+        original = {'kind': 'angle', 'entities': [['a', 'b'], ['c', 'd']], 'angle_sector': True,
+                    'centered_angle_label': True, 'value': 60.}
+        neighbor = {'kind': 'diameter', 'entities': [['e', '@circle:2']], 'value': 3., 'placement': [5., 5.]}
+        sketch = Feature.create('Two native dimensions', 'planar_sketch', {
+            'points': {'a': [0., 0.], 'b': [-7., 0.], 'c': [0., 0.], 'd': [-3.5, -3.5*math.sqrt(3.)],
+                       'e': [6., 2.]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}, {'type': 'line', 'points': ['c', 'd']},
+                         {'type': 'circle', 'center': 'e', 'radius': 1.5}],
+            'constraints': [original, neighbor],
+        }, plane.id)
+        self.load_sketch(FeatureGraph([plane, sketch]), sketch)
+        projection = self.manager.history_dimension_projection
+        angle, original_annotation = projection.dimensions[0]
+        other_label = self.manager.history_dimension_text[1]
+        curve_props = tuple(self.manager.history_segment_actors)
+        ordinary_style = [(prop.GetProperty().GetColor(), prop.GetProperty().GetLineWidth()) for prop in curve_props]
+        x, y = original_annotation[0]
+        self.assertLess(x, 0.)
+        self.assertLess(y, 0.)
+        self.assertNotIn('placement', self.current()[0])
+        old_pixel = self.label_pixel(0)
+        self.move_mouse(old_pixel)
+        self.pointer.button(True)
+        QtTest.QTest.qWait(50)
+        self.move_mouse(old_pixel + QtCore.QPoint(-57, 34))
+        self.move_mouse(old_pixel + QtCore.QPoint(-65, 38))
+        self.pointer.button(False)
+        QtTest.QTest.qWait(90)
+        moved_pixel = self.label_pixel(0)
+        self.assertGreater((moved_pixel - old_pixel).manhattanLength(), 45)
+        data = self.manager.history_edit_graph.to_data()
+        self.assertIn('placement', self.current()[0])
+        self.assertEqual(self.current()[1], neighbor)
+
+        def activate_at(expected, vacant):
+            hit = self.view.scene_selection._display_point
+            self.assertEqual(self.manager._history_dimension_at(hit(QtCore.QPointF(expected))), 0)
+            self.assertIsNone(self.manager._history_dimension_at(hit(QtCore.QPointF(vacant))))
+            QtTest.QTest.mouseDClick(self.plotter, QtCore.Qt.LeftButton, pos=vacant)
+            QtTest.QTest.qWait(45)
+            self.assertFalse(self.editor.active)
+            self.open_value()
+            self.assertEqual(self.editor.field.text(), '60')
+            QtTest.QTest.keyClick(self.editor.field, QtCore.Qt.Key_Escape)
+            self.assertFalse(self.editor.active)
+            self.assertTrue(other_label.GetVisibility())
+
+        self.manager.set_history_selection([('constraint', 0)])
+        self.assertNotEqual([(prop.GetProperty().GetColor(), prop.GetProperty().GetLineWidth())
+                             for prop in curve_props], ordinary_style)
+        self.plotter.setFocus()
+        QtTest.QTest.keySequence(self.plotter, QtGui.QKeySequence('Ctrl+Z'))
+        self.assertEqual(self.manager.history_edit_graph.to_data(), self.before)
+        self.assertEqual(self.current()[0], original)
+        self.assertEqual(self.label_pixel(0), old_pixel)
+        self.assertFalse(self.manager.history_selection_items)
+        self.assertEqual([(prop.GetProperty().GetColor(), prop.GetProperty().GetLineWidth())
+                          for prop in curve_props], ordinary_style)
+        activate_at(old_pixel, moved_pixel)
+        self.plotter.setFocus()
+        QtTest.QTest.keySequence(self.plotter, QtGui.QKeySequence('Ctrl+Y'))
+        self.assertEqual(self.manager.history_edit_graph.to_data(), data)
+        self.assertEqual(self.label_pixel(0), moved_pixel)
+        activate_at(moved_pixel, old_pixel)
+        self.assertIs(self.manager.history_dimension_projection, projection)
+        self.assertIs(projection.dimensions[0][0], angle)
+        self.assertIs(self.manager.history_dimension_text[1], other_label)
 
     def test_native_angle_drag_keeps_the_readout_on_the_bisector_not_under_the_pointer(self):
         self.finish_test()
@@ -241,6 +337,8 @@ class NativeSketchDimensionTest(TestCase):
             'constraints':[old],
         },plane.id)
         self.load_sketch(FeatureGraph([plane,sketch]),sketch)
+        projection = self.manager.history_dimension_projection
+        before_anchor = np.array(projection.dimensions[0][0].label[0])
         start = self.label_pixel(0)
         self.move_mouse(start)
         self.pointer.button(True)
@@ -256,5 +354,5 @@ class NativeSketchDimensionTest(TestCase):
         self.assertEqual(new['value'],old['value'])
         self.assertEqual(new['entities'],old['entities'])
         self.assertIsNone(self.view.scene_selection.dimension_drag)
-        self.assertTrue(self.manager.undo_solid())
-        self.assertEqual(self.manager.history_edit_graph.to_data(),self.before)
+        self.verify_placement_shortcuts(projection, sketch.id,
+                                        self.manager.history_edit_graph.to_data(), before_anchor)

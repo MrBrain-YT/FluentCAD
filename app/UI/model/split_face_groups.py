@@ -1,6 +1,7 @@
 """Atomic groups of target faces with independent splitting settings."""
 
 from collections import defaultdict
+from dataclasses import replace
 
 from UI.model.cone_line_projection import CONE_VECTOR_SPLIT
 from UI.model.generated_split_projection import GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT
@@ -8,11 +9,17 @@ from UI.model.spline_iso_vector import (
     CONIC_SPLINE_CHARTS, CONIC_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_CHARTS, CURVES_SPLINE_OPENINGS_SPLIT,
     RATIONAL_SPLINE_SPLIT, SPLINE_ISO_SPLIT, WEIGHTED_SPLINE_SPLIT,
 )
-from UI.model.split_face_round_curves import CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT
+from UI.model.split_face_round_curves import (
+    CENTRAL_CONIC_SPHERE_SPLIT, CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT,
+)
 
 from UI.model.round_surface_support import ANALYTIC_CLOSEST
+from UI.model.split_face_spherical_conic_trim import TRIMMED_CONIC_SPHERE_SPLIT
+from UI.model.split_face_complete_surface import COMPLETE_SURFACE_SPLIT
 from UI.model.split_face import apply_face_patches, prepare_face_patches, split_face_tools
-from UI.model.split_face_projected_edges import CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT
+from UI.model.split_face_projected_edges import (
+    CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, PLANAR_NATIVE_CONIC_SPLIT,
+)
 
 
 SPLIT_FACE_GROUPS = 'split_face_groups'
@@ -21,7 +28,8 @@ MAX_GROUPS = 12
 MAX_GROUP_FACES = 32
 MAX_GROUP_TOOLS = 64
 _FLAGS = (ANALYTIC_CLOSEST, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT,
-          'split_reverse_vector', CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT, MERIDIAN_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT, RATIONAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT)
+          'split_reverse_vector', CONE_VECTOR_SPLIT,CLOSEST_ROUND_CURVES_SPLIT,GENERATED_VECTOR_SPLIT,GENERATED_CLOSEST_SPLIT,SPLINE_ISO_SPLIT, MERIDIAN_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT, RATIONAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT, CENTRAL_CONIC_SPHERE_SPLIT,
+          TRIMMED_CONIC_SPHERE_SPLIT, PLANAR_NATIVE_CONIC_SPLIT, COMPLETE_SURFACE_SPLIT)
 _FIELDS = frozenset(('faces', 'tools', 'split_projection', 'split_axis', CONIC_SPLINE_SPLIT, CURVES_SPLINE_OPENINGS_SPLIT, *_FLAGS))
 
 
@@ -75,22 +83,30 @@ def group_options(row):
             'spline_iso_vector':row.get(SPLINE_ISO_SPLIT,False),
             'meridian_splines': row.get(MERIDIAN_SPLINE_SPLIT, False),
             'equatorial_splines': row.get(EQUATORIAL_SPLINE_SPLIT, False),
+            'central_conic_sphere': row.get(CENTRAL_CONIC_SPHERE_SPLIT, False),
+            'trimmed_conic_sphere': row.get(TRIMMED_CONIC_SPHERE_SPLIT, False),
+            'native_planar_conics': row.get(PLANAR_NATIVE_CONIC_SPLIT, False),
+            'complete_surface_sections': row.get(COMPLETE_SURFACE_SPLIT, False),
             'rational_spline_vector': row.get(RATIONAL_SPLINE_SPLIT, False),
             'weighted_spline_vector': row.get(WEIGHTED_SPLINE_SPLIT, False),
             'conic_spline_chart': row.get(CONIC_SPLINE_SPLIT),
             'opened_spline_chart': row.get(CURVES_SPLINE_OPENINGS_SPLIT)}
 
 
-def review_split_face_groups(source, source_id, names, rows, results, *, draft=False, number=None, include_patches=False):
+def review_split_face_groups(source, source_id, names, rows, results, *, draft=False, number=None, include_patches=False, section_reviews=None):
     rows = _validate_groups(rows, minimum=1 if draft else 2)
-    patches, seams = defaultdict(dict), []
+    patches, seams, pending_reviews = defaultdict(dict), [], []
     for group_number, row in enumerate(rows, 1):
         options = group_options(row)
         if (options['extended_projected'] or options['clip_planar']) and not options['exact_projected']:
             raise ValueError(f'Split group {group_number}: extended and clipped projections need exact edges.')
         try:
+            group_reviews = [] if section_reviews is not None else None
             result, group_seams = prepare_face_patches(source, row['faces'], row['tools'], source_id=source_id,
-                                                        names=names, results=results, number=number, **options)
+                                                        names=names, results=results, number=number,
+                                                        section_reviews=group_reviews, **options)
+            if group_reviews:
+                pending_reviews.extend(replace(review, group_index=group_number-1) for review in group_reviews)
         except ValueError as exc:
             raise ValueError(f'Split group {group_number}: {exc}') from exc
         for owner, additions in result.items():
@@ -99,4 +115,6 @@ def review_split_face_groups(source, source_id, names, rows, results, *, draft=F
             patches[owner].update(additions)
         seams.extend(group_seams)
     reviewed = apply_face_patches(source, patches), tuple(seams)
+    if section_reviews is not None:
+        section_reviews.extend(pending_reviews)
     return (*reviewed,patches) if include_patches else reviewed

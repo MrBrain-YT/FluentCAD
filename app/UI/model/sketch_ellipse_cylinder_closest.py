@@ -116,7 +116,8 @@ def monotonic_azimuth(center, cosine, sine, length, *, closed=False):
     return RadialTrace(math.atan2(values[0][1], values[0][0]), sweep)
 
 
-def _transverse_conic(edge, axes, *, circle):
+def transverse_conic_coordinates(edge, axes, *, circle):
+    """Read directed native conic as C + A*cos(t) + B*sin(t) in the target frame."""
     expected = cad.GeomType.CIRCLE if circle else cad.GeomType.ELLIPSE
     if edge.geom_type != expected or not edge.is_valid:
         raise ValueError('Select a named circle or circular arc.' if circle
@@ -150,10 +151,17 @@ def _transverse_conic(edge, axes, *, circle):
     endpoint = local.center + math.cos(length) * a + math.sin(length) * b
     if (edge.position_at(1.) - endpoint).length > max(_MM, major * 1.e-8):
         raise ValueError('Could not recover the directed ellipse end parameter.')
+    return ((x, y), (a.dot(axes.x), a.dot(axes.y)), (b.dot(axes.x), b.dot(axes.y)),
+            height, length, math.hypot(a.dot(axes.normal), b.dot(axes.normal)))
+
+
+def _transverse_conic(edge, axes, *, circle, radial_error=None):
+    center, a, b, height, length, _ = transverse_conic_coordinates(edge, axes, circle=circle)
     try:
-        trace = monotonic_azimuth((x, y), (a.dot(axes.x), a.dot(axes.y)),
-                                  (b.dot(axes.x), b.dot(axes.y)), length, closed=edge.is_closed)
+        trace = monotonic_azimuth(center, a, b, length, closed=edge.is_closed)
     except ValueError as exc:
+        if radial_error is not None and str(exc) == _AXIS_ERROR:
+            raise ValueError(radial_error) from exc
         if circle and str(exc) == _AXIS_ERROR:
             raise ValueError('The circle reaches the cylinder axis or reverses its closest azimuth. Split the source first.') from exc
         raise

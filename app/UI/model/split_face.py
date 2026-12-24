@@ -9,6 +9,7 @@ from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.BRepLib import BRepLib
 from OCP.Standard import Standard_Failure
+from OCP.TopAbs import TopAbs_SHELL
 
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
 from UI.model.parametric_sketch import ParametricSketch
@@ -158,6 +159,8 @@ def _replace_faces(body, replacements):
         if any(face in replacements for face in faces):
             kept = [face for face in faces if face not in replacements]
             shell = cad.Shell([*kept, *(patch for face in faces for patch in replacements.get(face, ()))])
+        if shell.wrapped.ShapeType() != TopAbs_SHELL:
+            raise ValueError('The divided face could not be joined back into a closed solid.')
         builder.Add(shell.wrapped)
     result = builder.Solid()
     if not BRepLib.OrientClosedSolid_s(result):
@@ -176,20 +179,22 @@ def _replace_faces(body, replacements):
 def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None,
                projection='sketch_normal', axis_selection=None, analytic_closest=False,
                exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
-               clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False, meridian_splines=False, equatorial_splines=False, rational_spline_vector=False, weighted_spline_vector=False, conic_spline_chart=None, opened_spline_chart=None):
+               clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False, meridian_splines=False, equatorial_splines=False, rational_spline_vector=False, weighted_spline_vector=False, conic_spline_chart=None, opened_spline_chart=None, central_conic_sphere=False, trimmed_conic_sphere=False, native_planar_conics=False, complete_surface_sections=False):
     replacements, seams = prepare_face_patches(source, face_selections, tools, source_id=source_id,
         names=names, results=results, projection=projection, axis_selection=axis_selection,
         analytic_closest=analytic_closest, exact_projected=exact_projected, reverse_vector=reverse_vector,
         extended_projected=extended_projected, clip_planar=clip_planar, clip_axial=clip_axial, number=number, cone_lines=cone_lines, closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector, meridian_splines=meridian_splines, equatorial_splines=equatorial_splines,
         rational_spline_vector=rational_spline_vector, weighted_spline_vector=weighted_spline_vector,
-        conic_spline_chart=conic_spline_chart, opened_spline_chart=opened_spline_chart)
+        conic_spline_chart=conic_spline_chart, opened_spline_chart=opened_spline_chart,
+        central_conic_sphere=central_conic_sphere, trimmed_conic_sphere=trimmed_conic_sphere,
+        native_planar_conics=native_planar_conics, complete_surface_sections=complete_surface_sections)
     return apply_face_patches(source, replacements), seams
 
 
 def prepare_face_patches(source, face_selections, tools, *, source_id=None, names=None, results=None,
                          projection='sketch_normal', axis_selection=None, analytic_closest=False,
                          exact_projected=False, reverse_vector=False, extended_projected=True, clip_planar=False,
-                         clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False, meridian_splines=False, equatorial_splines=False, rational_spline_vector=False, weighted_spline_vector=False, conic_spline_chart=None, opened_spline_chart=None):
+                         clip_axial=False, number=None, cone_lines=False, closest_round_curves=False,generated_vector=False,generated_closest=False,spline_iso_vector=False, meridian_splines=False, equatorial_splines=False, rational_spline_vector=False, weighted_spline_vector=False, conic_spline_chart=None, opened_spline_chart=None, central_conic_sphere=False, trimmed_conic_sphere=False, native_planar_conics=False, complete_surface_sections=False, section_reviews=None):
     if source is None or not hasattr(source, 'solids') or not source.solids():
         raise ValueError('Split Face requires a solid.')
     if isinstance(face_selections, dict):
@@ -255,6 +260,27 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
             (projection != 'closest' or not exact_projected or any((clip_planar, clip_axial, cone_lines,
                closest_round_curves, generated_vector, generated_closest, spline_iso_vector, meridian_splines)))):
         raise ValueError('Equatorial split curves need exact Closest Point without other projection options.')
+    if (type(central_conic_sphere) is not bool or type(trimmed_conic_sphere) is not bool
+            or central_conic_sphere and trimmed_conic_sphere or (central_conic_sphere or trimmed_conic_sphere)
+            and (projection != 'closest' or not exact_projected or any((clip_planar, clip_axial, cone_lines,
+                closest_round_curves, generated_vector, generated_closest, spline_iso_vector, meridian_splines,
+                equatorial_splines, rational_spline_vector, weighted_spline_vector, conic_spline_chart,
+                opened_spline_chart)))):
+        raise ValueError('Central conic cuts need exact Closest Point without other projection options.')
+    if type(native_planar_conics) is not bool or native_planar_conics and (
+            projection != 'vector' or not exact_projected or any((clip_axial, cone_lines, closest_round_curves,
+                generated_vector, generated_closest, spline_iso_vector, meridian_splines, equatorial_splines,
+                rational_spline_vector, weighted_spline_vector, conic_spline_chart, opened_spline_chart,
+                central_conic_sphere, trimmed_conic_sphere))):
+        raise ValueError('Exact planar conic cuts need Along Vector without incompatible split modes.')
+    from UI.model.split_face_complete_surface import (
+        COMPLETE_SURFACE_TOOLS, SurfaceToolReview, verify_complete_surface_sections,
+    )
+
+    if type(complete_surface_sections) is not bool or complete_surface_sections and (
+            projection != 'sketch_normal' or exact_projected or analytic_closest
+            or any(tool['kind'] not in COMPLETE_SURFACE_TOOLS for tool in tools)):
+        raise ValueError('Complete section review requires only native surface, face or plane tools.')
     if any(tool.get('kind') == NATIVE_SPLIT_EDGE for tool in tools) and not exact_projected:
         raise ValueError('Solid edge tools need exact Closest Point or Along Vector projection.')
     if projection != 'sketch_normal' and not any(tool.get('kind') in ('sketch', NATIVE_SPLIT_EDGE) for tool in tools):
@@ -283,7 +309,9 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
     )
     from UI.model.spline_iso_vector import CONIC_OPENING_SPLIT_CHARTS
     from UI.model.split_face_round import closest_round_cutters, verify_round_split
+    from UI.model.split_face_planar_boundary import verify_native_planar_split_boundary
 
+    pending_reviews = []
     if analytic_closest and not any(face.geom_type in ROUND_SUPPORT_TYPES for face, _ in targets.values()):
         raise ValueError('Analytic closest-point rings require a supported round target face.')
     try:
@@ -300,14 +328,16 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
             # Intersect all tools with the original face in one pass so crossing
             # cuts share the same vertices and are preserved in the resulting patches.
             witnesses = projected = ()
-            adjusted = []
+            adjusted, native_surface_tools = [], []
             if exact_projected:
                 projected = projected_split_cutters(face, geometry, projection, vector, extended=extended_projected,
                     clip_planar=clip_planar, clip_axial=clip_axial,
                     native_ellipse=any(tool['kind'] == NATIVE_SPLIT_EDGE for tool in tools), cone_lines=cone_lines,
                     closest_round_curves=closest_round_curves,generated_vector=generated_vector,generated_closest=generated_closest,spline_iso_vector=spline_iso_vector, meridian_splines=meridian_splines, equatorial_splines=equatorial_splines,
                     rational_spline_vector=rational_spline_vector, weighted_spline_vector=weighted_spline_vector,
-                    conic_spline_chart=conic_spline_chart, opened_spline_chart=opened_spline_chart)
+                    conic_spline_chart=conic_spline_chart, opened_spline_chart=opened_spline_chart,
+                    central_conic_sphere=central_conic_sphere, trimmed_conic_sphere=trimmed_conic_sphere,
+                    native_planar_conics=native_planar_conics)
                 for edge in projected:
                     splitter.AddTool(edge.wrapped)
             elif analytic_closest and face.geom_type in ROUND_SUPPORT_TYPES:
@@ -318,7 +348,10 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
                     splitter.AddTool(cutter.wrapped)
             else:
                 for tool,(surface,edges) in zip(tools,geometry,strict=True):
-                    for cutter in _cutters(face,surface,edges,projection,vector):
+                    cutters = tuple(_cutters(face, surface, edges, projection, vector))
+                    if complete_surface_sections:
+                        native_surface_tools.append(cutters)
+                    for cutter in cutters:
                         splitter.AddTool(cutter.wrapped)
                         if BOUNDARY_TOOL_OPTIONS in tool:
                             adjusted.append(cutter)
@@ -337,11 +370,21 @@ def prepare_face_patches(source, face_selections, tools, *, source_id=None, name
                 verify_round_split(face, patches, witnesses, internals)
             if projected:
                 internals = verify_projected_split(face, patches, projected, internals, splitter)
-            prove_adjusted_seams(face,adjusted,internals)
+            if native_planar_conics and face.inner_wires():
+                verify_native_planar_split_boundary(face, counts)
+            if complete_surface_sections:
+                verify_projected_split(face, patches, (), internals, splitter)
+                internals, per_tool = verify_complete_surface_sections(face, native_surface_tools, internals)
+                if section_reviews is not None:
+                    pending_reviews.extend(SurfaceToolReview(index, j, edges) for j, edges in enumerate(per_tool))
+            else:
+                prove_adjusted_seams(face, adjusted, internals)
             seams.extend(internals)
             replacements[owner][face] = patches
     except Standard_Failure as exc:
         raise ValueError('Could not rebuild a closed solid from the divided faces.') from exc
+    if section_reviews is not None:
+        section_reviews.extend(pending_reviews)
     return replacements, tuple(seams)
 
 

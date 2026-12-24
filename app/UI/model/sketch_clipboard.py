@@ -251,6 +251,8 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=(), *, indepe
             return ref[1] in entity_ordinals
         return any(touches(item) for item in ref) if isinstance(ref, list) else isinstance(ref, str) and ref in mapping
 
+    from UI.model.sketch_dimensions import RADIAL_REFERENCE_DISPLAY
+
     constraints, omitted = [], 0
     for original in params.get('constraints', []):
         if not touches(original['entities']):
@@ -276,6 +278,7 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=(), *, indepe
         entry = deepcopy(original)
         entry['entities'] = refs
         entry.pop('parameter_name', None)  # Do not publish a second downstream variable.
+        entry.pop(RADIAL_REFERENCE_DISPLAY, None)
         if (original['kind'] in DIMENSIONS and not original.get('driven')
                 or original['kind'] in ('point_sliding_spline', 'point_sliding_ellipse') and original.get('value') is not None):
             entry['value'] = _finite_copy(original['value'], values)

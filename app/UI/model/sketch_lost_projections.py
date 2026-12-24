@@ -14,6 +14,7 @@ from UI.model.sketch_links import restore_sketch_geometry
 from UI.model.sketch_face_relink import reviewed_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_REFERENCE, resolve_projection_direction
+from UI.model.sketch_component_origin import KIND as ORIGIN_KIND, ORIGIN_PLACEMENT_REVIEW
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class LostProjection:
 
     @property
     def can_group_relink(self):
-        return self.can_relink and (not self.surface_projection or self.direction_mode.startswith('closest')
+        return self.can_relink and self.kind != ORIGIN_KIND and (not self.surface_projection or self.direction_mode.startswith('closest')
                                     or self.direction_mode in INTERSECTION_MODES)
 
 
@@ -85,6 +86,10 @@ def can_repair_projection_directions(rows):
         row.missing_direction == rows[0].missing_direction for row in rows)
 
 
+def can_review_origin_group(rows):
+    return 2 <= len(rows) <= MAX_RELINK_BATCH and all(row.kind == ORIGIN_KIND and row.can_relink for row in rows)
+
+
 def lost_projections(graph, sketch_id):
     if graph is None or sketch_id not in graph.results:
         return ()
@@ -110,6 +115,7 @@ def lost_projections(graph, sketch_id):
         fallback = link.get('fallback', {})
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
         relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
+                  or single and link['kind'] == ORIGIN_KIND and link.get(ORIGIN_PLACEMENT_REVIEW) is True
                   or surface_projection and link['direction_mode'] in SECTION_GROUP_MODES
                   or not surface_projection and link['kind'] == 'face'
                   and reviewed_face_relink_available(link, graph.results[sketch_id].plane))

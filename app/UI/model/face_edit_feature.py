@@ -13,10 +13,16 @@ from UI.model.heal_partitioned_mouth import HEAL_PARTITIONED_MOUTHS,heal_partiti
 from UI.model.heal_face_partitions import HEAL_PARTITIONS, heal_face_partitions
 from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS
 from UI.model.heal_prismatic_openings import heal_prismatic_openings
+from UI.model.move_axial_caps import (
+    AxialCapMotion, CAP_NORMAL_DISTANCE, MOVE_AXIAL_CAPS, normal_cap_motion, review_axial_cap_motions,
+)
 from UI.model.move_planar_faces import MOVE_PLANAR_FACES_KIND, move_planar_faces
+from UI.model.move_prismatic_ends import MOVE_PRISMATIC_ENDS, PrismaticEndMotion, review_prismatic_end_motions
+from UI.model.move_round_ends import MOVE_ROUND_ENDS, review_round_end_motions
+from UI.model.move_mixed_ends import END_PLANE_MOVE_MODES, MOVE_MIXED_ENDS, review_mixed_end_motions
 from UI.model.move_face_groups import (
     FaceMotion, MOTION_VECTORS, MOVE_FACE_GROUPS, MOVE_OPENING_GROUPS, move_group_records,
-    review_move_face_groups, review_move_opening_groups,
+    review_move_face_groups, review_move_opening_groups, valid_motion_record,
 )
 from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_POCKETS,MOVE_CURVED_BLIND_GROUPS,move_curved_blind_pockets
 from UI.model.move_blind_pockets import MOVE_BLIND_POCKETS,MOVE_BLIND_POCKET_GROUPS,move_complete_blind_pockets
@@ -124,7 +130,8 @@ def all_face_targets(kind, parameters, source, source_id, names):
     if kind != REPLACE_FACE_KIND:
         return resolve_face_targets(parameters.get('target_faces'), source, source_id, names,
                                     pinned=bool({HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,
-                                                 HEAL_BLIND_POCKETS, HEAL_NATIVE_THROUGH, MOVE_NATIVE_THROUGH, TAPERED_PASSAGE_STOCK_MOVE, PRISMATIC_SIDE_WALLS, HEAL_ADVANCED_PARTITIONS}.intersection(parameters)))
+                                                 HEAL_BLIND_POCKETS, HEAL_NATIVE_THROUGH, MOVE_NATIVE_THROUGH, TAPERED_PASSAGE_STOCK_MOVE, PRISMATIC_SIDE_WALLS,
+                                                 HEAL_ADVANCED_PARTITIONS, MOVE_AXIAL_CAPS, *END_PLANE_MOVE_MODES}.intersection(parameters)))
     selected = [index for record in replacement_sets(parameters)
                 for index in resolve_face_targets(record['target_faces'], source, source_id, names,
                                                   pinned=bool({COORDINATED_REPLACEMENT,DUAL_CAP_REPLACEMENT,PRISMATIC_SIDE_WALLS,STEPPED_ROUND_REPLACEMENT,TAPERED_PASSAGE_REPLACEMENT,TAPERED_PASSAGE_WALL_REPLACEMENT}.intersection(parameters))
@@ -374,6 +381,41 @@ def _heal_openings(source, indices):
     return _edit_openings(source, indices, heal)
 
 
+def _move_axial_records(source, source_id, names, records, owners, number):
+    motions = []
+    for row in records:
+        indices = resolve_face_targets(row['target_faces'], source, source_id, names, pinned=True)
+        if CAP_NORMAL_DISTANCE in row:
+            distance = number(row[CAP_NORMAL_DISTANCE], 'length')
+            motions.extend(normal_cap_motion(source, index, distance) for index in indices)
+        else:
+            vectors = tuple(tuple(number(value, 'angle' if key == 'rotation' else 'length') for value in row[key])
+                            for key in MOTION_VECTORS)
+            motions.extend(AxialCapMotion(index, *vectors) for index in indices)
+    result, touched = review_axial_cap_motions(source, motions)
+    if touched != owners:
+        raise ValueError('Axial Cap Move did not preserve the reviewed owner set.')
+    return result, owners
+
+
+def _move_end_plane_records(source, source_id, names, records, owners, number, *, mode):
+    motions = []
+    for row in records:
+        indices = resolve_face_targets(row['target_faces'], source, source_id, names, pinned=True)
+        vectors = tuple(tuple(number(value, 'angle' if key == 'rotation' else 'length') for value in row[key])
+                        for key in MOTION_VECTORS)
+        motions.extend(PrismaticEndMotion(index, *vectors) for index in indices)
+    reviewer = {
+        MOVE_PRISMATIC_ENDS: review_prismatic_end_motions,
+        MOVE_ROUND_ENDS: review_round_end_motions,
+        MOVE_MIXED_ENDS: review_mixed_end_motions,
+    }[mode]
+    result, touched = reviewer(source, motions)
+    if touched != owners:
+        raise ValueError('Prismatic End Move did not preserve the reviewed owner set.')
+    return result, owners
+
+
 def rebuild_face_edit(kind, parameters, source, source_id, names, results, number=float):
     indices = all_face_targets(kind, parameters, source, source_id, names)
     owners = {body_index_for_face(source, i) for i in indices}
@@ -416,6 +458,27 @@ def rebuild_face_edit(kind, parameters, source, source_id, names, results, numbe
             raise ValueError('Invalid Delete Face options.')
         return delete_face_heal(source, indices), owners
     if kind == MOVE_PLANAR_FACES_KIND:
+        if end_modes := set(END_PLANE_MOVE_MODES).intersection(parameters):
+            if len(end_modes) != 1:
+                raise ValueError('Choose a single mode for moving end planes.')
+            mode, = end_modes
+            if MOVE_FACE_GROUPS in parameters:
+                records = move_group_records(parameters)
+            else:
+                record = {key: value for key, value in parameters.items() if key != mode}
+                if parameters[mode] is not True or not valid_motion_record(record):
+                    raise ValueError('Invalid end plane move settings.')
+                records = (record,)
+            return _move_end_plane_records(source, source_id, names, records, owners, number, mode=mode)
+        if MOVE_AXIAL_CAPS in parameters:
+            if MOVE_FACE_GROUPS in parameters:
+                records = move_group_records(parameters)
+            else:
+                record = {key: value for key, value in parameters.items() if key != MOVE_AXIAL_CAPS}
+                if parameters[MOVE_AXIAL_CAPS] is not True or not valid_motion_record(record, axial=True):
+                    raise ValueError('Invalid native axial cap move settings.')
+                records = (record,)
+            return _move_axial_records(source, source_id, names, records, owners, number)
         if MOVE_FACE_GROUPS in parameters:
             groups = []
             for row in move_group_records(parameters):

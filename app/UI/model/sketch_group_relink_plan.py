@@ -3,6 +3,11 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES, EXACT_STATION_SKETCH_MODES
+from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
+from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
+from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
+from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
+from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_SECTION
 from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 from UI.model.project_to_surface import (
     CURTAIN_GROUP_MODES, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, FACE_PAIR_MODES,
@@ -53,6 +58,8 @@ class GroupSurfaceRepairPlan:
         mode = self.mode
         if mode in SPLINE_SPLINE_SECTION_MODES:
             fixed = 'intersection_exact_spline_spline'
+        elif mode in (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, CROSS_CYLINDER_SECTION, CONIC_RAIL_SECTION):
+            fixed = mode
         elif mode in EXACT_STATION_EXTRUDED_MODES:
             fixed = 'intersection_exact_extruded_pair'
         elif mode in EXACT_SPLINE_FACE_PAIR_MODES:

@@ -1,4 +1,6 @@
 """Screen picking and exact world motion for a Move/Copy plane handle."""
+from dataclasses import dataclass
+
 import numpy as np
 import pyvista as pv
 from pyvista import Color
@@ -54,6 +56,56 @@ def pointer_on_plane(renderer, cursor, origin, normal):
     if length <= 1e-9 or abs(denominator) < .035 * length:
         return None
     return start + np.dot(np.asarray(origin) - start, normal) / denominator * ray
+
+
+def viewport_projection_stamp(renderer):
+    camera = renderer.GetActiveCamera()
+    # Ignore clipping range: a moved preview body can change its near/far
+    # planes without changing the ray through the cursor.
+    return (renderer.GetOrigin(), renderer.GetSize(), camera.GetPosition(), camera.GetFocalPoint(),
+            camera.GetViewUp(), camera.GetParallelProjection(), camera.GetParallelScale(),
+            camera.GetViewAngle(), camera.GetWindowCenter())
+
+
+@dataclass(frozen=True)
+class ScreenPlaneDrag:
+    origin: np.ndarray
+    normal: np.ndarray
+    right: np.ndarray
+    up: np.ndarray
+    start: np.ndarray
+    view: tuple
+
+    @classmethod
+    def begin(cls, renderer, cursor, origin):
+        camera = renderer.GetActiveCamera()
+        normal = np.asarray(camera.GetDirectionOfProjection(), dtype=float)
+        right = np.cross(normal, camera.GetViewUp())
+        length = np.linalg.norm(right)
+        if not np.isfinite(length) or length < 1e-8:
+            return None
+        right /= length
+        up = np.cross(right, normal)
+        origin = np.asarray(origin, dtype=float).copy()
+        start = pointer_on_plane(renderer, cursor, origin, normal)
+        if start is None or not np.isfinite(start).all():
+            return None
+        return cls(origin, normal, right, up, start, viewport_projection_stamp(renderer))
+
+    def displacement(self, renderer, cursor, increments):
+        from UI.model.incremental_move import incremented_value
+
+        if viewport_projection_stamp(renderer) != self.view:
+            return None  # Don't let an external camera/viewport change jump the object.
+        position = pointer_on_plane(renderer, cursor, self.origin, self.normal)
+        if position is None or not np.isfinite(position).all():
+            return None
+        change = position - self.start
+        # Snap the two screen-plane coordinates, never the independent world
+        # XYZ values. World-axis snapping could move the grip in depth.
+        x = incremented_value(0., float(np.dot(change, self.right)), increments)
+        y = incremented_value(0., float(np.dot(change, self.up)), increments)
+        return x * self.right + y * self.up
 
 
 class MovePlaneQuads:

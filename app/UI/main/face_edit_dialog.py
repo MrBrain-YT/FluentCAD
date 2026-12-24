@@ -24,6 +24,10 @@ from UI.model.move_curved_blind_pockets import MOVE_CURVED_BLIND_POCKETS,MOVE_CU
 from UI.model.move_blind_pockets import MOVE_BLIND_POCKETS,MOVE_BLIND_POCKET_GROUPS
 from UI.model.move_prismatic_openings import MOVE_THROUGH_OPENINGS
 from UI.model.move_native_through import MOVE_NATIVE_THROUGH, MOVE_NATIVE_THROUGH_GROUPS, NATIVE_THROUGH_CURVED_MOVE, NATIVE_THROUGH_ROTATION
+from UI.model.move_axial_caps import CAP_NORMAL_DISTANCE, MOVE_AXIAL_CAPS
+from UI.model.move_prismatic_ends import MOVE_PRISMATIC_ENDS
+from UI.model.move_round_ends import MOVE_ROUND_ENDS
+from UI.model.move_mixed_ends import END_PLANE_MOVE_MODES, MOVE_MIXED_ENDS, end_plane_stock_mode
 from UI.model.move_face_groups import (
     MAX_MOVE_GROUPS, MOTION_VECTORS, MOVE_FACE_GROUPS, MOVE_OPENING_GROUPS, move_group_records,
 )
@@ -91,19 +95,22 @@ class FaceEditDialog(QtWidgets.QDialog):
             for row in move_group_records(saved):
                 targets = self._reopen_target_set(row['target_faces'], pinned=True)
                 self.face_sets.append({'seeds': targets, 'tangent': False,
-                                       'motion': {key:row[key] for key in MOTION_VECTORS}})
+                                       'motion': {key: row[key] for key in (*MOTION_VECTORS, CAP_NORMAL_DISTANCE)
+                                                  if key in row}})
             self.seeds = self.face_sets[0]['seeds']
         elif editing:
             self.seeds = self._reopen_target_set(saved.get('target_faces'),
                                                 pinned=any(saved.get(flag) is True for flag in
                                                            (HEAL_THROUGH_OPENINGS, MOVE_THROUGH_OPENINGS,MOVE_BLIND_POCKETS,MOVE_CURVED_BLIND_POCKETS,
-                                                            HEAL_BLIND_POCKETS,MOVE_NATIVE_THROUGH,TAPERED_PASSAGE_STOCK_MOVE,PRISMATIC_SIDE_WALLS,HEAL_ADVANCED_PARTITIONS)))
+                                                            HEAL_BLIND_POCKETS,MOVE_NATIVE_THROUGH,TAPERED_PASSAGE_STOCK_MOVE,PRISMATIC_SIDE_WALLS,
+                                                            HEAL_ADVANCED_PARTITIONS,MOVE_AXIAL_CAPS,MOVE_PRISMATIC_ENDS,MOVE_ROUND_ENDS)))
         else:
             self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
             self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
         if self.moving and not self.face_sets:
             self.face_sets = [{'seeds':self.seeds, 'tangent':False,
-                               'motion':{key:saved[key] for key in MOTION_VECTORS if key in saved}}]
+                               'motion':{key: saved[key] for key in (*MOTION_VECTORS, CAP_NORMAL_DISTANCE)
+                                         if key in saved}}]
         if self.replacing and not self.face_sets:
             self.face_sets = [{'seeds': self.seeds, 'replacement': None, 'extend': False, 'tangent': True, 'prismatic': False}]
         active = self.face_sets[0] if self.replacing or self.moving else {}
@@ -119,6 +126,8 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.input_visibility = self.input_actor.GetVisibility() if self.input_actor else True
         self.candidate = self.result_shape = self.preview_actor = None
         self.highlight_actors = []
+        self.cap_handle = None
+        self._cap_witnesses = {}
         self._closed = False
 
         self.form = form = compact_form()
@@ -275,7 +284,43 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.tapered_stock_move.setChecked(saved.get(TAPERED_PASSAGE_STOCK_MOVE, False) is True)
         form.addRow('', self.tapered_stock_move)
         form.setRowVisible(self.tapered_stock_move, self.moving)
+        self.axial_caps = QtWidgets.QCheckBox(tr('Move Axial End Caps'))
+        self.axial_caps.setToolTip(tr('Translate planar ends along their normal and keep the original prismatic or round side supports.'))
+        self.axial_caps.setChecked(saved.get(MOVE_AXIAL_CAPS, False) is True)
+        form.addRow('', self.axial_caps)
+        form.setRowVisible(self.axial_caps, self.moving)
+        self.prismatic_ends = QtWidgets.QCheckBox(tr('Tilt or Move End Planes'))
+        self.prismatic_ends.setToolTip(tr('Move complete end planes while keeping the original side walls and through holes.'))
+        self.prismatic_ends.setChecked(any(saved.get(flag) is True for flag in END_PLANE_MOVE_MODES))
+        form.addRow('', self.prismatic_ends)
+        form.setRowVisible(self.prismatic_ends, self.moving)
+        self.end_stock = QtWidgets.QComboBox()
+        self.end_stock.addItem(tr('Uniform extrusion'), MOVE_PRISMATIC_ENDS)
+        self.end_stock.addItem(tr('Complete round stock'), MOVE_ROUND_ENDS)
+        self.end_stock.addItem(tr('Mixed extrusion and round stock'), MOVE_MIXED_ENDS)
+        self.end_stock.setItemData(self.end_stock.findData(MOVE_MIXED_ENDS),
+                                  tr('Choose the exact end-plane method for each selected body. Review all bodies together.'),
+                                  QtCore.Qt.ToolTipRole)
+        mode = next((flag for flag in END_PLANE_MOVE_MODES if saved.get(flag) is True), MOVE_PRISMATIC_ENDS)
+        self.end_stock.setCurrentIndex(self.end_stock.findData(mode))
+        form.addRow(tr('End plane stock'), self.end_stock)
+        form.setRowVisible(self.end_stock, self.moving and self.prismatic_ends.isChecked())
+        self.cap_local = QtWidgets.QCheckBox(tr('Distance along each cap normal'))
+        self.cap_local.setChecked(self.moving and CAP_NORMAL_DISTANCE in active['motion'])
+        self.cap_local.setToolTip(tr('A positive distance moves a cap outward. Its direction follows the cap if the source is reoriented.'))
+        form.addRow('', self.cap_local)
+        self.cap_distance = ExpressionSpinBox()
+        self.cap_distance.setAccessibleName(tr('Signed cap distance'))
+        self.cap_distance.setKeyboardTracking(False)
+        self.cap_distance.setDecimals(5)
+        self.cap_distance.setRange(-1e6, 1e6)
+        self.cap_distance.set_length_unit(manager.document_units)
+        self.cap_distance.load_parameter(active.get('motion', {}).get(CAP_NORMAL_DISTANCE, 0.), self.prefix.values_for())
+        form.addRow(tr('Signed cap distance'), self.cap_distance)
+        form.setRowVisible(self.cap_local, self.moving and self.axial_caps.isChecked())
+        form.setRowVisible(self.cap_distance, self.cap_local.isChecked())
         self.motion = {}
+        self.motion_rows = {}
         for key, label in (('translation', 'Translate XYZ'), ('rotation', 'Rotate XYZ'), ('pivot', 'Pivot XYZ')):
             if not self.moving:
                 break
@@ -303,6 +348,7 @@ class FaceEditDialog(QtWidgets.QDialog):
                 fields.addWidget(field)
                 controls.append(field)
             self.motion[key] = controls
+            self.motion_rows[key] = row
             form.addRow(tr(label), row)
         self.center_pivot = QtWidgets.QPushButton(tr('Center Pivot on Selection'))
         self.center_pivot.clicked.connect(self.reset_pivot)
@@ -346,6 +392,12 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.move_curved_blind.toggled.connect(self.refresh)
         self.prismatic_sides.toggled.connect(self.prismatic_sides_changed)
         self.tapered_stock_move.toggled.connect(self.stock_move_changed)
+        self.axial_caps.toggled.connect(self.axial_cap_mode_changed)
+        self.prismatic_ends.toggled.connect(self.prismatic_end_mode_changed)
+        self.end_stock.currentIndexChanged.connect(self.refresh)
+        self.cap_local.toggled.connect(self.refresh)
+        self.cap_distance.valueChanged.connect(self.refresh)
+        self.cap_distance.editingFinished.connect(self.refresh)
         self.replacement.currentIndexChanged.connect(self.replacement_changed)
         self.result_preview.toggled.connect(self.refresh)
         self.refresh()
@@ -363,14 +415,31 @@ class FaceEditDialog(QtWidgets.QDialog):
 
     def stock_move_changed(self, enabled):
         if enabled:
-            for field in (self.move_blind, self.move_openings, self.prismatic_sides):
+            for field in (self.move_blind, self.move_openings, self.prismatic_sides, self.axial_caps, self.prismatic_ends):
                 with QtCore.QSignalBlocker(field):
                     field.setChecked(False)
         self.refresh()
 
     def prismatic_sides_changed(self, enabled):
         if enabled:
-            for field in (self.coordinated,self.move_openings,self.move_blind,self.prismatic,self.tapered_stock_move):
+            for field in (self.coordinated,self.move_openings,self.move_blind,self.prismatic,self.tapered_stock_move,
+                          self.axial_caps,self.prismatic_ends):
+                with QtCore.QSignalBlocker(field):
+                    field.setChecked(False)
+        self.refresh()
+
+    def axial_cap_mode_changed(self, enabled):
+        if enabled:
+            for field in (self.move_blind, self.move_openings, self.tapered_stock_move,
+                          self.prismatic_sides, self.prismatic_ends):
+                with QtCore.QSignalBlocker(field):
+                    field.setChecked(False)
+        self.refresh()
+
+    def prismatic_end_mode_changed(self, enabled):
+        if enabled:
+            for field in (self.move_blind, self.move_openings, self.tapered_stock_move,
+                          self.prismatic_sides, self.axial_caps):
                 with QtCore.QSignalBlocker(field):
                     field.setChecked(False)
         self.refresh()
@@ -394,8 +463,17 @@ class FaceEditDialog(QtWidgets.QDialog):
             group.update(motion=self._motion_parameters(), tangent=self.tangent.isChecked())
 
     def _motion_parameters(self):
-        return {key: [expression if (expression := field.stored_expression()) is not None else field.value()
-                      for field in fields] for key, fields in self.motion.items()}
+        result = {key: [expression if (expression := field.stored_expression()) is not None else field.value()
+                        for field in fields] for key, fields in self.motion.items()}
+        if self.cap_local.isChecked():
+            saved = self.cap_distance.stored_expression()
+            result[CAP_NORMAL_DISTANCE] = self.cap_distance.value() if saved is None else saved
+        return result
+
+    def _selected_motion(self, motion):
+        if self.axial_caps.isChecked() and CAP_NORMAL_DISTANCE in motion:
+            return {CAP_NORMAL_DISTANCE: motion[CAP_NORMAL_DISTANCE]}
+        return {key: motion[key] for key in MOTION_VECTORS}
 
     def _group_indices(self, group):
         return self.topology.chain(group['seeds']) if group['tangent'] else tuple(sorted(group['seeds']))
@@ -411,6 +489,9 @@ class FaceEditDialog(QtWidgets.QDialog):
         if self.moving:
             with QtCore.QSignalBlocker(self.tangent):
                 self.tangent.setChecked(active['tangent'])
+            with QtCore.QSignalBlocker(self.cap_local), QtCore.QSignalBlocker(self.cap_distance):
+                self.cap_local.setChecked(CAP_NORMAL_DISTANCE in active['motion'])
+                self.cap_distance.load_parameter(active['motion'].get(CAP_NORMAL_DISTANCE, 0.), self.cap_distance.variables)
             for key, fields in self.motion.items():
                 values = active['motion'].get(key, self._center_pivot() if key == 'pivot' else (0., 0., 0.))
                 for field, value in zip(fields, values, strict=True):
@@ -595,10 +676,15 @@ class FaceEditDialog(QtWidgets.QDialog):
         if self.moving and len(self.face_sets) > 1:
             self._save_active_set()
             result = {MOVE_FACE_GROUPS: [
-                {'target_faces':self._target_references(self._group_indices(group), pinned=True), **group['motion']}
+                {'target_faces': self._target_references(self._group_indices(group), pinned=True),
+                 **self._selected_motion(group['motion'])}
                 for group in self.face_sets]}
             if self.tapered_stock_move.isChecked():
                 result[TAPERED_PASSAGE_STOCK_MOVE] = True
+            elif self.axial_caps.isChecked():
+                result[MOVE_AXIAL_CAPS] = True
+            elif self.prismatic_ends.isChecked():
+                result[self.end_stock.currentData()] = True
             elif self.prismatic_sides.isChecked():
                 result[PRISMATIC_SIDE_WALLS] = True
             elif self.move_openings.isChecked():
@@ -616,13 +702,20 @@ class FaceEditDialog(QtWidgets.QDialog):
         move_blind=self.moving and self.move_blind.isChecked()
         walls = self.moving and self.prismatic_sides.isChecked()
         tapered_stock = self.moving and self.tapered_stock_move.isChecked()
+        axial_caps = self.moving and self.axial_caps.isChecked()
+        prismatic_ends = self.moving and self.prismatic_ends.isChecked()
         advanced_seams = self.healing and self.heal_partitions.isChecked() and self.heal_advanced_seams.isChecked()
         params = {'target_faces':self._target_references(self.indices(),
-                   pinned=close_openings or move_openings or move_blind or close_blind or walls or advanced_seams or tapered_stock)}
+                   pinned=close_openings or move_openings or move_blind or close_blind or walls or advanced_seams
+                   or tapered_stock or axial_caps or prismatic_ends)}
         if walls:
             params[PRISMATIC_SIDE_WALLS] = True
         if tapered_stock:
             params[TAPERED_PASSAGE_STOCK_MOVE] = True
+        if axial_caps:
+            params[MOVE_AXIAL_CAPS] = True
+        if prismatic_ends:
+            params[self.end_stock.currentData()] = True
         if move_openings:
             params[MOVE_NATIVE_THROUGH if self.move_native_through.isChecked() else MOVE_THROUGH_OPENINGS] = True
             if self.move_native_through.isChecked() and self.rotate_native_through.isChecked():
@@ -648,12 +741,12 @@ class FaceEditDialog(QtWidgets.QDialog):
             if advanced_seams:
                 params[HEAL_ADVANCED_PARTITIONS] = True
         if self.moving:
-            params.update(self._motion_parameters())
+            params.update(self._selected_motion(self._motion_parameters()))
         return params
 
     def _exclusive_move_mode(self,other,checked):
         if checked:
-            for field in (other, self.tapered_stock_move):
+            for field in (other, self.tapered_stock_move, self.axial_caps, self.prismatic_ends):
                 with QtCore.QSignalBlocker(field):
                     field.setChecked(False)
         self.refresh()
@@ -710,6 +803,80 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.input_actor.SetVisibility(self.input_visibility)
             self.input_actor.GetProperty().SetOpacity(self.input_opacity)
 
+    def cap_handle_target(self):
+        if (not self.moving or self._closed or self.role is not None or self.review_required
+                or not self.axial_caps.isChecked() or not self.cap_local.isChecked()
+                or self.cap_distance.stored_expression() is not None):
+            return None
+        indices = self.indices()
+        if len(indices) != 1:
+            return None
+        index, = indices
+        group = self.face_sets[self.active_set]
+        # An arrow names one actual group, not just a reusable row number.
+        # Duplicate references must be resolved rather than move two groups.
+        if any(index in self._group_indices(other) for other in self.face_sets if other is not group):
+            return None
+        owner = body_index_for_face(self.source, index)
+        if owner is None or owner >= len(self.names) or self.names[owner] in self.hidden:
+            return None
+        return index, group
+
+    def _sync_cap_handle(self):
+        from UI.main.axial_cap_handle import AxialCapHandle, reviewed_cap_arrow
+
+        target = self.cap_handle_target()
+        if target is not None and not self.current():
+            target = None
+        if self.cap_handle is not None:
+            if self.cap_handle.matches_target(target):
+                self.cap_handle.reset_during_refresh()
+                return
+            self.cap_handle.close()
+            self.cap_handle = None
+        if target is None or not hasattr(self.manager.plotter, 'installEventFilter'):
+            return
+        index, _group = target
+        if index not in self._cap_witnesses:
+            try:
+                self._cap_witnesses[index] = reviewed_cap_arrow(self, index)
+            except (ValueError, RuntimeError):
+                self._cap_witnesses[index] = None
+        if (witness := self._cap_witnesses[index]) is not None:
+            self.cap_handle = AxialCapHandle(self, target, witness)
+
+    def _move_group_rows(self, stock_labels):
+        tr = self.translate
+        field = self.cap_distance
+        for index, group in enumerate(self.face_sets):
+            count = len(self._group_indices(group))
+            distance = group['motion'].get(CAP_NORMAL_DISTANCE)
+            if self.axial_caps.isChecked() and count and distance is not None:
+                if isinstance(distance, str):
+                    summary = distance if len(distance) <= 24 else distance[:23] + '…'
+                else:
+                    summary = field.locale().toString(distance / field.length_scale, 'f', 5)
+                    summary = summary.rstrip('0').rstrip(field.locale().decimalPoint())
+                    if distance > 0.:
+                        summary = '+' + summary
+                    summary += ' ' + field.length_unit
+                yield count, tr('Along cap normal'), summary
+            else:
+                yield count, tr('Move'), stock_labels.get(index, tr('Chosen') if count else tr('Choose'))
+
+    def _mixed_end_labels(self):
+        tr = self.translate
+        bodies = tuple(self.source.solids())
+        titles = {MOVE_PRISMATIC_ENDS: tr('Uniform extrusion'), MOVE_ROUND_ENDS: tr('Complete round stock')}
+        labels = {}
+        for group_index, group in enumerate(self.face_sets):
+            owners = {body_index_for_face(self.source, index) for index in self._group_indices(group)}
+            if not owners or None in owners:
+                continue
+            modes = {end_plane_stock_mode(bodies[index]) for index in owners}
+            labels[group_index] = ' + '.join(titles[mode] for mode in END_PLANE_MOVE_MODES if mode in modes)
+        return labels
+
     def refresh(self):
         if self._closed:
             return
@@ -724,6 +891,9 @@ class FaceEditDialog(QtWidgets.QDialog):
         close_blind = self.healing and self.heal_blind.isChecked()
         move_openings = self.moving and self.move_openings.isChecked()
         grouped_move = self.moving and len(self.face_sets) > 1
+        axial_caps = self.moving and self.axial_caps.isChecked()
+        prismatic_ends = self.moving and self.prismatic_ends.isChecked()
+        local_caps = axial_caps and self.cap_local.isChecked()
         self.form.setRowVisible(self.replacement, self.replacing)
         self.form.setRowVisible(self.heal_native_through, self.healing and self.heal_openings.isChecked())
         self.form.setRowVisible(self.heal_curved_through, close_openings and self.heal_native_through.isChecked())
@@ -739,6 +909,14 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.rotate_native_through, self.moving and not walls and move_openings
                                 and self.move_native_through.isChecked())
         self.form.setRowVisible(self.move_blind,self.moving and not walls)
+        self.form.setRowVisible(self.axial_caps, self.moving and not walls)
+        self.form.setRowVisible(self.prismatic_ends, self.moving and not walls)
+        self.form.setRowVisible(self.end_stock, prismatic_ends)
+        self.form.setRowVisible(self.cap_local, axial_caps)
+        self.form.setRowVisible(self.cap_distance, local_caps)
+        for row in self.motion_rows.values():
+            self.form.setRowVisible(row, not local_caps)
+        self.form.setRowVisible(self.center_pivot, self.moving and not local_caps)
         self.form.setRowVisible(self.move_curved_blind,self.moving and not walls and self.move_blind.isChecked())
         self.form.setRowVisible(self.prismatic_sides,(self.replacing or self.moving) and not self.stepped_round.isChecked())
         self.form.setRowVisible(self.prismatic, self.replacing and not (coordinated or walls or self.stepped_round.isChecked()))
@@ -746,7 +924,9 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.hint.setText(tr('A saved face reference is missing. Reselect the empty sets before confirming.'))
         else:
             self.hint.setText(tr('Use one replacement set for each complete wall or entire cap.')
-                              if coordinated or turned else tr('Select every side wall of each opening, without selecting its caps.')
+                              if coordinated or turned else tr('Pick complete end faces. Use separate groups to tilt or move the ends independently.')
+                              if prismatic_ends else tr('Select a planar end and translate along its normal. Use separate groups for different distances.')
+                              if axial_caps else tr('Select every side wall of each opening, without selecting its caps.')
                               if close_openings or move_openings else
                               tr('Select all walls and the floor of a blind pocket, not its mouth face.')
                               if close_blind or self.moving and self.move_blind.isChecked() else tr('Each move group acts on the original geometry. Review all groups before applying.')
@@ -763,9 +943,14 @@ class FaceEditDialog(QtWidgets.QDialog):
                                           tr('Chosen') if group['replacement'] else tr('Choose'))
                                          for group in self.face_sets], self.active_set)
             elif self.moving:
-                self.set_list.show_rows([(len(self._group_indices(group)), tr('Move'),
-                                          tr('Chosen') if group['seeds'] else tr('Choose'))
-                                         for group in self.face_sets], self.active_set)
+                mixed = prismatic_ends and self.end_stock.currentData() == MOVE_MIXED_ENDS
+                stock_labels = self._mixed_end_labels() if mixed else {}
+                self.set_list.show_rows(list(self._move_group_rows(stock_labels)), self.active_set)
+                if axial_caps:
+                    for index, group in enumerate(self.face_sets):
+                        authored = group['motion'].get(CAP_NORMAL_DISTANCE)
+                        if isinstance(authored, str) and self._group_indices(group):
+                            self.set_list.table.topLevelItem(index).setToolTip(2, authored)
             indices = self.indices()
             self.targets.set_selection(f'{len(indices)} {tr("selected")}' if indices else tr('Select'),
                                        bool(indices), picking=self.role == 'targets')
@@ -784,7 +969,7 @@ class FaceEditDialog(QtWidgets.QDialog):
                          self.graph.inserting(len(self.graph.features), [feature]))
             if feature.id not in candidate.results:
                 raise ValueError(candidate.blocked.get(feature.id, 'Face edit did not produce a valid solid.'))
-            if coordinated or close_openings or move_openings or grouped_move or walls or DUAL_CAP_REPLACEMENT in feature.parameters:
+            if coordinated or close_openings or move_openings or grouped_move or walls or axial_caps or prismatic_ends or DUAL_CAP_REPLACEMENT in feature.parameters:
                 newly_blocked = candidate.blocked.keys() - self.graph.blocked.keys()
                 if newly_blocked:
                     raise ValueError('This face edit would block a downstream operation.')
@@ -794,7 +979,7 @@ class FaceEditDialog(QtWidgets.QDialog):
                            if name not in self.hidden]
                 if not visible:
                     raise ValueError('No edited body is visible.')
-                preview_only = (coordinated or close_openings or move_openings or grouped_move or walls) and self.role is None
+                preview_only = (coordinated or close_openings or move_openings or grouped_move or walls or axial_caps or prismatic_ends) and self.role is None
                 if self.input_actor is not None:
                     if preview_only:
                         self.input_actor.SetVisibility(False)
@@ -808,6 +993,9 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.ok.setEnabled(True)
         except (ValueError, RuntimeError) as exc:
             self.message.setText(tr(str(exc)))
+        self._sync_cap_handle()
+        if self.cap_handle is not None:
+            self.hint.setText(tr('Drag the arrow to move the cap along its outward normal.'))
         self.manager.refresh_camera_clipping()
         self.manager.plotter.render()
 
@@ -816,15 +1004,27 @@ class FaceEditDialog(QtWidgets.QDialog):
         return live is self.graph and live.to_data() == self.baseline
 
     def accept(self):
+        if self.cap_handle is not None and self.cap_handle.gesture is not None:
+            return
         if not self.current():
             self.message.setText(self.translate('The model changed. Reopen this tool.'))
             self.ok.setEnabled(False)
             return
+        if self.moving and self.axial_caps.isChecked() and self.cap_local.isChecked():
+            field = self.cap_distance
+            if not field.apply_input(field.lineEdit().text(), formatted=True):
+                self.message.setText(self.translate('Enter a valid signed cap distance.'))
+                field.setFocus()
+                return
+            self.refresh()
         if self.candidate is not None:
             super().accept()
 
     def cleanup(self, *_):
         self._closed = True
+        if self.cap_handle is not None:
+            self.cap_handle.close()
+            self.cap_handle = None
         self._clear_preview()
         if self.history_widget is not None:
             self.history_widget.close()

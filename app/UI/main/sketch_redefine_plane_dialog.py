@@ -2,13 +2,17 @@
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
-from UI.model.sketch_redefine_plane import can_review_redefine_placements, compatible_redefine_planes, redefine_sketch_plane
+from UI.model.sketch_redefine_plane import (
+    can_review_redefine_placements, compatible_redefine_face_supports, compatible_redefine_origin_supports,
+    compatible_redefine_later_datums, compatible_redefine_planes, redefine_sketch_plane, redefine_sketch_plane_from_face,
+    redefine_sketch_plane_from_later_datum, redefine_sketch_plane_from_origin,
+)
 from UI.model.sketch_plane_reprojection import can_reproject_live_links
 from UI.model.sketch_reprojected_moves import ReprojectedMirror, ReprojectedScale, ReprojectedSupportMove
 
 
 class SketchRedefinePlaneDialog(QtWidgets.QDialog):
-    def __init__(self, graph, sketch_id, parent=None, *, units='mm', preview=None, translate=str):
+    def __init__(self, graph, sketch_id, parent=None, *, units='mm', preview=None, translate=str, protected_ids=()):
         super().__init__(parent)
         self.translate = translate
         self.setWindowTitle(translate('Redefine Sketch Plane'))
@@ -19,17 +23,52 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.preview = preview
         if self.preview is not None:
             self.finished.connect(lambda _result: self.preview(None))
-        self.choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=True)
-        if not self.choices:
-            raise ValueError('No earlier datum plane with a different origin or orientation is available.')
+        review_options = dict(allow_reorient=True, allow_coplanar=True)
+        self.choices = compatible_redefine_planes(graph, sketch_id, **review_options)
+        self.face_choices = {choice.key: choice for choice in
+                             compatible_redefine_face_supports(graph, sketch_id, **review_options)}
+        self.origin_choices = {choice.key: choice for choice in
+                               compatible_redefine_origin_supports(graph, sketch_id, **review_options)}
+        self.protected_ids = frozenset(protected_ids)
+        self.later_choices = {choice.identifier: choice for choice in
+                              compatible_redefine_later_datums(graph, sketch_id, protected_ids=self.protected_ids,
+                                                               **review_options)}
+        choices = (*self.choices, *self.face_choices.values(), *self.origin_choices.values(), *self.later_choices.values())
+        if not choices:
+            raise ValueError('No compatible sketch support is available.')
         features = {step.id: step for step in graph.features}
         current = features.get(features[sketch_id].input_id)
         form = QtWidgets.QFormLayout(self)
         form.addRow(translate('Current support'), QtWidgets.QLabel(current.name if current else translate('Sketch datum plane')))
         self.allow_reorient = QtWidgets.QCheckBox(translate('Allow rotated or tilted planes'))
-        self.allow_reorient.setVisible(any(choice.rotation for choice in self.choices))
+        self.allow_reorient.setVisible(any(choice.rotation for choice in choices))
         self.allow_reorient.setToolTip(translate('Keep the same local sketch coordinates and move the geometry into the new frame.'))
         form.addRow(self.allow_reorient)
+        self.allow_coplanar = QtWidgets.QCheckBox(translate('Allow shifting within the same plane'))
+        self.allow_coplanar.setObjectName('sketchRedefineAllowCoplanar')
+        self.allow_coplanar.setVisible(any(choice.in_plane_shift for choice in choices))
+        self.allow_coplanar.setToolTip(translate(
+            'Keep local sketch coordinates and move the geometry to a different origin on the same plane.'))
+        form.addRow(self.allow_coplanar)
+        self.use_face = QtWidgets.QCheckBox(translate('Use a planar face from before the sketch'))
+        self.use_face.setObjectName('sketchRedefineUseEarlierFace')
+        self.use_face.setVisible(bool(self.face_choices))
+        self.use_face.setChecked(bool(self.face_choices) and not self.choices)
+        self.use_face.setToolTip(translate(
+            'Use a face from the solid as it existed before this sketch. Later geometry is not eligible.'))
+        form.addRow(self.use_face)
+        self.use_origin = QtWidgets.QCheckBox(translate('Use a model origin plane'))
+        self.use_origin.setObjectName('sketchRedefineUseOrigin')
+        self.use_origin.setVisible(bool(self.origin_choices))
+        self.use_origin.setChecked(bool(self.origin_choices) and not self.choices and not self.face_choices)
+        self.use_origin.setToolTip(translate('Choose the native XY, XZ or YZ frame without a pre-existing datum.'))
+        form.addRow(self.use_origin)
+        self.use_later = QtWidgets.QCheckBox(translate('Move an independent later datum before this sketch'))
+        self.use_later.setObjectName('sketchRedefineUseLaterDatum')
+        self.use_later.setVisible(bool(self.later_choices))
+        self.use_later.setToolTip(translate(
+            'Preview one explicit Timeline move. The selected datum keeps its existing identity.'))
+        form.addRow(self.use_later)
         self.allow_reproject = QtWidgets.QCheckBox(translate('Reproject linked geometry onto the new plane'))
         self.allow_reproject.setToolTip(translate(
             'Keep live links. Affected profiles and extrusions may change size; review the preview before applying.'))
@@ -64,16 +103,49 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         form.addRow(buttons)
         self.plane.currentIndexChanged.connect(self.review)
         self.allow_reorient.toggled.connect(self.populate_planes)
+        self.allow_coplanar.toggled.connect(self.populate_planes)
+        for control in (self.use_face, self.use_origin, self.use_later):
+            control.toggled.connect(lambda checked, item=control: self.switch_support(checked, item))
         self.populate_planes()
+
+    def switch_support(self, checked, selected):
+        if checked:
+            for other in (self.use_face, self.use_origin, self.use_later):
+                if other is not selected and other.isChecked():
+                    with QtCore.QSignalBlocker(other):
+                        other.setChecked(False)
+        self.populate_planes()
+
+    def allowed_choice(self, choice):
+        return ((not choice.rotation or self.allow_reorient.isChecked())
+                and (not choice.in_plane_shift or self.allow_coplanar.isChecked()))
 
     def populate_planes(self):
         previous = self.plane.currentData()
         with QtCore.QSignalBlocker(self.plane):
             self.plane.clear()
-            self.plane.addItem(self.translate('Choose an earlier datum plane…'), None)
-            for choice in self.choices:
-                if self.allow_reorient.isChecked() or not choice.rotation:
-                    self.plane.addItem(f'{choice.position}. {choice.name}', choice.identifier)
+            if self.use_later.isChecked():
+                self.plane.addItem(self.translate('Choose an independent later datum…'), None)
+                for choice in self.later_choices.values():
+                    if self.allowed_choice(choice):
+                        self.plane.addItem(f'{choice.position}. {choice.name}', choice.identifier)
+            elif self.use_origin.isChecked():
+                self.plane.addItem(self.translate('Choose an origin plane…'), None)
+                for choice in self.origin_choices.values():
+                    if self.allowed_choice(choice):
+                        self.plane.addItem(self.translate('Origin · {plane}').format(plane=choice.name), choice.key)
+            elif self.use_face.isChecked():
+                self.plane.addItem(self.translate('Choose an earlier planar face…'), None)
+                for choice in self.face_choices.values():
+                    if self.allowed_choice(choice):
+                        label = self.translate('{source} · Face {face}').format(
+                            source=choice.source_name, face=choice.index + 1)
+                        self.plane.addItem(label, choice.key)
+            else:
+                self.plane.addItem(self.translate('Choose an earlier datum plane…'), None)
+                for choice in self.choices:
+                    if self.allowed_choice(choice):
+                        self.plane.addItem(f'{choice.position}. {choice.name}', choice.identifier)
             self.plane.setCurrentIndex(max(0, self.plane.findData(previous)))
         self.review()
 
@@ -81,10 +153,25 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.plan = None
         if plane := self.plane.currentData():
             try:
-                self.plan = redefine_sketch_plane(self.graph, self.sketch_id, plane,
-                                                  allow_reorient=self.allow_reorient.isChecked(),
-                                                  allow_reproject=self.allow_reproject.isChecked(),
-                                                  allow_placements=self.allow_placements.isChecked())
+                options = dict(allow_reorient=self.allow_reorient.isChecked(),
+                               allow_reproject=self.allow_reproject.isChecked(),
+                               allow_placements=self.allow_placements.isChecked(),
+                               allow_coplanar=self.allow_coplanar.isChecked())
+                support = self.face_choices.get(plane) if self.use_face.isChecked() else None
+                origin = self.origin_choices.get(plane) if self.use_origin.isChecked() else None
+                if self.use_later.isChecked():
+                    self.plan = redefine_sketch_plane_from_later_datum(
+                        self.graph, self.sketch_id, plane, protected_ids=self.protected_ids, **options)
+                elif origin is not None:
+                    self.plan = redefine_sketch_plane_from_origin(
+                        self.graph, self.sketch_id, origin.name,
+                        support_name=self.translate('Sketch origin plane {plane}').format(plane=origin.name), **options)
+                elif support is not None:
+                    self.plan = redefine_sketch_plane_from_face(
+                        self.graph, self.sketch_id, support.source_id, support.index,
+                        support_name=self.translate('Sketch face support'), **options)
+                else:
+                    self.plan = redefine_sketch_plane(self.graph, self.sketch_id, plane, **options)
                 shift = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in self.plan.shift)
                 consumers = (*self.plan.extrusions,*self.plan.sweeps,*self.plan.revolutions,*self.plan.pipes)
                 dependencies = (self.translate('Rebuilds: {features}').format(features=', '.join(consumers))
@@ -163,6 +250,17 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                         pivot = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in move.pivot)
                         summary += ' ' + self.translate('Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.').format(
                             angles=angles, pivot=pivot, unit=self.units)
+                if (advanced := self.plan.advanced_datum) is not None:
+                    summary += '\n' + self.translate(
+                        'Timeline: move {name} from step {old} to step {new}, directly before the sketch.').format(
+                            name=advanced.name, old=advanced.old_position, new=advanced.new_position)
+                if self.plan.origin_plane is not None:
+                    summary += '\n' + self.translate('Fixed origin plane: {plane}.').format(plane=self.plan.origin_plane)
+                if self.plan.in_plane_shift:
+                    summary += '\n' + self.translate('The sketch moves within its plane without changing its orientation.')
+                if self.plan.support_face is not None:
+                    summary += '\n' + self.translate(
+                        'Purple shows the source face. The new sketch plane stays linked to that face.')
                 if self.plan.moved_inline_curves:
                     summary += '\n' + self.translate(
                         'Embedded 3D curves that move with the sketch: {count}.').format(
@@ -176,8 +274,11 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
             except (ValueError, RuntimeError) as exc:
                 self.review_label.setText(self.translate(str(exc)))
         else:
-            hint = ('Choose an earlier datum plane. Nothing moves until Redefine.' if self.plane.count() > 1 else
-                    'Allow rotated or tilted planes to see eligible supports.')
+            hint = ('Enable rotation or in-plane shifting to see additional supports.' if self.plane.count() == 1 else
+                    'The datum stays in place until Redefine.' if self.use_later.isChecked() else
+                    'Choose an origin plane. Nothing moves until Redefine.' if self.use_origin.isChecked() else
+                    'Choose an earlier planar face. Nothing moves until Redefine.' if self.use_face.isChecked() else
+                    'Choose an earlier datum plane. Nothing moves until Redefine.')
             self.review_label.setText(self.translate(hint))
         self.confirm.setEnabled(self.plan is not None)
         self.update_preview()

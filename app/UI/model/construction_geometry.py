@@ -11,6 +11,7 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMAL_FACES, axis_normal_on_native_spline
 from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_EDGES, point_at_native_spline_and_plane
 from UI.model.spline_line_point import POINT_LINE_SPLINE, point_through_line_and_native_spline
+from UI.model.conic_spline_point import POINT_CONIC_SPLINE, point_through_conic_and_native_spline
 
 
 def _spatial_points(sketch):
@@ -647,15 +648,17 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(edge_ref, shape, source, body_names=names.get(source))
         return perpendicular_plane_through_edge(plane_from_selection(support_ref, results, names),
                                                 list(shape.edges())[index])
-    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS, POINT_LINE_SPLINE):
+    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS, POINT_LINE_SPLINE, POINT_CONIC_SPLINE):
         from UI.model.joint_edge_intersection import finite_edge_intersection
 
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs)):
             raise ValueError('Select two model edges with one intersection.')
-        if method in (POINT_TWO_CONICS,POINT_LINE_SPLINE) and any(ref.get('version') != 3 or ref.get('body_frame') is not True
+        if method in (POINT_TWO_CONICS, POINT_LINE_SPLINE, POINT_CONIC_SPLINE) and any(ref.get('version') != 3 or ref.get('body_frame') is not True
                                                for ref in refs):
             raise ValueError('Each edge needs a unique stable body identity.')
+        if method == POINT_CONIC_SPLINE and any(ref.get('track_survivors') is not False for ref in refs):
+            raise ValueError('A conic and spline intersection needs two pinned finite edges.')
         edges = []
         for ref in refs:
             source = ref.get('feature_id')
@@ -665,13 +668,34 @@ def build_construction(kind, args, results, names, number):
             index = resolve_reference(ref, shape, source, body_names=names.get(source))
             edges.append(list(shape.edges())[index])
         intersect = {POINT_LINE_CONIC: point_through_line_and_conic, POINT_TWO_CIRCLES: point_through_circular_edges,
-                     POINT_TWO_CONICS: point_through_conic_edges, POINT_LINE_SPLINE: point_through_line_and_native_spline}
+                     POINT_TWO_CONICS: point_through_conic_edges, POINT_LINE_SPLINE: point_through_line_and_native_spline,
+                     POINT_CONIC_SPLINE: point_through_conic_and_native_spline}
         return intersect.get(method, finite_edge_intersection)(*edges)
+    if method == 'point_extended_straight_edges':
+        from UI.model.extended_line_point import build_extended_line_point
+
+        return build_extended_line_point(kind, args, results, names)
+    if method == 'point_extended_arc_finite_line':
+        from UI.model.extended_arc_line_point import build_extended_arc_line_point
+
+        return build_extended_arc_line_point(kind, args, results, names)
+    if method == 'point_extended_line_finite_conic':
+        from UI.model.extended_line_conic_point import build_extended_line_conic_point
+
+        return build_extended_line_conic_point(kind, args, results, names)
     if method == 'point_three_planes':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 3
                 or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face') for ref in refs)):
             raise ValueError('Select three reference planes or planar model faces.')
         return point_through_three_planes(*(plane_from_selection(ref, results, names) for ref in refs))
+    from UI.model.conic_center_point import POINT_CONIC_CENTER, build_conic_center
+
+    if method == POINT_CONIC_CENTER:
+        return build_conic_center(kind, args, results, names)
+    from UI.model.conic_face_center import POINT_CONIC_FACE_CENTER, build_conic_face_center
+
+    if method == POINT_CONIC_FACE_CENTER:
+        return build_conic_face_center(kind, args, results, names)
     if method == 'point_center':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 1
                 or not isinstance(refs[0], dict) or refs[0].get('kind') not in ('edge', 'face')):

@@ -1914,12 +1914,13 @@ class TransformDialog(ExtrudeDialog):
     """Transform all bodies or an explicit selection of solid bodies."""
     MANUAL_MOVE_MODES = ('free', 'translate', 'rotate')
 
-    def __init__(self, manager, kind, parent=None, *, translate=None, align=False):
+    def __init__(self, manager, kind, parent=None, *, translate=None, align=False, open_faces=None):
         from UI.model import transforms
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.kind, self.transforms = manager, kind, transforms
         self.translate = translate if translate is not None else lambda text: text
         self.align_command = align
+        self.open_faces = open_faces if kind == 'move' and not align else None
         self.result_shape = None
         self._move_display = MoveDisplayPreview(manager) if kind == 'move' else None
         self._move_exact_key = None
@@ -1953,6 +1954,9 @@ class TransformDialog(ExtrudeDialog):
             self.scope.addItem(self.translate('Selected bodies'), 'selected')
             if not align:
                 self.scope.addItem(self.translate('All bodies'), 'all')
+            self._body_move_scope_index = self.scope.currentIndex()
+            if self.open_faces is not None:
+                self.scope.addItem(self.translate('Faces'), 'faces')
             self.picking_geometry = bool(self._move_bodies) and not self._move_selected
             self.scope.currentIndexChanged.connect(self.change_move_scope)
         else:
@@ -1962,7 +1966,7 @@ class TransformDialog(ExtrudeDialog):
                 self.scope.setCurrentIndex(1)
             self.scope.currentIndexChanged.connect(self.request_preview)
         if not align:
-            form.addRow(self.translate('Target'), self.scope)
+            form.addRow(self.translate('Move Object' if self.open_faces is not None else 'Target'), self.scope)
         if kind == 'move':
             self.body_button = QtWidgets.QPushButton()
             self.body_button.clicked.connect(self.toggle_move_pick)
@@ -2027,7 +2031,8 @@ class TransformDialog(ExtrudeDialog):
                     button.setIcon(tool_icon(icon))
                     button.setIconSize(QtCore.QSize(22, 22))
                     button.setText(label)
-                    button.setToolTip(label)
+                    tip = self.translate('Drag the center grip to move parallel to the view.') if key == 'free' else ''
+                    button.setToolTip(f'{label}\n{tip}' if tip else label)
                     button.setAccessibleName(label)
                     button.setCheckable(True)
                     button.setChecked(index == 0)
@@ -2232,7 +2237,7 @@ class TransformDialog(ExtrudeDialog):
                 elif mode == 'translate':
                     self.handle = MoveAxisHandles(self)
                 else:
-                    move = MoveAxisHandles(self)
+                    move = MoveAxisHandles(self, screen_grip=True)
                     try:
                         self.handle = CompositeHandles(move, ParameterHandles(self, 'rotate'))
                     except Exception:
@@ -2637,6 +2642,25 @@ class TransformDialog(ExtrudeDialog):
             self._move_offset_residual[:] = [value - field.value() for field, value in zip(offset_fields, rebased)]
         self.move_pivot_set = True
 
+    def set_screen_grip_translation(self, translation):
+        if self.move_mode.currentData() != 'free' or self.move_anchor_pick is not None or self.picking_geometry:
+            return False
+        fields = tuple(self.controls['d' + axis] for axis in 'XYZ')
+        target = tuple(float(value) for value in translation)
+        if len(target) != len(fields) or not all(field.minimum() <= value <= field.maximum()
+                                                for field, value in zip(fields, target)):
+            return False  # Never clamp one coordinate and leave the screen plane.
+        if target == self._move_values()[0]:
+            return False
+        for field, value in zip(fields, target):
+            with QtCore.QSignalBlocker(field):
+                field.setValue(value)
+        # Match the exact unsnapped world transform even when all three
+        # displayed coordinates were rounded to field precision.
+        self._move_offset_residual[:] = [value - field.value() for field, value in zip(fields, target)]
+        self.request_preview()
+        return True
+
     def free_move_parameters(self):
         translation, rotation, pivot, copying = self._move_values()
         return {'translation': list(translation), 'rotation': list(rotation),
@@ -2674,10 +2698,34 @@ class TransformDialog(ExtrudeDialog):
                    {'position': [self.controls['t' + axis].value() for axis in 'XYZ']})}
 
     def change_move_scope(self):
+        if self.scope.currentData() == 'faces':
+            # Faces has its own transaction and picker. No Bodies controls or
+            # results may be applied under the other command.
+            with QtCore.QSignalBlocker(self.scope):
+                self.scope.setCurrentIndex(self._body_move_scope_index)
+            if self.has_pending_body_move():
+                self.message.setText(self.translate('Finish or cancel the current body move before choosing Faces.'))
+            elif self.open_faces is not None:
+                self.open_faces(self)
+            return
+        self._body_move_scope_index = self.scope.currentIndex()
         self.move_anchor_pick = None
         self._move_collecting = False
         self.picking_geometry = bool(self._move_bodies) and self.scope.currentData() == 'selected' and not self._move_selected
         self.update_preview()
+
+    def has_pending_body_move(self):
+        if (self.controls['copy'].isChecked() or self.move_pivot_set or any(
+                item is not None for item in self.move_anchors.values())
+                or self.referenced_move is not None and self.referenced_move.active()):
+            return True
+        for axis in 'XYZ':
+            for prefix in 'drt':
+                field = self.controls[prefix + axis]
+                text = field.prefix() + field.textFromValue(field.value()) + field.suffix()
+                if field.value() or (field.isVisible() and field.lineEdit().text() != text):
+                    return True
+        return any(self._move_offset_residual) or any(self._rotate_pivot_compensation)
 
     def toggle_move_pick(self):
         if not self._move_bodies:

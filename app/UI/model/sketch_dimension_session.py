@@ -245,9 +245,9 @@ class DimensionProjection:
         self.palette_stamp = self._palette_stamp()
         return dimension.actors, dimension.label
 
-    def update_annotation(self, index, annotation):
+    def update_annotation(self, index, annotation, *, kind=None):
         dimension, _ = self.dimensions[index]
-        dimension.update(self.manager, annotation)
+        dimension.update(self.manager, annotation, kind=kind)
         self.dimensions[index] = dimension, annotation
         self.manager.history_dimension_labels[index] = dimension.label
 
@@ -355,6 +355,11 @@ class PlacedDimensionDrag:
             if render:
                 self.manager.plotter.render()
         self.placement = None
+        self._release()
+
+    def _release(self):
+        if getattr(self.manager, 'history_dimension_drag', None) is self:
+            self.manager.history_dimension_drag = None
 
     def commit(self, cursor):
         manager = self.manager
@@ -364,11 +369,14 @@ class PlacedDimensionDrag:
         if np.allclose(self.anchor, self.placement, rtol=0., atol=1e-8):
             self.cancel()
             return False
-        candidate = self.graph.with_dimension_placement(self.feature_id, self.index, self.placement)
-        manager.record_sketch_constraint_change(candidate)
-        manager.history_edit_graph = candidate
-        manager.status_callback('Dimension moved. Its value and geometry are unchanged.')
-        return True
+        try:
+            candidate = self.graph.with_dimension_placement(self.feature_id, self.index, self.placement)
+            manager.record_sketch_constraint_change(candidate)
+            manager.history_edit_graph = candidate
+            manager.status_callback('Dimension moved. Its value and geometry are unchanged.')
+            return True
+        finally:
+            self._release()
 
 
 class SketchDimensionSession:

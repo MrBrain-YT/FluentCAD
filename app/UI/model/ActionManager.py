@@ -33,6 +33,7 @@ from UI.model.profiles import build_profiles, indexed_sketch_edges, sketch_edges
 from UI.model.solid_operations import build_extrusion, build_revolution, build_primitive
 from UI.model.operation_geometry import extrusion_target, revolution_axis, revolution_limit
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.sketch_origin_support import ORIGIN_NORMALS, origin_support_parameters
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline, ScreenEdgeCache
 from UI.model.selection_window import LassoWindow, SelectionWindow
@@ -52,7 +53,6 @@ from UI.model.timeline import Timeline
 
 SELECTION_COLOR = '#63acff'
 HOVER_COLOR = '#a0d7ff'
-ORIGIN_NORMALS = {'XY': (0, 0, 1), 'XZ': (0, 1, 0), 'YZ': (1, 0, 0)}
 ORIGIN_PLANE_SIZE = .6
 ORIGIN_PLANE_GAP = .075
 
@@ -116,6 +116,7 @@ class ActionManager():
         self.history_dimension_lines = {}
         self.history_dimension_text = {}
         self.history_dimension_editor_index = None
+        self.history_dimension_drag = None
         self.history_dimension_projection = None
         self.history_constraint_labels = {}
         self.history_constraint_sources = {}
@@ -1872,7 +1873,7 @@ class ActionManager():
         graph = self.parametric_graph
         if graph is None or origin not in ORIGIN_NORMALS:
             raise ValueError('Choose a model history marker and an origin plane.')
-        plane = Feature.create('Sketch plane', 'datum_plane', {'normal': list(ORIGIN_NORMALS[origin])})
+        plane = Feature.create('Sketch plane', 'datum_plane', origin_support_parameters(origin))
         self._insert_history_sketch(step, plane, displayed=displayed)
 
     def _historical_sketch_face(self, step, index):
@@ -2067,6 +2068,8 @@ class ActionManager():
         self.plotter.render()
 
     def clear_history_sketch_actors(self):
+        if self.history_dimension_drag is not None:
+            self.history_dimension_drag.cancel(render=False)
         self.clear_scene_hover(render=False)
         if self.history_dimension_projection is not None:
             self.history_dimension_projection.close()
@@ -2350,36 +2353,38 @@ class ActionManager():
     def preselected_sketch_link_source(self, kind, single=False):
         return self._preselected_sketch_link(kind, single)[0]
 
-    def project_sketch_component_origin(self, source_id, occurrence, pose):
-        from UI.model.sketch_component_origin import KIND, make_origin_link, origin_choices
+    def project_sketch_component_origin(self, source_id, occurrence, pose, *, keep_link=True):
+        return self.project_sketch_component_origins(((source_id, occurrence, pose),), keep_link=keep_link)
 
+    def project_sketch_component_origins(self, reviewed, *, keep_link=True, review_placement=False):
+        from UI.model.sketch_component_origin import project_reviewed_origins
+
+        reviewed = tuple(reviewed)
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
-        if self.history_edit_id is None:
-            self.promote_current_sketch(allow_empty=True)
+        new = self.history_edit_id is None
+        if new:
+            if self.parametric_graph is None and self.current_part is not None:
+                raise ValueError('Convert the legacy model to parametric before using this command.')
+            graph, key = self.new_sketch_candidate(allow_empty=True)
         else:
-            self.flush_history_tools()
-        graph, key = self.history_edit_graph, self.history_edit_id
-        choice = origin_choices(graph, key, self.active_component_occurrence, detailed=True).get(source_id)
-        if choice is None or choice[1:3] != (occurrence, pose):
-            raise ValueError('The selected component origin has changed.')
-        step = next(item for item in graph.features if item.id == key)
-        params = dict(step.parameters)
-        links = list(params.get('links', []))
-        if any(link['kind'] == KIND and link['occurrence'] == occurrence for link in links):
-            raise ValueError('That component origin is already projected in this sketch.')
-        params['links'] = [*links, make_origin_link(
-            source_id, occurrence, pose, pose_model=choice[4], parent_path=choice[5] if len(choice) > 5 else None)]
-        candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
-        candidate.edit(key, parameters=params)
-        if (key not in candidate.results or candidate.blocked.keys() - graph.blocked.keys()
-                or candidate.link_issues.get(key, {}).keys() - graph.link_issues.get(key, {}).keys()):
-            raise ValueError('The selected origin would leave an unresolved sketch dependency.')
-        self.record_sketch_constraint_change(candidate)
+            graph, key = self.merged_history_graph(), self.history_edit_id
+        candidate = project_reviewed_origins(graph, key, self.active_component_occurrence, reviewed,
+                                             keep_link=keep_link, review_placement=review_placement)
+        if new:
+            self.promote_current_sketch(allow_empty=True, draft=(graph, key))
+        else:
+            self.flush_history_tools(candidate=graph)
+        self.record_sketch_constraint_change(candidate, before_graph=graph)
         self.history_edit_graph = candidate
         self.history_selection = None
         self.render_history_sketch()
-        self.status_callback('Component origin projected onto the sketch plane.')
+        if len(reviewed) == 1:
+            self.status_callback('Component origin projected onto the sketch plane.' if keep_link
+                                 else 'Component origin saved as an independent sketch point.')
+        else:
+            self.status_callback('Component origins projected onto the sketch plane.' if keep_link
+                                 else 'Component origins saved as independent sketch points.')
         return True
 
     def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None, sketch_pair=False, face_pair=False,
@@ -2761,6 +2766,7 @@ class ActionManager():
     def begin_placed_dimension_drag(self, cursor):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked or self.history_dimension_projection is None
+                or self.history_dimension_drag is not None
                 or self.history_constraint_at(cursor, include_dimensions=False) is not None
                 or self.history_offset_at(cursor) is not None or self.history_pattern_at(cursor) is not None):
             return None
@@ -2769,7 +2775,8 @@ class ActionManager():
             return None
         from UI.model.sketch_dimension_session import PlacedDimensionDrag
         try:
-            return PlacedDimensionDrag(self, index, cursor)
+            self.history_dimension_drag = PlacedDimensionDrag(self, index, cursor)
+            return self.history_dimension_drag
         except ValueError:
             return None
 
@@ -2950,7 +2957,7 @@ class ActionManager():
     def render_history_sketch(self, graph=None):
         from UI.model.curve_spans import CURVE_TYPES
         from UI.model.feature_graph import resolve_parameters
-        from UI.model.sketch_dimensions import DIMENSION_NAMES, dimension_annotation
+        from UI.model.sketch_dimensions import DIMENSION_NAMES, dimension_annotation, radial_display_kind
         from UI.model.sketch_dimension_session import DimensionProjection
         from UI.model.sketch_constraints import segment_reference
         from UI.model.sketch_curve_status import SketchCurveStatus
@@ -3117,7 +3124,7 @@ class ActionManager():
                 else:
                     if self.history_dimension_projection is None:
                         self.history_dimension_projection = DimensionProjection(self)
-                    actors, label = self.history_dimension_projection.add(index, annotation, constraint['kind'])
+                    actors, label = self.history_dimension_projection.add(index, annotation, radial_display_kind(constraint))
                     self.history_edit_actors.extend(actors)
                     self.history_dimension_labels[index] = label
                     self.history_dimension_lines[index], self.history_dimension_text[index] = actors
@@ -3457,8 +3464,9 @@ class ActionManager():
             candidate.edit(feature_id, parameters=params)
         return candidate
 
-    def flush_history_tools(self):
-        candidate = self.merged_history_graph()
+    def flush_history_tools(self, *, candidate=None):
+        if candidate is None:
+            candidate = self.merged_history_graph()
         sketch = self.get_current_sketch_data()
         for actor in self.sketch_edge_actors: self.plotter.remove_actor(actor, render=False)
         self.sketch_edge_actors = []
@@ -5130,20 +5138,46 @@ class ActionManager():
         indices = sorted({index for name in names for index in self.history_point_coincidences(name)})
         return self.delete_history_constraints(indices)
 
-    def convert_history_radial_dimension(self, index):
+    def convert_history_radial_dimension(self, index, *, expected_graph=None, expected_sketch=None):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked):
             return False
-        from UI.model.sketch_dimensions import convert_radial_dimension
+        graph, identity = self.history_edit_graph, self.history_edit_id
+        if expected_graph is not None and (expected_graph is not graph or expected_sketch != identity):
+            self.status_callback('The sketch changed. Select the dimension again.')
+            return False
+        from UI.model.sketch_dimensions import (convert_radial_dimension, dimension_annotation, radial_display_kind,
+                                                radial_switch_preserves_scene)
+        feature = graph.feature_step(identity)
+        constraints = feature.parameters.get('constraints', [])
+        if (not 0 <= index < len(constraints) or self.history_dimension_editor_index is not None
+                or self.history_dimension_drag is not None):
+            return False
+        projection = self.history_dimension_projection
+        annotation = None
         try:
-            candidate = convert_radial_dimension(self.history_edit_graph, self.history_edit_id, index)
+            if constraints[index].get('parameter_name'):
+                candidate = graph.with_radial_reference_display(identity, index)
+            else:
+                candidate = convert_radial_dimension(graph, identity, index)
+            if (projection is not None and index in projection.dimensions
+                    and radial_switch_preserves_scene(graph, candidate, identity, index)):
+                entry = candidate.feature_step(identity).parameters['constraints'][index]
+                annotation = dimension_annotation(
+                    entry, candidate.results[identity].constraint_status, candidate.values_for(identity),
+                    self.document_units, precision=self.dimension_precision)
         except (ValueError, RuntimeError) as exc:
             self.status_callback(str(exc))
             return False
         self.record_sketch_constraint_change(candidate)
         self.history_edit_graph = candidate
-        self.render_history_sketch()
-        self.status_callback('Radius / Diameter display changed; geometry is unchanged.')
+        if annotation is not None:
+            projection.update_annotation(index, annotation, kind=radial_display_kind(entry))
+            self.plotter.render()
+        else:
+            self.render_history_sketch()
+        self.status_callback('Radius / Diameter display changed; geometry is unchanged.' if annotation is not None else
+                             'Radius / Diameter display changed.')
         return True
 
     def toggle_history_dimension_mode(self, index):
@@ -5250,18 +5284,43 @@ class ActionManager():
         source, target = ((self._constraint_redos, self._constraint_changes) if redo else
                           (self._constraint_changes, self._constraint_redos))
         if (not source or self.history_edit_id is None or self.active_tool is not None
-                or self.sketch_modifier is not None or self.interaction_locked):
+                or self.sketch_modifier is not None or self.interaction_locked
+                or self.history_dimension_editor_index is not None or self.history_dimension_drag is not None):
             return False
         before, after = source[-1]
         # Other draft tools do not share this history stack. A snapshot must
         # never replace unrelated edits made after the last constraint change.
-        if self.history_edit_graph.to_data() != (before if redo else after):
+        graph, identity = self.history_edit_graph, self.history_edit_id
+        existing, requested = (before, after) if redo else (after, before)
+        if graph.to_data() != existing:
             return False
-        self.history_edit_graph = FeatureGraph.from_data(after if redo else before,
-                                                        previous=self.history_edit_graph)
+        from UI.model.radial_dimension_history import dimension_history_change
+        from UI.model.sketch_dimensions import dimension_annotation, radial_display_kind
+
+        projection = self.history_dimension_projection
+        change = dimension_history_change(existing, requested, identity) if projection is not None else None
+        if change is not None and change.index not in projection.dimensions:
+            change = None
+        candidate = None if change is None else change.reuse_solved_graph(graph, identity, requested)
+        if candidate is None:
+            candidate = FeatureGraph.from_data(requested, previous=graph)
+        annotation = None
+        if change is not None and change.preserves_scene(graph, candidate, identity):
+            try:
+                annotation = dimension_annotation(
+                    change.restored, candidate.results[identity].constraint_status, candidate.values_for(identity),
+                    self.document_units, precision=self.dimension_precision)
+            except ValueError:
+                pass  # The ordinary redraw also handles an unavailable annotation.
+        self.history_edit_graph = candidate
         target.append(source.pop())
-        self.history_selection = None
-        self.render_history_sketch()
+        if annotation is not None:
+            projection.update_annotation(change.index, annotation, kind=radial_display_kind(change.restored))
+            self.set_history_selection((), render=False)
+            self.plotter.render()
+        else:
+            self.history_selection = None
+            self.render_history_sketch()
         self.status_callback('Constraint change redone.' if redo else 'Constraint change undone.')
         return True
 

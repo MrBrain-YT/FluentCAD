@@ -135,7 +135,33 @@ from UI.model.exact_spline_spline_section import (
 SKETCH_PAIR = 'curtain_sketch'
 SKETCH_PAIR_GROUP = 'curtain_sketch_group'
 FACE_PAIR_GROUP = 'section_face_pair'
-FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_SPLINE_FACE_PAIR_MODES, *EXACT_STATION_EXTRUDED_MODES, *SPLINE_SPLINE_SECTION_MODES)
+from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION, exact_cylinder_rails, valid_rail_roles
+from UI.model.exact_coaxial_round_section import (
+    COAXIAL_ROUND_SECTION, exact_coaxial_round_sections, valid_circular_section_roles,
+)
+from UI.model.exact_toroidal_round_section import (
+    TOROIDAL_ROUND_SECTION, exact_toroidal_round_sections, valid_toroidal_section_roles,
+)
+from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION, exact_conic_rails, valid_conic_rail_roles
+from UI.model.exact_cross_cylinder_section import (
+    CROSS_CYLINDER_SECTION, exact_cross_cylinder_sections, valid_cross_cylinder_roles,
+)
+
+from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST, closest_central_conic_on_sphere
+from UI.model.sketch_conic_sphere_sector import (
+    CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_SECTOR_MAX_PIECES, CONIC_SPHERE_SECTOR_ROLES,
+    closest_conic_on_sphere_sector,
+)
+
+from UI.model.sketch_conic_sphere_band import (
+    CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_BAND_MAX_PIECES, CONIC_SPHERE_BAND_ROLES,
+    CONIC_SPHERE_LATITUDE_ROLES, CONIC_SPHERE_BAND_CLOSED_ROLES, closest_conic_on_sphere_band,
+)
+
+
+FACE_PAIR_MODES = (FACE_PAIR_GROUP, CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, CROSS_CYLINDER_SECTION, CONIC_RAIL_SECTION,
+                   *EXACT_SPLINE_FACE_PAIR_MODES,
+                   *EXACT_STATION_EXTRUDED_MODES, *SPLINE_SPLINE_SECTION_MODES)
 SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP, *EXACT_STATION_SKETCH_MODES)
 _CURTAIN_GROUP_TARGET_MODES = {kind: mode + '_group' for kind, mode in _CURTAIN_TARGET_MODES.items()}
 CURTAIN_GROUP_MODES = tuple(_CURTAIN_GROUP_TARGET_MODES.values())
@@ -147,7 +173,7 @@ GENERATED_SECTION_MODES=tuple(_CURTAIN_TARGET_MODES[kind] for kind in GENERATED_
 EXACT_SPLINE_SECTION_MODES = (*EXACT_SPLINE_CURTAIN_MODES, *EXACT_OPENED_CURTAIN_MODES)
 PIECEWISE_ROUND_CLOSEST_MODES = (
     PIECEWISE_CYLINDER_CLOSEST, PIECEWISE_CONE_CLOSEST, PIECEWISE_SPHERE_CLOSEST,
-    PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST,
+    PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_BAND_CLOSEST,
 )
 PIERCED_POLYGON_MODES = (PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST)
 CIRCULAR_BOUNDARY_ROLE_MODES = (*PIERCED_POLYGON_MODES, *ECCENTRIC_PLANAR_MODES)
@@ -175,7 +201,7 @@ _CIRCULAR_CLOSEST_TARGET_MODES = {
 }
 CIRCULAR_CLOSEST_MODES = (ECCENTRIC_CONIC_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST, *PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*_CIRCULAR_CLOSEST_TARGET_MODES.values(), SPHERE_PATCH_CIRCLE_CLOSEST,
                           CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST,
-                          ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)
+                          ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_BAND_CLOSEST)
 _LINEAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.CYLINDER: 'closest',
     cad.GeomType.SPHERE: 'closest_sphere',
@@ -187,7 +213,7 @@ CLOSEST_CYLINDER_TRIM = 'closest_trim_cylinder'
 CLOSEST_CYLINDER_SECTOR_ARC = 'closest_sector_arc_cylinder'
 LINEAR_CLOSEST_MODES = (ECCENTRIC_SEGMENT_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, *_LINEAR_CLOSEST_TARGET_MODES.values(), CLOSEST_CYLINDER_TRIM,
                         CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
-                        *(mode for mode in PIECEWISE_ROUND_CLOSEST_MODES if mode != PIECEWISE_TORUS_ARC_CLOSEST),
+                        *(mode for mode in PIECEWISE_ROUND_CLOSEST_MODES if mode not in (PIECEWISE_TORUS_ARC_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_BAND_CLOSEST)),
                         SPHERE_PATCH_LINE_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 
 
@@ -839,7 +865,24 @@ def validate_surface_projection(link):
                 raise ValueError('A round spline projection must keep one native curve.')
     elif 'section_topology' in link:
         raise ValueError('A single projection cannot carry a linked intersection topology.')
-    if mode in (*SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES):
+    if mode in (CYLINDER_RAIL_SECTION, CONIC_RAIL_SECTION):
+        validate_roles = valid_conic_rail_roles if mode == CONIC_RAIL_SECTION else valid_rail_roles
+        roles = link.get('section_roles')
+        if (not validate_roles(roles) or len(roles) != len(topology)
+                or any(chain != {'closed': False, 'types': ['LINE']} for chain in topology)):
+            raise ValueError('The exact conic section needs ordered straight rail identities.')
+    elif mode == CROSS_CYLINDER_SECTION:
+        roles = link.get('section_roles')
+        if (not valid_cross_cylinder_roles(roles) or len(roles) != len(topology)
+                or any(chain != {'closed': False, 'types': ['ELLIPSE']} for chain in topology)):
+            raise ValueError('The perpendicular cylinder section must keep ordered native elliptical arcs.')
+    elif mode in (COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION):
+        roles = link.get('section_roles')
+        validate_roles = valid_toroidal_section_roles if mode == TOROIDAL_ROUND_SECTION else valid_circular_section_roles
+        if (not validate_roles(roles) or len(roles) != len(topology)
+                or any(chain['types'] != ['CIRCLE'] for chain in topology)):
+            raise ValueError('The exact coaxial section needs ordered native circular identities.')
+    elif mode in (*SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES):
         roles = link.get('section_roles')
         torus = mode == EQUATORIAL_SECTOR_MODES_BY_KIND[cad.GeomType.TORUS]
         allowed_roles = (TOROIDAL_EQUATORIAL_ROLES if torus else SECTOR_SPLINE_ROLES
@@ -858,12 +901,27 @@ def validate_surface_projection(link):
         limit = {PIECEWISE_CYLINDER_CLOSEST:5,PIECEWISE_CONE_CLOSEST:PIECEWISE_CONE_MAX_PIECES,
                  PIECEWISE_SPHERE_CLOSEST:PIECEWISE_SPHERE_MAX_PIECES,
                  PIECEWISE_TORUS_CLOSEST:PIECEWISE_TORUS_MAX_PIECES,
-                 PIECEWISE_TORUS_ARC_CLOSEST:PIECEWISE_TORUS_MAX_PIECES}[mode]
-        types = ('CIRCLE',) if mode in (PIECEWISE_SPHERE_CLOSEST, PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST) else ('LINE','CIRCLE','BEZIER')
-        if (len(topology) != 1 or topology[0]['closed'] or not isinstance(roles,list)
+                 PIECEWISE_TORUS_ARC_CLOSEST:PIECEWISE_TORUS_MAX_PIECES,
+                 CONIC_SPHERE_SECTOR_CLOSEST:CONIC_SPHERE_SECTOR_MAX_PIECES,
+                 CONIC_SPHERE_BAND_CLOSEST:CONIC_SPHERE_BAND_MAX_PIECES}[mode]
+        types = ('CIRCLE',) if mode in (PIECEWISE_SPHERE_CLOSEST, PIECEWISE_TORUS_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_BAND_CLOSEST) else ('LINE','CIRCLE','BEZIER')
+        sector_conic = mode == CONIC_SPHERE_SECTOR_CLOSEST
+        band_conic = mode == CONIC_SPHERE_BAND_CLOSEST
+        allowed = (CONIC_SPHERE_BAND_ROLES if band_conic else CONIC_SPHERE_SECTOR_ROLES if sector_conic
+                   else PIECEWISE_CYLINDER_ROLES)
+        closed = len(topology) == 1 and topology[0]['closed']
+        if closed and band_conic:
+            allowed = CONIC_SPHERE_BAND_CLOSED_ROLES
+            limit = 5
+        if (len(topology) != 1 or closed and not band_conic or not isinstance(roles,list)
                 or len(roles) != len(topology[0]['types']) or not 1 <= len(roles) <= limit
-                or any(not isinstance(role,str) or role not in PIECEWISE_CYLINDER_ROLES for role in roles)
-                or cylinder and len(set(roles)) != len(roles) or any(t not in types for t in topology[0]['types'])):
+                or any(not isinstance(role,str) or role not in allowed for role in roles)
+                or (cylinder or sector_conic) and len(set(roles)) != len(roles)
+                or sector_conic and ((len(roles) > 1) != ('inside-middle' in roles)
+                                     or len(roles) == 3 and roles[1] != 'inside-middle')
+                or band_conic and (not set(roles) & CONIC_SPHERE_LATITUDE_ROLES
+                                   or any(a == b for a, b in zip(roles, roles[1:])))
+                or any(t not in types for t in topology[0]['types'])):
             raise ValueError('Invalid native round closest path topology or boundary roles.')
     elif mode in CIRCULAR_BOUNDARY_ROLE_MODES:
         topology = link['section_topology']
@@ -950,6 +1008,28 @@ def _section_geometry(link, pieces, plane, *, creating=False):
     return LinkedSketchGeometry(tuple((f"{link['id']}:{name}", edge) for name, edge in section.edges), (), spatial=True)
 
 
+def _analytic_round_pair_geometry(link, first, second, *, creating):
+    from UI.model.sketch_links import LinkedSketchGeometry
+
+    project = {
+        CYLINDER_RAIL_SECTION: exact_cylinder_rails,
+        COAXIAL_ROUND_SECTION: exact_coaxial_round_sections,
+        TOROIDAL_ROUND_SECTION: exact_toroidal_round_sections,
+        CROSS_CYLINDER_SECTION: exact_cross_cylinder_sections,
+        CONIC_RAIL_SECTION: exact_conic_rails,
+    }[link['direction_mode']]
+    parts = project(first, second)
+    roles = [part.role for part in parts]
+    topology = [{'closed': part.edge.is_closed, 'types': [part.edge.geom_type.name]} for part in parts]
+    if creating:
+        link.update(section_topology=topology, section_roles=roles)
+    elif (link['section_topology'], link['section_roles']) != (topology, roles):
+        raise SurfaceProjectionReferenceLost('The exact round section lost or split a reviewed branch.')
+    edges = tuple((f"{link['id']}:section:{index}:1", part.edge)
+                  for index, part in enumerate(parts, 1))
+    return LinkedSketchGeometry(edges, (), spatial=True)
+
+
 def _piecewise_round_closest_group(link, source, face, *, creating=False):
     from UI.model.sketch_links import LinkedSketchGeometry
 
@@ -957,13 +1037,16 @@ def _piecewise_round_closest_group(link, source, face, *, creating=False):
         projector={PIECEWISE_CYLINDER_CLOSEST:closest_piecewise_cylinder,PIECEWISE_CONE_CLOSEST:closest_piecewise_cone,
                    PIECEWISE_SPHERE_CLOSEST:closest_piecewise_sphere,
                    PIECEWISE_TORUS_CLOSEST:closest_piecewise_torus,
-                   PIECEWISE_TORUS_ARC_CLOSEST:closest_piecewise_torus_arc}[link['direction_mode']]
+                   PIECEWISE_TORUS_ARC_CLOSEST:closest_piecewise_torus_arc,
+                   CONIC_SPHERE_SECTOR_CLOSEST:closest_conic_on_sphere_sector,
+                   CONIC_SPHERE_BAND_CLOSEST:closest_conic_on_sphere_band}[link['direction_mode']]
         path = projector(source,face)
     except (ValueError,RuntimeError) as exc:
         if creating:
             raise
         raise SurfaceProjectionReferenceLost(str(exc)) from exc
-    topology = section_topology_record(((False,tuple(edge.geom_type.name for edge in path.edges)),))
+    closed = link['direction_mode'] == CONIC_SPHERE_BAND_CLOSEST and source.is_closed
+    topology = section_topology_record(((closed,tuple(edge.geom_type.name for edge in path.edges)),))
     roles = list(path.roles)
     if creating:
         link['section_topology'],link['section_roles']=topology,roles
@@ -971,6 +1054,18 @@ def _piecewise_round_closest_group(link, source, face, *, creating=False):
         raise SurfaceProjectionReferenceLost('The finite round closest path changed its native pieces or boundary roles.')
     return LinkedSketchGeometry(tuple((f"{link['id']}:section:1:{index}",edge)
                                       for index,edge in enumerate(path.edges,1)),(),spatial=True)
+
+
+def _new_spherical_conic_trim(link, source, face, original_error):
+    for mode in (CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_BAND_CLOSEST):
+        link['direction_mode'] = mode
+        try:
+            geometry = _piecewise_round_closest_group(link, source, face, creating=True)
+        except ValueError:
+            continue
+        validate_surface_projection(link)
+        return link, geometry
+    raise original_error from None
 
 
 def _exact_opened_section_group(link, source, plane, face, *, creating=False):
@@ -1201,6 +1296,8 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
         mode = link['direction_mode']
+        if mode in (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, CROSS_CYLINDER_SECTION, CONIC_RAIL_SECTION):
+            return _analytic_round_pair_geometry(link, first, second, creating=creating)
         if mode in SPLINE_SPLINE_SECTION_MODES:
             pieces = exact_spline_spline_sections(
                 first, second, transverse_axis=('mixed' if mode == EXACT_SPLINE_SPLINE_MIXED
@@ -1271,12 +1368,14 @@ def _new_exact_spline_pair_group(link, source_shape, source_names, target_shape,
 def make_face_pair_intersection(source_id, source_shape, source_names, face_index,
                                 target_id, target_shape, target_names, target_index, *, link_id=None,
                                 exact_spline=False, preserve_exact_pair=None, exact_extruded=False,
-                                exact_spline_spline=False, preserve_spline_spline=None, preserve_exact_extruded=None):
+                                exact_spline_spline=False, preserve_spline_spline=None, preserve_exact_extruded=None,
+                                exact_cylinder=False, exact_coaxial=False, exact_toroidal=False, exact_cross=False,
+                                exact_conic=False):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
-    if (type(exact_extruded) is not bool or type(exact_spline_spline) is not bool
-            or sum((bool(exact_spline), exact_extruded, exact_spline_spline))>1
-            or preserve_exact_pair is not None and (exact_extruded or exact_spline_spline)):
+    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_conic)
+    if (any(type(flag) is not bool for flag in options) or sum(options) > 1
+            or preserve_exact_pair is not None and any(options[1:])):
         raise ValueError('Choose one exact face section mode.')
     if (type(exact_spline) is not bool or preserve_exact_pair is not None
             and (not exact_spline or preserve_exact_pair not in EXACT_SPLINE_FACE_PAIR_MODES)):
@@ -1290,7 +1389,10 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
     source_ref = _pin_section_face(source_id, source_shape, source_names, face_index)
     target_ref = _pin_section_face(target_id, target_shape, target_names, target_index)
     mode = ((preserve_spline_spline or EXACT_SPLINE_SPLINE_SECTION) if exact_spline_spline else
-            (preserve_exact_extruded or EXACT_EXTRUDED_FACE_SECTION) if exact_extruded else FACE_PAIR_GROUP)
+            (preserve_exact_extruded or EXACT_EXTRUDED_FACE_SECTION) if exact_extruded else
+            CYLINDER_RAIL_SECTION if exact_cylinder else COAXIAL_ROUND_SECTION if exact_coaxial else
+            TOROIDAL_ROUND_SECTION if exact_toroidal else CROSS_CYLINDER_SECTION if exact_cross else
+            CONIC_RAIL_SECTION if exact_conic else FACE_PAIR_GROUP)
     if exact_spline:
         first = projection_support_faces(source_shape)[face_index]
         second = projection_support_faces(target_shape)[target_index]
@@ -1452,6 +1554,11 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
         return _round_spline_group(link, source, sketch.plane, face)
     elif mode in (ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST):
         result = closest_ellipse_on_cylinder(source, face, circle=mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)
+    elif mode == CENTRAL_CONIC_SPHERE_CLOSEST:
+        try:
+            result = closest_central_conic_on_sphere(source, face)
+        except ValueError as exc:
+            raise SurfaceProjectionReferenceLost(str(exc)) from exc
     elif mode in CIRCULAR_CLOSEST_MODES:
         if _CIRCULAR_CLOSEST_TARGET_MODES.get(face.geom_type) != mode:
             raise ValueError('The selected circular projection support changed type.')
@@ -1489,7 +1596,7 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                             preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False,
                             all_pieces=False, preserve_eccentric=False, preserve_rectangle=False, preserve_disk=False, preserve_elliptic_disk=False, preserve_elliptic_openings=False, preserve_conic_elliptic_openings=False, preserve_convex=False,preserve_conic_convex=False,preserve_conic_region=False, preserve_conic_pierced=False,
                             preserve_polygon=False, preserve_annulus=False, preserve_segment_pierced=False, preserve_eccentric_planar=None, preserve_spline_convex=False, preserve_spline_region=False, preserve_spline_pierced=False, preserve_conic_round=None, preserve_spline_round=None, preserve_round_spline=None, preserve_affine_spline=None,
-                            exact_spline_section=False, preserve_exact_section=None, preserve_piecewise_cylinder=False, preserve_piecewise_cone=False, preserve_piecewise_sphere=False, preserve_piecewise_torus=False, preserve_piecewise_torus_arc=False):
+                            exact_spline_section=False, preserve_exact_section=None, preserve_piecewise_cylinder=False, preserve_piecewise_cone=False, preserve_piecewise_sphere=False, preserve_piecewise_torus=False, preserve_piecewise_torus_arc=False, preserve_central_sphere_conic=False, preserve_sphere_sector_conic=False, preserve_sphere_band_conic=False):
     if (type(exact_spline_section) is not bool
             or exact_spline_section and (not intersection or use_curtain or all_pieces)
             or preserve_exact_section is not None
@@ -1521,6 +1628,9 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         raise ValueError('Relink must keep the original surface projection direction and mode.')
     curved = source.geom_type != cad.GeomType.LINE
     ellipse_cylinder = target_kind == cad.GeomType.CYLINDER and source.geom_type == cad.GeomType.ELLIPSE
+    sphere_conic = target_kind == cad.GeomType.SPHERE and source.geom_type in (cad.GeomType.ELLIPSE, cad.GeomType.CIRCLE)
+    if (preserve_central_sphere_conic or preserve_sphere_sector_conic or preserve_sphere_band_conic) and (not closest or not sphere_conic):
+        raise ValueError('Relink requires another central conic and native spherical face.')
     spline_round = target_kind in MERIDIAN_SPLINE_MODES_BY_KIND and source.geom_type in SPLINE_KINDS
     if preserve_round_spline is not None and (
             not closest or not spline_round or preserve_round_spline not in
@@ -1528,7 +1638,7 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
              SECTOR_SPLINE_MODES_BY_KIND.get(target_kind), EQUATORIAL_SECTOR_MODES_BY_KIND.get(target_kind))):
         raise ValueError('Relink requires another spline with the same round projection mode.')
     if (closest and curved and target_kind != cad.GeomType.PLANE
-            and source.geom_type != cad.GeomType.CIRCLE and not ellipse_cylinder and not spline_round):
+            and source.geom_type != cad.GeomType.CIRCLE and not ellipse_cylinder and not sphere_conic and not spline_round):
         raise ValueError('On this curved face, Closest Point requires a line, coaxial circle or circular arc.')
     if target_kind==cad.GeomType.EXTRUSION and not intersection and curved:
         raise ValueError('Choose a straight source parallel to the native extrusion axis.')
@@ -1589,6 +1699,12 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             mode = equatorial_sector_spline_mode(source, face) or PARALLEL_SPLINE_MODES_BY_KIND[target_kind]
         else:
             mode = sector_spline_side_mode(source, face) or MERIDIAN_SPLINE_MODES_BY_KIND[target_kind]
+    elif closest and preserve_sphere_band_conic:
+        mode = CONIC_SPHERE_BAND_CLOSEST
+    elif closest and preserve_sphere_sector_conic:
+        mode = CONIC_SPHERE_SECTOR_CLOSEST
+    elif closest and sphere_conic and (preserve_central_sphere_conic or source.geom_type == cad.GeomType.ELLIPSE):
+        mode = CENTRAL_CONIC_SPHERE_CLOSEST
     elif closest and ellipse_cylinder:
         mode = ELLIPTICAL_CYLINDER_CLOSEST
     elif preserve_eccentric:
@@ -1701,9 +1817,11 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     validate_surface_projection(link)
     try:
         geometry = rebuild_surface_projection(link, sketch, target_shape, target_names)
-    except SurfaceProjectionReferenceLost:
-        raise
-    except ValueError:
+    except SurfaceProjectionReferenceLost as radial_error:
+        if mode != CENTRAL_CONIC_SPHERE_CLOSEST or preserve_central_sphere_conic:
+            raise
+        return _new_spherical_conic_trim(link, source, face, radial_error)
+    except ValueError as projection_error:
         if link['direction_mode']==PLANAR_CLOSEST and source.geom_type in SPLINE_KINDS:
             boundary=tuple(face.edges())
             if has_eccentric_planar_openings(face):
@@ -1789,6 +1907,12 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                     geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
             validate_surface_projection(link)
             return link, geometry
+        if link['direction_mode'] in ('closest_circle_sphere', SPHERE_PATCH_CIRCLE_CLOSEST):
+            link['direction_mode'] = CENTRAL_CONIC_SPHERE_CLOSEST
+            try:
+                return link, rebuild_surface_projection(link, sketch, target_shape, target_names)
+            except ValueError:
+                return _new_spherical_conic_trim(link, source, face, projection_error)
         if link['direction_mode'] in ('closest_circle_cylinder', CYLINDER_PATCH_CIRCLE_CLOSEST):
             # Preserve the old recipe when it succeeds; the newer one
             # certifies offset circles and regular sector boundary clamping.

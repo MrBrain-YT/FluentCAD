@@ -1,14 +1,45 @@
 """Check the real Qt/VTK Move gizmo on an opaque, off-origin body."""
 import os
+import time
 import unittest
 
 import numpy as np
 import pyvista as pv
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from UI.main.extrude_dialog import TransformDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
+
+
+def move_and_await_hover(widget, point):
+    if (QtWidgets.QApplication.platformName() != 'xcb'
+            or (QtGui.QCursor.pos() - widget.mapToGlobal(point)).manhattanLength() <= 2):
+        QtTest.QTest.mouseMove(widget, point)
+        return
+
+    class Receipt(QtCore.QObject):
+        arrived = False
+
+        def eventFilter(self, watched, event):
+            if event.type() == QtCore.QEvent.MouseMove and (event.position().toPoint() - point).manhattanLength() <= 2:
+                self.arrived = True
+            return False
+
+    # XCB may only enqueue a passive cursor warp on QTest.mouseMove.
+    # Wait for the matching viewport event, not for the result of the hover
+    # assertion itself, so stale colors still fail the test.
+    receipt = Receipt()
+    widget.installEventFilter(receipt)
+    try:
+        QtTest.QTest.mouseMove(widget, point)
+        cutoff = time.monotonic() + .2
+        while not receipt.arrived and time.monotonic() < cutoff:
+            QtTest.QTest.qWait(5)
+        if not receipt.arrived:
+            raise AssertionError(f'Hover event did not reach the viewport at {point!r}.')
+    finally:
+        widget.removeEventFilter(receipt)
 
 
 class MoveForegroundGizmoTest(unittest.TestCase):
@@ -104,7 +135,7 @@ class MoveForegroundGizmoTest(unittest.TestCase):
         knob0 = np.asarray(rotation.representations['Z'].GetWorldPosition())
         # Hover changes only the proper cue and does not swallow viewer hover.
         before_hover = scene.passive_moves
-        QtTest.QTest.mouseMove(scene, ui(knob0))
+        move_and_await_hover(scene, ui(knob0))
         self.assertGreater(scene.passive_moves, before_hover)
         hover = ring_colors()
         self.assertNotEqual(hover['Z'], initial_colors['Z'])
@@ -114,7 +145,7 @@ class MoveForegroundGizmoTest(unittest.TestCase):
             scene.screenshot(optional_image.replace('.png', '-hover.png'))
         # Even a visible curve endpoint is not a knob hit target.
         arc_end = scene._fluent_handle_lines['parameter_handle_rotateZ'].points[-1]
-        QtTest.QTest.mouseMove(scene, ui(arc_end))
+        move_and_await_hover(scene, ui(arc_end))
         self.assertEqual(ring_colors(), initial_colors)
         QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=ui(arc_end))
         self.assertIsNone(rotation.hit_filter.active)
@@ -155,7 +186,7 @@ class MoveForegroundGizmoTest(unittest.TestCase):
         self.assertEqual(ring_colors()['X'], initial_colors['X'])
         self.assertEqual(ring_colors()['Y'], initial_colors['Y'])
         QtTest.QTest.mouseRelease(scene, QtCore.Qt.LeftButton, pos=ui(end))
-        QtTest.QTest.mouseMove(scene, ui(center))
+        move_and_await_hover(scene, ui(center))
         self.assertEqual(ring_colors(), initial_colors)
         self.assertAlmostEqual(dialog.controls['rZ'].value(), np.degrees(.4), delta=4)
         self.assertIs(dialog._move_display.actors['moving'], moved)
@@ -224,8 +255,8 @@ class MoveForegroundGizmoTest(unittest.TestCase):
                     self.assertGreaterEqual(np.linalg.norm(project(knobs['X']) - project(knobs['Y'])), 19.9)
                     self.assertGreaterEqual(np.linalg.norm(project(center) - project(knobs['Y'])), 16.9)
                     start = at(knobs['Y'])
-                    QtTest.QTest.mouseMove(scene, QtCore.QPoint(4, 4))
-                    QtTest.QTest.mouseMove(scene, start)
+                    move_and_await_hover(scene, QtCore.QPoint(4, 4))
+                    move_and_await_hover(scene, start)
                     self.assertEqual(rotation._hovered_ring, 'Y')
                     QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=start)
                     self.assertEqual(rotation.hit_filter.active, 'Y')

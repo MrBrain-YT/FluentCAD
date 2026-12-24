@@ -1,5 +1,6 @@
 """Pick faces and splitting tools without modifying the current document."""
 from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import replace
 
 import build123d as cad
@@ -27,7 +28,7 @@ from UI.model.split_face import (
     apply_face_patches, prepare_face_patches, split_face_selections, split_face_tools, splitting_sketch,
 )
 from UI.model.document_units import LENGTH_UNITS
-from UI.model.split_face_review import patch_reviews
+from UI.model.split_face_review import patch_reviews, same_patch_locus, same_seam_locus
 from UI.model.split_face_groups import MAX_GROUPS, SPLIT_FACE_GROUPS, group_options, review_split_face_groups
 from UI.model.split_face_native_edge import NATIVE_EDGE_KINDS
 from UI.model.split_body_surface import split_tool_geometry
@@ -39,12 +40,15 @@ from UI.model.spline_iso_vector import (
     spline_iso_target, weighted_spline_target,
 )
 from UI.model.sketch_spline_meridian_closest import PARALLEL_SPLINE_MODES_BY_KIND
+from UI.model.split_face_spherical_conic_trim import TRIMMED_CONIC_SPHERE_SPLIT
+from UI.model.split_face_complete_surface import COMPLETE_SURFACE_SPLIT, COMPLETE_SURFACE_TOOLS
 from UI.model.split_face_round_curves import (
-    CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT, ROUND_CURVE_TARGETS,
+    CENTRAL_CONIC_SPHERE_SPLIT, CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT,
+    MERIDIAN_SPLINE_SPLIT, ROUND_CURVE_TARGETS,
 )
 from UI.model.split_face_projected_edges import (
     CLIP_AXIAL_SPLIT, CLIP_PLANAR_SPLIT, EXACT_SPLIT_PROJECTION, EXTENDED_ROUND_SPLIT, NATIVE_SPLIT_EDGE,
-    uses_extended_round_projection,
+    PLANAR_NATIVE_CONIC_SPLIT, uses_extended_round_projection,
 )
 from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 from UI.model.transforms import body_index_for_face
@@ -139,13 +143,24 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self.tool_kind.addItem(self.text('Solid edge'),NATIVE_SPLIT_EDGE)
         if self.tool_options['surface']:
             self.tool_kind.addItem(self.text('Surface'),'surface')
+        self.complete_sections = QtWidgets.QCheckBox(self.text('Verify every surface cut'))
+        self.complete_sections.setObjectName('splitFaceCompleteSections')
+        self.complete_sections.setToolTip(self.text(
+            'Require every selected surface, face or plane to create its own complete dividing cut.'))
+        self.complete_sections.setChecked((saved or {}).get(COMPLETE_SURFACE_SPLIT) is True)
         self.projection = QtWidgets.QComboBox()
         for title, key in (('Sketch Normal', 'sketch_normal'), ('Closest Point', 'closest'), ('Along Vector', 'vector')):
             self.projection.addItem(self.text(title),key)
         self.projection.setCurrentIndex(max(0, self.projection.findData((saved or {}).get('split_projection', 'sketch_normal'))))
         self.exact_projected = QtWidgets.QCheckBox(self.text('Split with projected edges'))
         self.exact_projected.setChecked(bool((saved or {}).get(EXACT_SPLIT_PROJECTION)))
-        self.exact_projected.setToolTip('Keep the entire curves on the selected face. Along Vector uses the first forward hit.')
+        self.exact_projected.setToolTip(self.text(
+            'Keep the entire curves on the selected face. Along Vector uses the first forward hit.'))
+        self.planar_conics = QtWidgets.QCheckBox(self.text('Keep exact circles and ellipses'))
+        self.planar_conics.setObjectName('splitFacePlanarNativeConics')
+        self.planar_conics.setToolTip(self.text(
+            'Keep native circular and elliptic edges when projecting along a vector onto a flat face.'))
+        self.planar_conics.setChecked((saved or {}).get(PLANAR_NATIVE_CONIC_SPLIT) is True)
         self.clip_planar = QtWidgets.QCheckBox(self.text('Clip curves to face boundaries'))
         self.clip_planar.setChecked(bool((saved or {}).get(CLIP_PLANAR_SPLIT) or (saved or {}).get(CLIP_AXIAL_SPLIT)))
         self.clip_planar.setToolTip(self.text('Clip at planar boundaries or at the radial sides of an axial circular cut.'))
@@ -160,10 +175,12 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.round_spline_mode = QtWidgets.QComboBox()
         self.round_spline_mode.setObjectName('splitFaceRoundSplineMode')
         for label, mode in (('None', 'none'), ('Meridian spline cuts', 'meridian'),
-                            ('Equatorial spline cuts', 'equatorial')):
+                            ('Equatorial spline cuts', 'equatorial'),
+                            ('Central conic on sphere', 'central_conic'),
+                            ('Central conic clipped to sphere boundary', 'trimmed_conic')):
             self.round_spline_mode.addItem(self.text(label), mode)
         self.round_spline_mode.setToolTip(self.text(
-            'Use a spline in a radial half-plane, or in the equatorial plane of a sphere or torus. '
+            'Select a supported exact spline cut or a conic in a plane through the sphere center. '
             'The projected edge must divide the selected face.'))
         self._set_round_spline_mode(group_options(saved or {}))
         self.rational_spline_vector = QtWidgets.QCheckBox(self.text('Exact rational spline cuts'))
@@ -255,6 +272,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.patch_actor = None
         self.working_highlight = None
         self.reviewed_patches = ()
+        self.reviewed_surface_cuts = ()
+        self.review_context = None
+        self.seam_actor = None
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -265,11 +285,13 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.setProperty('anchorUnderCube', True)
         self.form.addRow(self.text('Projection'), self.projection)
         self.form.addRow('', self.exact_projected)
+        self.form.addRow('', self.complete_sections)
+        self.form.addRow('', self.planar_conics)
         self.form.addRow('', self.clip_planar)
         self.form.addRow('', self.reverse_vector)
         self.form.addRow('',self.cone_lines)
         self.form.addRow('',self.closest_round_curves)
-        self.form.addRow(self.text('Round spline cuts'), self.round_spline_mode)
+        self.form.addRow(self.text('Exact round cuts'), self.round_spline_mode)
         self.form.addRow('', self.rational_spline_vector)
         self.form.addRow('', self.conic_spline_vector)
         self.form.addRow(self.text('Direction'), self.vector)
@@ -317,6 +339,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.vector.currentIndexChanged.connect(self.update_preview)
         self.exact_projected.toggled.connect(self.update_preview)
         self.clip_planar.toggled.connect(self.update_preview)
+        self.planar_conics.toggled.connect(self.update_preview)
+        self.complete_sections.toggled.connect(self.update_preview)
         self.reverse_vector.toggled.connect(self.update_preview)
         self.cone_lines.toggled.connect(self.update_preview)
         self.closest_round_curves.toggled.connect(self.update_preview)
@@ -412,7 +436,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             return f'Solid edge {index + 1}'
         label = next((name for name, selection in self.tool_options[kind] if selection == tool), None)
         if label is not None:
-            return f'{kind.title()} · {label}'
+            return f'{self.text(kind.title())} · {label}'
         feature_id = tool.get('feature_id')
         label = next((feature.name for feature in self.source_features if feature.id == feature_id), kind.title())
         return f'{label} (unavailable)' if feature_id is not None else label
@@ -546,7 +570,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
                     return
                 cutter_bodies = {body_index_for_face(self.source, index) for index in self._tool_faces()}
                 if face not in self.face_indices and body_index_for_face(self.source, face) in cutter_bodies:
-                    self.message.setText('Choose a target face from a body that is not used as a splitting tool.')
+                    self.message.setText(self.text('Choose a target face from a body that is not used as a splitting tool.'))
                     return
                 self.face_indices.symmetric_difference_update((face,))
                 self.update_preview()
@@ -601,7 +625,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         owner = body_index_for_face(self.source, face)
         target_bodies = {body_index_for_face(self.source, index) for index in self.face_indices}
         if owner is None or owner in target_bodies:
-            self.message.setText('Choose a splitting face on a different body from the faces being split.')
+            self.message.setText(self.text('Choose a splitting face on a different body from the faces being split.'))
             return
         try:
             self._toggle_tool(self._face_selection(face, self.names))
@@ -663,7 +687,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             for selection in recipe['faces']}
         self.selected_tools = [] if recipe is None else list(recipe['tools'])
         options = group_options(recipe or {})
-        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines,self.closest_round_curves, self.round_spline_mode, self.rational_spline_vector, self.conic_spline_vector)
+        controls = (self.tool_kind, self.projection, self.vector, self.exact_projected, self.clip_planar, self.reverse_vector,self.cone_lines,self.closest_round_curves, self.round_spline_mode, self.rational_spline_vector, self.conic_spline_vector, self.planar_conics, self.complete_sections)
         with ExitStack() as stack:
             for control in controls:
                 stack.enter_context(QtCore.QSignalBlocker(control))
@@ -674,6 +698,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self.vector.setCurrentIndex(max(0, self.vector.findData(axis)))
             self.exact_projected.setChecked(options['exact_projected'])
             self.clip_planar.setChecked(options['clip_planar'] or options['clip_axial'])
+            self.planar_conics.setChecked(options['native_planar_conics'])
+            self.complete_sections.setChecked(options['complete_surface_sections'])
             self.reverse_vector.setChecked(options['reverse_vector'])
             self.cone_lines.setChecked(options['cone_lines'])
             self.closest_round_curves.setChecked(options['closest_round_curves'])
@@ -752,6 +778,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self._require_current()
         faces = [self._face_selection(index, names) for index in sorted(self.face_indices)]
         result = {'faces': faces, 'tools': list(self.selected_tools)}
+        if self.complete_sections.isChecked() and self.selected_tools and all(
+                tool['kind'] in COMPLETE_SURFACE_TOOLS for tool in self.selected_tools):
+            result[COMPLETE_SURFACE_SPLIT] = True
         if any(tool['kind'] in ('sketch', NATIVE_SPLIT_EDGE) for tool in self.selected_tools):
             mode = self.projection.currentData()
             if mode != 'sketch_normal':
@@ -760,6 +789,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 result[EXACT_SPLIT_PROJECTION] = True
                 if any(uses_extended_round_projection(self.source.faces()[i], mode) for i in self.face_indices):
                     result[EXTENDED_ROUND_SPLIT] = True
+                if self._planar_targets() and mode == 'vector' and self.planar_conics.isChecked():
+                    result[PLANAR_NATIVE_CONIC_SPLIT] = True
                 if self._vector_spline_targets():
                     conic = self.conic_spline_vector.isChecked()
                     if conic or self.rational_spline_vector.isChecked():
@@ -782,11 +813,15 @@ class SplitFaceDialog(QtWidgets.QDialog):
                 elif self.face_indices and all(self.source.faces()[i].geom_type==cad.GeomType.EXTRUSION for i in self.face_indices):
                     result[GENERATED_VECTOR_SPLIT if mode=='vector' else GENERATED_CLOSEST_SPLIT]=True
                 elif self._closest_round_targets() and self.round_spline_mode.currentData() != 'none':
-                    equatorial = self.round_spline_mode.currentData() == 'equatorial'
-                    if equatorial and not all(self.source.faces()[i].geom_type in PARALLEL_SPLINE_MODES_BY_KIND
-                                              for i in self.face_indices):
+                    round_mode = self.round_spline_mode.currentData()
+                    targets = tuple(self.source.faces()[i].geom_type for i in self.face_indices)
+                    if round_mode == 'equatorial' and not all(kind in PARALLEL_SPLINE_MODES_BY_KIND for kind in targets):
                         raise ValueError('Equatorial split curves require Closest Point on an eligible sphere or torus.')
-                    result[EQUATORIAL_SPLINE_SPLIT if equatorial else MERIDIAN_SPLINE_SPLIT] = True
+                    if round_mode in ('central_conic', 'trimmed_conic') and any(kind != cad.GeomType.SPHERE for kind in targets):
+                        raise ValueError('Central conic cuts require Closest Point on a spherical face.')
+                    result[{'equatorial': EQUATORIAL_SPLINE_SPLIT, 'meridian': MERIDIAN_SPLINE_SPLIT,
+                            'central_conic': CENTRAL_CONIC_SPHERE_SPLIT,
+                            'trimmed_conic': TRIMMED_CONIC_SPHERE_SPLIT}[round_mode]] = True
                 elif self.closest_round_curves.isChecked() and self._closest_round_targets():
                     result[CLOSEST_ROUND_CURVES_SPLIT]=True
                 elif self.cone_lines.isChecked() and self._cone_targets():
@@ -804,7 +839,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
         return result
 
     def _set_round_spline_mode(self, options):
-        mode = 'equatorial' if options['equatorial_splines'] else 'meridian' if options['meridian_splines'] else 'none'
+        mode = ('trimmed_conic' if options['trimmed_conic_sphere'] else 'central_conic' if options['central_conic_sphere'] else 'equatorial' if options['equatorial_splines']
+                else 'meridian' if options['meridian_splines'] else 'none')
         self.round_spline_mode.setCurrentIndex(self.round_spline_mode.findData(mode))
 
     def _closest_round_targets(self):
@@ -836,60 +872,112 @@ class SplitFaceDialog(QtWidgets.QDialog):
             self.manager.highlight_renderer.RemoveActor(self.patch_actor)
             self.patch_actor = None
 
-    def _pick_patch_preview(self,item,_previous):
+    def _pick_patch_preview(self, item, _previous):
         self._clear_patch_actor()
-        if item is not None:
-            entry = item.data(0,QtCore.Qt.UserRole)
-            if entry is not None:
-                group,region = entry
-                if group<len(self.reviewed_patches) and region<len(self.reviewed_patches[group].patches):
-                    face = self.reviewed_patches[group].patches[region]
-                    span = face.bounding_box().size.length
-                    tolerance = min(.015,max(1.e-6,span*.0005))
-                    mesh = b123d_to_pro_mesh(face,tolerance,.14)
-                    # Original and partitioned faces use different chords
-                    # on curved supports. Lift only the preview mesh above
-                    # both tessellations, leaving native geometry untouched.
-                    normals = mesh.point_data.get('Normals')
-                    if normals is not None and len(normals)==mesh.n_points:
-                        mesh.points = np.asarray(mesh.points,dtype=float)+np.asarray(normals)*(tolerance*3.)
-                    self.patch_actor = self.manager._highlight_geometry(mesh,'#38d3a9',opacity=.55)
+        entry = item.data(0, QtCore.Qt.UserRole) if item is not None else None
+        selecting_cut = entry is not None and entry[0] == 'tool'
+        if selecting_cut:
+            review = self.reviewed_surface_cuts[entry[1]]
+            self.patch_actor = self.manager._highlight_geometry(
+                _curve_mesh(review.seams), '#8cc8ff', width=6)
+        elif entry is not None:
+            group, region = entry
+            face = self.reviewed_patches[group].patches[region]
+            span = face.bounding_box().size.length
+            tolerance = min(.015, max(1.e-6, span*.0005))
+            mesh = b123d_to_pro_mesh(face, tolerance, .14)
+            # Original and partitioned faces use different chords on curved
+            # supports. Lift only the preview mesh above their tessellation.
+            normals = mesh.point_data.get('Normals')
+            if normals is not None and len(normals) == mesh.n_points:
+                mesh.points = np.asarray(mesh.points, dtype=float)+np.asarray(normals)*(tolerance*3.)
+            self.patch_actor = self.manager._highlight_geometry(mesh, '#38d3a9', opacity=.55)
         if self.working_highlight is not None:
             self.working_highlight.SetVisibility(self.patch_actor is None)
+        if self.seam_actor is not None:
+            self.seam_actor.SetVisibility(not selecting_cut)
         self.manager.plotter.render()
 
-    def _present_patch_review(self,replacement_map):
-        tr = self.text
-        chosen = self.patch_summary.currentItem()
-        previous = chosen.data(0,QtCore.Qt.UserRole) if chosen is not None else None
+    def _clear_review(self):
         self._clear_patch_actor()
         with QtCore.QSignalBlocker(self.patch_summary):
             self.patch_summary.clear()
+            self.patch_summary.hide()
+        self.reviewed_patches = ()
+        self.reviewed_surface_cuts = ()
+        self.review_context = None
+
+    def _selected_review_geometry(self, recipes):
+        if self.review_context != recipes:
+            return None, None
+        chosen = self.patch_summary.currentItem()
+        entry = chosen.data(0, QtCore.Qt.UserRole) if chosen is not None else None
+        if entry is None:
+            return None, None
+        if entry[0] == 'tool':
+            return None, self.reviewed_surface_cuts[entry[1]]
+        group, region = entry
+        review = self.reviewed_patches[group]
+        return (review.original, review.patches[region]), None
+
+    def _present_patch_review(self, replacement_map, surface_cuts, recipes):
+        tr = self.text
+        previous_patch, previous_cut = self._selected_review_geometry(recipes)
+        self._clear_patch_actor()
+        matching = []
+        with QtCore.QSignalBlocker(self.patch_summary):
+            self.patch_summary.clear()
             self.reviewed_patches = tuple(patch_reviews(replacement_map))
+            self.reviewed_surface_cuts = tuple(surface_cuts)
+            self.review_context = deepcopy(recipes)
             self.patch_summary.setVisible(bool(self.reviewed_patches))
             unit = self.manager.document_units
             factor = LENGTH_UNITS[unit]
             source_faces = tuple(self.source.faces())
-            for i,review in enumerate(self.reviewed_patches):
-                source = next((idx+1 for idx,face in enumerate(source_faces) if face.is_same(review.original)),i+1)
-                row = QtWidgets.QTreeWidgetItem(self.patch_summary,[
+            for i, review in enumerate(self.reviewed_patches):
+                source = next((idx+1 for idx, face in enumerate(source_faces) if face.is_same(review.original)), i+1)
+                row = QtWidgets.QTreeWidgetItem(self.patch_summary, [
                     tr('Face {index}').format(index=source),
                     f'{sum(review.areas)/factor**2:.5g} {unit}²',
                     f'{review.seam_length/factor:.5g} {unit}'])
-                for j,area in enumerate(review.areas):
-                    item = QtWidgets.QTreeWidgetItem(row,[tr('Region {index}').format(index=j+1),
-                                                           f'{area/factor**2:.5g} {unit}²',''])
-                    item.setData(0,QtCore.Qt.UserRole,(i,j))
-                    if previous is not None and tuple(previous)==(i,j):
-                        self.patch_summary.setCurrentItem(item)
-                if len(self.reviewed_patches)==1 or previous is not None and previous[0]==i:
+                match_owner = previous_patch is not None and review.original.is_same(previous_patch[0])
+                for j, area in enumerate(review.areas):
+                    item = QtWidgets.QTreeWidgetItem(row, [tr('Region {index}').format(index=j+1),
+                                                           f'{area/factor**2:.5g} {unit}²', ''])
+                    item.setData(0, QtCore.Qt.UserRole, (i, j))
+                    if match_owner and same_patch_locus(previous_patch[1], review.patches[j]):
+                        matching.append(item)
+                if len(self.reviewed_patches) == 1 or match_owner:
                     row.setExpanded(True)
+            if surface_cuts:
+                root = QtWidgets.QTreeWidgetItem(self.patch_summary, [tr('Verified tool cuts'), '', ''])
+                root.setExpanded(True)
+                for i, cut in enumerate(self.reviewed_surface_cuts):
+                    tool = recipes[cut.group_index]['tools'][cut.tool_index]
+                    caption = tr('Face {face} · {tool}').format(
+                        face=cut.target_index+1, tool=self._tool_label(tool))
+                    if len(recipes) > 1:
+                        caption = tr('Group {index}').format(index=cut.group_index+1) + ' · ' + caption
+                    item = QtWidgets.QTreeWidgetItem(root, [caption, '', f'{cut.length/factor:.5g} {unit}'])
+                    item.setToolTip(0, caption)
+                    item.setData(0, QtCore.Qt.UserRole, ('tool', i))
+                    if (previous_cut is not None
+                            and (cut.group_index, cut.target_index, cut.tool_index)
+                            == (previous_cut.group_index, previous_cut.target_index, previous_cut.tool_index)
+                            and same_seam_locus(previous_cut.seams, cut.seams)):
+                        matching.append(item)
+            selected = matching[0] if len(matching) == 1 else None
+            self.patch_summary.setCurrentItem(selected)
+        # Signals blocked during rebuilding are not queued. Redraw from
+        # fresh geometry only after both the table and actors are ready.
+        self._pick_patch_preview(selected, None)
 
     def _clear_highlights(self):
         for actor in self.highlights:
             self.manager.highlight_renderer.RemoveActor(actor)
         self.highlights.clear()
         self.working_highlight = None
+        self.seam_actor = None
 
     def update_preview(self):
         manager = self.manager
@@ -908,12 +996,22 @@ class SplitFaceDialog(QtWidgets.QDialog):
         picking_edges = picking and self.tool_kind.currentData() == NATIVE_SPLIT_EDGE
         curve_kinds = ('sketch', NATIVE_SPLIT_EDGE)
         sketch_modes = self.tool_kind.currentData() in curve_kinds or any(tool['kind'] in curve_kinds for tool in self.selected_tools)
+        surface_review = (all(tool['kind'] in COMPLETE_SURFACE_TOOLS for tool in self.selected_tools)
+                          if self.selected_tools else self.tool_kind.currentData() in COMPLETE_SURFACE_TOOLS)
+        self.form.setRowVisible(self.complete_sections, surface_review)
         self.form.setRowVisible(self.projection, sketch_modes)
         self.form.setRowVisible(self.vector, sketch_modes and self.projection.currentData() == 'vector')
         self.form.setRowVisible(self.exact_projected, sketch_modes and self.projection.currentData() != 'sketch_normal')
         self.form.setRowVisible(self.clip_planar, sketch_modes and self.projection.currentData() != 'sketch_normal'
                                 and self.exact_projected.isChecked() and (self._planar_targets() or self._axial_targets()))
+        self.form.setRowVisible(self.planar_conics, sketch_modes and self.exact_projected.isChecked()
+                                and self.projection.currentData() == 'vector' and self._planar_targets())
         native_closest = sketch_modes and self.exact_projected.isChecked() and self._closest_round_targets()
+        clipped_spherical = native_closest and self.round_spline_mode.currentData() == 'trimmed_conic'
+        self.exact_projected.setToolTip(self.text(
+            'Only interior arcs divide the face. Segments on an existing spherical boundary are not cuts.'
+            if clipped_spherical else
+            'Keep the entire curves on the selected face. Along Vector uses the first forward hit.'))
         self.form.setRowVisible(self.round_spline_mode, native_closest)
         exact_spline = sketch_modes and self.exact_projected.isChecked() and self._vector_spline_targets()
         self.form.setRowVisible(self.rational_spline_vector, exact_spline)
@@ -971,13 +1069,23 @@ class SplitFaceDialog(QtWidgets.QDialog):
         elif picking_edges:
             hint = 'Click a straight edge, conic or planar spline on another body.'
         elif picking:
-            hint = f'Click {self.tool_kind.currentText().lower()}s to add or remove them.'
+            hint = {'plane': 'Click splitting planes to add or remove them.',
+                    'surface': 'Click splitting surfaces to add or remove them.'}.get(
+                        self.tool_kind.currentData(), 'Click splitting sketches to add or remove them.')
         elif self.groups and not (self.face_indices or self.selected_tools):
             hint = 'Apply reviewed groups or select faces for another group.'
         elif not self.face_indices:
             hint = 'Choose one or more faces to split.'
         elif not self.selected_tools:
             hint = 'Pick splitting tools in the scene, or add sketches and planes from the list.'
+        elif surface_review and self.complete_sections.isChecked():
+            hint = 'Review the separate cuts from every surface. Click OK to divide the selected faces.'
+        elif clipped_spherical:
+            hint = 'Review the interior arcs. Existing spherical boundaries are not cuts. Click OK to divide the face.'
+        elif (self.exact_projected.isChecked() and self.planar_conics.isChecked()
+              and self.projection.currentData() == 'vector' and self._planar_targets()
+              and any(self.source.faces()[i].inner_wires() for i in self.face_indices)):
+            hint = 'Review the cuts between openings. The original opening rims are preserved. Click OK to divide the face.'
         else:
             hint = 'Click OK to divide the selected faces.'
         self.message.setText(self.text(hint))
@@ -992,29 +1100,36 @@ class SplitFaceDialog(QtWidgets.QDialog):
                     checked = self._scope_recipe(recipe)
                     indices, _ = review_component_split_face(
                         self.component_prefix, self.source, self.source_id, self.names, checked)
+                surface_cuts = []
                 if self.groups:
                     self.result_shape,seams,patches = review_split_face_groups(self.source,self.source_id,self.names,
-                        recipes,self.results,draft=True,number=self._number,include_patches=True)
+                        recipes,self.results,draft=True,number=self._number,include_patches=True,
+                        section_reviews=surface_cuts)
                 else:
                     patches,seams = prepare_face_patches(self.source,params['faces'],params['tools'],
-                        source_id=self.source_id,names=self.names,results=self.results,number=self._number,**group_options(params))
+                        source_id=self.source_id,names=self.names,results=self.results,number=self._number,
+                        section_reviews=surface_cuts,**group_options(params))
                     self.result_shape = apply_face_patches(self.source,patches)
                 if self.component_occurrence is not None:
                     certify_component_split_face(self.source, self.result_shape, self.names, indices)
+                if seams:
+                    self.seam_actor = manager._highlight_geometry(_curve_mesh(seams), '#f3b842', width=4)
+                    self.highlights.append(self.seam_actor)
                 try:
-                    self._present_patch_review(patches)
+                    self._present_patch_review(patches, surface_cuts, tuple(recipes or (params,)))
                 except ValueError:
                     # Optional measurement must not invalidate a proven solid.
-                    self.patch_summary.hide()
-                    self.reviewed_patches = ()
-                if seams:
-                    self.highlights.append(manager._highlight_geometry(_curve_mesh(seams), '#f3b842', width=4))
+                    self._clear_review()
                 self.work_valid = working
                 self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(not self.groups or not pending)
                 if self.groups and working:
                     self.message.setText(self.text('Add the current split group or discard its edits before applying.'))
             except (ValueError, RuntimeError) as exc:
+                self.result_shape = None
+                self._clear_review()
                 self.message.setText(f'{self.text(str(exc))}\n{self.text(hint)}' if selecting or picking else self.text(str(exc)))
+        else:
+            self._clear_review()
         self._sync_group_controls()
         manager.refresh_camera_clipping()
         manager.plotter.render()
@@ -1042,7 +1157,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
         super().accept()
 
     def clear_preview(self, *args):
-        self._clear_patch_actor()
+        self._clear_review()
         self._hide_tools()
         self._clear_highlights()
         if self.main_actor is not None:

@@ -2799,6 +2799,14 @@ class LayoutManager:
             return self.open_offset_plane(editing=feature)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('plane_along_path','plane_along_closed_conic','plane_along_closed_spline','plane_along_closed_fit_loop','plane_along_closed_sketch_chain','plane_along_closed_solid_chain'):
             return self.open_plane_along_path(editing=feature)
+        if feature.kind == 'datum_point' and feature.parameters.get('method') in (
+                'point_extended_straight_edges', 'point_extended_line_finite_conic'):
+            return self.open_extended_line_point(editing=feature)
+        if feature.kind == 'datum_point' and feature.parameters.get('method') in (
+                'point_center', 'point_finite_conic_center', 'point_finite_conic_face_center'):
+            return self.open_point_center(editing=feature)
+        if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_extended_arc_finite_line':
+            return self.open_extended_arc_point(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') in ('point_along_path','point_along_closed_conic','point_along_closed_spline','point_along_closed_fit_loop','point_along_closed_sketch_chain','point_along_closed_solid_chain'):
             return self.open_point_along_path(editing=feature)
         if feature.kind in (THICKEN_KIND, ROUND_THICKEN_KIND, TORUS_THICKEN_KIND, 'thicken_freeform_surface', 'thicken_polygonal_native_spline', *CYLINDRICAL_THICKEN_KINDS):
@@ -6914,6 +6922,23 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
+    def open_extended_line_point(self, *, editing=None):
+        from UI.main.extended_line_point_dialog import ExtendedLinePointDialog
+
+        return self._open_edge_extension(ExtendedLinePointDialog, editing=editing)
+
+    def open_extended_arc_point(self, *, editing=None):
+        from UI.main.extended_line_point_dialog import ExtendedArcPointDialog
+
+        return self._open_edge_extension(ExtendedArcPointDialog, editing=editing)
+
+    def _open_edge_extension(self, dialog_class, *, editing=None):
+        manager = self.action_manager
+        if (manager.active_component_occurrence is not None or manager.interaction_locked or manager.sketch_editing
+                or manager.pending_sketch or manager.selecting_sketch_plane):
+            return False
+        return self.run_construction_panel(dialog_class, editing=editing)
+
     def create_point_through_two_edges(self, graph):
         manager = self.action_manager
         if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
@@ -6923,7 +6948,8 @@ class LayoutManager:
             from build123d import GeomType
 
             from UI.model.construction_geometry import (
-                CONIC_POINT_EDGES, POINT_LINE_CONIC, POINT_LINE_SPLINE, POINT_TWO_CIRCLES, POINT_TWO_CONICS, SPLINE_POINT_EDGES,
+                CONIC_POINT_EDGES, POINT_CONIC_SPLINE, POINT_LINE_CONIC, POINT_LINE_SPLINE, POINT_TWO_CIRCLES,
+                POINT_TWO_CONICS, SPLINE_POINT_EDGES, point_through_conic_and_native_spline,
                 point_through_circular_edges, point_through_conic_edges, point_through_line_and_conic,
                 point_through_line_and_native_spline,
             )
@@ -6949,8 +6975,12 @@ class LayoutManager:
                 point_through_conic_edges(*selected)
                 method = POINT_TWO_CONICS
             elif any(edge.geom_type in SPLINE_POINT_EDGES for edge in selected):
-                point_through_line_and_native_spline(*selected)
-                method = POINT_LINE_SPLINE
+                if any(edge.geom_type in CONIC_POINT_EDGES for edge in selected):
+                    point_through_conic_and_native_spline(*selected)
+                    method = POINT_CONIC_SPLINE
+                else:
+                    point_through_line_and_native_spline(*selected)
+                    method = POINT_LINE_SPLINE
             else:
                 point_through_line_and_conic(*selected)
                 method = POINT_LINE_CONIC
@@ -6958,6 +6988,9 @@ class LayoutManager:
                                    body_frame=True) for index in indices]
             if any(not ref.get('body_frame') for ref in refs):
                 raise ValueError('Each edge needs a unique stable body identity.')
+            if method == POINT_CONIC_SPLINE:
+                for reference in refs:
+                    reference['track_survivors'] = False
             params = {'method': method, 'references': refs}
             self.add_construction_feature(Feature.create('Point Through Two Edges', 'datum_point', params))
         except (ValueError, RuntimeError) as exc:
@@ -6981,33 +7014,34 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
+    def open_point_center(self, *, editing=None):
+        from UI.main.point_center_dialog import PointCenterDialog
+
+        return self.run_construction_panel(PointCenterDialog, editing=editing)
+
     def create_point_at_center(self, graph):
+        from UI.model.conic_center_point import POINT_CENTER_PROMPT, review_center_support
+
         manager = self.action_manager
         if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-            return
+            return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        prompt = 'Select one full circular edge, circular disk, spherical face or toroidal face.'
         try:
-            from UI.model.construction_geometry import analytic_center
-            from UI.model.geometry_references import make_reference
-
-            source = graph.latest_solid_id
-            shape = graph.results.get(source)
-            faces = set(manager.selected_face_ids) | {manager.selected_face_id}
-            faces.discard(-1)
+            shape = graph.latest_solid
+            if graph is not manager.parametric_graph or shape is None or shape is not manager.current_part:
+                raise ValueError(POINT_CENTER_PROMPT)
+            faces = (set(manager.selected_face_ids) | {manager.selected_face_id}) - {-1}
             selection = [('face', i) for i in faces] + [('edge', i) for i in manager.selected_edge_indices]
-            if shape is None or shape is not manager.current_part or len(selection) != 1:
-                raise ValueError(prompt)
-            (kind, index), = selection
-            geometries = list(shape.edges() if kind == 'edge' else shape.faces())
-            if not 0 <= index < len(geometries):
-                raise ValueError(prompt)
-            analytic_center(geometries[index])
-            ref = make_reference(source, shape, kind, index, graph.body_names.get(source), body_frame=True)
-            self.add_construction_feature(Feature.create('Point At Center', 'datum_point',
-                                                         {'method': 'point_center', 'references': [ref]}))
+            if not selection:
+                return self.open_point_center()
+            if len(selection) != 1:
+                raise ValueError(POINT_CENTER_PROMPT)
+            review = review_center_support(graph, *selection[0])
+            self.add_construction_feature(Feature.create('Point At Center', 'datum_point', review.parameters))
+            return True
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
+            return False
 
     def create_point_at_edge_and_plane(self, graph):
         manager = self.action_manager
@@ -7542,6 +7576,27 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return None
+
+    def switch_move_copy_to_faces(self, previous):
+        manager = self.action_manager
+        if (getattr(self, 'active_operation_dialog', None) is not previous
+                or previous.has_pending_body_move()):
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        if manager.current_part is None or manager.parametric_graph is None:
+            previous.message.setText(translate('Move Faces needs a parametric solid.'))
+            return None
+        if manager.active_component_occurrence is not None:
+            previous.message.setText(translate('Activate Root and finish the current operation before editing faces.'))
+            return None
+
+        graph, shape = manager.parametric_graph, manager.current_part
+        previous.reject()
+        if (getattr(self, 'active_operation_dialog', None) is not None or not self._direct_model_allowed()
+                or self.action_manager is not manager or manager.parametric_graph is not graph
+                or manager.current_part is not shape or manager.active_component_occurrence is not None):
+            return None
+        return self.open_face_edit('move_planar_faces')
 
     def open_offset_face_sets(self, *, editing=None):
         from UI.main.offset_face_sets_dialog import OffsetFaceSetsDialog
@@ -8931,6 +8986,8 @@ class LayoutManager:
                       'surface_body_edit_bezier': self.open_bezier_surface,
                       'surface_body_edit_rail_patch': self.open_rail_patch}
         verb, separator, identity = command.partition(':')
+        if separator and verb in ('project_component_origin', 'project_independent_component_origin'):
+            return self.project_sketch_component_origin(keep_link=verb == 'project_component_origin', occurrence=identity)
         if separator and verb in form_route:
             return form_route[verb](edit_id=identity)
         if separator and verb == 'surface_body_rail_patch':
@@ -9737,11 +9794,15 @@ class LayoutManager:
         if graph is None or not self._direct_model_allowed() or manager.active_component_occurrence is not None:
             self.report_status('Finish the active tool or component edit before redefining a sketch plane.')
             return False
+        def grouped_ids():
+            return {key for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
+
+        baseline = graph.to_data()
         preview = SketchPlanePreview(manager.plotter, graph, sketch_id)
         try:
             translate = getattr(getattr(self, 'shell_language', None), 'text', str)
             dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units,
-                                               preview=preview.show, translate=translate)
+                                               preview=preview.show, translate=translate, protected_ids=grouped_ids())
             try:
                 accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
                 plan = dialog.plan
@@ -9753,6 +9814,9 @@ class LayoutManager:
             if (self.action_manager is not manager or manager.parametric_graph is not graph
                     or not self._direct_model_allowed() or manager.active_component_occurrence is not None):
                 raise ValueError('The model changed while choosing the new sketch plane.')
+            if plan.advanced_datum is not None:
+                if set(plan.advanced_datum.affected_ids) & grouped_ids() or graph.to_data() != baseline:
+                    raise ValueError('The Timeline changed while reviewing the later datum.')
             manager.install_parametric_graph(plan.graph, allow_empty=True, preserve_camera=True)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
@@ -10578,10 +10642,13 @@ class LayoutManager:
                     dimension = feature.parameters['constraints'][index]
                     driven = dimension.get('driven', False)
                     menu.addAction('Edit dimension', lambda: self.edit_scene_dimension(index=index))
-                    from UI.model.sketch_dimensions import RADIAL_COUNTERPART
-                    if (counterpart := RADIAL_COUNTERPART.get(dimension['kind'])) is not None:
-                        name = 'Diameter' if counterpart.endswith('diameter') else 'Radius'
-                        menu.addAction(f'Show as {name}', lambda: manager.convert_history_radial_dimension(index))
+                    from UI.model.sketch_dimensions import RADIAL_COUNTERPART, radial_display_kind
+                    if (counterpart := RADIAL_COUNTERPART.get(radial_display_kind(dimension))) is not None:
+                        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+                        label = tr('Show as Diameter' if counterpart.endswith('diameter') else 'Show as Radius')
+                        graph, identity = manager.history_edit_graph, manager.history_edit_id
+                        menu.addAction(label, lambda: manager.convert_history_radial_dimension(
+                            index, expected_graph=graph, expected_sketch=identity))
                     if driven:
                         menu.addAction('Name reference parameter',
                                        lambda: self.edit_scene_dimension(index=index, name=True))
@@ -10593,10 +10660,14 @@ class LayoutManager:
         if manager.selected_sketch_links():
             from UI.model.sketch_lost_projections import lost_projections
             chosen = set(manager.selected_sketch_links())
-            lost = next((row.identifier for row in lost_projections(manager.history_edit_graph, manager.history_edit_id)
-                         if row.identifier in chosen), None)
-            if lost is not None:
-                menu.addAction('Manage Lost Projections…', lambda: self.manage_lost_projections(lost))
+            lost = [row for row in lost_projections(manager.history_edit_graph, manager.history_edit_id)
+                    if row.identifier in chosen]
+            if lost:
+                identifier = lost[0].identifier
+                menu.addAction('Manage Lost Projections…', lambda: self.manage_lost_projections(identifier))
+                if len(lost) == len(chosen) and all(row.kind == 'component_origin' and row.can_relink for row in lost):
+                    tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+                    menu.addAction(tr('Review Projected Origins…'), lambda: self.manage_sketch_link(relink=True))
             menu.addAction('Break Link…', lambda: self.manage_sketch_link(relink=False))
         selected_points = tuple(value for kind, value in manager.history_selection_items if kind == 'point')
         if selected_points and len(selected_points) == len(manager.history_selection_items):
@@ -11584,7 +11655,8 @@ class LayoutManager:
                 return
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
             dialog = TransformDialog(manager, 'move' if kind == 'align' else kind, self.window,
-                                     translate=translate, align=kind == 'align')
+                                     translate=translate, align=kind == 'align',
+                                     open_faces=self.switch_move_copy_to_faces if kind == 'move' else None)
             self.show_scene_operation(dialog, "Modify")
 
         def solid_feature(kind):
@@ -11802,6 +11874,8 @@ class LayoutManager:
             ("point_center", "Point At Center", lambda: self.create_construction('point_center')),
             ("point_three_planes", "Point Through Three Planes", lambda: self.create_construction('point_three_planes')),
             ("point_two_edges", "Point Through Two Edges", lambda: self.create_construction('point_two_edges')),
+            ("point_extended_edges", "Extended Edge Intersection", self.open_extended_line_point),
+            ("point_extended_arc", "Arc Extension to Straight Edge", self.open_extended_arc_point),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -12314,6 +12388,10 @@ class LayoutManager:
             ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
             ('project_surface', 'Project to Surface', self.start_sketch_surface_projection),
             ('project_component_origin', 'Project Component Origin…', self.project_sketch_component_origin),
+            ('project_independent_component_origin', 'Project Component Origin as Point…',
+             lambda: self.project_sketch_component_origin(keep_link=False)),
+            ('project_component_origins', 'Project Component Origins…',
+             lambda: self.project_sketch_component_origin(batch=True)),
             ('intersection_curve', 'Intersection Curve', lambda: self.start_sketch_surface_projection(intersection=True)),
             ('intersection_sketch_pair', 'Intersection Curve from Sketches',
              lambda: self.start_sketch_surface_projection(sketch_pair=True)),
@@ -12556,6 +12634,9 @@ class LayoutManager:
                 self.report_status(translate('Projection direction repaired. Source curves and faces were kept.'))
                 return True
             if action == 'relink_group':
+                selected_rows = {row.identifier: row for row in rows}
+                if all(selected_rows[key].kind == 'component_origin' for key in identifiers):
+                    return self.review_component_origin_placements(manager, graph, sketch_id, identifiers, translate)
                 from UI.main.sketch_group_relink_panel import SketchGroupRelinkPanel
                 from UI.model.sketch_group_relink_session import SketchGroupRelinkSession
 
@@ -12573,6 +12654,8 @@ class LayoutManager:
             if action == 'relink':
                 identifier, = identifiers
                 row = next(item for item in rows if item.identifier == identifier)
+                if row.kind == 'component_origin':
+                    return self.review_component_origin_placements(manager, graph, sketch_id, (identifier,), translate)
                 if row.surface_projection:
                     return self.start_sketch_surface_projection(repair_id=identifier)
                 source_id = manager.preselected_sketch_link_source(row.kind, single=True)
@@ -12610,6 +12693,35 @@ class LayoutManager:
             self.report_status(f'Lost projection unchanged: {exc}')
             return False
 
+    def review_component_origin_placements(self, manager, graph, sketch_id, identifiers, translate):
+        from UI.main.component_origin_placement_review import ComponentOriginPlacementReview
+        from UI.model.sketch_component_origin import accept_origin_placement_reviews, origin_placement_review_options
+
+        active = manager.active_component_occurrence
+        options = origin_placement_review_options(graph, sketch_id, active, identifiers)
+        baseline = graph.to_data()
+        editor = ComponentOriginPlacementReview(manager, graph, sketch_id, options, self.window,
+                                                  translate=translate)
+        try:
+            approved = self.panel_inputs.exec_dialog(editor) == QtWidgets.QDialog.Accepted
+        finally:
+            editor.clear_preview()
+            editor.deleteLater()
+        if not approved:
+            return False
+        if (self.action_manager is not manager or not manager.sketch_editing
+                or manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id
+                or manager.active_component_occurrence != active or graph.to_data() != baseline):
+            raise ValueError('The selected component origin has changed.')
+        candidate = accept_origin_placement_reviews(graph, sketch_id, active, options)
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.history_selection = None
+        manager.render_history_sketch()
+        self.report_status(translate('Component origin relinked to the reviewed placement.' if len(options) == 1
+                                     else 'Component origins relinked to their reviewed placements.'))
+        return True
+
     def manage_sketch_link(self, relink):
         title = 'Relink' if relink else 'Break Link'
         manager = self.action_manager
@@ -12626,6 +12738,15 @@ class LayoutManager:
             if not links:
                 raise ValueError('This sketch has no geometry links.')
             issues = graph.link_issues.get(feature_id, {})
+            translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+            if relink and (selected := set(manager.selected_sketch_links())):
+                chosen = [link for link in links if link['id'] in selected]
+                if len(chosen) == len(selected) and all(link['kind'] == 'component_origin' for link in chosen):
+                    if any(link['id'] not in issues for link in chosen):
+                        self.report_status(translate('Only unresolved component origin projections can be reviewed.'))
+                        return False
+                    return self.review_component_origin_placements(manager, graph, feature_id,
+                                                                   tuple(link['id'] for link in chosen), translate)
             labels = []
             for i, link in enumerate(links, 1):
                 source = features.get(link['source_id'])
@@ -12641,6 +12762,11 @@ class LayoutManager:
             if not relink:
                 manager.break_sketch_link(link['id'])
                 return
+            if link['kind'] == 'component_origin':
+                if link['id'] not in issues:
+                    self.report_status(translate('Only unresolved component origin projections can be reviewed.'))
+                    return False
+                return self.review_component_origin_placements(manager, graph, feature_id, (link['id'],), translate)
             if link['operation'] == 'project_surface':
                 return self.start_sketch_surface_projection(repair_id=link['id'])
             source_id = manager.preselected_sketch_link_source(link['kind'], single=True)
@@ -12651,9 +12777,12 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
-    def project_sketch_component_origin(self):
+    def project_sketch_component_origin(self, *, keep_link=True, batch=False, occurrence=None):
+        from UI.main.component_origin_batch_dialog import (
+            ComponentOriginBatchDialog, occurrence_caption, sketch_coordinates, world_coordinates,
+        )
         from UI.main.sketch_origin_preview import SketchOriginPreview, preview_plane
-        from UI.model.sketch_component_origin import LINKED_ORIGIN_WITNESS, SHARED_ROOT_ORIGIN_WITNESS, origin_choices
+        from UI.model.sketch_component_origin import origin_choices
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
         manager = self.action_manager
@@ -12664,52 +12793,87 @@ class LayoutManager:
         key = manager.history_edit_id
         graph = manager.history_edit_graph if key is not None else manager.parametric_graph
         active = manager.active_component_occurrence
-        choices = origin_choices(graph, key, active, detailed=True)
+
+        def selectable():
+            options = origin_choices(graph, key, active, detailed=True)
+            if occurrence is None:
+                return options
+            matches = {source: row for source, row in options.items() if row[1] == occurrence}
+            return matches if len(matches) == 1 else {}
+
+        choices = selectable()
         if not choices:
-            self.report_status(tr('No other component origin is available before this sketch.'))
+            self.report_status(tr('No other component origin is available before this sketch.' if occurrence is None
+                                  else 'The selected component origin has changed.'))
             return False
+        plane = preview_plane(manager, graph, key)
         labels = {}
-        for i, (source, choice) in enumerate(choices.items(), 1):
-            name = choice[0]
-            if choice[4] == LINKED_ORIGIN_WITNESS:
-                name += f" ({tr('Linked occurrence')})"
-            elif choice[4] == SHARED_ROOT_ORIGIN_WITNESS:
-                name += f" ({tr('Original occurrence')})"
-            xyz = ', '.join(f'{n:.3f}' for n in choice[3])
-            labels[f'{i}. {name} · ({xyz})'] = source
+        if not batch:
+            for i, (source, choice) in enumerate(choices.items(), 1):
+                label = f'{i}. {occurrence_caption(choice, tr)} · ({world_coordinates(choice)})'
+                if xy := sketch_coordinates(choice, plane):
+                    label += ' · ' + tr('Sketch XY ({coordinates})').format(coordinates=xy)
+                labels[label] = source
+
         def current():
             return (self.action_manager is manager and manager.sketch_editing
                     and manager.history_edit_id == key and manager.active_component_occurrence == active
                     and (manager.history_edit_graph if key is not None else manager.parametric_graph) is graph)
 
-        preview = SketchOriginPreview(manager, preview_plane(manager, graph, key))
+        preview = SketchOriginPreview(manager, plane)
 
-        def highlight(label):
-            source = labels.get(label)
+        def highlight(source):
             preview.show(choices[source][3] if source is not None and current() else None)
 
         try:
-            choice, accepted = self.panel_inputs.getItem(
-                self.window, tr('Project Component Origin…'),
-                tr('Select a component origin (world XYZ, mm).') + '\n'
-                + tr('Gold: component origin. Teal: point on the sketch.'),
-                list(labels), 0, False, on_current=highlight)
+            if batch:
+                dialog = ComponentOriginBatchDialog(choices, self.window, highlight, translate=tr, plane=plane)
+                try:
+                    accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
+                    keys, keep_link = dialog.checked_keys(), dialog.keep_link.isChecked()
+                    review_placement = keep_link and dialog.review_placement.isChecked()
+                finally:
+                    dialog.deleteLater()
+            else:
+                title = 'Project Component Origin…' if keep_link else 'Project Component Origin as Point…'
+                explanation = '' if keep_link else '\n' + tr('The point will not follow the source component.')
+                choice, accepted = self.panel_inputs.getItem(
+                    self.window, tr(title),
+                    tr('Select a component origin (world XYZ and sketch XY in mm).' if plane is not None
+                       else 'Select a component origin (world XYZ, mm).') + '\n'
+                    + tr('Gold: component origin. Teal: point on the sketch.') + explanation,
+                    list(labels), 0, False, on_current=lambda label: highlight(labels.get(label)))
+                keys = (labels[choice],) if choice in labels else ()
         finally:
             preview.close()
-        if not accepted or choice not in labels:
+        if not accepted or not keys:
             return False
-        if not current() or origin_choices(graph, key, active, detailed=True) != choices:
+        if not current() or selectable() != choices:
             self.report_status(tr('The selected component origin has changed.'))
             return False
-        source = labels[choice]
         try:
-            return manager.project_sketch_component_origin(source, *choices[source][1:3])
+            if batch:
+                reviewed = [(source, *choices[source][1:3]) for source in keys]
+                return manager.project_sketch_component_origins(reviewed, keep_link=keep_link,
+                                                                 review_placement=review_placement)
+            source, = keys
+            if keep_link:
+                return manager.project_sketch_component_origin(source, *choices[source][1:3])
+            return manager.project_sketch_component_origin(source, *choices[source][1:3], keep_link=False)
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))
             return False
 
 
     def start_sketch_surface_projection(self, *, intersection=False, repair_id=None, sketch_pair=False, face_pair=False):
+        from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
+        from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
+        from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
+        from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST
+        from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
+        from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
+        from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
+        from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_SECTION
         from UI.main.sketch_tool_settings import SketchModifierPanel
         from UI.model.project_to_surface import (
             AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
@@ -12762,7 +12926,11 @@ class LayoutManager:
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = (('BEZIER', 'BSPLINE') if original_mode in SPLINE_SPLINE_SECTION_MODES else section_types if face_pair else ('BEZIER', 'BSPLINE')
+                types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, CROSS_CYLINDER_SECTION) else
+                         ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
+                         ('TORUS', 'CYLINDER', 'CONE', 'SPHERE') if original_mode == TOROIDAL_ROUND_SECTION else
+                         ('CYLINDER', 'CONE', 'SPHERE') if original_mode == COAXIAL_ROUND_SECTION else
+                         ('BEZIER', 'BSPLINE') if original_mode in SPLINE_SPLINE_SECTION_MODES else section_types if face_pair else ('BEZIER', 'BSPLINE')
                          if original_mode in (*AFFINE_SPLINE_VECTOR_MODES, *EXACT_SPLINE_SECTION_MODES) else (kind,))
 
             def usable_sources(sketch):
@@ -12775,7 +12943,7 @@ class LayoutManager:
                 if original_mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
-                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
+                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
                              else ('ELLIPSE',) if original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',))
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in kinds]
                 if original_mode is not None and original_mode not in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *SKETCH_PAIR_MODES):
@@ -12848,7 +13016,7 @@ class LayoutManager:
                     for key in (source_id, target_id))
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
-                exact = exact_extruded = exact_both = None
+                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_conic = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -12875,7 +13043,68 @@ class LayoutManager:
                             exact_both.toggled.connect(lambda active, item=other: item.setEnabled(not active))
                     exact_both.toggled.connect(panel.refresh)
 
+                if original is None and 'CYLINDER' in first_types and 'CYLINDER' in second_types:
+                    exact_rails = QtWidgets.QCheckBox(tr('Exact rails of parallel cylinders'))
+                    exact_rails.setObjectName('sketchFacePairExactCylinderRails')
+                    exact_rails.setToolTip(tr('Keep the straight crossing branches clipped to both finite cylindrical faces.'))
+                    panel.form.addRow(exact_rails)
+                    exact_cross = QtWidgets.QCheckBox(tr('Exact ellipses of perpendicular cylinders'))
+                    exact_cross.setObjectName('sketchFacePairExactCrossCylinder')
+                    exact_cross.setToolTip(tr('Keep finite elliptical branches from crossing equal-radius cylinders with perpendicular axes.'))
+                    panel.form.addRow(exact_cross)
+                round_types = {'CYLINDER', 'CONE', 'SPHERE'}
+                if (original is None and first_types & round_types and second_types & round_types
+                        and (first_types | second_types) & {'CONE', 'SPHERE'}):
+                    exact_circular = QtWidgets.QCheckBox(tr('Exact circular sections of round faces'))
+                    exact_circular.setObjectName('sketchFacePairExactCoaxialRound')
+                    exact_circular.setToolTip(tr('Keep exact circles or arcs where supported round walls cross, regardless of sphere chart orientation.'))
+                    panel.form.addRow(exact_circular)
+
+                toroidal_types = round_types | {'TORUS'}
+                if (original is None and first_types & toroidal_types and second_types & toroidal_types
+                        and 'TORUS' in first_types | second_types):
+                    exact_toroidal = QtWidgets.QCheckBox(tr('Exact toroidal sections'))
+                    exact_toroidal.setObjectName('sketchFacePairExactToroidalRound')
+                    exact_toroidal.setToolTip(tr('Keep circular crossing sections of a ring torus and another coaxial round wall.'))
+                    panel.form.addRow(exact_toroidal)
+
+                conic_types = {'CYLINDER', 'EXTRUSION'}
+                if (original is None and first_types & conic_types and second_types & conic_types
+                        and 'EXTRUSION' in first_types | second_types):
+                    exact_conic = QtWidgets.QCheckBox(tr('Exact rails of parallel conic walls'))
+                    exact_conic.setObjectName('sketchFacePairExactConicRails')
+                    exact_conic.setToolTip(tr('Keep straight intersections of parallel circle and ellipse extrusions.'))
+                    panel.form.addRow(exact_conic)
+
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_conic)
+                                 if item is not None)
+                prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
+
+                def sync_round_choices(*_, changed_analytic=False):
+                    for choice in analytic:
+                        choice.setEnabled(choice.isChecked() or not any(
+                            other is not choice and other.isChecked() for other in (*analytic, *prior)))
+                    if changed_analytic:
+                        for item in prior:
+                            item.setEnabled(not any(choice.isChecked() for choice in analytic))
+
+                for item in analytic:
+                    item.toggled.connect(lambda _on: sync_round_choices(changed_analytic=True))
+                    item.toggled.connect(panel.refresh)
+                for item in prior:
+                    item.toggled.connect(sync_round_choices)
+
                 def settings():
+                    if original_mode == CYLINDER_RAIL_SECTION or exact_rails is not None and exact_rails.isChecked():
+                        return CYLINDER_RAIL_SECTION, None
+                    if original_mode == COAXIAL_ROUND_SECTION or exact_circular is not None and exact_circular.isChecked():
+                        return COAXIAL_ROUND_SECTION, None
+                    if original_mode == TOROIDAL_ROUND_SECTION or exact_toroidal is not None and exact_toroidal.isChecked():
+                        return TOROIDAL_ROUND_SECTION, None
+                    if original_mode == CROSS_CYLINDER_SECTION or exact_cross is not None and exact_cross.isChecked():
+                        return CROSS_CYLINDER_SECTION, None
+                    if original_mode == CONIC_RAIL_SECTION or exact_conic is not None and exact_conic.isChecked():
+                        return CONIC_RAIL_SECTION, None
                     if original_mode in SPLINE_SPLINE_SECTION_MODES or exact_both is not None and exact_both.isChecked():
                         return 'intersection_exact_spline_spline', None
                     if (original_mode in EXACT_STATION_EXTRUDED_MODES

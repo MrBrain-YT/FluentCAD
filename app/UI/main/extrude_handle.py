@@ -6,7 +6,7 @@ import vtk
 from PySide6 import QtCore, QtWidgets
 from shiboken6 import isValid
 
-from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, plane_axes, plane_quad, pointer_on_plane
+from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, ScreenPlaneDrag, plane_axes, plane_quad, pointer_on_plane
 from UI.main.move_ring_layout import move_ring_layout
 from UI.model.incremental_move import incremented_value
 
@@ -498,7 +498,9 @@ class ExtrudeHandle:
 
 class MoveAxisHandles:
     """Native arrows and plane handles in a fixed orthonormal translation frame."""
-    def __init__(self, dialog, *, basis=None):
+    def __init__(self, dialog, *, basis=None, screen_grip=False):
+        self.screen_grip = screen_grip
+        self.screen_drag = None
         self.basis = self._validated_basis(basis)
         self.dialog, self.plotter = dialog, dialog.manager.plotter
         self.widgets, self.representations = {}, {}
@@ -541,7 +543,7 @@ class MoveAxisHandles:
 
     def set_basis(self, basis):
         self.basis = self._validated_basis(basis)
-        self.drag_start = self.plane_drag = None
+        self.drag_start = self.plane_drag = self.screen_drag = None
         if self.hit_filter is not None:
             self.hit_filter.active = None
         self._pointer_position = None
@@ -562,6 +564,8 @@ class MoveAxisHandles:
                 self.hit_filter.segments[axis] = (point - direction * length * .43, point)
         self.plane_center = center
         update_ring_knob(self.plotter, 'move_pivot_center', center, foreground=True)
+        if self.screen_grip and self.hit_filter is not None:
+            self.hit_filter.grips['screen'] = (center, 8.)
         if self.plane_quads is not None:
             self.hit_filter.quads.clear()
             camera = self.plotter.camera
@@ -581,6 +585,15 @@ class MoveAxisHandles:
             self.plotter.render()
 
     def start_drag(self, axis):
+        if axis == 'screen':
+            if not self.screen_grip or self.plane_center is None:
+                return False
+            gesture = ScreenPlaneDrag.begin(self.plotter.renderer, cursor_position(self), self.plane_center)
+            if gesture is None:
+                return False
+            translation, _, pivot, _ = self.dialog._move_values()
+            self.screen_drag = gesture, np.asarray(translation), pivot, self.dialog.move_target_indices()
+            return True
         if axis in MOVE_PLANES:
             first, second = plane_axes(axis)
             normal = np.cross(self.basis[first], self.basis[second])
@@ -597,6 +610,18 @@ class MoveAxisHandles:
                            self.dialog.controls['d' + axis].value(), axis_drag_projection(self.plotter, point, direction))
 
     def drag(self, axis):
+        if axis == 'screen':
+            if self.screen_drag is None:
+                return
+            gesture, initial, pivot, indices = self.screen_drag
+            if (indices != self.dialog.move_target_indices() or pivot != self.dialog._move_values()[2]):
+                self.screen_drag = None
+                return
+            settings = getattr(self.dialog.manager, 'move_increments', None)
+            delta = gesture.displacement(self.plotter.renderer, cursor_position(self), settings)
+            if delta is not None:
+                self.dialog.set_screen_grip_translation(initial + delta)
+            return
         if axis in MOVE_PLANES:
             if self.plane_drag is None or self.plane_drag[0] != axis:
                 return
@@ -614,7 +639,7 @@ class MoveAxisHandles:
         apply_handle_drag(self, self.dialog.controls['d' + axis], initial, delta)
 
     def end_drag(self):
-        self.drag_start = self.plane_drag = None
+        self.drag_start = self.plane_drag = self.screen_drag = None
         if self.move_preview_managed:
             self.dialog.finish_move_drag()
         else:

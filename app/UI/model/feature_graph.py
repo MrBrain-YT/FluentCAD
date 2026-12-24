@@ -734,10 +734,17 @@ class FeatureGraph:
 
     def with_dimension_placement(self, feature_id, index, placement):
         """Copy display metadata; placement is not an input to any solved result."""
-        from UI.model.sketch_dimensions import DIMENSION_NAMES
         xy = tuple(map(float, placement))
         if len(xy) != 2 or not all(math.isfinite(value) for value in xy):
             raise ValueError('Dimension placement needs two finite coordinates.')
+        return self._with_dimension_presentation(feature_id, index, lambda entry: entry.update(placement=list(xy)))
+
+    def with_radial_reference_display(self, feature_id, index):
+        from UI.model.sketch_dimensions import toggle_radial_reference_display
+        return self._with_dimension_presentation(feature_id, index, toggle_radial_reference_display)
+
+    def _with_dimension_presentation(self, feature_id, index, edit):
+        from UI.model.sketch_dimensions import DIMENSION_NAMES
         feature = next((item for item in self._features if item.id == feature_id), None)
         if feature is None or feature.kind != 'planar_sketch':
             raise ValueError('Choose an active sketch dimension.')
@@ -745,7 +752,7 @@ class FeatureGraph:
         constraints = params.get('constraints', [])
         if not 0 <= index < len(constraints) or constraints[index]['kind'] not in DIMENSION_NAMES:
             raise ValueError('Choose an active sketch dimension.')
-        constraints[index]['placement'] = list(xy)
+        edit(constraints[index])
         candidate = copy(self)
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
@@ -2193,11 +2200,18 @@ class FeatureGraph:
                             linked.append(geometry)
                             continue
                         if link['kind'] == 'component_origin':
-                            from UI.model.sketch_component_origin import rebuild_origin_link
-                            geometry = rebuild_origin_link(link, features[:index], results, source,
-                                                           body_names=body_names,
-                                                           target_occurrence=scope[1] if scope else None)
-                            link['fallback'] = freeze_sketch_geometry(geometry, source)
+                            from UI.model.sketch_component_origin import (
+                                OriginPlacementReview, cached_origin_point, rebuild_origin_link,
+                            )
+                            try:
+                                geometry = rebuild_origin_link(link, features[:index], results, source,
+                                                               body_names=body_names,
+                                                               target_occurrence=scope[1] if scope else None)
+                            except OriginPlacementReview as exc:
+                                geometry = cached_origin_point(link, source)
+                                link_issues.setdefault(feature.id, {})[link['id']] = str(exc)
+                            else:
+                                link['fallback'] = freeze_sketch_geometry(geometry, source)
                             linked.append(geometry)
                             continue
                         if link['kind'] == 'sketch_curve' and (prefixes := getattr(
@@ -3668,15 +3682,21 @@ class FeatureGraph:
                             WEIGHTED_SPLINE_SPLIT,
                         )
                         from UI.model.split_face_round_curves import (
-                            CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT,
+                            CLOSEST_ROUND_CURVES_SPLIT, EQUATORIAL_SPLINE_SPLIT, MERIDIAN_SPLINE_SPLIT, CENTRAL_CONIC_SPHERE_SPLIT,
                         )
+                        from UI.model.split_face_spherical_conic_trim import TRIMMED_CONIC_SPHERE_SPLIT
+                        from UI.model.split_face_projected_edges import PLANAR_NATIVE_CONIC_SPLIT
+                        from UI.model.split_face_complete_surface import COMPLETE_SURFACE_SPLIT
+
                         projected_options = (
                             EXTENDED_ROUND_SPLIT, CLIP_PLANAR_SPLIT, CLIP_AXIAL_SPLIT, CLOSEST_ROUND_CURVES_SPLIT,
                             GENERATED_VECTOR_SPLIT, GENERATED_CLOSEST_SPLIT, SPLINE_ISO_SPLIT, RATIONAL_SPLINE_SPLIT,
-                            MERIDIAN_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT,
+                            MERIDIAN_SPLINE_SPLIT, EQUATORIAL_SPLINE_SPLIT, WEIGHTED_SPLINE_SPLIT, CENTRAL_CONIC_SPHERE_SPLIT,
+                            TRIMMED_CONIC_SPHERE_SPLIT, PLANAR_NATIVE_CONIC_SPLIT,
                         )
                         if (any(key in args and args[key] is not True
-                                for key in ('split_projected_edges', 'split_reverse_vector', CONE_VECTOR_SPLIT, *projected_options))
+                                for key in ('split_projected_edges', 'split_reverse_vector', CONE_VECTOR_SPLIT,
+                                            COMPLETE_SURFACE_SPLIT, *projected_options))
                                 or any(key in args for key in projected_options) and not args.get('split_projected_edges')
                                 or CONIC_SPLINE_SPLIT in args and args[CONIC_SPLINE_SPLIT] not in CONIC_SPLINE_CHARTS
                                 or CURVES_SPLINE_OPENINGS_SPLIT in args
@@ -3699,6 +3719,10 @@ class FeatureGraph:
                                                spline_iso_vector=args.get(SPLINE_ISO_SPLIT,False),
                                                meridian_splines=args.get(MERIDIAN_SPLINE_SPLIT, False),
                                                equatorial_splines=args.get(EQUATORIAL_SPLINE_SPLIT, False),
+                                               central_conic_sphere=args.get(CENTRAL_CONIC_SPHERE_SPLIT, False),
+                                               trimmed_conic_sphere=args.get(TRIMMED_CONIC_SPHERE_SPLIT, False),
+                                               native_planar_conics=args.get(PLANAR_NATIVE_CONIC_SPLIT, False),
+                                               complete_surface_sections=args.get(COMPLETE_SURFACE_SPLIT, False),
                                                rational_spline_vector=args.get(RATIONAL_SPLINE_SPLIT, False),
                                                weighted_spline_vector=args.get(WEIGHTED_SPLINE_SPLIT, False),
                                                conic_spline_chart=args.get(CONIC_SPLINE_SPLIT),

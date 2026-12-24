@@ -1,7 +1,7 @@
 """List of actual unresolved projections in the sketch being edited."""
 from PySide6 import QtCore, QtWidgets
 
-from UI.model.sketch_lost_projections import MAX_RELINK_BATCH, can_repair_projection_directions
+from UI.model.sketch_lost_projections import MAX_RELINK_BATCH, can_repair_projection_directions, can_review_origin_group
 
 
 class LostProjectionDialog(QtWidgets.QDialog):
@@ -22,7 +22,7 @@ class LostProjectionDialog(QtWidgets.QDialog):
         table.setAccessibleName(translate('Unresolved sketch projections'))
         for i, row in enumerate(rows, 1):
             kinds = {'edge': 'Edge', 'vertex': 'Vertex', 'sketch_curve': 'Sketch curve',
-                     'face': 'Face', 'body': 'Body silhouette'}
+                     'face': 'Face', 'body': 'Body silhouette', 'component_origin': 'Component origin'}
             kind = 'Surface projection' if row.surface_projection else kinds.get(row.kind, row.kind)
             item = QtWidgets.QTreeWidgetItem([f'{i}. {translate(kind)}', row.source_name])
             item.setData(0, QtCore.Qt.UserRole, row.identifier)
@@ -63,7 +63,8 @@ class LostProjectionDialog(QtWidgets.QDialog):
         rows = [self._rows[identifier] for identifier in ids]
         self.remove.setEnabled(bool(rows))
         self.relink.setEnabled(len(rows) == 1 and rows[0].can_relink)
-        self.relink_group.setEnabled(2 <= len(rows) <= MAX_RELINK_BATCH
+        origin_group = can_review_origin_group(rows)
+        self.relink_group.setEnabled(origin_group or 2 <= len(rows) <= MAX_RELINK_BATCH
                                      and all(row.can_group_relink for row in rows))
         self.repair_direction.setEnabled(can_repair_projection_directions(rows))
         self.break_link.setEnabled(bool(rows) and all(row.can_break for row in rows))
@@ -72,6 +73,8 @@ class LostProjectionDialog(QtWidgets.QDialog):
             message = tr(row.issue)
             if self.repair_direction.isEnabled():
                 message += '\n' + tr('Repair the direction without changing the source curve or target face.')
+            elif row.kind == 'component_origin' and row.can_relink:
+                message += '\n' + tr('Relink reviews the new placement of the same occurrence.')
             elif not row.can_relink:
                 message += '\n' + tr('Relink supports compatible edges, vertices, sketch curves, planar faces, and intersection groups.')
             if not row.can_break:
@@ -80,6 +83,8 @@ class LostProjectionDialog(QtWidgets.QDialog):
             message = tr('Selected projections: {count}.').format(count=len(rows))
             if self.repair_direction.isEnabled():
                 message += ' ' + tr('All selected projections share a missing direction.')
+            elif origin_group:
+                message += ' ' + tr('Compare the new placement of every selected component origin.')
             elif self.relink_group.isEnabled():
                 message += ' ' + tr('Relink the group to review all replacements together.')
             elif len(rows) > MAX_RELINK_BATCH:

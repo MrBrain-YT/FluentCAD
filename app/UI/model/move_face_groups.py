@@ -26,7 +26,19 @@ class FaceMotion:
     pivot: tuple[float, ...]
 
 
+def valid_motion_record(row, *, axial=False):
+    from UI.model.move_axial_caps import CAP_NORMAL_DISTANCE
+
+    return isinstance(row, dict) and (
+        axial and set(row) == {'target_faces', CAP_NORMAL_DISTANCE}
+        and type(row[CAP_NORMAL_DISTANCE]) in (int, float, str)
+        or set(row) == {'target_faces', *MOTION_VECTORS}
+        and all(isinstance(row[key], list) and len(row[key]) == 3 for key in MOTION_VECTORS))
+
+
 def move_group_records(parameters):
+    from UI.model.move_axial_caps import MOVE_AXIAL_CAPS
+    from UI.model.move_mixed_ends import END_PLANE_MOVE_MODES
     from UI.model.prismatic_side_walls import PRISMATIC_SIDE_WALLS
 
     from UI.model.move_blind_pockets import MOVE_BLIND_POCKET_GROUPS
@@ -37,16 +49,15 @@ def move_group_records(parameters):
     from UI.model.offset_tapered_passages import TAPERED_PASSAGE_STOCK_MOVE
 
     modifiers = {MOVE_OPENING_GROUPS, MOVE_BLIND_POCKET_GROUPS, MOVE_CURVED_BLIND_GROUPS,
-                 MOVE_NATIVE_THROUGH_GROUPS, TAPERED_PASSAGE_STOCK_MOVE, PRISMATIC_SIDE_WALLS}.intersection(parameters)
+                 MOVE_NATIVE_THROUGH_GROUPS, TAPERED_PASSAGE_STOCK_MOVE, PRISMATIC_SIDE_WALLS,
+                 MOVE_AXIAL_CAPS, *END_PLANE_MOVE_MODES}.intersection(parameters)
     allowed = {NATIVE_THROUGH_ROTATION, NATIVE_THROUGH_CURVED_MOVE}.intersection(parameters)
     if allowed and (MOVE_NATIVE_THROUGH_GROUPS not in modifiers or any(parameters[key] is not True for key in allowed)):
         raise ValueError('Invalid native passage group motion settings.')
     rows = parameters.get(MOVE_FACE_GROUPS)
     if (set(parameters) != {MOVE_FACE_GROUPS,*modifiers,*allowed} or len(modifiers) > 1
             or any(parameters[mode] is not True for mode in modifiers) or not isinstance(rows, list) or not 2 <= len(rows) <= MAX_MOVE_GROUPS
-            or any(not isinstance(row, dict) or set(row) != {'target_faces', *MOTION_VECTORS}
-                   or any(not isinstance(row[key], list) or len(row[key]) != 3 for key in MOTION_VECTORS)
-                   for row in rows)):
+            or any(not valid_motion_record(row, axial=MOVE_AXIAL_CAPS in modifiers) for row in rows)):
         raise ValueError(f'Choose two to {MAX_MOVE_GROUPS} complete Move Faces groups.')
     return rows
 

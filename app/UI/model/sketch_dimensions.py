@@ -38,6 +38,35 @@ RADIAL_COUNTERPART = {
     'radius': 'diameter', 'diameter': 'radius',
     'arc_radius': 'arc_diameter', 'arc_diameter': 'arc_radius',
 }
+RADIAL_REFERENCE_DISPLAY = 'radial_reference_display'
+RADIAL_REFERENCE_DISPLAY_ARCHIVE = 600
+
+
+def radial_display_kind(constraint):
+    return constraint.get(RADIAL_REFERENCE_DISPLAY, constraint['kind'])
+
+
+def validate_radial_reference_display(constraint):
+    if RADIAL_REFERENCE_DISPLAY not in constraint:
+        return
+    kind = constraint['kind']
+    if (constraint.get('driven') is not True or not constraint.get('parameter_name')
+            or kind not in RADIAL_COUNTERPART
+            or constraint[RADIAL_REFERENCE_DISPLAY] != RADIAL_COUNTERPART[kind]):
+        raise ValueError('Only a named radial reference can display the opposite radius or diameter.')
+
+
+def toggle_radial_reference_display(constraint):
+    counterpart = RADIAL_COUNTERPART.get(constraint['kind'])
+    if counterpart is None or constraint.get('driven') is not True or not constraint.get('parameter_name'):
+        raise ValueError('Select a named radius or diameter reference.')
+    if RADIAL_REFERENCE_DISPLAY in constraint:
+        validate_radial_reference_display(constraint)
+        constraint.pop(RADIAL_REFERENCE_DISPLAY)
+    else:
+        constraint[RADIAL_REFERENCE_DISPLAY] = counterpart
+
+
 SLOT_DIMENSIONS = {'slot_width', 'slot_length'}
 ANGULAR_DIMENSIONS = {'angle', 'line_angle', 'arc_sweep'}
 
@@ -442,9 +471,10 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
         delta = anchor - center
         length = np.linalg.norm(delta)
         direction = delta / length if length > 1e-9 else np.array([1., 0.])
-        start = center - radius * direction if SCALE[kind] == 2 else center
+        presentation = radial_display_kind(constraint)
+        start = center - radius * direction if SCALE[presentation] == 2 else center
         paths = [(start, center + radius * direction, anchor)]
-        prefix, suffix = ('⌀' if SCALE[kind] == 2 else 'R'), ''
+        prefix, suffix = ('⌀' if SCALE[presentation] == 2 else 'R'), ''
     else:
         if kind == 'arc_sweep':
             start_point, end_point, through = (state.points[name] for name in refs[0])
@@ -483,19 +513,23 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
         value /= LENGTH_UNITS[unit]
         if unit != 'mm':
             suffix = f' {unit}'
-    if precision is None:
-        formatted = f'{value:.7g}'
-    else:
+    def number_label(number):
+        if precision is None:
+            return f'{number:.7g}'
         places = precision[int(kind in ANGULAR_DIMENSIONS)]
-        if abs(value) < .5 * 10 ** -places:
-            value = 0.
-        formatted = f'{value:.{places}f}'
-        if places:
-            formatted = formatted.rstrip('0').rstrip('.')
-    label = f'{prefix}{formatted}{suffix}'
-    if driven:
-        name = constraint.get('parameter_name')
-        label = f'({name} = {label})' if name else f'({label})'
+        formatted = f'{0. if abs(number) < .5 * 10 ** -places else number:.{places}f}'
+        return formatted.rstrip('0').rstrip('.') if places else formatted
+
+    named = constraint.get('parameter_name')
+    if RADIAL_REFERENCE_DISPLAY in constraint:
+        validate_radial_reference_display(constraint)
+        shown = SCALE[radial_display_kind(constraint)] / SCALE[kind] * value
+        exported_prefix = '⌀' if SCALE[kind] == 2 else 'R'
+        label = f'({prefix}{number_label(shown)}{suffix} · {named} = {exported_prefix}{number_label(value)}{suffix})'
+    else:
+        label = f'{prefix}{number_label(value)}{suffix}'
+        if driven:
+            label = f'({named} = {label})' if named else f'({label})'
     return anchor, paths, label
 
 
@@ -513,6 +547,13 @@ def convert_radial_dimension(graph, feature_id, index):
         # A named reference may drive a later feature. Do not silently double
         # or halve the geometric value that feature consumes.
         raise ValueError('Clear the reference parameter name before switching Radius or Diameter.')
+    if original.get('driven') is True:
+        # An unnamed reference contributes no equation and exports no scalar.
+        # Keep the legacy serialized counterpart and refresh its stored measure
+        # from solved geometry, not from the old reference's possibly stale value.
+        state = graph.results[feature_id].constraint_status
+        value = measure_dimension({**original, 'kind': kind}, state)
+        return graph._with_dimension_presentation(feature_id, index, lambda entry: entry.update(kind=kind, value=value))
     value = original['value']
     factor = SCALE[kind] / SCALE[original['kind']]
     if isinstance(value, str):
@@ -521,6 +562,48 @@ def convert_radial_dimension(graph, feature_id, index):
         expression = str(float(value) * factor)
     return update_sketch_dimension(graph, feature_id, {**original, 'kind': kind},
                                    expression, index)
+
+
+def radial_switch_preserves_scene(graph, candidate, feature_id, index):
+    """Certify that a conversion only needs to refresh the selected annotation."""
+    before, after = graph.results[feature_id], candidate.results[feature_id]
+    if before is after:  # Display-only change; the solved sketch is shared.
+        return True
+    original = graph.feature_step(feature_id).parameters
+    replacement = candidate.feature_step(feature_id).parameters
+    # Keep a full refresh for sketches with generated/linked geometry or any
+    # solver retargeting that rewrites the authored geometry (e.g. joint seeds).
+    if set(original) - {'points', 'entities', 'constraints'} or original.keys() != replacement.keys():
+        return False
+    if any(entity['type'] not in ('point', 'line', 'circle', 'arc') for entity in original['entities']):
+        return False
+    if any(original[key] != replacement[key] for key in original if key != 'constraints'):
+        return False
+    old_constraints, new_constraints = original['constraints'], replacement['constraints']
+    if (len(old_constraints) != len(new_constraints)
+            or any(a != b for i, (a, b) in enumerate(zip(old_constraints, new_constraints)) if i != index)):
+        return False
+    old_entry, new_entry = old_constraints[index], new_constraints[index]
+    if (RADIAL_COUNTERPART.get(old_entry['kind']) != new_entry['kind']
+            or {k: v for k, v in old_entry.items() if k not in ('kind', 'value')}
+            != {k: v for k, v in new_entry.items() if k not in ('kind', 'value')}):
+        return False
+    if graph.values_for(feature_id) != candidate.values_for(feature_id):
+        return False
+    if any(tuple(getattr(before.plane, axis)) != tuple(getattr(after.plane, axis))
+           for axis in ('origin', 'x_dir', 'y_dir', 'z_dir')):
+        return False
+    old, new = before.constraint_status, after.constraint_status
+    if old is None or new is None:
+        return False
+    if any(getattr(old, name) != getattr(new, name) for name in
+           ('radii', 'degrees_of_freedom', 'status', 'redundant', 'movable_points', 'movable_radii')):
+        return False
+    # Deliberately exact: a small but real change in solved geometry must
+    # update curve pickers, point actors and all dependent dimension labels.
+    return old.points.keys() == new.points.keys() and all(
+        np.array_equal(old.points[key], new.points[key]) for key in old.points
+    )
 
 
 def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, driven=None, parameter_name=None):
@@ -578,6 +661,8 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
                 entity['radius'] = state.radii[circle_radius_name(entity_index)]
     if not driven:
         entry.pop('parameter_name', None)
+    if not entry.get('parameter_name'):
+        entry.pop(RADIAL_REFERENCE_DISPLAY, None)
     if index is None:
         constraints.append(entry)
     else:

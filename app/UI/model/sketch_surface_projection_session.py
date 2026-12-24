@@ -7,6 +7,14 @@ import build123d as cad
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.exact_spline_plane_section import roles_can_pair, section_support_role, section_support_roles
 from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
+from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
+from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
+from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST
+from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
+from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
+from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
+from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_SECTION
 from UI.model.exact_affine_sketch_section import (
     EXACT_COMPOSED_EXTRUDED_SECTION, EXACT_COMPOSED_SKETCH_SECTION, EXACT_NATIVE_CHART_EXTRUDED_SECTION,
     EXACT_REDUCED_EXTRUDED_SECTION, EXACT_REDUCED_SKETCH_SECTION,
@@ -59,6 +67,7 @@ class SectionPreviewRow:
     source_number: int | None = None
     target_name: str = ''
     face_number: int | None = None
+    analytic_role: str | None = None
 
 
 def ordered_opening_roles(roles):
@@ -88,7 +97,7 @@ def available_projection_curves(sketch, mode=None):
         curves = {name: edge for name, edge in curves.items()
                       if allowed_affine_spline_source(mode, edge)}
     if mode in CIRCULAR_CLOSEST_MODES:
-        curve_types = ('CIRCLE','ELLIPSE') if mode in (ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
+        curve_types = ('CIRCLE','ELLIPSE') if mode in (CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
             'ELLIPSE',) if mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name in curve_types}
     if mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
@@ -540,6 +549,11 @@ class SketchSurfaceProjectionSession:
                 self.target_id, graph.results[self.target_id], graph.body_names.get(self.target_id), face,
                 link_id=self.repair_id, exact_spline=mode == 'intersection_exact_spline_pair',
                 exact_extruded=mode == 'intersection_exact_extruded_pair',
+                exact_cylinder=mode == CYLINDER_RAIL_SECTION,
+                exact_coaxial=mode == COAXIAL_ROUND_SECTION,
+                exact_toroidal=mode == TOROIDAL_ROUND_SECTION,
+                exact_cross=mode == CROSS_CYLINDER_SECTION,
+                exact_conic=mode == CONIC_RAIL_SECTION,
                 preserve_exact_extruded=self.original_mode if self.original_mode in EXACT_STATION_EXTRUDED_MODES else None,
                 exact_spline_spline=mode in SPLINE_SPLINE_SECTION_MODES,
                 preserve_spline_spline=self.original_mode if self.original_mode in SPLINE_SPLINE_SECTION_MODES else None,
@@ -571,6 +585,9 @@ class SketchSurfaceProjectionSession:
             preserve_piecewise_cylinder=self.original_mode == PIECEWISE_CYLINDER_CLOSEST,
             preserve_piecewise_cone=self.original_mode == PIECEWISE_CONE_CLOSEST,
             preserve_piecewise_sphere=self.original_mode == PIECEWISE_SPHERE_CLOSEST,
+            preserve_central_sphere_conic=self.original_mode == CENTRAL_CONIC_SPHERE_CLOSEST,
+            preserve_sphere_sector_conic=self.original_mode == CONIC_SPHERE_SECTOR_CLOSEST,
+            preserve_sphere_band_conic=self.original_mode == CONIC_SPHERE_BAND_CLOSEST,
             preserve_piecewise_torus=self.original_mode == PIECEWISE_TORUS_CLOSEST,
             preserve_piecewise_torus_arc=self.original_mode == PIECEWISE_TORUS_ARC_CLOSEST,
             preserve_eccentric=self.original_mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
@@ -716,7 +733,7 @@ class SketchSurfaceProjectionSession:
                             color = colors.get(roles[piece_index], color)
                         actor = manager.draw_sketch_edge(edge, color, 5, pickable=False)
                         self.preview.append(actor)
-                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                             circular_results.append(edge)
                             if self.closest_guides:
                                 self._closest_guides(self.lines[source], edge)
@@ -745,7 +762,10 @@ class SketchSurfaceProjectionSession:
                                                           len(group), sum(length for _, length, _ in group),
                                                           certificate.get('nesting_depth'), details,
                                                           source_number+1 if self.multiple_sources else None,
-                                                          target_label, face_index+1 if target_label else None))
+                                                          target_label, face_index+1 if target_label else None,
+                                                          roles[branch-1] if link['direction_mode'] in
+                                                          (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION,
+                                                           TOROIDAL_ROUND_SECTION, CROSS_CYLINDER_SECTION, CONIC_RAIL_SECTION) else None))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:

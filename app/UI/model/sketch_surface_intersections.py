@@ -8,7 +8,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
-from OCP.Geom import Geom_Ellipse, Geom_TrimmedCurve
+from OCP.Geom import Geom_Circle, Geom_Ellipse, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.GeomConvert import GeomConvert
 from OCP.gp import gp_Ax2, gp_Dir
@@ -136,18 +136,23 @@ def _bounds_of_cut(face, frame):
     return lo - margin, hi + margin
 
 
-def _affine_ellipse(edge, mapped):
+def _affine_ellipse(edge, mapped, *, analytic_conic=False):
     adaptor = BRepAdaptor_Curve(edge.wrapped)
-    ellipse = adaptor.Ellipse()
-    center = cad.Vector(ellipse.Location().Coord())
-    position = ellipse.Position()
-    a = cad.Vector(position.XDirection().Coord()) * ellipse.MajorRadius()
-    b = cad.Vector(position.YDirection().Coord()) * ellipse.MinorRadius()
+    if edge.geom_type == cad.GeomType.CIRCLE and analytic_conic:
+        curve = adaptor.Circle()
+        source_major = source_minor = curve.Radius()
+    else:
+        curve = adaptor.Ellipse()
+        source_major, source_minor = curve.MajorRadius(), curve.MinorRadius()
+    center = cad.Vector(curve.Location().Coord())
+    position = curve.Position()
+    a = cad.Vector(position.XDirection().Coord()) * source_major
+    b = cad.Vector(position.YDirection().Coord()) * source_minor
     mapped_center = mapped(center)
     matrix = np.column_stack((tuple(mapped(center + a) - mapped_center), tuple(mapped(center + b) - mapped_center)))
     axes, radii, _ = np.linalg.svd(matrix, full_matrices=False)
     major, minor = map(float, radii)
-    if minor <= _MIN_LENGTH or major > _MAX_SPAN:
+    if not math.isfinite(minor) or not math.isfinite(major) or minor <= _MIN_LENGTH or major > _MAX_SPAN:
         raise ValueError('The projected ellipse is collapsed or exceeds the supported range.')
     x, y = (cad.Vector(tuple(axes[:, i])) for i in range(2))
     p = edge.position_at(0.)
@@ -158,16 +163,32 @@ def _affine_ellipse(edge, mapped):
     normal = x.cross(y).normalized()
     start = math.atan2(start_radius.dot(y)/minor, start_radius.dot(x)/major) % math.tau
     length = math.tau if edge.is_closed else adaptor.LastParameter() - adaptor.FirstParameter()
-    native = Geom_Ellipse(gp_Ax2(mapped_center.to_pnt(), gp_Dir(*normal), gp_Dir(*x)), major, minor)
+    frame = gp_Ax2(mapped_center.to_pnt(), gp_Dir(*normal), gp_Dir(*x))
+    if analytic_conic and major-minor <= max(32.*math.ulp(major), 1.e-12*major):
+        native = Geom_Circle(frame, (major+minor)*.5)
+    else:
+        native = Geom_Ellipse(frame, major, minor)
+    if analytic_conic:
+        sign = 1. if edge.is_forward else -1.
+        parameter = adaptor.FirstParameter() if edge.is_forward else adaptor.LastParameter()
+        # Verify the authored station and two interior angular fractions
+        # on the kernel support, not equal normalized arc lengths.
+        for fraction in (0., .23, .62, 1.):
+            old = cad.Vector(adaptor.Value(parameter+sign*fraction*length).Coord())
+            new = cad.Vector(native.Value(start+fraction*length).Coord())
+            if (new-mapped(old)).length > _MAX_TOLERANCE:
+                raise ValueError('The projected conic did not preserve its directed native trim.')
     return make_curve_edge(native, start, start+length)
 
 
 def project_curve_to_plane(edge, source_normal, face, direction, *, forward=False, clip=False, all_pieces=False,
-                           preserve_ellipse=False):
+                           preserve_ellipse=False, analytic_conic=False):
     """Apply one affine map to an entire edge, preserving its rational geometry."""
     if face.geom_type != cad.GeomType.PLANE:
         raise ValueError('Choose a planar target face.')
     _check_face(face)
+    if analytic_conic and edge.geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE):
+        raise ValueError('Exact planar conic cuts require a line, circle or ellipse.')
     source = _source_frame(edge, source_normal)
     normal = face.normal_at().normalized()
     target = cad.Plane(origin=face.center(), z_dir=normal)
@@ -194,8 +215,8 @@ def project_curve_to_plane(edge, source_normal, face, direction, *, forward=Fals
     elif abs(abs(source.z_dir.dot(normal)) - 1.) <= 1.e-14 and source.z_dir.cross(normal).length <= 1.e-10:
         start = edge.position_at(0.)
         result = edge.moved(cad.Pos(*tuple(mapped(start) - start)))
-    elif preserve_ellipse and edge.geom_type == cad.GeomType.ELLIPSE:
-        result = _affine_ellipse(edge, mapped)
+    elif analytic_conic or preserve_ellipse and edge.geom_type == cad.GeomType.ELLIPSE:
+        result = _affine_ellipse(edge, mapped, analytic_conic=analytic_conic)
     else:
         curve, first, last = _native_control_curve(edge)
         # Affine images of a rational curve use the mapped poles with
@@ -217,6 +238,8 @@ def project_curve_to_plane(edge, source_normal, face, direction, *, forward=Fals
     if not common.IsDone() or common.Shape().IsNull():
         raise ValueError('Could not verify the projection on the trimmed planar face.')
     pieces = cad.Compound(common.Shape()).edges()
+    if analytic_conic and any(piece.geom_type != result.geom_type for piece in pieces):
+        raise ValueError('Clipping did not preserve the analytic planar cut type.')
     if all_pieces:
         if not clip:
             raise ValueError('Collecting intersection pieces requires clipping to a trimmed face.')
