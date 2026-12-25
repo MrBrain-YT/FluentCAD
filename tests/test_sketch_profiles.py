@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pyvista as pv
 from build123d import extrude, Box, Cylinder, Sphere, Face, Plane, Align, Pos, Rot, import_step, import_stl
 from unittest.mock import Mock, patch
 
@@ -94,7 +95,7 @@ class GridAndShapesTest(unittest.TestCase):
                 self.actors.pop(name, None)
 
             def add_mesh(self, mesh, **kwargs):
-                actor = SimpleNamespace(mapper=SimpleNamespace(dataset=mesh))
+                actor = pv.Actor(mapper=pv.DataSetMapper(dataset=mesh))
                 self.actors[kwargs['name']] = actor
                 return actor
 
@@ -109,6 +110,7 @@ class GridAndShapesTest(unittest.TestCase):
             manager.plotter.camera.parallel_scale = scale
             manager.update_grid_lod()
             self.assertEqual(manager.grid_step, 1.)
+            self.assertTrue(manager.plotter.actors['sketch_grid'].GetUseBounds())
             local = np.array([manager.get_local_pos_in_sketch(p) for p in manager.plotter.mesh.points])
             self.assertTrue(np.allclose(local, np.round(local)))
             point, _ = manager.get_snapped_pos(np.array([4.03, 6.02, 4.]))
