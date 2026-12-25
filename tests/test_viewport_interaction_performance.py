@@ -11,6 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 import numpy as np
+import pyvista as pv
 from PySide6 import QtCore, QtGui, QtWidgets
 import vtk
 
@@ -213,7 +214,7 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         plotter = manager.plotter = SimpleNamespace(camera=camera, actors=actors, render=Mock())
 
         def add(grid, **options):
-            actor = SimpleNamespace(mapper=SimpleNamespace(dataset=grid))
+            actor = pv.Actor(mapper=pv.DataSetMapper(dataset=grid))
             actors[options['name']] = actor
             return actor
 
@@ -234,6 +235,7 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         manager.update_grid_lod(render=False)
         self.assertIs(actors['sketch_grid'], actor)
         self.assertIsNot(actor.mapper.dataset, initial)
+        self.assertTrue(actor.GetUseBounds())
         plotter.add_mesh.assert_called_once()
         plotter.render.assert_not_called()
         manager.set_grid_visible(False)
