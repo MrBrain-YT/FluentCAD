@@ -9,7 +9,11 @@ TESTS_PER_PROCESS = 24
 # These modules enter real nested Qt event loops. Depending on the preceding
 # VTK scene tests and native runtime, that can abort inside the allocator.
 # Run every test in these modules in a fresh process, still failing on error.
-ISOLATED_NATIVE_MODULES = frozenset({'test_sketch_text_selection', 'test_sketch_redefine_plane'})
+ISOLATED_NATIVE_MODULES = frozenset({
+    'test_sketch_origin_projection_preview',
+    'test_sketch_redefine_plane',
+    'test_sketch_text_selection',
+})
 
 
 def test_cohorts(modules):
