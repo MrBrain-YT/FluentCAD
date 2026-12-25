@@ -19,6 +19,7 @@ class NativePhysicalMaterialDragTest(TestCase):
     setUp = drag_fixture.NativeAppearanceDragTest.setUp
     top_faces = drag_fixture.NativeAppearanceDragTest.top_faces
     screen_face = drag_fixture.NativeAppearanceDragTest.screen_face
+    screen_world = drag_fixture.NativeAppearanceDragTest.screen_world
 
     def reject_panel(self):
         if self.view.panel_inputs.active_dialog is not None:
