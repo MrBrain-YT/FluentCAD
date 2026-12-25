@@ -8,6 +8,13 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, revolution_axis
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.surface_construction_axis import (
+    SURFACE_CENTER_AXIS, SURFACE_CURVED_FACE, SURFACE_CURVED_NORMAL_AXIS, SURFACE_NORMAL_AXIS,
+    SURFACE_PLANE, SURFACE_SKETCH_PLANE, SURFACE_TWO_PLANES_AXIS, curved_surface_selection, planar_surface_selection,
+    resolve_curved_surface, resolve_planar_surface, SURFACE_OFFSET_METHODS, SURFACE_OFFSET_TO_OBJECT,
+    SURFACE_ANGLE_PLANE, SURFACE_EDGE_PLANE_POINT, SURFACE_MIDPLANE, SURFACE_PERPENDICULAR_PLANE,
+    SURFACE_TANGENT_PLANE, SURFACE_THREE_PLANES_POINT,
+)
 from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMAL_FACES, axis_normal_on_native_spline
 from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_EDGES, point_at_native_spline_and_plane
 from UI.model.spline_line_point import POINT_LINE_SPLINE, point_through_line_and_native_spline
@@ -496,6 +503,30 @@ def axis_normal_on_curved_face(face, point):
         raise ValueError(message)
     return cad.Axis(point, normal.normalized())
 
+def midplane_between(first, second, *, require_exact_parallel=False):
+    if (abs(first.z_dir.dot(second.z_dir)) < 1 - 1e-8
+            or (require_exact_parallel and first.z_dir.cross(second.z_dir).length > 1e-8)):
+        raise ValueError('Select two parallel faces or planes.')
+    distance = (second.origin - first.origin).dot(first.z_dir)
+    if abs(distance) <= 1e-8:
+        raise ValueError('The selected planes already coincide.')
+    return cad.Plane(first.origin + first.z_dir * (distance / 2), x_dir=first.x_dir, z_dir=first.z_dir)
+
+
+def mixed_planar_supports(refs, count, results, names):
+    if (not isinstance(refs, (list, tuple)) or len(refs) != count
+            or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face', SURFACE_PLANE) for ref in refs)
+            or not any(ref['kind'] == SURFACE_PLANE for ref in refs)):
+        raise ValueError('Choose planar supports including an independent planar surface.')
+    for ref in refs:
+        if ref['kind'] == 'face':
+            record = ref.get('reference')
+            if not isinstance(record, dict) or record.get('version') != 3 or record.get('body_frame') is not True:
+                raise ValueError('A solid face needs a stable body identity.')
+    return tuple(resolve_planar_surface(ref, results) if ref['kind'] == SURFACE_PLANE
+                 else plane_from_selection(ref, results, names) for ref in refs)
+
+
 def point_through_three_planes(first, second, third):
     """The unique intersection of three analytic planes in a local solve frame."""
     planes = (first, second, third)
@@ -580,6 +611,18 @@ OFFSET_TO_OBJECT = 'offset_to_object'
 OFFSET_OBJECT_KINDS = frozenset(('vertex', 'sketch_point', 'spatial_point', 'datum_point'))
 
 
+def pinned_surface_construction_edge(ref, results, names):
+    """Recover the exact named solid edge rather than fitting its displayed polyline."""
+    if ref.get('kind') != 'edge' or ref.get('version') != 3 or ref.get('body_frame') is not True:
+        raise ValueError('The selected edge needs a stable body identity.')
+    source = ref.get('feature_id')
+    shape = results.get(source)
+    if shape is None or not hasattr(shape, 'edges'):
+        raise ValueError('The selected edge is unavailable.')
+    index = resolve_reference(ref, shape, source, body_names=names.get(source))
+    return shape.edges()[index]
+
+
 def offset_plane(plane, distance, target=None):
     """Translate only along the source normal; preserve its full sketch frame."""
     if not isinstance(plane, cad.Plane):
@@ -619,12 +662,23 @@ def build_construction(kind, args, results, names, number):
     from UI.model.native_tangent_plane import TANGENT_CAD_FACE, build_native_tangent_plane
     from UI.model.user_coordinate_system import FRAME_AXIS, USER_FRAME, build_frame_axis, build_user_frame
 
-    if method == TANGENT_CAD_FACE:
+    if method in (TANGENT_CAD_FACE, SURFACE_TANGENT_PLANE):
         return build_native_tangent_plane(kind, args, results, names, number)
     if method == USER_FRAME:
         return build_user_frame(kind, args, results, names, number)
     if method == FRAME_AXIS:
         return build_frame_axis(kind, args, results)
+    if method == SURFACE_PERPENDICULAR_PLANE:
+        if (kind != 'datum_plane' or set(args) - {'method', 'references'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[1].get('kind') not in ('datum_axis', 'sketch_curve', 'edge')):
+            raise ValueError('Select a planar surface and a contained straight axis, curve or edge.')
+        support = resolve_planar_surface(refs[0], results)
+        axis = refs[1]
+        if axis['kind'] == 'edge':
+            return perpendicular_plane_through_edge(support, pinned_surface_construction_edge(axis, results, names))
+        return perpendicular_plane_through_axis(support, axis_from_selection(axis, results, names))
     if method == PERPENDICULAR_PLANE_AXIS:
         if (kind != 'datum_plane' or set(args) - {'method', 'references', 'display_extent'}
                 or not isinstance(refs, (list, tuple)) or len(refs) != 2
@@ -683,6 +737,12 @@ def build_construction(kind, args, results, names, number):
         from UI.model.extended_line_conic_point import build_extended_line_conic_point
 
         return build_extended_line_conic_point(kind, args, results, names)
+    if method in (SURFACE_MIDPLANE, SURFACE_THREE_PLANES_POINT):
+        is_midplane = method == SURFACE_MIDPLANE
+        if kind != ('datum_plane' if is_midplane else 'datum_point') or set(args) - {'method', 'references'}:
+            raise ValueError('This construction requires only the selected planar supports.')
+        planes = mixed_planar_supports(refs, 2 if is_midplane else 3, results, names)
+        return midplane_between(*planes, require_exact_parallel=True) if is_midplane else point_through_three_planes(*planes)
     if method == 'point_three_planes':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 3
                 or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face') for ref in refs)):
@@ -696,6 +756,10 @@ def build_construction(kind, args, results, names, number):
 
     if method == POINT_CONIC_FACE_CENTER:
         return build_conic_face_center(kind, args, results, names)
+    from UI.model.surface_center_point import SURFACE_CENTER_POINT, build_surface_center
+
+    if method == SURFACE_CENTER_POINT:
+        return build_surface_center(kind, args, results)
     if method == 'point_center':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 1
                 or not isinstance(refs[0], dict) or refs[0].get('kind') not in ('edge', 'face')):
@@ -708,6 +772,19 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(reference, shape, source, body_names=names.get(source))
         geometry = list(shape.edges() if reference['kind'] == 'edge' else shape.faces())[index]
         return analytic_center(geometry)
+    if method == SURFACE_EDGE_PLANE_POINT:
+        if (kind != 'datum_point' or set(args) - {'method', 'references', 'edge_type'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)):
+            raise ValueError('Select one finite model edge and one independent planar surface.')
+        edge = pinned_surface_construction_edge(refs[0], results, names)
+        geometry = edge.geom_type
+        if (geometry not in (cad.GeomType.LINE, *CONIC_POINT_EDGES, *SPLINE_POINT_EDGES)
+                or args.get('edge_type') != geometry.name):
+            raise ValueError('The selected edge no longer has the original intersection type.')
+        support = resolve_planar_surface(refs[1], results)
+        solver = point_at_native_spline_and_plane if geometry in SPLINE_POINT_EDGES else point_at_edge_and_plane
+        return solver(edge, support)
     if method in ('point_edge_plane', POINT_CONIC_PLANE, POINT_SPLINE_PLANE):
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)):
@@ -850,6 +927,36 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('The selected face no longer has the original curved normal support.')
         solver = axis_normal_on_native_spline if method == AXIS_NORMAL_SPLINE else axis_normal_on_curved_face
         return solver(face, point_from_selection(refs[1], results, names))
+    if method == SURFACE_SKETCH_PLANE:
+        if (kind != 'datum_plane' or set(args) - {'method', 'references', 'display_extent'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 1):
+            raise ValueError('The sketch plane needs one linked planar surface.')
+        return resolve_planar_surface(refs[0], results)
+    if method == SURFACE_CENTER_AXIS:
+        if kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 1:
+            raise ValueError('Choose one cylindrical, conical or toroidal surface for its center axis.')
+        return analytic_surface_axis(resolve_curved_surface(refs[0], results, ANALYTIC_AXIS_FACES))
+    if method == SURFACE_CURVED_NORMAL_AXIS:
+        if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') != SURFACE_CURVED_FACE or refs[1].get('kind') not in ('vertex', 'datum_point')):
+            raise ValueError('Choose an analytic curved surface and one point on its finite face.')
+        return axis_normal_on_curved_face(resolve_curved_surface(refs[0], results, CURVED_NORMAL_FACES),
+                                          point_from_selection(refs[1], results, names))
+    if method == SURFACE_NORMAL_AXIS:
+        if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') != SURFACE_PLANE or refs[1].get('kind') not in ('vertex', 'datum_point')):
+            raise ValueError('Choose a planar surface and one model vertex or construction point.')
+        return axis_perpendicular_to_plane(resolve_planar_surface(refs[0], results), point_from_selection(refs[1], results, names))
+    if method == SURFACE_TWO_PLANES_AXIS:
+        if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face', SURFACE_PLANE) for ref in refs)
+                or not any(ref['kind'] == SURFACE_PLANE for ref in refs)):
+            raise ValueError('Choose two planar supports including an independent planar surface.')
+        planes = tuple(resolve_planar_surface(ref, results) if ref['kind'] == SURFACE_PLANE
+                       else plane_from_selection(ref, results, names) for ref in refs)
+        return axis_through_planes(*planes)
     if method == 'axis_normal_through_point':
         if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
@@ -879,13 +986,17 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('Choose three points that are not on the same line.')
         return cad.Plane(start + normal.normalized() * number(args.get('offset', 0)), x_dir=line, z_dir=normal)
     if method == 'midplane':
-        first, second = (plane_from_selection(ref, results, names) for ref in refs)
-        if abs(first.z_dir.dot(second.z_dir)) < 1 - 1e-8:
-            raise ValueError('Select two parallel faces or planes.')
-        distance = (second.origin - first.origin).dot(first.z_dir)
-        if abs(distance) <= 1e-8:
-            raise ValueError('The selected planes already coincide.')
-        return cad.Plane(first.origin + first.z_dir * (distance / 2), x_dir=first.x_dir, z_dir=first.z_dir)
+        return midplane_between(*(plane_from_selection(ref, results, names) for ref in refs))
+    if method in SURFACE_OFFSET_METHODS:
+        to_object = method == SURFACE_OFFSET_TO_OBJECT
+        if (kind != 'datum_plane' or set(args) - {'method', 'references', 'offset'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 1 + to_object
+                or any(not isinstance(ref, dict) for ref in refs)
+                or (to_object and refs[1].get('kind') not in OFFSET_OBJECT_KINDS)):
+            raise ValueError('Select one linked planar surface and, for To Object, one associative point.')
+        plane = resolve_planar_surface(refs[0], results)
+        target = point_from_selection(refs[1], results, names) if to_object else None
+        return offset_plane(plane, number(args.get('offset', 0)), target)
     if method == OFFSET_TO_OBJECT:
         if (kind != 'datum_plane' or set(args) - {'method', 'references', 'offset'}
                 or not isinstance(refs, (list, tuple)) or len(refs) != 2
@@ -930,17 +1041,25 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('The selected cylindrical face is unavailable.')
         index = resolve_reference(ref, shape, source_id, body_names=names.get(source_id))
         return tangent_plane(list(shape.faces())[index], number(args.get('angle', 0)))
-    if method in ('angle', ANGLE_PLANE):
-        if method == ANGLE_PLANE and (
+    if method in ('angle', ANGLE_PLANE, SURFACE_ANGLE_PLANE):
+        native = method != 'angle'
+        on_surface = method == SURFACE_ANGLE_PLANE
+        if native and (
                 kind != 'datum_plane' or set(args) - {'method', 'references', 'angle', 'offset'}
                 or not isinstance(refs, (list, tuple)) or not 1 <= len(refs) <= 2
                 or any(not isinstance(ref, dict) for ref in refs)
                 or refs[0].get('kind') not in ('coordinates', 'datum_axis', 'edge', 'sketch_curve')
-                or len(refs) == 2 and refs[1].get('kind') not in ('plane', 'face')):
+                or (on_surface and (len(refs) != 2 or refs[1].get('kind') != SURFACE_PLANE))
+                or (not on_surface and len(refs) == 2 and refs[1].get('kind') not in ('plane', 'face'))):
             raise ValueError('Choose a straight axis and an optional plane containing that axis.')
+        if on_surface and refs[0]['kind'] == 'edge':
+            if (not isinstance(edge := refs[0].get('reference'), dict)
+                    or edge.get('version') != 3 or edge.get('body_frame') is not True):
+                raise ValueError('The rotation edge needs a stable body identity.')
         axis = axis_from_selection(refs[0], results, names)
         if len(refs) == 2:
-            reference = plane_from_selection(refs[1], results, names)
+            reference = (resolve_planar_surface(refs[1], results) if on_surface
+                         else plane_from_selection(refs[1], results, names))
             if (abs(reference.z_dir.dot(axis.direction)) > 1e-8 or
                     abs((axis.position - reference.origin).dot(reference.z_dir)) > 1e-6):
                 raise ValueError('The reference plane must contain the selected axis.')
@@ -949,16 +1068,16 @@ def build_construction(kind, args, results, names, number):
             world = cad.Vector(0, 0, 1) if abs(axis.direction.Z) < .99 else cad.Vector(1, 0, 0)
             normal = world - axis.direction * axis.direction.dot(world)
         angle = number(args.get('angle', 0))
-        if method == ANGLE_PLANE and (not math.isfinite(angle) or abs(angle) > 360.):
+        if native and (not math.isfinite(angle) or abs(angle) > 360.):
             raise ValueError('The plane angle must be between −360° and 360°.')
         end = cad.Vertex(axis.position + normal.normalized()).rotate(axis, angle).center()
         result = cad.Plane(axis.position, x_dir=axis.direction, z_dir=end - axis.position)
-        return offset_plane(result, number(args.get('offset', 0))) if method == ANGLE_PLANE else result
+        return offset_plane(result, number(args.get('offset', 0))) if native else result
     raise ValueError('Unsupported construction method.')
 
 
 def selected_construction_references(manager, *, body_local_planes=False, body_local_vertices=False,
-                                     body_local_axes=False, curved_normal_faces=False):
+                                     body_local_axes=False, curved_normal_faces=False, independent_planar_surfaces=False, independent_center_axes=False):
     graph = manager.parametric_graph
     source_id = graph.latest_solid_id
     vertices = list(manager.current_part.vertices()) if manager.current_part is not None else []
@@ -1038,4 +1157,15 @@ def selected_construction_references(manager, *, body_local_planes=False, body_l
                      if (local - cad.Vector(*point)).length <= 1e-7]
             if names:
                 points.append({'kind': 'sketch_point', 'feature_id': feature_id, 'name': names[0]})
+    if independent_planar_surfaces or independent_center_axes:
+        selection = getattr(manager, 'project_selection', None)
+        if selection is not None:
+            for display in selection.selected_native_surfaces():
+                if independent_center_axes:
+                    axes.append(curved_surface_selection(display, ANALYTIC_AXIS_FACES))
+                elif (curved_normal_faces and hasattr(display.native, 'face')
+                        and display.native.face.geom_type != cad.GeomType.PLANE):
+                    planes.append(curved_surface_selection(display, CURVED_NORMAL_FACES))
+                else:
+                    planes.append(planar_surface_selection(display))
     return points, planes, axes

@@ -970,6 +970,8 @@ class LayoutManager:
             return
         manager = self.action_manager
         if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            if getattr(spatial, 'cancel_orientation_pick', lambda: False)() is True:
+                return
             spatial.stop()
             self.report_status('3D sketch tool stopped.')
             return
@@ -2230,6 +2232,7 @@ class LayoutManager:
             convert.setObjectName('timelineConvertToDirect')
             convert.setEnabled(self._direct_model_allowed())
         grouping = menu.addMenu('Timeline group')
+        group_document = self.timeline_group_document()
         create_group = None
         group_actions=[]
         group = next((group for group in getattr(self, 'timeline_groups', ()) if feature.id in group['features']), None)
@@ -2239,13 +2242,16 @@ class LayoutManager:
             return
         if group is None:
             if len(self.timeline_group_selection(feature.id)) >= 2:
-                create_group = menu.addAction('Create Group', lambda: self.create_timeline_group(feature.id))
+                create_group = menu.addAction('Create Group', lambda: self.create_timeline_group(
+                    feature.id, context=(graph, group_document)))
         else:
             group_actions.append(grouping.addAction('Expand' if group['collapsed'] else 'Collapse',
-                                                     lambda: self.toggle_timeline_group(group)))
+                lambda: self.change_timeline_group_visibility(group, graph, group_document)))
             group_actions.append(self.add_timeline_group_edit_menu(grouping,group))
-            group_actions.append(grouping.addAction('Rename…', lambda: self.rename_timeline_group(group)))
-            group_actions.append(grouping.addAction('Ungroup', lambda: self.remove_timeline_group(group)))
+            group_actions.append(grouping.addAction('Rename…', lambda: self.rename_timeline_group(
+                group, context=(graph, group_document))))
+            group_actions.append(grouping.addAction('Ungroup', lambda: self.expand_timeline_group(
+                group, graph, group_document)))
         sketch_action = menu.addAction('Edit sketch in scene') if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') else None
         redefine_plane_action = (menu.addAction('Redefine Sketch Plane…')
                                  if feature.kind == 'planar_sketch' and feature.id in graph.results else None)
@@ -2820,22 +2826,32 @@ class LayoutManager:
             return self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind in (SURFACE_KIND, 'offset_freeform_surface', POLYGON_SPLINE_OFFSET_KIND):
             return self.open_offset_surface(edit_id=feature.id)
-        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'native_tangent_plane'):
-            return self.create_tangent_plane(manager.parametric_graph, editing=feature)
-        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('angle', 'native_angle_plane'):
-            return self.open_plane_at_angle(editing=feature)
+        if feature.kind == 'datum_plane':
+            from UI.model.surface_construction_axis import SURFACE_ANGLE_PLANE, SURFACE_TANGENT_PLANE
+
+            if feature.parameters.get('method') in ('tangent', 'native_tangent_plane', SURFACE_TANGENT_PLANE):
+                return self.create_tangent_plane(manager.parametric_graph, editing=feature)
+            if feature.parameters.get('method') in ('angle', 'native_angle_plane', SURFACE_ANGLE_PLANE):
+                return self.open_plane_at_angle(editing=feature)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'user_coordinate_system':
             return self.open_user_coordinate_system(editing=feature)
-        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('offset', 'offset_to_object'):
-            return self.open_offset_plane(editing=feature)
+        if feature.kind == 'datum_plane':
+            from UI.model.surface_construction_axis import SURFACE_OFFSET_METHODS
+
+            if feature.parameters.get('method') in ('offset', 'offset_to_object', *SURFACE_OFFSET_METHODS):
+                return self.open_offset_plane(editing=feature)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('plane_along_path','plane_along_closed_conic','plane_along_closed_spline','plane_along_closed_fit_loop','plane_along_closed_sketch_chain','plane_along_closed_solid_chain'):
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') in (
                 'point_extended_straight_edges', 'point_extended_line_finite_conic'):
             return self.open_extended_line_point(editing=feature)
-        if feature.kind == 'datum_point' and feature.parameters.get('method') in (
-                'point_center', 'point_finite_conic_center', 'point_finite_conic_face_center'):
-            return self.open_point_center(editing=feature)
+        if feature.kind == 'datum_point':
+            from UI.model.surface_center_point import SURFACE_CENTER_POINT
+
+            if feature.parameters.get('method') == SURFACE_CENTER_POINT:
+                return self.open_surface_center(editing=feature)
+            if feature.parameters.get('method') in ('point_center', 'point_finite_conic_center', 'point_finite_conic_face_center'):
+                return self.open_point_center(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_extended_arc_finite_line':
             return self.open_extended_arc_point(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') in ('point_along_path','point_along_closed_conic','point_along_closed_spline','point_along_closed_fit_loop','point_along_closed_sketch_chain','point_along_closed_solid_chain'):
@@ -2974,13 +2990,14 @@ class LayoutManager:
         if group is None:
             return
         graph = self.action_manager.parametric_graph
+        document = self.timeline_group_document()
         ids = set(group['features'])
         menu = QtWidgets.QMenu(timeline)
-        menu.addAction('Expand Group', lambda: self.toggle_timeline_group(group))
+        menu.addAction('Expand Group', lambda: self.change_timeline_group_visibility(group, graph, document))
         if self.timeline_preview is None:
             self.add_timeline_group_edit_menu(menu,group)
-            menu.addAction('Rename Group…', lambda: self.rename_timeline_group(group))
-            menu.addAction('Ungroup', lambda: self.remove_timeline_group(group))
+            menu.addAction('Rename Group…', lambda: self.rename_timeline_group(group, context=(graph, document)))
+            menu.addAction('Ungroup', lambda: self.expand_timeline_group(group, graph, document))
         menu.addSeparator()
         boundary = timeline.group_boundary(row)
         mark = menu.addAction('Roll History Marker Here')
@@ -2992,10 +3009,11 @@ class LayoutManager:
                 action.setObjectName('timelineUnsuppress' if suppressed else 'timelineSuppress')
                 suppression[action] = not suppressed
         chosen = self.execute_timeline_menu(menu, position)
-        if chosen == mark:
-            self.move_history_marker(boundary)
-        elif chosen in suppression:
-            self.apply_timeline_suppression(graph, ids, suppression[chosen])
+        if self.timeline_group_context_matches(graph, document, group, allow_preview=True):
+            if chosen == mark:
+                self.move_history_marker(boundary)
+            elif chosen in suppression and self.timeline_preview is None:
+                self.apply_timeline_suppression(graph, ids, suppression[chosen])
         menu.deleteLater()
 
     def timeline_group_selection(self, feature_id):
@@ -3007,7 +3025,19 @@ class LayoutManager:
         existing = {key for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
         return ids if feature_id in ids and not existing.intersection(ids) else []
 
-    def create_timeline_group(self, feature_id):
+    def timeline_group_document(self):
+        return getattr(getattr(self, 'documents', None), 'current', None)
+
+    def timeline_group_context_matches(self, graph, document, group=None, *, allow_preview=False):
+        return (self.action_manager.parametric_graph is graph
+                and self.timeline_group_document() is document
+                and (allow_preview or self.timeline_preview is None)
+                and (group is None or any(item is group for item in self.timeline_groups)))
+
+    def create_timeline_group(self, feature_id, *, context=None):
+        graph, document = context or (self.action_manager.parametric_graph, self.timeline_group_document())
+        if not self.timeline_group_context_matches(graph, document):
+            return False
         if len(self.timeline_groups) >= 100:
             self.report_status('A document can contain up to 100 timeline groups.')
             return
@@ -3015,9 +3045,13 @@ class LayoutManager:
         if not ids:
             return
         name, accepted = self.panel_inputs.getText(self.window, 'New Timeline Group', 'Group name')
-        if accepted and 1 <= len(name.strip()) <= 80:
-            self.timeline_groups.append({'name': name.strip(), 'features': ids, 'collapsed': False})
-            self.apply_timeline_groups()
+        if (not accepted or not 1 <= len(name.strip()) <= 80
+                or not self.timeline_group_context_matches(graph, document)
+                or len(self.timeline_groups) >= 100 or self.timeline_group_selection(feature_id) != ids):
+            return False
+        self.timeline_groups.append({'name': name.strip(), 'features': ids, 'collapsed': False})
+        self.apply_timeline_groups()
+        return True
 
     def toggle_timeline_group_at(self, row):
         item = self.timeline_widget.item(row)
@@ -3031,11 +3065,24 @@ class LayoutManager:
         group['collapsed'] = not group['collapsed']
         self.apply_timeline_groups()
 
-    def rename_timeline_group(self, group):
-        name, accepted = self.panel_inputs.getText(self.window, 'Rename Timeline Group', 'Group name', text=group['name'])
-        if accepted and 1 <= len(name.strip()) <= 80:
-            group['name'] = name.strip()
-            self.apply_timeline_groups()
+    def change_timeline_group_visibility(self, group, graph, document):
+        if not self.timeline_group_context_matches(graph, document, group, allow_preview=True):
+            return False
+        self.toggle_timeline_group(group)
+        return True
+
+    def rename_timeline_group(self, group, *, context=None):
+        graph, document = context or (self.action_manager.parametric_graph, self.timeline_group_document())
+        if not self.timeline_group_context_matches(graph, document, group):
+            return False
+        before = group['name']
+        name, accepted = self.panel_inputs.getText(self.window, 'Rename Timeline Group', 'Group name', text=before)
+        if (not accepted or not 1 <= len(name.strip()) <= 80 or name.strip() == before
+                or not self.timeline_group_context_matches(graph, document, group) or group['name'] != before):
+            return False
+        group['name'] = name.strip()
+        self.apply_timeline_groups()
+        return True
 
     def add_timeline_group_edit_menu(self,menu,group):
         text=getattr(getattr(self,'shell_language',None),'text',str)
@@ -3047,7 +3094,7 @@ class LayoutManager:
         action.setObjectName('timelineExpandGroupWrapper')
         action.setToolTip(text('Remove the group wrapper and keep all its operations.'))
         graph=self.action_manager.parametric_graph
-        document=getattr(getattr(self,'documents',None),'current',None)
+        document = self.timeline_group_document()
         action.triggered.connect(lambda _checked=False:self.expand_timeline_group(group,graph,document))
         return action
 
@@ -3055,9 +3102,7 @@ class LayoutManager:
         # The Edit Group command is distinct from the ribbon toggle,
         # which merely shows/hides members. A stale context menu must
         # never remove a wrapper from a different document.
-        if (self.timeline_preview is not None or self.action_manager.parametric_graph is not graph
-                or getattr(getattr(self,'documents',None),'current',None) is not document
-                or not any(item is group for item in self.timeline_groups)):
+        if not self.timeline_group_context_matches(graph, document, group):
             return False
         return self.remove_timeline_group(group)
 
@@ -3667,6 +3712,8 @@ class LayoutManager:
         if isinstance(dialog := getattr(self,'active_operation_dialog',None),SweepDialog):
             dialog.update_surface_visibility(self.surface_body_scene.hidden)
         self.action_manager.project_selection.prune_surface_selection()
+        if (spatial := getattr(self.action_manager, 'inline_spatial_session', None)) is not None:
+            spatial.refresh()
         self.action_manager.refresh_camera_clipping()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
@@ -6855,17 +6902,26 @@ class LayoutManager:
         if method == 'axis_normal_through_point':
             self.create_axis_normal_through_point(graph)
             return
+        from UI.model.surface_construction_axis import (
+            SURFACE_CENTER_AXIS, SURFACE_CURVED_FACE, SURFACE_MIDPLANE, SURFACE_PLANE, SURFACE_TWO_PLANES_AXIS,
+        )
         from UI.model.construction_geometry import selected_construction_references
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            if method == 'axis_two_planes' and (
+            if method in ('axis_two_planes', 'midplane') and (
                     manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane):
                 return
-            points, planes, axes = selected_construction_references(manager, body_local_planes=method == 'axis_two_planes',
-                                                                    body_local_axes=method == 'axis_from_geometry')
+            use_surfaces = (method in ('axis_two_planes', 'midplane')
+                            and manager.active_component_occurrence is None)
+            points, planes, axes = selected_construction_references(
+                manager, body_local_planes=method in ('axis_two_planes', 'midplane'),
+                body_local_axes=method == 'axis_from_geometry', independent_planar_surfaces=use_surfaces,
+                independent_center_axes=method == 'axis_from_geometry')
             settings = {
                 'three_points': ('Plane Through Three Points', 'datum_plane', points, 3,
                                  'Select three sketch points or vertices in the scene.'),
-                'midplane': ('Midplane', 'datum_plane', planes, 2, 'Select two parallel faces or planes in the scene.'),
+                'midplane': ('Midplane', 'datum_plane', planes, 2,
+                             'Ctrl-click two parallel surfaces, faces or reference planes.'),
                 'two_points': ('Axis Through Two Points', 'datum_axis', points, 2, 'Select two sketch points or vertices in the scene.'),
                 'axis_two_planes': ('Axis Through Two Planes', 'datum_axis', planes, 2,
                                     'Select two reference planes or planar model faces.'),
@@ -6875,12 +6931,25 @@ class LayoutManager:
             }
             title, kind, refs, count, prompt = settings[method]
             if len(refs) != count:
-                raise ValueError(f'{prompt} Use Ctrl to add to your selection.')
-            params = {'method': method, 'references': refs[:] }
+                raise ValueError(prompt if method == 'midplane' else f'{prompt} Use Ctrl to add to your selection.')
+            if any(ref['kind'] == SURFACE_PLANE for ref in refs):
+                if method == 'axis_two_planes':
+                    method = SURFACE_TWO_PLANES_AXIS
+                elif method == 'midplane':
+                    method = SURFACE_MIDPLANE
+                    # Keep an actual surface frame as the tangential origin of linked sketches.
+                    refs = sorted(refs, key=lambda ref: ref['kind'] != SURFACE_PLANE)
+            if method == 'axis_from_geometry' and refs[0]['kind'] == SURFACE_CURVED_FACE:
+                method = SURFACE_CENTER_AXIS
+            params = {'method': method, 'references': refs[:]}
+            if method in ('midplane', SURFACE_MIDPLANE):
+                from UI.model.construction_geometry import build_construction
+
+                build_construction(kind, params, graph.results, graph.body_names, float)
             feature = Feature.create(title, kind, params)
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
-            self.report_status(str(exc))
+            self.report_status(translate(str(exc)))
 
     def create_axis_normal_through_point(self, graph):
         manager = self.action_manager
@@ -6893,16 +6962,23 @@ class LayoutManager:
                 CONE_TORUS_NORMAL_FACES, LEGACY_CURVED_NORMAL_FACES, SPLINE_NORMAL_FACES,
                 build_construction, selected_construction_references,
             )
+            from UI.model.surface_construction_axis import (
+                SURFACE_CURVED_FACE, SURFACE_CURVED_NORMAL_AXIS, SURFACE_NORMAL_AXIS, SURFACE_PLANE,
+            )
             from UI.model.operation_geometry import resolve_operation_geometry
 
             points, planes, _ = selected_construction_references(manager, body_local_planes=True,
-                                                                  body_local_vertices=True, curved_normal_faces=True)
+                                                                  body_local_vertices=True, curved_normal_faces=True, independent_planar_surfaces=True)
             points = [ref for ref in points if ref['kind'] in ('vertex', 'datum_point')]
             if len(points) != 1 or len(planes) != 1:
                 raise ValueError('Ctrl-click one face or reference plane and one model vertex or construction point.')
             support = planes[0]
             method = 'axis_normal_through_point'
-            if support['kind'] == 'face':
+            if support['kind'] == SURFACE_PLANE:
+                method = SURFACE_NORMAL_AXIS
+            elif support['kind'] == SURFACE_CURVED_FACE:
+                method = SURFACE_CURVED_NORMAL_AXIS
+            elif support['kind'] == 'face':
                 source_id = support['reference']['feature_id']
                 _, face = resolve_operation_geometry(support, graph.results[source_id], source_id,
                                                      graph.body_names.get(source_id))
@@ -6916,7 +6992,7 @@ class LayoutManager:
             build_construction('datum_axis', params, graph.results, graph.body_names, float)
             self.add_construction_feature(Feature.create('Axis Perpendicular To Face', 'datum_axis', params))
             self.report_status(translate('The axis passes through the point along the curved face normal.'
-                                         if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_SPLINE) else
+                                         if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_SPLINE, SURFACE_CURVED_NORMAL_AXIS) else
                                          'The axis passes through the selected point along the plane normal, even off the face.'))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
@@ -7001,14 +7077,16 @@ class LayoutManager:
             return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            from UI.model.construction_geometry import (plane_from_selection, point_through_three_planes,
-                                                        selected_construction_references)
+            from UI.model.construction_geometry import build_construction, selected_construction_references
+            from UI.model.surface_construction_axis import SURFACE_PLANE, SURFACE_THREE_PLANES_POINT
 
-            _, planes, _ = selected_construction_references(manager, body_local_planes=True)
+            _, planes, _ = selected_construction_references(
+                manager, body_local_planes=True, independent_planar_surfaces=manager.active_component_occurrence is None)
             if len(planes) != 3:
-                raise ValueError('Ctrl-click three reference planes or planar model faces.')
-            point_through_three_planes(*(plane_from_selection(ref, graph.results, graph.body_names) for ref in planes))
-            params = {'method': 'point_three_planes', 'references': planes}
+                raise ValueError('Ctrl-click three planar surfaces, model faces or reference planes.')
+            method = SURFACE_THREE_PLANES_POINT if any(ref['kind'] == SURFACE_PLANE for ref in planes) else 'point_three_planes'
+            params = {'method': method, 'references': planes}
+            build_construction('datum_point', params, graph.results, graph.body_names, float)
             self.add_construction_feature(Feature.create('Point Through Three Planes', 'datum_point', params))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
@@ -7017,6 +7095,11 @@ class LayoutManager:
         from UI.main.point_center_dialog import PointCenterDialog
 
         return self.run_construction_panel(PointCenterDialog, editing=editing)
+
+    def open_surface_center(self, *, editing=None):
+        from UI.main.surface_center_dialog import SurfaceCenterDialog
+
+        return self.run_construction_panel(SurfaceCenterDialog, editing=editing)
 
     def create_point_at_center(self, graph):
         from UI.model.conic_center_point import POINT_CENTER_PROMPT, review_center_support
@@ -7027,7 +7110,12 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
             shape = graph.latest_solid
-            if graph is not manager.parametric_graph or shape is None or shape is not manager.current_part:
+            if graph is not manager.parametric_graph or shape is not manager.current_part:
+                raise ValueError(POINT_CENTER_PROMPT)
+            if manager.active_component_occurrence is None and (manager.project_selection.selected_native_surfaces()
+                    or shape is None and manager.visible_independent_surface_sources()):
+                return self.open_surface_center()
+            if shape is None:
                 raise ValueError(POINT_CENTER_PROMPT)
             faces = (set(manager.selected_face_ids) | {manager.selected_face_id}) - {-1}
             selection = [('face', i) for i in faces] + [('edge', i) for i in manager.selected_edge_indices]
@@ -7050,10 +7138,11 @@ class LayoutManager:
         try:
             from UI.model.construction_geometry import (
                 CONIC_POINT_EDGES, POINT_CONIC_PLANE, POINT_SPLINE_PLANE, SPLINE_POINT_EDGES,
-                plane_from_selection, point_at_edge_and_plane, point_at_native_spline_and_plane,
+                build_construction, plane_from_selection, point_at_edge_and_plane, point_at_native_spline_and_plane,
                 selected_construction_references,
             )
             from UI.model.geometry_references import make_reference
+            from UI.model.surface_construction_axis import SURFACE_EDGE_PLANE_POINT, SURFACE_PLANE
 
             source = graph.latest_solid_id
             shape = graph.results.get(source)
@@ -7061,21 +7150,26 @@ class LayoutManager:
                 raise ValueError('Ctrl-click one model edge and one reference plane or planar face.')
             index, = manager.selected_edge_indices
             edges = list(shape.edges())
-            _, planes, _ = selected_construction_references(manager, body_local_planes=True)
+            _, planes, _ = selected_construction_references(
+                manager, body_local_planes=True, independent_planar_surfaces=manager.active_component_occurrence is None)
             if not 0 <= index < len(edges) or len(planes) != 1:
                 raise ValueError('Ctrl-click one model edge and one reference plane or planar face.')
-            plane_ref = planes[0]
-            plane = plane_from_selection(plane_ref, graph.results, graph.body_names)
-            edge = edges[index]
-            if edge.geom_type in SPLINE_POINT_EDGES:
-                point_at_native_spline_and_plane(edge,plane)
-                method = POINT_SPLINE_PLANE
-            else:
-                point_at_edge_and_plane(edge,plane)
-                method = POINT_CONIC_PLANE if edge.geom_type in CONIC_POINT_EDGES else 'point_edge_plane'
+            plane_ref, edge = planes[0], edges[index]
             edge_ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
-            self.add_construction_feature(Feature.create('Point At Edge and Plane', 'datum_point',
-                                                         {'method': method, 'references': [edge_ref, plane_ref]}))
+            if plane_ref['kind'] == SURFACE_PLANE:
+                params = {'method': SURFACE_EDGE_PLANE_POINT, 'references': [edge_ref, plane_ref],
+                          'edge_type': edge.geom_type.name}
+                build_construction('datum_point', params, graph.results, graph.body_names, float)
+            else:
+                plane = plane_from_selection(plane_ref, graph.results, graph.body_names)
+                if edge.geom_type in SPLINE_POINT_EDGES:
+                    point_at_native_spline_and_plane(edge, plane)
+                    method = POINT_SPLINE_PLANE
+                else:
+                    point_at_edge_and_plane(edge, plane)
+                    method = POINT_CONIC_PLANE if edge.geom_type in CONIC_POINT_EDGES else 'point_edge_plane'
+                params = {'method': method, 'references': [edge_ref, plane_ref]}
+            self.add_construction_feature(Feature.create('Point At Edge and Plane', 'datum_point', params))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
@@ -7083,6 +7177,7 @@ class LayoutManager:
         from UI.model.construction_geometry import (
             PERPENDICULAR_PLANE_AXIS, build_construction, selected_construction_references,
         )
+        from UI.model.surface_construction_axis import SURFACE_PERPENDICULAR_PLANE, SURFACE_PLANE
 
         manager = self.action_manager
         if graph is not manager.parametric_graph or not self._direct_model_allowed():
@@ -7090,13 +7185,17 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', str)
         prompt = 'Ctrl-click a planar support and one straight edge, construction axis, or sketch curve lying in it.'
         try:
-            _, planes, axes = selected_construction_references(manager, body_local_planes=True, body_local_axes=True)
+            _, planes, axes = selected_construction_references(
+                manager, body_local_planes=True, body_local_axes=True,
+                independent_planar_surfaces=getattr(manager, 'active_component_occurrence', None) is None)
             if len(planes) != 1 or len(axes) != 1 or axes[0]['kind'] not in ('edge', 'datum_axis', 'sketch_curve'):
                 raise ValueError(prompt)
             axis = axes[0]
             via_edge = axis['kind'] == 'edge'
-            params = {'method': 'perpendicular_plane' if via_edge else PERPENDICULAR_PLANE_AXIS,
-                      'references': [planes[0], axis['reference'] if via_edge else axis]}
+            method = ('perpendicular_plane' if via_edge else PERPENDICULAR_PLANE_AXIS)
+            if planes[0]['kind'] == SURFACE_PLANE:
+                method = SURFACE_PERPENDICULAR_PLANE
+            params = {'method': method, 'references': [planes[0], axis['reference'] if via_edge else axis]}
             build_construction('datum_plane', params, graph.results, graph.body_names, float)
             self.add_construction_feature(Feature.create(translate('Perpendicular Plane'), 'datum_plane', params))
             return True
@@ -7720,7 +7819,12 @@ class LayoutManager:
         from UI.main.reinforcement_dialog import ReinforcementDialog
         from UI.main.component_datum_dialog import ComponentDatumDialog
 
-        if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
+        active_occurrence = getattr(self.action_manager, 'active_component_occurrence', None)
+        history_edit = getattr(dialog, 'history_operation', None)
+        owned_profile_history = (type(dialog) is ExtrudeDialog and getattr(history_edit, 'owned_profile_edit', False)
+                                 and history_edit.original_graph is self.action_manager.parametric_graph
+                                 and history_edit.opening_occurrence == active_occurrence)
+        if (active_occurrence is not None and not owned_profile_history
                 and not (type(dialog) in (ExtrudeDialog,RevolveDialog) and getattr(dialog,'component_context',None) is not None)
                 and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog, SweepDialog)) and dialog.component_occurrence is not None)
                 and not isinstance(dialog, (ComponentDatumDialog, PrimitiveDialog, AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
@@ -7811,7 +7915,11 @@ class LayoutManager:
                     if (history := getattr(dialog, 'history_operation', None)) is not None:
                         if manager.parametric_graph is not history.original_graph:
                             raise ValueError('The model changed while editing the operation.')
-                        manager.install_parametric_graph(history.rebuild_with(dialog))
+                        if history.owned_profile_edit and manager.active_component_occurrence != history.opening_occurrence:
+                            raise ValueError('The modeling context changed. Reopen this extrusion.')
+                        manager.install_parametric_graph(
+                            history.rebuild_with(dialog),
+                            component_profile_extrude_edit=history.feature.id if history.owned_profile_edit else None)
                     elif isinstance(dialog,ComponentDatumDialog):
                         if manager.parametric_graph is not dialog.graph or dialog.candidate is None:
                             raise ValueError('The modeling context changed. Reopen this construction.')
@@ -8924,6 +9032,7 @@ class LayoutManager:
             self.model_browser.scene_selection_changed.connect(self.selection_summary.refresh)
         self.model_browser.command_requested.connect(self.run_browser_command)
         self.model_browser.object_command_requested.connect(self.run_browser_object_command)
+        self.model_browser.appearance_removal_review = self.review_appearance_removal
         self.model_browser.itemClicked.connect(self.pick_extrusion_browser_sketch)
         self.browser_toggle.toggled.connect(self.browser_panel.setVisible)
         self.plotter.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
@@ -9064,6 +9173,8 @@ class LayoutManager:
                          if step.kind == 'local_component_instance' and step.parameters.get('occurrence') == occurrence),
                         None) if graph is not None else None
             return step is not None and self.edit_component_pattern_or_position(step)
+        if command.startswith('component_appearance:'):
+            return self.open_appearance({('component', command.removeprefix('component_appearance:'))})
         if command.startswith('component_material:'):
             return self.open_physical_material(occurrence=command.removeprefix('component_material:'))
         if command.startswith('component_properties:'):
@@ -9792,18 +9903,22 @@ class LayoutManager:
 
         manager = self.action_manager
         graph = manager.parametric_graph
-        if graph is None or not self._direct_model_allowed() or manager.active_component_occurrence is not None:
-            self.report_status('Finish the active tool or component edit before redefining a sketch plane.')
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        occurrence = manager.active_component_occurrence
+        if graph is None or not self._direct_model_allowed():
+            self.report_status('Finish the active tool before redefining a sketch plane.')
             return False
         def grouped_ids():
             return {key for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
 
         baseline = graph.to_data()
+        visible_surfaces = {item.identity: item for item in manager.visible_independent_surface_sources()}
         preview = SketchPlanePreview(manager.plotter, graph, sketch_id)
         try:
             translate = getattr(getattr(self, 'shell_language', None), 'text', str)
             dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units,
-                                               preview=preview.show, translate=translate, protected_ids=grouped_ids())
+                                               preview=preview.show, translate=translate, protected_ids=grouped_ids(),
+                                               visible_surface_ids=visible_surfaces, component_occurrence=occurrence)
             try:
                 accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
                 plan = dialog.plan
@@ -9813,12 +9928,21 @@ class LayoutManager:
             if not accepted or plan is None:
                 return False
             if (self.action_manager is not manager or manager.parametric_graph is not graph
-                    or not self._direct_model_allowed() or manager.active_component_occurrence is not None):
+                    or getattr(getattr(self, 'documents', None), 'current', None) is not document
+                    or graph.to_data() != baseline or not self._direct_model_allowed()
+                    or manager.active_component_occurrence != occurrence):
                 raise ValueError('The model changed while choosing the new sketch plane.')
-            if plan.advanced_datum is not None:
-                if set(plan.advanced_datum.affected_ids) & grouped_ids() or graph.to_data() != baseline:
-                    raise ValueError('The Timeline changed while reviewing the later datum.')
-            manager.install_parametric_graph(plan.graph, allow_empty=True, preserve_camera=True)
+            if (surface := plan.support_surface) is not None:
+                witness = visible_surfaces.get(surface.source_id)
+                if witness is None or not any(witness.corresponds(item)
+                                              for item in manager.visible_independent_surface_sources()):
+                    raise ValueError('The selected support surface changed or is hidden. Select it again.')
+            if plan.advanced_datum is not None and set(plan.advanced_datum.affected_ids) & grouped_ids():
+                raise ValueError('The Timeline changed while reviewing the later datum.')
+            if plan.advanced_surface is not None and set(plan.advanced_surface.affected_ids) & grouped_ids():
+                raise ValueError('The Timeline changed while reviewing the later surface.')
+            manager.install_parametric_graph(plan.graph, allow_empty=True, preserve_camera=True,
+                                             component_sketch_redefinition=sketch_id if occurrence is not None else None)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
@@ -10656,6 +10780,16 @@ class LayoutManager:
                         graph, identity = manager.history_edit_graph, manager.history_edit_id
                         menu.addAction(label, lambda: manager.convert_history_radial_dimension(
                             index, expected_graph=graph, expected_sketch=identity))
+                    if dimension['kind'] == 'angle':
+                        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+                        graph, identity = manager.history_edit_graph, manager.history_edit_id
+                        from UI.model.sketch_dimensions import ANGULAR_LABEL_ADJACENT
+                        menu.addAction(tr('Move to Opposite Sector'), lambda: manager.move_history_angle_to_opposite_sector(
+                            index, expected_graph=graph, expected_sketch=identity))
+                        label = tr('Show Original Sector' if dimension.get(ANGULAR_LABEL_ADJACENT)
+                                   else 'Show Supplementary Sector')
+                        menu.addAction(label, lambda: manager.move_history_angle_to_opposite_sector(
+                            index, expected_graph=graph, expected_sketch=identity, adjacent=True))
                     if driven:
                         menu.addAction('Name reference parameter',
                                        lambda: self.edit_scene_dimension(index=index, name=True))
@@ -10764,9 +10898,12 @@ class LayoutManager:
                 menu.addAction('Horizontal', lambda: self.edit_sketch_selection('horizontal'))
                 menu.addAction('Vertical', lambda: self.edit_sketch_selection('vertical'))
                 menu.addAction('Length dimension', lambda: self.edit_sketch_selection('length'))
+                menu.addAction('Line Direction Dimension', lambda: self.edit_sketch_selection('line_angle'))
             if entity.get('type') in ('circle', 'arc'):
                 menu.addAction('Radius dimension', lambda: self.edit_sketch_selection('radius'))
                 menu.addAction('Diameter dimension', lambda: self.edit_sketch_selection('diameter'))
+            if entity.get('type') == 'arc':
+                menu.addAction('Arc Sweep Dimension', lambda: self.edit_sketch_selection('arc_sweep'))
             if entity.get('type') in ('line_blend', 'curve_blend'):
                 index = selection[1]
                 target_mode = 'G2' if entity.get('continuity', 'G1') == 'G1' else 'G1'
@@ -10860,7 +10997,7 @@ class LayoutManager:
                     raise ValueError('Select a single line segment.')
                 manager.history_edit_graph = add_sketch_constraint(manager.history_edit_graph, manager.history_edit_id,
                     {'kind': action, 'entities': [entity['points']]})
-            elif action in ('length', 'radius', 'diameter') and selection[0] == 'entity':
+            elif action in ('length', 'radius', 'diameter', 'line_angle', 'arc_sweep') and selection[0] == 'entity':
                 self.dimension_selected_sketch_entity('distance' if action == 'length' else action, selection[1])
                 return
             elif action == 'conic_rho' and selection[0] == 'entity':
@@ -11100,7 +11237,102 @@ class LayoutManager:
         self.plotter.setFocus()
         return True
 
-    def open_appearance(self, keys=None):
+    def review_appearance_removal(self, keys):
+        from UI.model.body_override_review import review_body_overrides
+        from UI.model.component_appearance import visible_component_appearance
+        from UI.model.face_override_review import review_face_overrides
+
+        manager, browser = self.action_manager, self.model_browser
+        part, graph = manager.current_part, manager.parametric_graph
+        active = manager.active_component_occurrence
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        keys = tuple(sorted(set(keys)))
+        if part is None or not keys or len({kind for kind, _ in keys}) != 1:
+            return None
+        kind = keys[0][0]
+        indices = tuple(index for _, index in keys)
+
+        def snapshot():
+            hidden = browser.hidden_bodies
+            if kind == 'face':
+                rows = browser.face_appearance_snapshot()
+                return (review_face_overrides(browser.face_appearance_index(), rows, indices, hidden), ()) if rows else ((), ())
+            rows = browser.body_appearance_snapshot()
+            if not rows:
+                return (), ()
+            groups = []
+            if kind == 'component':
+                for occurrence in indices:
+                    target = visible_component_appearance(graph, occurrence, hidden)
+                    if target is None or active not in (None, occurrence):
+                        return (), ()
+                    groups.append((occurrence, target))
+                targets = {index for _, target in groups for index in target.indices}
+            elif kind == 'body':
+                targets = indices
+                if active is not None:
+                    owners = manager.project_selection.component_index()[0]
+                    if any(owners.get(index) != active for index in indices):
+                        return (), ()
+            else:
+                return (), ()
+            review = review_body_overrides(part.solids(), browser._current_body_ids(), rows, targets, hidden)
+            return review, tuple(groups)
+
+        try:
+            review, groups = snapshot()
+        except ValueError:
+            return None
+        if not review:
+            return None
+
+        def invoke():
+            if (self.action_manager is not manager or self.model_browser is not browser
+                    or manager.current_part is not part or manager.parametric_graph is not graph
+                    or manager.active_component_occurrence != active
+                    or getattr(getattr(self, 'documents', None), 'current', None) is not document):
+                return False
+            try:
+                if snapshot() != (review, groups):
+                    return False
+            except ValueError:
+                return False
+            if kind == 'face':
+                return self.open_appearance(keys, remove_face_review=review)
+            return self.open_appearance(keys, remove_body_review=(review, groups))
+
+        return invoke
+
+    def review_texture_map_controls(self, faces):
+        from UI.model.texture_map_review import review_texture_map
+
+        manager, browser = self.action_manager, self.model_browser
+        part, graph, active = manager.current_part, manager.parametric_graph, manager.active_component_occurrence
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        faces = tuple(faces)
+        if part is None or len(faces) != 1:
+            return None
+
+        def snapshot():
+            rows = browser.face_appearance_snapshot()
+            return review_texture_map(browser.face_appearance_index(), rows, faces, browser.hidden_bodies) if rows else None
+
+        review = snapshot()
+        if review is None:
+            return None
+
+        def invoke():
+            if (self.action_manager is not manager or self.model_browser is not browser
+                    or manager.current_part is not part or manager.parametric_graph is not graph
+                    or manager.active_component_occurrence != active
+                    or getattr(getattr(self, 'documents', None), 'current', None) is not document
+                    or snapshot() != review):
+                return False
+            return self.open_appearance({('face', review.face)}, texture_map_review=review)
+
+        return invoke
+
+    def open_appearance(self, keys=None, *, remove_face_review=None, remove_body_review=None, texture_map_review=None):
         manager = self.action_manager
         if manager.interaction_locked or manager.profile_selection_callback is not None:
             return False
@@ -11114,11 +11346,18 @@ class LayoutManager:
             self.set_navigation_mode(None)
         if keys is None:
             keys = manager.project_selection.keys()
-        dialog = AppearanceDialog(self, [index for kind, index in keys if kind == 'body'],
-                                  initial_faces=[index for kind, index in keys if kind == 'face'])
+        bodies = [index for kind, index in keys if kind == 'body']
+        faces = [index for kind, index in keys if kind == 'face']
+        components = [identity for kind, identity in keys if kind == 'component'] if not (bodies or faces) else []
+        dialog = AppearanceDialog(self, bodies, initial_faces=faces, initial_components=components)
         dialog.finished.connect(dialog.finish_preview)
         self.show_scene_operation(dialog, 'Appearance')
         dialog.activate()
+        if ((remove_face_review is not None and not dialog.preview_remove_face_overrides(remove_face_review))
+                or (remove_body_review is not None and not dialog.preview_remove_body_overrides(*remove_body_review))
+                or (texture_map_review is not None and not dialog.open_texture_map_controls(texture_map_review))):
+            dialog.reject()
+            return False
         self.plotter.setFocus()
         return True
 
@@ -11141,7 +11380,7 @@ class LayoutManager:
         row = browser.object_rows.get(('component', occurrence)) if browser is not None else None
         return row.text(0) if row is not None else None
 
-    def open_physical_material(self, keys=None, *, occurrence=None, preset=None):
+    def open_physical_material(self, keys=None, *, occurrence=None, preset=None, visible_component_only=False):
         from copy import deepcopy
 
         from UI.main.panel_inputs import run_viewport_tool
@@ -11170,6 +11409,15 @@ class LayoutManager:
                 targets = tuple(sorted(self.selected_body_targets(keys)))
             else:
                 targets = component_material_target(graph, occurrence).indices
+            browser = getattr(self, 'model_browser', None)
+
+            def visible_scope_is_current():
+                return (not visible_component_only or occurrence is not None
+                        and browser is not None and self.model_browser is browser
+                        and not set(targets).intersection(browser.hidden_bodies))
+
+            if not visible_scope_is_current():
+                raise ValueError('Component mode requires all bodies owned by the component to be visible.')
             legacy = graph is None
             new_ids = 0
             if legacy:
@@ -11200,6 +11448,8 @@ class LayoutManager:
                         or getattr(self, 'documents', None) is not documents
                         or getattr(documents, 'current', None) is not document or not self._direct_model_allowed()):
                     raise ValueError('The model changed while assigning a material.')
+                if not visible_scope_is_current():
+                    raise ValueError('Component mode requires all bodies owned by the component to be visible.')
                 if legacy:
                     if (tuple(map(id, manager.undo_stack)) != tuple(map(id, undo))
                             or tuple(map(id, manager.redo_stack)) != tuple(map(id, redo))
@@ -11279,9 +11529,11 @@ class LayoutManager:
         if (active is None and part is not None and browser is not None and isinstance(bridge, PanelInputs)
                 and self._direct_model_allowed()
                 and any(key[0] in ('body', 'component') and can_target(key) for key in browser.object_rows)):
-            scene_target = (MaterialViewportTarget(self,manager,browser)
-                            if getattr(self,'scene_selection',None) is not None and getattr(manager,'plotter',None) is not None
-                            else None)
+            scene_target = None
+            if getattr(self, 'scene_selection', None) is not None and getattr(manager, 'plotter', None) is not None:
+                if any(key[0] == 'component' and can_target(key) for key in browser.object_rows):
+                    dialog.enable_component_viewport_drop()
+                scene_target = MaterialViewportTarget(self, manager, browser)
             binding = MaterialBrowserDrop(browser, dialog, can_target, scene_target=scene_target)
             tooltip = ('Drag a material onto a visible solid, or onto a body or component in the Browser.'
                        if scene_target is not None else
@@ -11296,8 +11548,11 @@ class LayoutManager:
             dialog.deleteLater()
         if binding is not None and dropped is not None and self._direct_model_allowed() and can_target(dropped[0]):
             key, preset = dropped
+            if binding.drop_from_viewport and not scene_target.review_indices(key):
+                return False
             if key[0] == 'component':
-                return self.open_physical_material(occurrence=key[1], preset=preset)
+                return self.open_physical_material(occurrence=key[1], preset=preset,
+                                                   visible_component_only=binding.drop_from_viewport)
             return self.open_physical_material({key}, preset=preset)
         return accepted
 
@@ -12362,6 +12617,8 @@ class LayoutManager:
             ('dimension_horizontal', 'Horizontal distance', lambda: start_dimension('horizontal_distance')),
             ('dimension_vertical', 'Vertical distance', lambda: start_dimension('vertical_distance')),
             ('dimension_angle', 'Angle', lambda: start_dimension('angle')),
+            ('dimension_line_angle', 'Line Direction Dimension', lambda: start_dimension('line_angle')),
+            ('dimension_arc_sweep', 'Arc Sweep Dimension', lambda: start_dimension('arc_sweep')),
             ('dimension_radius', 'Radius', lambda: start_dimension('radius')),
             ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
             ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
@@ -12859,15 +13116,21 @@ class LayoutManager:
         from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
         from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
         from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
-        from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST
+        from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST, SPHERE_CONIC_RIM_COVERAGE_MODES
+        from UI.model.sketch_conic_cone_rim import CONE_CONIC_RIM_MODES
+        from UI.model.sketch_conic_torus_rim import TORUS_CONIC_RIM_MODES
         from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
         from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
         from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
-        from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_SECTION
+        from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
+        from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
+        from UI.model.exact_cross_cylinder_section import (
+            CROSS_CYLINDER_MODES, CROSS_CYLINDER_SECTION, OBLIQUE_CROSS_CYLINDER_SECTION,
+        )
         from UI.main.sketch_tool_settings import SketchModifierPanel
         from UI.model.project_to_surface import (
             AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
-            ELLIPTICAL_CYLINDER_CLOSEST, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
+            ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
             FACE_PAIR_MODES, INTERSECTION_MODES, SECTION_GROUP_MODES, allowed_affine_spline_source,
             LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
@@ -12916,8 +13179,10 @@ class LayoutManager:
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, CROSS_CYLINDER_SECTION) else
+                types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, *CROSS_CYLINDER_MODES) else
                          ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
+                         ('CONE', 'PLANE') if original_mode == OPEN_CONE_SECTION else
+                         ('TORUS', 'PLANE') if original_mode == INCLINED_TORUS_SECTION else
                          ('TORUS', 'CYLINDER', 'CONE', 'SPHERE') if original_mode == TOROIDAL_ROUND_SECTION else
                          ('CYLINDER', 'CONE', 'SPHERE') if original_mode == COAXIAL_ROUND_SECTION else
                          ('BEZIER', 'BSPLINE') if original_mode in SPLINE_SPLINE_SECTION_MODES else section_types if face_pair else ('BEZIER', 'BSPLINE')
@@ -12933,8 +13198,8 @@ class LayoutManager:
                 if original_mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
-                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
-                             else ('ELLIPSE',) if original_mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',))
+                    kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
+                             else ('ELLIPSE',) if original_mode in (ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE) else ('CIRCLE',))
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in kinds]
                 if original_mode is not None and original_mode not in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *SKETCH_PAIR_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name != 'LINE']
@@ -13006,7 +13271,7 @@ class LayoutManager:
                     for key in (source_id, target_id))
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
-                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_conic = None
+                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -13042,6 +13307,10 @@ class LayoutManager:
                     exact_cross.setObjectName('sketchFacePairExactCrossCylinder')
                     exact_cross.setToolTip(tr('Keep finite elliptical branches from crossing equal-radius cylinders with perpendicular axes.'))
                     panel.form.addRow(exact_cross)
+                    exact_oblique = QtWidgets.QCheckBox(tr('Exact ellipses of oblique cylinders'))
+                    exact_oblique.setObjectName('sketchFacePairExactObliqueCylinder')
+                    exact_oblique.setToolTip(tr('Keep native elliptical arcs of equal-radius cylinders with intersecting axes.'))
+                    panel.form.addRow(exact_oblique)
                 round_types = {'CYLINDER', 'CONE', 'SPHERE'}
                 if (original is None and first_types & round_types and second_types & round_types
                         and (first_types | second_types) & {'CONE', 'SPHERE'}):
@@ -13066,7 +13335,21 @@ class LayoutManager:
                     exact_conic.setToolTip(tr('Keep straight intersections of parallel circle and ellipse extrusions.'))
                     panel.form.addRow(exact_conic)
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_conic)
+                if (original is None and (('CONE' in first_types and 'PLANE' in second_types)
+                        or ('PLANE' in first_types and 'CONE' in second_types))):
+                    exact_open_cone = QtWidgets.QCheckBox(tr('Exact open sections of a cone'))
+                    exact_open_cone.setObjectName('sketchFacePairExactOpenCone')
+                    exact_open_cone.setToolTip(tr('Keep trimmed native parabola or hyperbola arcs of a regular cone and plane.'))
+                    panel.form.addRow(exact_open_cone)
+
+                if (original is None and (('TORUS' in first_types and 'PLANE' in second_types)
+                        or ('PLANE' in first_types and 'TORUS' in second_types))):
+                    exact_inclined_torus = QtWidgets.QCheckBox(tr('Exact inclined circles of a torus'))
+                    exact_inclined_torus.setObjectName('sketchFacePairExactInclinedTorus')
+                    exact_inclined_torus.setToolTip(tr('Keep the circular arcs of a central inclined torus section, outside the shared tangencies.'))
+                    panel.form.addRow(exact_inclined_torus)
+
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13093,8 +13376,17 @@ class LayoutManager:
                         return TOROIDAL_ROUND_SECTION, None
                     if original_mode == CROSS_CYLINDER_SECTION or exact_cross is not None and exact_cross.isChecked():
                         return CROSS_CYLINDER_SECTION, None
+                    if (original_mode == OBLIQUE_CROSS_CYLINDER_SECTION
+                            or exact_oblique is not None and exact_oblique.isChecked()):
+                        return OBLIQUE_CROSS_CYLINDER_SECTION, None
                     if original_mode == CONIC_RAIL_SECTION or exact_conic is not None and exact_conic.isChecked():
                         return CONIC_RAIL_SECTION, None
+                    if (original_mode == OPEN_CONE_SECTION
+                            or exact_open_cone is not None and exact_open_cone.isChecked()):
+                        return OPEN_CONE_SECTION, None
+                    if (original_mode == INCLINED_TORUS_SECTION
+                            or exact_inclined_torus is not None and exact_inclined_torus.isChecked()):
+                        return INCLINED_TORUS_SECTION, None
                     if original_mode in SPLINE_SPLINE_SECTION_MODES or exact_both is not None and exact_both.isChecked():
                         return 'intersection_exact_spline_spline', None
                     if (original_mode in EXACT_STATION_EXTRUDED_MODES

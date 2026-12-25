@@ -6,12 +6,23 @@ import build123d as cad
 from UI.model.round_surface_thicken import round_wall
 from UI.model.sketch_central_conic_sphere import central_conic_arc_frame
 from UI.model.sketch_conic_sphere_sector import _depth_range, _partition, _piece, _ray
-from UI.model.sketch_ellipse_cylinder_closest import monotonic_azimuth, transverse_conic_coordinates
+from UI.model.sketch_ellipse_cylinder_closest import (
+    azimuth_clamp_with_positive_depth, conic_azimuth_coverage, monotonic_azimuth, transverse_conic_coordinates,
+)
 from UI.model.sketch_piecewise_cylinder_closest import RoundClosestPath, RoundClosestPiece
 from UI.model.sketch_trimmed_round_closest import NativeAxes, _curve_arc, _trig_extrema, _trig_zeroes, _verify_face
 
 CONIC_SPHERE_BAND_CLOSEST = 'closest_latitude_conic_sphere'
 CONIC_SPHERE_BAND_ARCHIVE = 594
+SPHERE_LOWER_RIM_COVERAGE = 'closest_conic_sphere_lower_rim_coverage'
+SPHERE_UPPER_RIM_COVERAGE = 'closest_conic_sphere_upper_rim_coverage'
+SPHERE_FULL_RIM_COVERAGE_MODES = (SPHERE_LOWER_RIM_COVERAGE, SPHERE_UPPER_RIM_COVERAGE)
+SPHERE_CONIC_RIM_COVERAGE_ARCHIVE = 635
+SPHERE_SECTOR_LOWER_RIM_COVERAGE = 'closest_conic_sphere_sector_lower_rim_coverage'
+SPHERE_SECTOR_UPPER_RIM_COVERAGE = 'closest_conic_sphere_sector_upper_rim_coverage'
+SPHERE_SECTOR_RIM_COVERAGE_MODES = (SPHERE_SECTOR_LOWER_RIM_COVERAGE, SPHERE_SECTOR_UPPER_RIM_COVERAGE)
+SPHERE_SECTOR_RIM_COVERAGE_ARCHIVE = 636
+SPHERE_CONIC_RIM_COVERAGE_MODES = (*SPHERE_FULL_RIM_COVERAGE_MODES, *SPHERE_SECTOR_RIM_COVERAGE_MODES)
 CONIC_SPHERE_BAND_MAX_PIECES = 9
 CONIC_SPHERE_LATITUDE_ROLES = frozenset(('inside-bottom', 'inside-top'))
 CONIC_SPHERE_BAND_CLOSED_ROLES = CONIC_SPHERE_LATITUDE_ROLES | {'inside-middle'}
@@ -131,6 +142,21 @@ def _squared_azimuth_radius_bounds(center, a, b, length):
     return max(0., min(low for low, _ in ranges)), max(high for _, high in ranges)
 
 
+def _certified_latitude_rim(center, a, b, length, height, axial_variation, v0, v1, radius, tolerance):
+    radial_low, radial_high = _squared_azimuth_radius_bounds(center, a, b, length)
+    candidate_latitudes = tuple(math.atan2(z, math.sqrt(r))
+                                for r in (radial_low, radial_high)
+                                for z in (height-axial_variation, height+axial_variation))
+    low, high = min(candidate_latitudes), max(candidate_latitudes)
+    padding = max(_MIN_ANGLE, tolerance/radius)
+    if high < v0-padding and abs(v0) < math.pi/2.-padding:
+        return v0, 'inside-bottom'
+    elif low > v1+padding and abs(v1) < math.pi/2.-padding:
+        return v1, 'inside-top'
+    else:
+        raise ValueError('The full conic trim is not proven to remain beyond one finite latitude rim.')
+
+
 def closest_transverse_conic_on_sphere_rim(edge, face):
     """A displaced conic parallel to the equator whose entire nearest image is one rim."""
     if face.geom_type != cad.GeomType.SPHERE or edge.geom_type not in (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE):
@@ -152,18 +178,8 @@ def closest_transverse_conic_on_sphere_rim(edge, face):
         if abs(trace.sweep-contained.sweep) > 8.*math.ulp(math.tau):
             raise ValueError('The conic longitude must remain inside this spherical rim.')
         trace = contained
-    radial_low, radial_high = _squared_azimuth_radius_bounds(center, a, b, length)
-    candidate_latitudes = tuple(math.atan2(z, math.sqrt(r))
-                                for r in (radial_low, radial_high)
-                                for z in (height-axial_variation, height+axial_variation))
-    low, high = min(candidate_latitudes), max(candidate_latitudes)
-    padding = max(_MIN_ANGLE, tolerance/radius)
-    if high < v0-padding and abs(v0) < math.pi/2.-padding:
-        rim, role = v0, 'inside-bottom'
-    elif low > v1+padding and abs(v1) < math.pi/2.-padding:
-        rim, role = v1, 'inside-top'
-    else:
-        raise ValueError('The full conic trim is not proven to remain beyond one finite latitude rim.')
+    rim, role = _certified_latitude_rim(center, a, b, length, height, axial_variation,
+                                        v0, v1, radius, tolerance)
     # For every source point, longitude already maximizes the radial dot
     # product. The remaining dot product on the meridian is maximized at
     # the certified clamp. This constructs that exact continuous locus.
@@ -186,3 +202,41 @@ def closest_conic_on_sphere_band(edge, face):
             return closest_transverse_conic_on_sphere_rim(edge, face)
         except ValueError:
             raise central_error from None
+
+
+
+def closest_conic_coverage_on_sphere_rim(edge, face, *, preserve_mode=None, sector=False):
+    """One exact latitude arc for a transverse clamped conic with a reversing ray."""
+    if face.geom_type != cad.GeomType.SPHERE or edge.geom_type not in (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE):
+        raise ValueError('Choose a transverse conic and a native spherical latitude rim.')
+    wall = round_wall(face)
+    if type(sector) is not bool:
+        raise ValueError('Choose a valid spherical coverage scope.')
+    if sector == wall.is_full:
+        raise ValueError('Spherical sector rim coverage requires an angularly trimmed face.' if sector
+                         else 'Spherical rim coverage requires an uninterrupted longitude band.')
+    chart = NativeAxes.of(wall.adaptor.Sphere())
+    radius = wall.radius
+    u0, u1, v0, v1 = wall.limits
+    tolerance = max(4.e-7, 3.e-9*radius)
+    center, a, b, height, length, axial_variation = transverse_conic_coordinates(
+        edge, chart, circle=edge.geom_type == cad.GeomType.CIRCLE)
+    if abs(height) <= tolerance+axial_variation:
+        raise ValueError('The displaced conic must lie above or below the equatorial plane.')
+    if edge.distance_to(cad.Vertex(*(chart.center + chart.normal*height))) <= tolerance + axial_variation:
+        raise ValueError('The conic touches the spherical polar axis. Split the source first.')
+    rim, role = _certified_latitude_rim(center, a, b, length, height, axial_variation,
+                                        v0, v1, radius, tolerance)
+    modes = SPHERE_SECTOR_RIM_COVERAGE_MODES if sector else SPHERE_FULL_RIM_COVERAGE_MODES
+    mode = modes[0 if role == 'inside-bottom' else 1]
+    if preserve_mode is not None and mode != preserve_mode:
+        raise ValueError('The conic no longer projects to the originally selected latitude rim.')
+    trace = conic_azimuth_coverage(center, a, b, length)
+    if sector:
+        # A positive clamped radial dot product is no larger than the full
+        # radial norm. With z's sign fixed, clamping longitude can only
+        # increase |latitude|, so the already-proven rim remains optimal.
+        trace, _ = azimuth_clamp_with_positive_depth(trace, u0, u1)
+    rim_center = chart.center + chart.normal*(radius*math.sin(rim))
+    edge = _curve_arc(rim_center, chart.x, chart.y, radius*math.cos(rim), trace.start, trace.sweep, tolerance)
+    return _verify_face(edge, face, tolerance), mode

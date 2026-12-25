@@ -119,9 +119,10 @@ def placement_chain(steps, graph, root, *, enabled):
     while consumers := [step for step in steps if source.id in feature_dependencies(step)]:
         for step in consumers:
             if not enabled or not _could_be_placement(step, source.id, graph):
-                raise ValueError(f'“{step.name}” shares or references the extruded result of “{root.name}”.')
+                label = 'extruded result' if root.kind == 'extrude' else f'{root.kind} result'
+                raise ValueError(f'“{step.name}” shares or references the {label} of “{root.name}”.')
         if len(consumers) != 1 or len(chain) >= _MAX_STEPS:
-            raise ValueError('Live reprojection only reviews one chain of up to four world placements per extrusion.')
+            raise ValueError('Sketch plane redefinition only reviews one chain of up to four world placements per generated body.')
         source, = consumers
         chain.append(source)
     return tuple(chain)
@@ -245,6 +246,18 @@ def _mirror_transform(spec):
     return transformation
 
 
+def _same_native_placement(expected, actual):
+    """Match the same native solid and world transform, not just its measures."""
+    first, second = expected.wrapped, actual.wrapped
+    if not first.IsPartner(second) or first.Orientation() != second.Orientation():
+        return False
+    # TopLoc may store two distinct chains for the same transform. Coincident
+    # curved faces can also give an empty Boolean common, even in this exact case.
+    a, b = first.Location().Transformation(), second.Location().Transformation()
+    return all(a.Value(row, column) == b.Value(row, column)
+               for row in range(1, 4) for column in range(1, 5))
+
+
 def _verify_placement(inputs, overlap, *, kind='move'):
     _, bodies, moved, motion, selected = inputs
     placement = (motion.placement() if isinstance(motion, SupportedMotion) else _exact_motion(*motion)) if kind == 'move' else None
@@ -262,8 +275,9 @@ def _verify_placement(inputs, overlap, *, kind='move'):
                 or len(actual.faces()) != len(expected.faces())
                 or len(actual.edges()) != len(expected.edges())
                 or not math.isclose(actual.volume, expected.volume, rel_tol=1.e-8, abs_tol=_TOL)
-                or not math.isclose(overlap(expected, actual, 'volume'), expected.volume,
-                                    rel_tol=1.e-8, abs_tol=_TOL)):
+                or (not _same_native_placement(expected, actual)
+                    and not math.isclose(overlap(expected, actual, 'volume'), expected.volume,
+                                         rel_tol=1.e-8, abs_tol=_TOL))):
             raise ValueError('The downstream result is not the exact placement of the same selected body.')
 
 

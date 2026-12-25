@@ -450,6 +450,15 @@ def _dimension(g, key):
         g.line((7, 25), (27, 25))
         g.line((7, 25), (21, 5))
         g.arc(-4, 14, 22, 22, 0, 54, ACCENT)
+    elif mode == 'line_angle':
+        g.line((6, 25), (27, 25), color=TEAL, dashed=True)
+        g.line((6, 25), (23, 6))
+        g.arc(-3, 16, 18, 18, 0, 49, ACCENT)
+    elif mode == 'arc_sweep':
+        g.arc(5, 5, 22, 22, 0, 235, ACCENT)
+        g.line((16, 16), (27, 16), color=TEAL, dashed=True)
+        g.line((16, 16), (10, 25), color=TEAL, dashed=True)
+        g.dot(16, 16, INK)
     elif mode in ('radius', 'diameter'):
         g.oval(16, 16, 10, fill=LIGHT)
         start = (8.5, 23.5) if mode == 'diameter' else (16, 16)

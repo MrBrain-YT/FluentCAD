@@ -6,7 +6,9 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.sketch_precision_editor import viewport_position
 from UI.model.document_units import LENGTH_UNITS, canonical_sketch_input, length_expression
-from UI.model.sketch_dimensions import ANGULAR_DIMENSIONS, DIMENSION_NAMES, DimensionReferenceOffer
+from UI.model.sketch_dimensions import (
+    ANGULAR_DIMENSIONS, ANGULAR_LABEL_ADJACENT, DIMENSION_NAMES, DimensionReferenceOffer,
+)
 
 
 def _native_overlay(widget):
@@ -144,7 +146,8 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.setAccessibleName(tr('Edit sketch dimension in place'))
         self.reference_button.setToolTip(tr('Add the measured value without changing the sketch geometry.'))
         self.field.setPlaceholderText(tr('Reference parameter name') if name else '')
-        title = tr('Reference parameter name' if name else DIMENSION_NAMES[dimension['kind']])
+        title = tr('Reference parameter name' if name else 'Supplementary Angle'
+                   if dimension.get(ANGULAR_LABEL_ADJACENT) else DIMENSION_NAMES[dimension['kind']])
         keyboard = tr('Enter to apply, Esc to cancel.')
         if name:
             description = f'{title}. {keyboard}'

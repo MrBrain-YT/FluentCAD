@@ -18,6 +18,9 @@ from UI.model.native_tangent_plane import (
     SurfaceFrame, TANGENT_CAD_FACE, TANGENT_FACE_TYPES, build_native_tangent_plane,
 )
 from UI.model.sketch_constraint_badges import ConstraintBadges
+from UI.model.surface_construction_axis import (
+    SURFACE_CURVED_FACE, SURFACE_TANGENT_PLANE, curved_surface_selection, resolve_curved_surface,
+)
 
 
 class TangentPlaneDialog(QtWidgets.QDialog):
@@ -37,14 +40,27 @@ class TangentPlaneDialog(QtWidgets.QDialog):
         self.variables = self.graph.values_for(editing.id) if editing else self.graph.values_for()
         params = self.feature.parameters
         refs = params.get('references', ())
-        self.face_ref = refs[0] if refs else None
+        self.face_ref = self.saved_face = refs[0] if refs else None
+        self.surface_witness = None
         if not refs:
             indices = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
+            selected = []
             if len(indices) == 1:
                 try:
-                    self.face_ref = self.solid_face_ref(indices.pop())
+                    selected.append(self.solid_face_ref(indices.pop()))
                 except ValueError:
                     pass
+            try:
+                displays = manager.project_selection.selected_native_surfaces()
+            except ValueError:
+                displays = ()
+            for display in displays:
+                if (source := self.visible_curved_source(display.identity)) is not None and source.native is display.native:
+                    selected.append(curved_surface_selection(source, TANGENT_FACE_TYPES))
+            if len(selected) == 1:
+                self.face_ref = selected[0]
+                if self.face_ref['kind'] == SURFACE_CURVED_FACE:
+                    self.surface_witness = self.visible_curved_source(self.face_ref['reference']['feature_id']).native
         self.mode, self.branch, self.target, self.resize_display = (QtWidgets.QComboBox() for _ in range(4))
         self.mode.addItem(text('Angle'), 'angle')
         self.mode.addItem(text('Through Point'), 'point')
@@ -118,11 +134,29 @@ class TangentPlaneDialog(QtWidgets.QDialog):
         return {'kind': 'face', 'reference': make_reference(source, shape, 'face', index,
                                                           self.graph.body_names.get(source), body_frame=True)}
 
+    def visible_curved_source(self, identity):
+        return next((source for source in self.manager.visible_independent_surface_sources()
+                     if source.identity == identity and identity in self.eligible
+                     and source.native.face.geom_type in TANGENT_FACE_TYPES), None)
+
+    def pick_support(self):
+        hit, _ = self.manager.pick_plane_support_geometry(require_unique_surface=True)
+        if hit is not None and hit[0] == 'surface_plane':
+            source = self.visible_curved_source(hit[1])
+            if source is not None:
+                self.surface_witness = source.native
+                return curved_surface_selection(source, TANGENT_FACE_TYPES)
+        elif hit is not None and hit[0] == 'face':
+            return self.solid_face_ref(hit[1])
+        raise ValueError('Select one cylindrical or conical face for Tangent Plane.')
+
     def source_face(self):
         if self.face_ref is None:
             raise ValueError('Select one cylindrical or conical face for Tangent Plane.')
         ref = self.face_ref['reference']
         source = ref['feature_id']
+        if self.face_ref['kind'] == SURFACE_CURVED_FACE:
+            return resolve_curved_surface(self.face_ref, self.graph.results, TANGENT_FACE_TYPES), source
         shape = self.graph.results.get(source)
         if shape is None:
             raise ValueError('The selected tangent face is unavailable.')
@@ -134,7 +168,12 @@ class TangentPlaneDialog(QtWidgets.QDialog):
             raise ValueError('Select one cylindrical or conical face for Tangent Plane.')
         mode = self.mode.currentData()
         refs = [self.face_ref]
-        params = {'method': TANGENT_CAD_FACE, 'references': refs, 'extent': mode}
+        independent = self.face_ref['kind'] == SURFACE_CURVED_FACE
+        if independent and self.face_ref != self.saved_face:
+            source = self.visible_curved_source(self.face_ref['reference']['feature_id'])
+            if source is None or source.native is not self.surface_witness:
+                raise ValueError('The selected support surface changed or is hidden. Select it again.')
+        params = {'method': SURFACE_TANGENT_PLANE if independent else TANGENT_CAD_FACE, 'references': refs, 'extent': mode}
         if mode == 'angle':
             params.update(angle=self.angle.stored_expression() or self.angle.value(),
                           offset=self.offset.stored_expression() or self.offset.value())
@@ -216,10 +255,7 @@ class TangentPlaneDialog(QtWidgets.QDialog):
             role = self.picking
             try:
                 if role == 'face':
-                    if self.manager.current_part is None:
-                        raise ValueError('Select one cylindrical or conical face for Tangent Plane.')
-                    index, _ = self.manager._get_face_under_mouse()
-                    self.face_ref = self.solid_face_ref(index)
+                    self.face_ref = self.pick_support()
                 else:
                     ref = pick_construction_point(self.manager, self.graph, self.eligible)
                     choose_reference(self.target, ref, self.translate('Picked reference point'))

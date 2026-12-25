@@ -59,6 +59,19 @@ class PlaneFaceChoice:
 
 
 @dataclass(frozen=True)
+class PlaneSurfaceChoice:
+    source_id: str
+    source_name: str
+    position: int
+    rotation: float
+    in_plane_shift: bool
+
+    @property
+    def key(self):
+        return f'surface:{self.source_id}'
+
+
+@dataclass(frozen=True)
 class SketchRedefinition:
     graph: FeatureGraph
     shift: tuple
@@ -79,6 +92,11 @@ class SketchRedefinition:
     in_plane_shift: bool = False
     advanced_datum: AdvancedDatum | None = None
     reprojected_origin_guides: int = 0
+    local_booleans: tuple = ()
+    support_surface: PlaneSurfaceChoice | None = None
+    surface_extrusion_ids: tuple = ()
+    advanced_surface: AdvancedDatum | None = None
+    owned_consumer_bodies: tuple[tuple[str, int], ...] = ()
 
 
 class SketchFrameChange:
@@ -247,6 +265,61 @@ def redefine_sketch_plane_from_face(graph, sketch_id, body_id, face_index, *, al
     return replace(plan, support_face=support)
 
 
+def _surface_support_frame(graph, identity):
+    from UI.model.sketch_projection_support import surface_support_reference
+    from UI.model.surface_body import SurfaceBody
+    from UI.model.surface_construction_axis import SURFACE_PLANE, resolve_planar_surface
+
+    value = graph.results.get(identity)
+    if (not isinstance(value, SurfaceBody) or value.face.geom_type != cad.GeomType.PLANE
+            or not value.face.is_valid or value.face.area <= _TOLERANCE):
+        return None, None
+    ref = {'kind': SURFACE_PLANE, 'reference': surface_support_reference(identity, value, 0)}
+    return resolve_planar_surface(ref, graph.results), ref
+
+
+def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow_reorient=False, allow_coplanar=False):
+    steps, position, _, old = _named_sketch(graph, sketch_id)
+    visible = set(visible_ids)
+    choices = []
+    for order, source in enumerate(steps[:position], 1):
+        if source.id not in visible:
+            continue
+        frame, _ = _surface_support_frame(graph, source.id)
+        if frame is not None and (change := _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)):
+            choices.append(PlaneSurfaceChoice(source.id, source.name, order, change.rotation, change.in_plane_shift))
+    return tuple(choices)
+
+
+def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_reorient=False,
+                                      allow_reproject=False, allow_placements=False, allow_coplanar=False,
+                                      support_name='Sketch surface support'):
+    from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
+
+    steps, position, _, old = _named_sketch(graph, sketch_id)
+    source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
+    if source is None:
+        raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
+    frame, reference = _surface_support_frame(graph, surface_id)
+    if frame is None:
+        raise ValueError('The selected sketch support must be a nondegenerate planar surface.')
+    change = _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)
+    if change is None:
+        raise ValueError('Choose a different surface plane or allow the required rotation or shift.')
+    datum = _created_support(support_name, {'method': SURFACE_SKETCH_PLANE, 'references': [reference]}, surface_id)
+    staged = _stage_support(graph, position, datum, frame)
+    plan = redefine_sketch_plane(staged, sketch_id, datum.id, allow_reorient=allow_reorient,
+                                 allow_reproject=allow_reproject, allow_placements=allow_placements,
+                                 allow_coplanar=allow_coplanar)
+    order, step = source
+    direct_extrusions = tuple(item.id for item in steps if item.kind == 'extrude' and item.input_id == sketch_id
+                              and item.name in plan.extrusions and item.id in graph.results
+                              and item.id in plan.graph.results)
+    return replace(plan, support_surface=PlaneSurfaceChoice(surface_id, step.name, order,
+                                                           change.rotation, change.in_plane_shift),
+                   surface_extrusion_ids=direct_extrusions)
+
+
 def _created_support(name, parameters, body_id=None):
     if not isinstance(name, str) or not name.strip() or len(name) > 128:
         raise ValueError('The sketch support name must contain 1 to 128 characters.')
@@ -299,11 +372,32 @@ def redefine_sketch_plane_from_origin(graph, sketch_id, plane, *, allow_reorient
     return replace(plan, origin_plane=plane)
 
 
-def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False):
+def _redefine_component_scope(graph, sketch, occurrence):
+    from UI.model.component_graph import active_component_creation
+    from UI.model.component_sketch_scope import read_sketch_scope
+
+    scope = read_sketch_scope(sketch.parameters)
+    if scope is None and occurrence is None:
+        return None
+    owner = active_component_creation(graph, occurrence) if occurrence is not None else None
+    if scope is None or owner is None or scope != (owner[0], occurrence):
+        raise ValueError('Activate the editable component occurrence that owns this sketch.')
+    return scope
+
+
+def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False,
+                               component_occurrence=None):
+    from UI.model.component_datum_scope import COMPONENT_LOCAL_DATUM, read_datum_scope
+
     steps, position, sketch, old = _named_sketch(graph, sketch_id)
+    scope = _redefine_component_scope(graph, sketch, component_occurrence)
     choices = []
     for i, step in enumerate(steps[:position]):
         if step.kind != 'datum_plane' or step.id == sketch.input_id:
+            continue
+        if read_datum_scope(step.parameters) != scope:
+            continue
+        if scope is not None and step.parameters.get('method') != COMPONENT_LOCAL_DATUM:
             continue
         new = graph.results.get(step.id)
         if not isinstance(new, cad.Plane):
@@ -357,10 +451,50 @@ def _check_datum_to_advance(step, affected, allowed_values, barriers, protected_
     return tuple(item.id for item in affected)
 
 
+def _check_component_later_datum(graph, position, index, scope, allowed_values, protected_ids):
+    from UI.model.component_datum_scope import COMPONENT_LOCAL_DATUM, local_datum_fields, read_datum_scope
+    from UI.model.component_sketch_body_redefine import owned_body_consumer
+    from UI.model.expressions import expression_dependencies
+
+    affected = graph.features[position:index+1]
+    earlier = {item.id for item in graph.features[:position]}
+    if any(item.id in protected_ids for item in affected):
+        raise ValueError('The later datum cannot move through a Timeline group.')
+    crossings = tuple(item for item in affected[1:-1] if item.kind != 'datum_plane')
+    if crossings:
+        witness = owned_body_consumer(graph, affected[0], scope)
+        if witness is None or crossings != (witness.step, witness.assignment):
+            raise ValueError('Only independent local datums and this sketch’s assigned new body may cross its Timeline.')
+    for plane in (item for item in affected[1:] if item not in crossings):
+        if (plane.kind != 'datum_plane' or plane.suppressed or plane.input_id is not None
+                or plane.parameters.get('method') != COMPONENT_LOCAL_DATUM
+                or read_datum_scope(plane.parameters) != scope or plane.id not in graph.results
+                or not feature_dependencies(plane) <= earlier):
+            raise ValueError('Only independent local datums of this occurrence can move across its sketch.')
+        local_datum_fields('datum_plane', plane.parameters)
+        for value in plane.parameters['coordinates']:
+            if isinstance(value, str) and expression_dependencies(value) - allowed_values:
+                raise ValueError('The later datum may use only numeric document parameters, not local measurements.')
+    return tuple(item.id for item in affected), bool(crossings)
+
+
+def _same_active_plane(before, after):
+    return (isinstance(before, cad.Plane) and isinstance(after, cad.Plane)
+            and (after.origin-before.origin).length <= _TOLERANCE
+            and all((getattr(after, axis)-getattr(before, axis)).length <= 1.e-9 for axis in _AXES))
+
+
 def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False,
-                                     protected_ids=()):
+                                     protected_ids=(), component_occurrence=None):
     """Offer explicitly reorderable later planes without mutating their timeline."""
     steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id)
+    scope = (_redefine_component_scope(graph, steps[position], component_occurrence)
+             if component_occurrence is not None else None)
+    if scope is not None:
+        from UI.model.direct_document_mode import direct_document_root
+
+        if direct_document_root(graph) is not None:
+            return ()
     protected = set(protected_ids)
     choices = []
     for i in range(position + 1, min(len(steps), position + _MAX_ADVANCE_STEPS + 1)):
@@ -369,7 +503,10 @@ def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, 
         if not isinstance(target, cad.Plane):
             continue
         try:
-            _check_datum_to_advance(step, steps[position:i+1], allowed_values, barriers, protected)
+            if scope is None:
+                _check_datum_to_advance(step, steps[position:i+1], allowed_values, barriers, protected)
+            else:
+                _check_component_later_datum(graph, position, i, scope, allowed_values, protected)
         except (ValueError, OverflowError):
             continue
         transform = _eligible_frame_change(old, target, allow_reorient, allow_coplanar)
@@ -379,33 +516,181 @@ def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, 
     return tuple(choices)
 
 
-def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_reorient=False,
-                                           allow_reproject=False, allow_placements=False, allow_coplanar=False,
-                                           protected_ids=()):
-    """Move exactly one reviewed existing datum before the sketch and commit as one graph."""
-    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id)
+def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), component_occurrence=None):
+    """Reorder exactly one existing datum and verify the unaffected graph before editing."""
+    from UI.model.component_graph import component_occurrence_projection
+    from UI.model.direct_document_mode import direct_document_root
+
+    steps, position, _, allowed_values, barriers = _advance_context(graph, sketch_id)
+    scope = (_redefine_component_scope(graph, steps[position], component_occurrence)
+             if component_occurrence is not None else None)
     index = next((i for i, step in enumerate(steps) if step.id == datum_id), None)
     if index is None or not position < index <= position + _MAX_ADVANCE_STEPS:
         raise ValueError('Choose an active independent datum within the next 64 Timeline steps.')
     datum = steps[index]
-    affected_ids = _check_datum_to_advance(datum, steps[position:index+1], allowed_values, barriers,
-                                          set(protected_ids))
-    target = graph.results.get(datum_id)
-    if not isinstance(target, cad.Plane) or _eligible_frame_change(old, target, allow_reorient, allow_coplanar) is None:
-        raise ValueError('The selected later datum is inactive or its change of frame is not allowed.')
-    staging = graph.reordered_range(index, index, position)
-    advanced = staging.results.get(datum_id)
-    if (not isinstance(advanced, cad.Plane) or (advanced.origin-target.origin).length > _TOLERANCE
-            or any((getattr(advanced, axis)-getattr(target, axis)).length > 1.e-9 for axis in _AXES)
+    protected = set(protected_ids)
+    crosses_assigned_body = False
+    if scope is None:
+        affected_ids = _check_datum_to_advance(datum, steps[position:index+1], allowed_values, barriers, protected)
+    else:
+        if direct_document_root(graph) is not None:
+            raise ValueError('Only independent local datums of this occurrence can move across its sketch.')
+        affected_ids, crosses_assigned_body = _check_component_later_datum(
+            graph, position, index, scope, allowed_values, protected)
+    if crosses_assigned_body:
+        # Ordinary reordering forbids crossing assignments. Here precisely
+        # this sketch's terminal creation/assignment pair was reviewed above.
+        # Retain every authored record, including materials and annotations.
+        data = graph.to_data()
+        order = data['features']
+        order.insert(position, order.pop(index))
+        staging = FeatureGraph.from_data(data, previous=graph)
+        if staging.to_data() != data:
+            raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
+    else:
+        staging = graph.reordered_range(index, index, position)
+    if (not _same_active_plane(graph.results.get(datum_id), staging.results.get(datum_id))
             or staging.results.keys() != graph.results.keys()
             or staging.latest_solid_id != graph.latest_solid_id or staging.body_names != graph.body_names
             or staging.measurements != graph.measurements or staging.model_dimension_values != graph.model_dimension_values
             or staging.blocked != graph.blocked or staging.link_issues != graph.link_issues):
         raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
+    if scope is not None:
+        # Nothing outside the moved datum may acquire a new frame or geometry
+        # merely because the Timeline changes. Scoped recipes are replayed.
+        from UI.model.component_sketch_body_redefine import check_owned_body_consumer, owned_body_consumer
+
+        original_sketch, staged_sketch = graph.results[sketch_id], staging.results[sketch_id]
+        transform = SketchFrameChange(original_sketch.plane, staged_sketch.plane)
+        witness = owned_body_consumer(graph, steps[position], scope)
+        same_stock = (staging.latest_solid is graph.latest_solid if witness is None else
+                      check_owned_body_consumer(graph, staging, witness, transform))
+        if (component_occurrence_projection(staging) != component_occurrence_projection(graph)
+                or not same_stock
+                or not _same_active_plane(original_sketch.plane, staged_sketch.plane)
+                or not _same_local_sketch(original_sketch, staged_sketch, transform,
+                                          _fixed_spatial_curves(steps[position].parameters, original_sketch))
+                or any(not _same_active_plane(graph.results[key], staging.results[key])
+                       for key in affected_ids[1:] if graph.feature_step(key).kind == 'datum_plane')):
+            raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
+    return staging, AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids)
+
+
+def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_reorient=False,
+                                           allow_reproject=False, allow_placements=False, allow_coplanar=False,
+                                           protected_ids=(), component_occurrence=None):
+    """Move exactly one reviewed existing datum before the sketch and commit as one graph."""
+    staging, advanced = _stage_later_datum(graph, sketch_id, datum_id, protected_ids=protected_ids,
+                                           component_occurrence=component_occurrence)
+    original = graph.results[sketch_id].plane
+    target = staging.results[datum_id]
+    if _eligible_frame_change(original, target, allow_reorient, allow_coplanar) is None:
+        raise ValueError('The selected later datum is inactive or its change of frame is not allowed.')
     plan = redefine_sketch_plane(staging, sketch_id, datum_id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
-                                 allow_coplanar=allow_coplanar)
-    return replace(plan, advanced_datum=AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids))
+                                 allow_coplanar=allow_coplanar, component_occurrence=component_occurrence)
+    return replace(plan, advanced_datum=advanced)
+
+
+def _check_surface_to_advance(graph, steps, position, index, barriers, protected_ids):
+    from UI.model.component_sketch_scope import read_sketch_scope
+    from UI.model.surface_body import PATCH_KIND
+
+    surface = steps[index]
+    if (surface.kind != PATCH_KIND or surface.suppressed or set(surface.parameters) != {'profile_key'}
+            or not isinstance(surface.parameters['profile_key'], str) or surface.input_id is None):
+        raise ValueError('Only an independent native planar Patch can move before this sketch.')
+    affected = steps[position:index+1]
+    if any(step.id in protected_ids for step in affected):
+        raise ValueError('The later surface cannot move through a Timeline group.')
+    if any(step.kind in barriers or step.kind.startswith(('component_', 'joint_')) for step in affected):
+        raise ValueError('The later surface cannot move through assembly or component history.')
+    earlier = {step.id: step for step in steps[:position]}
+    source = earlier.get(surface.input_id)
+    if (source is None or source.kind != 'planar_sketch'
+            or feature_dependencies(surface) != {source.id}):
+        raise ValueError('All inputs of the later surface must already be before this sketch.')
+    pending, reviewed = [source.id], set()
+    while pending:
+        identifier = pending.pop()
+        if identifier in reviewed:
+            continue
+        support = earlier.get(identifier)
+        if (support is None or support.suppressed or identifier not in graph.results
+                or graph.link_issues.get(identifier)
+                or support.kind.startswith(('component_', 'joint_'))
+                or support.kind == 'planar_sketch' and read_sketch_scope(support.parameters) is not None):
+            raise ValueError('The later surface has an active dependency that cannot move across the sketch.')
+        reviewed.add(identifier)
+        pending.extend(feature_dependencies(support) - reviewed)
+    frame, _ = _surface_support_frame(graph, surface.id)
+    if frame is None:
+        raise ValueError('The later surface has no exact planar support.')
+    return frame, tuple(step.id for step in affected)
+
+
+def compatible_redefine_later_surfaces(graph, sketch_id, *, visible_ids, allow_reorient=False,
+                                       allow_coplanar=False, protected_ids=()):
+    steps, position, old, _, barriers = _advance_context(graph, sketch_id)
+    visible, protected = set(visible_ids), set(protected_ids)
+    choices = []
+    for index in range(position + 1, min(len(steps), position + _MAX_ADVANCE_STEPS + 1)):
+        surface = steps[index]
+        if surface.id not in visible:
+            continue
+        try:
+            frame, _ = _check_surface_to_advance(graph, steps, position, index, barriers, protected)
+        except (ValueError, OverflowError):
+            continue
+        change = _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)
+        if change is not None:
+            choices.append(PlaneSurfaceChoice(surface.id, surface.name, index + 1,
+                                               change.rotation, change.in_plane_shift))
+    return tuple(choices)
+
+
+def _native_surface_exchange(face):
+    import io
+
+    from OCP.BRepTools import BRepTools
+    from OCP.TopTools import TopTools_FormatVersion
+
+    stream = io.BytesIO()
+    # Viewport tessellation is a disposable cache, not a change to the B-rep.
+    BRepTools.Write_s(face.wrapped, stream, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_3)
+    data = stream.getvalue()
+    if not data:
+        raise ValueError('Could not verify the exact native surface after moving it.')
+    return data
+
+
+def redefine_sketch_plane_from_later_surface(graph, sketch_id, surface_id, *, allow_reorient=False,
+                                            allow_reproject=False, allow_placements=False, allow_coplanar=False,
+                                            protected_ids=(), support_name='Sketch surface support'):
+    """Advance exactly one existing Patch, then stage the ordinary linked sketch datum."""
+    steps, position, old, _, barriers = _advance_context(graph, sketch_id)
+    index = next((i for i, step in enumerate(steps) if step.id == surface_id), None)
+    if index is None or not position < index <= position + _MAX_ADVANCE_STEPS:
+        raise ValueError('Choose an active independent surface within the next 64 Timeline steps.')
+    frame, affected_ids = _check_surface_to_advance(graph, steps, position, index, barriers, set(protected_ids))
+    if _eligible_frame_change(old, frame, allow_reorient, allow_coplanar) is None:
+        raise ValueError('The selected later surface frame change is not allowed.')
+    staged = graph.reordered_range(index, index, position)
+    old_face, advanced_face = graph.results[surface_id].face, staged.results[surface_id].face
+    new_frame, _ = _surface_support_frame(staged, surface_id)
+    if (new_frame is None or (new_frame.origin - frame.origin).length > _TOLERANCE
+            or any((getattr(new_frame, axis) - getattr(frame, axis)).length > 1.e-9 for axis in _AXES)
+            or (not advanced_face.is_same(old_face) and _native_surface_exchange(advanced_face) != _native_surface_exchange(old_face))
+            or staged.results.keys() != graph.results.keys()
+            or staged.latest_solid_id != graph.latest_solid_id or staged.body_names != graph.body_names
+            or staged.measurements != graph.measurements or staged.model_dimension_values != graph.model_dimension_values
+            or staged.blocked != graph.blocked or staged.link_issues != graph.link_issues):
+        raise ValueError('Moving the later surface would change existing history before redefining the sketch.')
+    plan = redefine_sketch_plane_from_surface(staged, sketch_id, surface_id, allow_reorient=allow_reorient,
+                                              allow_reproject=allow_reproject, allow_placements=allow_placements,
+                                              allow_coplanar=allow_coplanar, support_name=support_name)
+    return replace(plan, advanced_surface=AdvancedDatum(
+        surface_id, steps[index].name, index + 1, position + 1, affected_ids))
 
 
 def _uses_only_owned_inline_path(params,graph,sketch_id):
@@ -416,37 +701,42 @@ def _uses_only_owned_inline_path(params,graph,sketch_id):
                     and isinstance(ref[1],str) and ref[1] in edges for ref in path))
 
 
-def _isolated_inline_sweep(steps,graph,sketch_id,step):
+def _local_sweep_recipe(graph, sketch_id, step, *, metadata=(), dependencies=()):
+    """Same checked geometry recipe for Root and a reviewed owned body."""
     params = step.parameters
     allowed = {'path','operation','orientation','fraction','profile','profile_index',
-               'profile_key','profile_count','profile_witness','twist','sweep_taper'}
-    if (step.input_id != sketch_id or step.id not in graph.results
-            or params.keys()-allowed or params.get('operation','new_body') != 'new_body'
-            or params.get('orientation','follow') != 'follow'
-            or params.get('twist',0) != 0 or params.get('sweep_taper',0) != 0
-            or not _uses_only_owned_inline_path(params,graph,sketch_id)
-            or feature_dependencies(step) != {sketch_id}
-            or any(step.id in feature_dependencies(other) for other in steps)):
+               'profile_key','profile_count','profile_witness','twist','sweep_taper',*metadata}
+    return (step.input_id == sketch_id and step.id in graph.results
+            and not params.keys()-allowed and params.get('operation','new_body') == 'new_body'
+            and params.get('orientation','follow') == 'follow'
+            and params.get('twist',0) == 0 and params.get('sweep_taper',0) == 0
+            and _uses_only_owned_inline_path(params,graph,sketch_id)
+            and feature_dependencies(step) == {sketch_id, *dependencies})
+
+
+def _require_local_sweep(graph, sketch_id, step):
+    if not _local_sweep_recipe(graph, sketch_id, step):
         raise ValueError(f'“{step.name}” needs an isolated Sweep using only this sketch’s own profile and embedded 3D path.')
-    return step
 
 
-def _isolated_inline_pipe(steps,graph,sketch_id,step):
+def _local_pipe_recipe(graph, sketch_id, step, *, metadata=(), dependencies=()):
     from UI.model.sketch_pipe import EMBEDDED_PIPE_PATH
 
     params = step.parameters
-    allowed = {'path','operation','section','size','percent','reverse','thickness',EMBEDDED_PIPE_PATH}
-    if (step.input_id != sketch_id or step.id not in graph.results
-            or params.keys()-allowed or params.get('operation','new_body') != 'new_body'
-            or params.get('section','circular') != 'circular'
-            or not _uses_only_owned_inline_path(params,graph,sketch_id)
-            or feature_dependencies(step) != {sketch_id}
-            or any(step.id in feature_dependencies(other) for other in steps)):
+    allowed = {'path','operation','section','size','percent','reverse','thickness',EMBEDDED_PIPE_PATH,*metadata}
+    return (step.input_id == sketch_id and step.id in graph.results
+            and not params.keys()-allowed and params.get('operation','new_body') == 'new_body'
+            and params.get('section','circular') == 'circular'
+            and _uses_only_owned_inline_path(params,graph,sketch_id)
+            and feature_dependencies(step) == {sketch_id, *dependencies})
+
+
+def _require_local_pipe(graph, sketch_id, step):
+    if not _local_pipe_recipe(graph, sketch_id, step):
         raise ValueError(f'“{step.name}” needs an isolated circular Pipe using only this sketch’s embedded 3D path.')
-    return step
 
 
-def _isolated_sketch_revolve(steps,graph,sketch_id,step):
+def _require_local_revolve(graph, sketch_id, step):
     args = step.parameters
     allowed = {'angle','second_angle','reverse','full_revolution','operation','sketch_axis','axis_selection',
                'profile','profile_index','profile_key','profile_count','profile_witness'}
@@ -458,10 +748,8 @@ def _isolated_sketch_revolve(steps,graph,sketch_id,step):
             axis.get('kind') == 'sketch_curve' and axis.get('feature_id') == sketch_id))
     if (not local or step.input_id != sketch_id or step.id not in graph.results
             or args.keys()-allowed or args.get('operation','new_body') != 'new_body'
-            or feature_dependencies(step) != {sketch_id}
-            or any(step.id in feature_dependencies(other) for other in steps)):
+            or feature_dependencies(step) != {sketch_id}):
         raise ValueError(f'“{step.name}” needs an isolated Revolve using only an axis and profile owned by this sketch.')
-    return step
 
 
 def _review_revolved_axis(graph,candidate,step,transform):
@@ -479,21 +767,37 @@ def _review_revolved_axis(graph,candidate,step,transform):
         raise ValueError('The Revolve axis did not keep the same directed local geometry.')
 
 
-def _isolated_extrusions(steps, graph, sketch_id, *, allow_moves=False):
+def _dependent_bodies(steps, graph, sketch_id, *, allow_moves=False, allow_rigid_moves=False):
     from UI.model.sketch_reprojected_moves import placement_chain
 
-    affected,sweeps,revolutions,pipes = [],[],[],[]
+    from UI.model.sketch_local_boolean import local_boolean_stock
+
+    extrusions, rigid, booleans = [], [], {}
     for step in steps:
+        if (step.kind == 'extrude' and sketch_id in feature_dependencies(step)
+                and step.parameters.get('operation', 'new_body') in ('cut', 'join')):
+            base_id = local_boolean_stock(step, sketch_id, graph)
+            if (base_id in booleans
+                    or any(base_id in feature_dependencies(item) and item.id != step.id for item in steps)):
+                raise ValueError('A moving stock Boolean cannot share stock or have another history consumer.')
+            booleans[base_id] = step
+    boolean_ids = {step.id for step in booleans.values()}
+    chain_steps = tuple(step for step in steps if step.id not in boolean_ids)
+    boolean_chains = tuple((stock, step, placement_chain(steps, graph, step, enabled=True))
+                           for stock, step in booleans.items())
+    if not allow_rigid_moves and any(chain for _, _, chain in boolean_chains):
+        raise ValueError('Enable downstream placement review to keep the operations after the moving Cut or Join.')
+    selectors = {'sweep': _require_local_sweep, 'revolve': _require_local_revolve,
+                 'pipe': _require_local_pipe}
+    for step in chain_steps:
         if sketch_id not in feature_dependencies(step):
             continue
-        if step.kind == 'sweep':
-            sweeps.append(_isolated_inline_sweep(steps,graph,sketch_id,step))
-            continue
-        if step.kind == 'revolve':
-            revolutions.append(_isolated_sketch_revolve(steps,graph,sketch_id,step))
-            continue
-        if step.kind == 'pipe':
-            pipes.append(_isolated_inline_pipe(steps,graph,sketch_id,step))
+        if (native := selectors.get(step.kind)) is not None:
+            native(graph, sketch_id, step)
+            if not allow_rigid_moves and any(step.id in feature_dependencies(other) for other in chain_steps):
+                label = {'sweep': 'Sweep', 'revolve': 'Revolve', 'pipe': 'circular Pipe'}[step.kind]
+                raise ValueError(f'“{step.name}” needs an isolated {label} or explicit downstream placement review.')
+            rigid.append((step, placement_chain(chain_steps, graph, step, enabled=allow_rigid_moves)))
             continue
         p = step.parameters
         incompatible = ('base_id', 'target', 'start', 'second_target', 'affected', 'curves', 'profile_faces', 'thickness')
@@ -502,16 +806,21 @@ def _isolated_extrusions(steps, graph, sketch_id, *, allow_moves=False):
                 or p.get('second_extent') not in (None, 'distance') or any(p.get(key) is not None for key in incompatible)
                 or feature_dependencies(step) != {sketch_id}):
             raise ValueError(f'“{step.name}” is not an isolated closed-profile, fixed-distance New Body extrusion.')
-        chain = placement_chain(steps, graph, step, enabled=allow_moves)
-        affected.append((step, chain))
-    return tuple(affected),tuple(sweeps),tuple(revolutions),tuple(pipes)
+        chain = placement_chain(chain_steps, graph, step, enabled=allow_moves)
+        extrusions.append((step, chain))
+    roots = {step.id for step, _ in (*extrusions, *rigid)}
+    if booleans.keys() - roots:
+        raise ValueError('Both Boolean operands must be authored by this sketch and move with it.')
+    return tuple(extrusions), tuple(rigid), boolean_chains
 
 
 def can_review_redefine_placements(graph, sketch_id):
     """Offer the optional review only for a supported downstream chain."""
     try:
-        extrusions,_,_,_ = _isolated_extrusions(graph.features,graph,sketch_id,allow_moves=True)
-        return any(chain for _,chain in extrusions)
+        extrusions, rigid, booleans = _dependent_bodies(graph.features, graph, sketch_id,
+                                               allow_moves=True, allow_rigid_moves=True)
+        return (any(chain for _, chain in (*extrusions, *rigid))
+                or any(chain for _, _, chain in booleans))
     except (ValueError, RuntimeError):
         return False
 
@@ -633,15 +942,27 @@ def _same_local_sketch(old, new, transform, fixed, *, reprojecting=False,
 
 
 def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, allow_reproject=False,
-                          allow_placements=False, allow_coplanar=False):
+                          allow_placements=False, allow_coplanar=False, component_occurrence=None):
     from UI.model.sketch_plane_reprojection import (
         review_live_reprojection, review_projected_origin_guides, review_resized_extrusion,
     )
     from UI.model.sketch_reprojected_moves import review_placement
+    from UI.model.sketch_local_boolean import review_local_boolean
     steps, _, sketch, source = _named_sketch(graph, sketch_id)
-    choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient, allow_coplanar=allow_coplanar)
+    scope = _redefine_component_scope(graph, sketch, component_occurrence)
+    if scope is not None:
+        if allow_placements:
+            raise ValueError('Component sketch redefinition does not move external links or downstream placements.')
+        if allow_reproject:
+            from UI.model.component_origin_redefine import confirm_live_component_points
+
+            confirm_live_component_points(graph, sketch)
+    choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient,
+                                         allow_coplanar=allow_coplanar, component_occurrence=component_occurrence)
     choice = next((item for item in choices if item.identifier == plane_id), None)
     if choice is None:
+        if scope is not None:
+            raise ValueError('Choose a different earlier local plane owned by this exact component occurrence.')
         if allow_reorient:
             raise ValueError('Choose an earlier datum with a different origin or orientation.')
         raise ValueError('Choose an earlier, different parallel datum plane with the same local axes.')
@@ -653,30 +974,58 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         bounds = target.to_local_coords(edge).bounding_box()
         if max(abs(bounds.min.Z), abs(bounds.max.Z)) <= 1.e-6:
             raise ValueError('The new plane would turn a fixed 3D curve into a planar profile boundary.')
-    extrusions,sweeps,revolutions,pipes = _isolated_extrusions(steps, graph, sketch_id,
-                                    allow_moves=allow_placements or allow_reproject and bool(sketch.parameters.get('links')))
+    witness = None
+    if scope is not None:
+        from UI.model.component_sketch_body_redefine import owned_body_consumer
+
+        witness = owned_body_consumer(graph, sketch, scope)
+        extrusions, rigid, booleans = (), (), ()
+    else:
+        extrusions, rigid, booleans = _dependent_bodies(steps, graph, sketch_id,
+            allow_moves=allow_placements or allow_reproject and bool(sketch.parameters.get('links')),
+            allow_rigid_moves=allow_placements)
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, input_id=plane_id)
     if (graph.latest_solid_id != candidate.latest_solid_id or candidate.blocked.keys() - graph.blocked.keys()
             or candidate.link_issues != graph.link_issues):
         raise ValueError('Changing the sketch plane would break another model dependency.')
+    if scope is not None:
+        from UI.model.component_graph import component_projection
+        from UI.model.component_sketch_scope import read_sketch_scope
+
+        if ((witness is None and candidate.latest_solid is not graph.latest_solid)
+                or candidate.body_names != graph.body_names
+                or component_projection(candidate) != component_projection(graph)
+                or read_sketch_scope(candidate.feature_step(sketch_id).parameters) != scope):
+            raise ValueError('Changing this sketch plane would alter component ownership or unrelated solids.')
     changed = candidate.results[sketch_id]
     transform = SketchFrameChange(source, changed.plane)
     review = None
     moved_guides = frozenset()
     strict = _same_local_sketch(original, changed, transform, fixed)
     if not strict and allow_reproject and (original.linked_edges or original.linked_points):
-        moved_points, moved_guides = review_projected_origin_guides(original, changed, sketch.parameters)
-        if not _same_local_sketch(original, changed, transform, fixed, reprojecting=True,
-                                  moved_points=moved_points, moved_guides=moved_guides):
-            raise ValueError('Reprojecting would change native sketch geometry, constraints, or profile identities.')
-        review = review_live_reprojection(original, changed, sketch, candidate.feature_step(sketch_id),
-                                          transform, _same_curves, _same_moved_geometry)
+        if scope is not None:
+            from UI.model.component_origin_redefine import review_component_origin_redefinition
+
+            review, moved_guides = review_component_origin_redefinition(graph, candidate, sketch_id, transform)
+        else:
+            moved_points, moved_guides = review_projected_origin_guides(original, changed, sketch.parameters)
+            if not _same_local_sketch(original, changed, transform, fixed, reprojecting=True,
+                                      moved_points=moved_points, moved_guides=moved_guides):
+                raise ValueError('Reprojecting would change native sketch geometry, constraints, or profile identities.')
+            review = review_live_reprojection(original, changed, sketch, candidate.feature_step(sketch_id),
+                                              transform, _same_curves, _same_moved_geometry)
     if (not strict and review is None) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
         if original.linked_edges or original.linked_points:
             raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
         raise ValueError('Cannot preserve local coordinates, constraints, or exact profile identities on this plane.')
-    for step in (*sweeps,*revolutions,*pipes):
+    if witness is not None:
+        from UI.model.component_sketch_body_redefine import check_owned_body_consumer
+
+        if not check_owned_body_consumer(graph, candidate, witness, transform):
+            raise ValueError('The owned new body could not move without altering unrelated solids.')
+    resized, moves = [], []
+    for step, chain in rigid:
         if step.kind == 'revolve':
             _review_revolved_axis(graph,candidate,step,transform)
         if step.kind != 'pipe':
@@ -693,7 +1042,7 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                 or not _same_moved_geometry(old_solids[0],new_solids[0],transform,'volume')):
             label = {'sweep':'Sweep','revolve':'Revolve','pipe':'Pipe'}[step.kind]
             raise ValueError(f'“{step.name}” did not rebuild as the same exact {label} body on the new plane.')
-    resized, moves = [], []
+        moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
     for step, chain in extrusions:
         pairs = []
         selectors = step.parameters.get('profiles', [step.parameters])
@@ -721,9 +1070,28 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         # first. Then prove the unchanged world-space placement recipe on
         # both complete solids; the final center alone is not evidence.
         moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
-    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step, _ in extrusions),
+    if booleans and review is not None:
+        raise ValueError('A moving stock Boolean requires unchanged local sketch profiles.')
+    boolean_reviews = []
+    for base, step, chain in booleans:
+        boolean_reviews.append(review_local_boolean(graph, candidate, step, base, transform))
+        # Verify the same stock/tool/result before considering any subsequent
+        # world transform. A downstream solid cannot hide a failed Boolean.
+        moves.extend(review_placement(graph, candidate, item, _overlap) for item in chain)
+    placement_order = {step.id: index for index, step in enumerate(steps)}
+    moves.sort(key=lambda item: placement_order[item.identifier])
+    names = {kind: tuple(step.name for step, _ in rigid if step.kind == kind)
+             for kind in ('sweep', 'revolve', 'pipe')}
+    extruded = tuple(step.name for step, _ in extrusions)
+    if witness is not None:
+        if witness.step.kind == 'extrude':
+            extruded = (witness.step.name,)
+        else:
+            names[witness.step.kind] = (witness.step.name,)
+    return SketchRedefinition(candidate, choice.shift, extruded,
                               transform.rotation, transform.tilt, tuple(fixed),
-                              () if review is None else review.link_ids, tuple(resized), tuple(moves),spatial,
-                              tuple(step.name for step in sweeps),tuple(step.name for step in revolutions),
-                              tuple(step.name for step in pipes),tuple(step.id for step in (*sweeps,*revolutions,*pipes)),
-                              in_plane_shift=transform.in_plane_shift, reprojected_origin_guides=len(moved_guides))
+                              () if review is None else review.link_ids, tuple(resized), tuple(moves), spatial,
+                              names['sweep'], names['revolve'], names['pipe'], tuple(step.id for step, _ in rigid),
+                              in_plane_shift=transform.in_plane_shift, reprojected_origin_guides=len(moved_guides),
+                              local_booleans=tuple(boolean_reviews),
+                              owned_consumer_bodies=tuple((witness.step.id, index) for index in witness.moving_slots) if witness else ())

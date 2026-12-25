@@ -182,6 +182,19 @@ class ProjectSelection:
         topology = OpenShellTopology(source)
         return self.select_shell_region(topology.restore(bookmark), topology)
 
+    def selected_native_surfaces(self):
+        if self.surface_scene is None or self.surface_scene.timeline_end is not None:
+            return ()
+        if self._shell_region is not None:
+            raise ValueError('Select a complete planar surface body, not an open shell region.')
+        sources = []
+        for identity, witness in self._surface_witnesses.items():
+            current = self._displayed_surface(identity)
+            if not witness.corresponds(current):
+                raise ValueError('A selected surface changed. Select it again in the Browser.')
+            sources.append(current)
+        return tuple(sources)
+
     def prune_surface_selection(self):
         if self.surface_scene is not None and self.surface_scene.timeline_end is not None:
             # Timeline review temporarily hides live witnesses and their

@@ -1,4 +1,5 @@
 """One CAD-history transaction for new geometry and its component owner."""
+from dataclasses import replace
 from UI.model.component_graph import active_component_creation, component_projection, new_component_parameters
 from UI.model.feature_graph import Feature
 
@@ -44,6 +45,14 @@ def extrude_into_active_component(graph, extrusion, occurrence):
         if extrusion.id not in candidate.results:
             raise ValueError('The component Extrude operation did not rebuild.')
         return candidate
+    profiles = extrusion.parameters.get('profiles')
+    if isinstance(profiles, list) and len(profiles) > 1:
+        from UI.model.component_multi_profile_extrude import OWNED_EXTRUDE_PROFILES, owned_extrude_profile_keys
+
+        keys = owned_extrude_profile_keys(extrusion.parameters)
+        extrusion = replace(extrusion, parameters={**extrusion.parameters, OWNED_EXTRUDE_PROFILES: {
+            'component': destination[0], 'occurrence': occurrence, 'keys': keys,
+        }})
     candidate, new_bodies = _build_extrusion_and_bodies(graph, extrusion)
     ownership = _assignment(extrusion, new_bodies, destination[0])
     result = candidate.inserting(len(candidate.features), [ownership])

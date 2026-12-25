@@ -159,6 +159,7 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
         self.favorites = self.book.favorites()
         self.draft = [item.copy() for item in self.original]
         self.material = self.material_drop = None
+        self.viewport_drop_scope = None
         self.setWindowTitle(self.text('Choose Material' if choose else 'Manage Materials'))
         self.resize(560, 400)
 
@@ -224,6 +225,25 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.itemDoubleClicked.connect(lambda *_: self.accept() if self.choose else self.edit_material())
         self._refresh()
+
+    def enable_component_viewport_drop(self):
+        """Choose how the canvas hit is interpreted; Browser rows stay exact."""
+        if self.choose or self.viewport_drop_scope is not None:
+            return
+        combo = QtWidgets.QComboBox()
+        combo.setObjectName('materialViewportDropScope')
+        combo.addItem(self.text('Body'), 'body')
+        combo.addItem(self.text('Component'), 'component')
+        label = self.text('3D view drop target')
+        combo.setAccessibleName(label)
+        combo.setToolTip(self.text('Component mode requires all bodies owned by the component to be visible.'))
+        row = QtWidgets.QFormLayout()
+        row.addRow(label, combo)
+        self.layout().insertLayout(1, row)
+        self.viewport_drop_scope = combo
+
+    def viewport_material_target_kind(self):
+        return self.viewport_drop_scope.currentData() if self.viewport_drop_scope is not None else 'body'
 
     @property
     def local(self):

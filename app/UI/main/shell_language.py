@@ -3653,11 +3653,137 @@ _RU = {
     'Offset Plane': 'Плоскость со смещением', 'Edit Offset Plane': 'Изменить смещение плоскости',
     'Base plane': 'Исходная плоскость', 'To Object': 'До объекта', 'Offset along path': 'Смещение вдоль траектории',
     'Offset reference point': 'Опорная точка смещения', 'Select a point…': 'Выберите точку…',
+    'Move an independent later surface before this sketch': 'Переместить независимую поверхность раньше эскиза',
+    'Choose an independent later planar surface…': 'Выберите более позднюю независимую плоскую поверхность…',
+    'Only the selected surface moves in the Timeline; its existing sketch stays put.':
+        'На шкале времени переместится только выбранная поверхность; её исходный эскиз останется на месте.',
+    '{surface} moves from Timeline step {old} to {new}; its source sketch stays in place.':
+        'Поверхность {surface} перемещается с шага {old} на шаг {new}; её исходный эскиз остаётся на месте.',
+    'The surface stays in place until Redefine.': 'До подтверждения поверхность останется на своём месте.',
+    'Both surfaces for this mirror must belong to the root model.':
+        'Обе поверхности для зеркального отражения должны принадлежать корневой модели.',
+    'Use a different independent surface for the reflection plane.':
+        'Выберите другую независимую поверхность в качестве плоскости отражения.',
+    'The reflection would duplicate an area of the original surface.':
+        'Часть отражённой поверхности совпала бы с исходной.',
+    'Could not verify that the mirrored surface has no coincident area.':
+        'Не удалось проверить, что отражённая поверхность не совпадает с исходной.',
+    'Mirror across surface plane: {name}': 'Отразить относительно плоскости поверхности: {name}',
+    'The independent mirror plane must belong to the root model.':
+        'Независимая плоскость отражения должна принадлежать корневой модели.',
+    'Use an independent surface as a mirror plane for whole bodies or construction objects.':
+        'Используйте независимую поверхность для отражения целых тел или вспомогательных объектов.',
+    'Extend surface as plane: {name}': 'Продлить поверхность как плоскость: {name}',
+    'Saved surface plane: {name}': 'Сохранённая плоскость поверхности: {name}',
+    'Cut with the mathematical plane of this surface, not just the visible patch.':
+        'Разрез проходит по всей плоскости поверхности, а не только по видимой площадке.',
+    'Independent planar surface tools must belong to the root model.':
+        'Независимые плоские поверхности для разреза должны принадлежать корневой модели.',
+    'Activate the editable component occurrence that owns this sketch.':
+        'Активируйте редактируемый экземпляр компонента, которому принадлежит эскиз.',
+    'Only independent local datums and this sketch’s assigned new body may cross its Timeline.':
+        'Плоскость можно перенести только через независимые локальные плоскости и новое тело этого эскиза.',
+    'Only independent local datums of this occurrence can move across its sketch.':
+        'Перед эскизом можно переместить только независимую вспомогательную плоскость этого же экземпляра.',
+    'Choose a different earlier local plane owned by this exact component occurrence.':
+        'Выберите другую более раннюю плоскость этого же экземпляра компонента.',
+    'Component sketch downstream consumers must be one isolated New Body Extrude, Revolve, Sweep or circular Pipe.':
+        'Перенос поддерживает выдавливание, вращение, протягивание или круглую трубу в режиме «Новое тело» без дальнейших зависимостей.',
+    'The saved profiles stay selected; only extrusion dimensions can change.':
+        'Выбранные профили сохраняются. Можно изменить только размеры выдавливания.',
+    'Keep the original component profiles when editing this independent extrusion.':
+        'Для этого выдавливания необходимо сохранить исходные профили компонента.',
+    'Activate Root or the original owner before editing this Extrude.':
+        'Для редактирования выдавливания активируйте корень модели или исходный компонент.',
+    'This independent component extrusion or its assignment is no longer editable.':
+        'Это выдавливание компонента или его привязку больше нельзя отредактировать.',
+    'The modeling context changed. Reopen this extrusion.':
+        'Активный компонент изменился. Откройте редактирование выдавливания заново.',
+    'Component Extrude needs two to eight distinct closed profiles at a fixed distance in the same sketch.':
+        'Для выдавливания выберите от двух до восьми разных замкнутых профилей одного эскиза и задайте расстояние.',
+    'Choose named closed profiles of one component sketch.':
+        'Выберите замкнутые профили одного эскиза компонента.',
+    'Selected profiles would produce touching or overlapping extrusion bodies.':
+        'Выбранные профили создадут соприкасающиеся или пересекающиеся тела.',
+    'Moving bodies in this component: {count}.':
+        'Перемещаемые тела этого компонента: {count}.',
+    'The owned new body could not move without altering unrelated solids.':
+        'Не удалось перенести новое тело компонента без изменения других тел.',
+    'Toroidal sector coverage requires finite azimuth and tube-angle trims.':
+        'Для этой проекции нужны границы как по обходу тора, так и по поперечному углу.',
+    'Toroidal rim coverage requires a complete azimuth and a finite tube-angle trim.':
+        'Для этой проекции нужен полный обход тора с ограничением поперечного угла.',
+    'The conic must stay clear of the torus equatorial plane.':
+        'Исходная кривая должна находиться по одну сторону от средней плоскости тора.',
+    'The full conic is not proven to project onto one toroidal tube rim.':
+        'Не вся исходная кривая однозначно проецируется на одну кромку тора.',
+    'The conic touches the torus axis. Split the source first.':
+        'Исходная кривая касается оси тора. Сначала разделите кривую.',
+    'The conic no longer projects to the originally selected toroidal rim.':
+        'Кривая больше не проецируется на исходную кромку тора.',
+    '3D view drop target': 'Назначение материала в 3D-виде',
+    'Component mode requires all bodies owned by the component to be visible.':
+        'Для назначения материала компоненту покажите все его тела.',
+    'Relink requires the same toroidal rim coverage.':
+        'Для восстановления связи нужна та же кромка тора.',
+    'Conical sector coverage requires an angularly trimmed side.':
+        'Для этой проекции нужна коническая грань, ограниченная по углу.',
+    'Conical rim coverage requires an uninterrupted conical side.':
+        'Для этой проекции нужна полная боковая поверхность конуса.',
+    'The conic touches the cone axis. Split the source first.':
+        'Кривая касается оси конуса. Сначала разделите кривую.',
+    'The full conic is not proven to project onto one finite cone rim.':
+        'Не вся исходная кривая однозначно проецируется на одну кромку конуса.',
+    'The conic no longer projects to the originally selected cone rim.':
+        'Кривая больше не проецируется на исходную кромку конуса.',
+    'Relink requires the same conical rim coverage.':
+        'Для восстановления связи нужна та же кромка конуса.',
+    'Spherical sector rim coverage requires an angularly trimmed face.':
+        'Для такой проекции нужна сферическая грань, ограниченная по долготе.',
+    'The conic reaches beyond the proven meridian clamp.':
+        'Часть кривой выходит за пределы однозначной проекции на меридиан.',
+    'Spherical rim coverage requires an uninterrupted longitude band.':
+        'Для этой проекции нужна сферическая полоса без разрыва по долготе.',
+    'The conic touches the spherical polar axis. Split the source first.':
+        'Кривая касается полярной оси сферы. Сначала разделите кривую.',
+    'The conic no longer projects to the originally selected latitude rim.':
+        'Кривая больше не проецируется на исходную границу сферической полосы.',
+    'Relink requires the same spherical latitude rim coverage.':
+        'Для восстановления связи нужна та же граница сферической полосы.',
+    'Conic coverage requires an angular cylinder sector.':
+        'Для этой проекции нужен угловой сектор цилиндра.',
+    'Conic coverage requires a full cylindrical side.':
+        'Для этой проекции нужна полная боковая поверхность цилиндра.',
+    'The conic touches the cylinder axis. Split the source first.':
+        'Исходная кривая касается оси цилиндра. Сначала разделите кривую.',
+    'The closest conic coverage is not a single finite arc.':
+        'Проекцию нельзя представить одной открытой дугой.',
+    'Relink must keep the original circular or elliptical coverage type.':
+        'При восстановлении связи сохраните исходный тип проекции: круговой или эллиптический.',
+    'Only live component-origin points in a sketch without downstream operations can be reprojected here.':
+        'Здесь можно перепроецировать только связанные начала координат компонентов, если у эскиза нет зависимых операций.',
+    'Component sketch redefinition does not move external links or downstream placements.':
+        'Перенос эскиза компонента не меняет внешние связи и последующие размещения.',
+    'Use an earlier independent planar surface': 'Использовать более раннюю независимую плоскую поверхность',
+    'The sketch remains linked to this named surface and follows later edits.':
+        'Эскиз останется связанным с выбранной поверхностью и будет следовать за её изменениями.',
+    'Choose an earlier planar surface…': 'Выберите более раннюю плоскую поверхность…',
+    'Choose an earlier planar surface. Nothing moves until Redefine.':
+        'Выберите более раннюю плоскую поверхность. До подтверждения эскиз не переместится.',
+    'Sketch surface support': 'Опорная поверхность эскиза',
+    'Purple shows the earlier planar surface.': 'Опорная поверхность показана фиолетовым.',
+    'Blue shows the rebuilt extrusion.': 'Перестроенное выдавливание показано синим.',
     'Pick Plane in Canvas': 'Выбрать плоскость на холсте', 'Pick Point in Canvas': 'Выбрать точку на холсте',
     'Saved base plane': 'Сохранённая исходная плоскость', 'Saved reference point': 'Сохранённая опорная точка',
     'Selected base plane': 'Выбранная исходная плоскость', 'Selected reference point': 'Выбранная опорная точка',
     'Picked planar support': 'Указанная плоская опора', 'Picked reference point': 'Указанная опорная точка',
     'Click a planar face or guide plane.': 'Щёлкните по плоской грани или вспомогательной плоскости.',
+    'Click a planar face, surface or guide plane.': 'Щёлкните по плоской грани, поверхности или вспомогательной плоскости.',
+    'Coincident surfaces overlap at this pick. Select the intended surface in the Browser.':
+        'В этой точке совпадают поверхности. Выберите нужную поверхность в браузере модели.',
+    'The selected support surface changed or is hidden. Select it again.':
+        'Опорная поверхность изменилась или скрыта. Выберите её заново.',
+    'Select an earlier visible planar surface.': 'Выберите видимую плоскую поверхность, созданную раньше.',
     'Click a visible named point or model vertex.': 'Щёлкните по видимой именованной точке или вершине тела.',
     'Orbit to see the normal handle or enter the distance.':
         'Поверните вид, чтобы тянуть ручку вдоль нормали, или введите расстояние.',
@@ -3989,6 +4115,49 @@ _RU = {
     'A named extrusion depth also controls the source plane or sketch.':
         'Именованная глубина выдавливания также управляет исходной плоскостью или эскизом.',
     'Drawing orientation': 'Ориентация построения',
+    'Pick Straight Edge': 'Выбрать прямое ребро',
+    'Use the direction of a straight edge on a visible flat face. Typed XYZ is unchanged.':
+        'Направление берётся с прямого ребра видимой плоской грани. Ввод XYZ не меняется.',
+    'No visible flat model face has a straight edge.': 'На видимых плоских гранях нет прямых рёбер.',
+    'Choose a model face or a straight edge.': 'Выберите грань модели или прямое ребро.',
+    'Pick near the middle of one visible straight edge.': 'Щёлкните рядом с серединой видимого прямого ребра.',
+    'Pick near the middle of a visible straight edge. Esc cancels the edge pick.':
+        'Щёлкните рядом с серединой видимого прямого ребра. Esc отменяет выбор.',
+    'Model edge selected. Pick a point or enter XYZ.': 'Ребро выбрано. Укажите точку или введите XYZ.',
+    'The reference edge changed. Pick it again before drawing in the viewport.':
+        'Опорное ребро изменилось. Выберите его заново перед рисованием.',
+    'Unavailable edge. Pick another orientation.': 'Ребро недоступно. Выберите другую ориентацию.',
+    'Unavailable reference': 'Недоступная опора',
+    'Edge {index}: {source}': 'Ребро {index}: {source}',
+    'Start in a plane through the edge midpoint': 'Начать на плоскости через середину ребра',
+    'Use a plane through the middle of the selected edge. Typed XYZ is unchanged.':
+        'Плоскость проходит через середину выбранного ребра. Ввод XYZ не меняется.',
+    'Pick Planar Face': 'Выбрать плоскую грань',
+    'Use a flat face from an earlier visible solid or surface. Picking does not draw a point.':
+        'Выберите плоскую грань предыдущего видимого тела или поверхности. При выборе точка не создаётся.',
+    'Use an earlier construction plane, axis or model face for canvas direction, not for typed XYZ.':
+        'Плоскость, ось или грань задаёт направление на экране. Ввод XYZ не меняется.',
+    'Face {index}: {source}': 'Грань {index}: {source}',
+    'Unavailable face': 'Недоступная грань',
+    'Unavailable face. Pick another orientation.': 'Грань недоступна. Выберите другую ориентацию.',
+    'The reference face changed. Pick it again before drawing in the viewport.':
+        'Опорная грань изменилась. Выберите её заново перед рисованием.',
+    'Choose a visible flat model face.': 'Выберите видимую плоскую грань модели.',
+    'No earlier solid with up to 256 faces is available.':
+        'В истории до эскиза нет доступного тела с числом граней не больше 256.',
+    'No visible flat model face is available.': 'Нет доступной видимой плоской грани.',
+    'Pick a visible flat model face. Esc cancels the face pick.':
+        'Выберите видимую плоскую грань. Esc отменяет выбор.',
+    'Model face selected. Pick a point or enter XYZ.': 'Грань выбрана. Укажите точку или введите XYZ.',
+    'Invalid fixed rays for a centered angular label.': 'Не удалось сохранить стороны размерной дуги.',
+    'Line Direction Dimension': 'Угловой размер линии',
+    'Arc Sweep Dimension': 'Угловой размер дуги',
+    'Select one circular arc for its signed sweep.': 'Выберите одну круговую дугу для углового размера.',
+    'Select one line for its direction from the sketch X axis.': 'Выберите отрезок для угла относительно оси X эскиза.',
+    'A centered angular label needs a finite positive arc radius.':
+        'Для подписи угла нужен конечный положительный радиус размерной дуги.',
+    'Invalid centered angular label radius archive version.':
+        'Версия файла не поддерживает сохранённый радиус размерной дуги.',
     'Sketch axes': 'Оси эскиза',
     'Use an earlier construction frame for canvas direction, not for typed XYZ.':
         'Задать направление по более ранней плоскости или системе координат. Ввод XYZ по-прежнему использует оси эскиза.',
@@ -4196,6 +4365,129 @@ _RU = {
     'The downstream Scale needs a finite world center.':
         'Задайте конечные мировые координаты центра последующего масштабирования.',
     'Blue shows the final positioned bodies.': 'Синим показано новое положение тел.',
+    'Enable downstream placement review to keep the operations after the moving Cut or Join.':
+        'Включите проверку последующих размещений, чтобы сохранить операции после перемещаемого выреза или объединения.',
+    'Choose a visible independent planar surface for the sketch.':
+        'Выберите видимую плоскую поверхность для эскиза.',
+    'The sketch support surface changed. Start the sketch on the updated face.':
+        'Опорная поверхность изменилась. Начните эскиз на обновлённой грани.',
+    'The sketch plane needs one linked planar surface.':
+        'Плоскость эскиза должна ссылаться на одну плоскую поверхность.',
+    'Choose a visible independent analytic curved surface for this construction axis.':
+        'Выберите видимую криволинейную поверхность с точной геометрией.',
+    'The selected independent curved surface is no longer available.':
+        'Выбранная криволинейная поверхность больше недоступна.',
+    'The selected independent curved surface changed its native support.':
+        'Исходная геометрия выбранной криволинейной поверхности изменилась.',
+    'Choose one cylindrical, conical or toroidal surface for its center axis.':
+        'Выберите одну цилиндрическую, коническую или тороидальную поверхность для построения центральной оси.',
+    'Choose an analytic curved surface and one point on its finite face.':
+        'Выберите криволинейную поверхность и точку на её ограниченной грани.',
+    'Choose a visible independent planar surface for this construction axis.':
+        'Выберите видимую плоскую поверхность для построения оси.',
+    'Choose a planar surface and one model vertex or construction point.':
+        'Выберите плоскую поверхность и одну вершину модели или вспомогательную точку.',
+    'Choose two planar supports including an independent planar surface.':
+        'Выберите две плоские опоры, одна из которых является независимой поверхностью.',
+    'A selected surface changed. Select it again in the Browser.':
+        'Выбранная поверхность изменилась. Выберите её заново в браузере модели.',
+    'No earlier visible flat face is available in the solid or surface bodies.':
+        'Среди предыдущих видимых тел и поверхностей нет доступной плоской грани.',
+    'Two visible model sources overlap here. Hide one before picking the reference.':
+        'Здесь совпадают две видимые грани. Скройте одну и повторите выбор.',
+    'Exact inclined circles of a torus': 'Точные окружности наклонного сечения тора',
+    'Keep the circular arcs of a central inclined torus section, outside the shared tangencies.':
+        'Сохранить круговые дуги наклонного сечения через центр тора, исключив точки касания.',
+    'First inclined circle, arc {index}': 'Первая наклонная окружность, дуга {index}',
+    'Second inclined circle, arc {index}': 'Вторая наклонная окружность, дуга {index}',
+    'The inclined circle plane must pass through the torus center.':
+        'Плоскость наклонного сечения должна проходить через центр тора.',
+    'The plane angle does not produce exact inclined torus circles.':
+        'При таком наклоне плоскость не образует точных окружностей сечения тора.',
+    'Trim away the shared tangencies of the two inclined torus circles.':
+        'Обрежьте грани так, чтобы исключить общие точки касания двух окружностей.',
+    'The inclined torus section must keep ordered native circular arcs.':
+        'Наклонное сечение тора должно сохранять исходный порядок круговых дуг.',
+    'Exact open sections of a cone': 'Точные открытые сечения конуса',
+    'Keep trimmed native parabola or hyperbola arcs of a regular cone and plane.':
+        'Сохранить дуги параболы или гиперболы после обрезки по граням конуса и плоскости.',
+    'Parabola arc {index}': 'Дуга параболы {index}',
+    'Hyperbola arc {index}': 'Дуга гиперболы {index}',
+    'Choose a finite regular cone and a planar face for an exact open conic.':
+        'Выберите ограниченную коническую и плоскую грани для точного открытого сечения.',
+    'The two supports must meet in an open parabola or hyperbola, away from the cone apex.':
+        'Грани должны пересекаться по параболе или гиперболе вдали от вершины конуса.',
+    'The open cone section must keep its ordered native conic arcs.':
+        'Открытое сечение конуса должно сохранять исходный порядок конических дуг.',
+    'Exact ellipses of oblique cylinders': 'Точные эллипсы наклонных цилиндров',
+    'Keep native elliptical arcs of equal-radius cylinders with intersecting axes.':
+        'Сохранить эллиптические дуги цилиндров одного радиуса с пересекающимися осями.',
+    'The crossing cylinder axes must be at least 15° from parallel.':
+        'Оси цилиндров должны отклоняться от параллельного положения не менее чем на 15°.',
+    'The crossing cylinder axes do not intersect.': 'Оси выбранных цилиндров не пересекаются.',
+    'The crossed-cylinder section must keep ordered native elliptical arcs.':
+        'Сечение цилиндров должно сохранять исходный порядок эллиптических дуг.',
+    'Profile {index}: material change {change:+.6g} {unit}³.':
+        'Профиль {index}: изменение объёма {change:+.6g} {unit}³.',
+    'Choose up to four named Boolean profiles from the same sketch.':
+        'Выберите до четырёх именованных профилей одного эскиза.',
+    'Choose distinct named Boolean profiles from the same sketch.':
+        'Выберите разные именованные профили одного эскиза.',
+    'The selected Boolean tools overlap. Choose separate profiles for this review.':
+        'Объёмы инструментов перекрываются. Для проверки выберите отдельные профили.',
+    'Tool taper: {angle:+.6g}°.': 'Уклон инструмента: {angle:+.6g}°.',
+    'Tool taper: first side {primary:+.6g}°, opposite side {opposite:+.6g}°.':
+        'Уклон инструмента: первая сторона {primary:+.6g}°, противоположная {opposite:+.6g}°.',
+    'A moving stock taper requires bounded angles and the saved sketch-normal direction.':
+        'Для выдавливания с уклоном нужны допустимые углы и сохранённое направление по нормали к эскизу.',
+    'The moving stock draft does not match the fixed tool limits.':
+        'Инструмент с уклоном не совпадает с заданными пределами выдавливания.',
+    'Final placement: {name}.': 'Итоговое размещение: {name}.',
+    '{name}: stock and tool stay linked to this sketch. Volume: {old:.6g} → {new:.6g} {unit}³.':
+        '{name}: заготовка и инструмент остаются связанными с эскизом. Объём: {old:.6g} → {new:.6g} {unit}³.',
+    'Local tool limits: {lower:+.6g} to {upper:+.6g} {unit}; start offset {offset:+.6g} {unit}.':
+        'Локальные границы инструмента: от {lower:+.6g} до {upper:+.6g} {unit}; смещение начала {offset:+.6g} {unit}.',
+    'The moving Boolean requires a fixed-distance start and end on each side.':
+        'Для переноса задайте фиксированные пределы выдавливания с каждой стороны.',
+    'A symmetric moving Boolean needs a single nonzero depth.':
+        'Для симметричного выдавливания задайте одну ненулевую глубину.',
+    'The opposite side of the moving Boolean has no fixed distance.':
+        'Для противоположной стороны не задано фиксированное расстояние.',
+    'The moving Boolean needs two positive distances.':
+        'Для переноса нужны две положительные длины.',
+    'The moving Boolean needs finite extrusion dimensions.':
+        'Для переноса задайте конечные размеры выдавливания.',
+    'Blue shows the checked Boolean result.': 'Синим показан проверенный результат булевой операции.',
+    'Both Boolean operands must be authored by this sketch and move with it.':
+        'Заготовка и инструмент должны быть построены по этому эскизу и перемещаться вместе с ним.',
+    'A moving stock Boolean cannot share stock or have another history consumer.':
+        'У заготовки и результата не должно быть других зависимых операций.',
+    'A moving stock Boolean requires a named profile and a fixed-distance Extrude.':
+        'Для переноса нужен именованный профиль и выдавливание на заданное расстояние.',
+    'A moving stock Boolean requires unchanged local sketch profiles.':
+        'Перенос булевой операции требует сохранить профили эскиза без изменений.',
+    'A moving stock Boolean needs one named stock body.':
+        'Для переноса нужна одна именованная заготовка.',
+    'The reviewed Cut no longer targets only the moving stock.':
+        'Проверенный вырез больше не ограничен переносимой заготовкой.',
+    'The Boolean profile no longer has the exact selected identity.':
+        'Не удалось однозначно определить выбранный профиль булевой операции.',
+    'The reviewed Boolean must keep one valid solid.':
+        'Булева операция должна сохранять одно корректное тело.',
+    'Both Boolean operands and the result must follow the same sketch frame.':
+        'Заготовка, инструмент и результат должны перемещаться вместе с плоскостью эскиза.',
+    'The Boolean or its named body identity changed during the review.':
+        'Во время проверки изменилась булева операция или идентификатор тела.',
+    'The moving Boolean did not preserve the checked material change.':
+        'Не удалось подтвердить, что булева операция сохраняет объём добавленного или удалённого материала.',
+    'The moving Boolean did not keep the expected stock and tool regions.':
+        'Не удалось подтвердить сохранение нужных областей заготовки и инструмента.',
+    'Could not measure the moving Boolean solid to the required accuracy.':
+        'Не удалось измерить объём тела с требуемой точностью.',
+    'The moving Boolean requires a valid solid with at most 96 faces.':
+        'Для проверки требуется корректное тело с числом граней не больше 96.',
+    'The moving Boolean needs a finite nonzero extrusion distance.':
+        'Для проверки нужна конечная ненулевая длина выдавливания.',
     'Review downstream Move, Scale and Mirror': 'Проверить последующие перемещение, масштабирование и отражение',
     'Keep the world-space placement settings and review the resulting bodies before applying.':
         'Сохраняет настройки в мировых координатах и показывает итоговое положение тел до применения.',
@@ -4220,8 +4512,8 @@ _RU = {
     'A reviewed Scale needs a factor between 0.001 and 1000.':
         'Для проверки масштаба нужен коэффициент от 0,001 до 1000.',
     'Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.': 'Поворот X, Y, Z: {angles}; центр {pivot} {unit}.',
-    'Live reprojection only reviews one chain of up to four world placements per extrusion.':
-        'Для каждого выдавливания можно проверить одну цепочку до четырёх перемещений по мировым осям.',
+    'Sketch plane redefinition only reviews one chain of up to four world placements per generated body.':
+        'Для каждого построенного тела можно проверить одну цепочку до четырёх операций размещения.',
     'A reviewed placement requires a bounded rotation.':
         'Слишком большой угол для проверки этого перемещения.',
     'Reprojecting would change the number of openings in one extrusion profile.':
@@ -4840,6 +5132,34 @@ _RU = {
         'Пересекаются только продолжения рёбер. Выберите рёбра с общей точкой в их пределах.',
     'Point Through Three Planes': 'Точка через три плоскости',
     'Ctrl-click three reference planes or planar model faces.': 'Выберите три опорные плоскости или плоские грани с помощью Ctrl.',
+    'Ctrl-click three planar surfaces, model faces or reference planes.':
+        'Выберите три плоские поверхности, грани или опорные плоскости с помощью Ctrl.',
+    'Ctrl-click two parallel surfaces, faces or reference planes.':
+        'Выберите две параллельные поверхности, грани или опорные плоскости с помощью Ctrl.',
+    'Select two parallel faces or planes.': 'Выберите две параллельные грани или плоскости.',
+    'The selected planes already coincide.': 'Выбранные плоскости уже совпадают.',
+    'A solid face needs a stable body identity.': 'Грань должна однозначно принадлежать телу модели.',
+    'The selected edge needs a stable body identity.': 'Выбранное ребро должно однозначно принадлежать телу модели.',
+    'Choose a cylindrical sector for the saved finite spline projection.':
+        'Для сохранённой проекции сплайна выберите цилиндрический сектор.',
+    'The spline spans the ambiguous nearest boundary of the cylindrical sector.':
+        'Сплайн проходит через область, где обе границы цилиндрического сектора одинаково близки.',
+    'The closest spline image collapses at the cylindrical sector boundary.':
+        'Вся проекция сплайна сводится к одной точке на границе цилиндрического сектора.',
+    'A retraced spline image requires a complete cylindrical side.':
+        'Если проекция сплайна идёт обратно по той же дуге, нужна полная боковая поверхность цилиндра.',
+    'Relink requires a transverse spline and the original cylindrical projection mode.':
+        'Для восстановления связи выберите поперечный сплайн и исходный режим проекции на цилиндр.',
+    'Choose a complete circular or elliptical surface, spherical surface or ring torus.':
+        'Выберите целую круглую или эллиптическую поверхность, сферическую поверхность или кольцевой тор.',
+    'Choose just one independent surface for its exact center.':
+        'Выберите одну независимую поверхность, чтобы найти её точный центр.',
+    'The center support changed its native boundary type. Pick it again.':
+        'Тип границы опорной поверхности изменился. Выберите её заново.',
+    'Select a planar surface and a contained straight axis, curve or edge.':
+        'Выберите плоскую поверхность и лежащую в её плоскости прямую ось, линию эскиза или ребро.',
+    'Select one finite model edge and one independent planar surface.':
+        'Выберите одно ребро модели и одну независимую плоскую поверхность.',
     'The three planes do not meet at one stable intersection point.':
         'У трёх плоскостей нет одной устойчивой точки пересечения.',
     'Point At Center': 'Точка в центре',
@@ -5745,6 +6065,20 @@ _RU = {
     'Collinear': 'На одной прямой',
     'Concentric': 'Общий центр',
     'Symmetry axis': 'Ось симметрии',
+    'In the viewport, X / Y / Z locks the next point to an axis. Shift + X / Y / Z chooses the plane perpendicular to that axis.':
+        'В области чертежа X / Y / Z (Ч / Н / Я) фиксирует ось следующей точки. С Shift выбирает плоскость, перпендикулярную этой оси.',
+    'Rotate the view to expose this 3D drawing plane.': 'Поверните вид, чтобы открыть эту плоскость 3D-эскиза.',
+    'Place the first 3D point before locking an axis.': 'Сначала поставьте первую точку 3D-эскиза, затем зафиксируйте ось.',
+    'Move to Opposite Sector': 'Перенести в противоположный сектор',
+    'Show Supplementary Sector': 'Показать смежный угол',
+    'Supplementary Angle': 'Смежный угол',
+    'Show Original Sector': 'Показать исходный угол',
+    'Enter a supplementary angle strictly between 0° and 180°.':
+        'Введите смежный угол строго между 0° и 180°.',
+    'Parallel lines do not define an editable supplementary angle.':
+        'Для параллельных линий нельзя редактировать смежный угол.',
+    'Angle label moved; geometry is unchanged.': 'Размер перенесён, геометрия не изменилась.',
+    'Parallel lines have no distinct opposite angle sector.': 'Для параллельных линий нет отдельного противоположного сектора.',
     'Show as Diameter': 'Показывать диаметр',
     'Show as Radius': 'Показывать радиус',
     'The sketch changed. Select the dimension again.': 'Эскиз изменился. Выберите размер заново.',
@@ -6151,6 +6485,100 @@ _RU = {
     'Secondary Units': 'Дополнительные единицы', 'XYZ Delta': 'Смещение XYZ',
     'Faces, Edges, Vertices, Profiles': 'Грани, рёбра, вершины, профили', 'Profile': 'Профиль',
     'Components': 'Компоненты', 'New Component': 'Создать компонент',
+    'Remove Appearance Override…': 'Удалить локальное оформление…',
+    'Texture Map Controls…': 'Управление картой текстуры…',
+    'Copy Aligned to Target': 'Скопировать с совмещением',
+    'Copy Across Straight Fold': 'Продолжить текстуру через сгиб',
+    'Copy Across Selected Folds': 'Продолжить текстуру по цепочке сгибов',
+    'Continue one texture along the entire reviewed chain of straight folds.':
+        'Продолжите текстуру через всю проверенную цепочку прямых сгибов.',
+    'Texture route: {faces}': 'Путь текстуры: {faces}',
+    'The reviewed texture route has changed. Review the faces again.':
+        'Путь текстуры изменился. Проверьте грани ещё раз.',
+    'Select one unbranched texture fold chain starting at the source.':
+        'Выберите одну цепочку сгибов без ответвлений, начиная с исходной грани.',
+    'Every target must connect to the same texture fold chain.':
+        'Все выбранные грани должны входить в одну цепочку сгибов.',
+    'The selected texture folds contain a loop or a branch.':
+        'Выбранные сгибы образуют петлю или ответвление.',
+    'Every face in a texture fold chain must be visible and unambiguous.':
+        'Все грани в цепочке сгибов должны быть видимыми и однозначно определимыми.',
+    'Continue the texture across one straight edge.': 'Продолжите текстуру через общее прямое ребро.',
+    'Choose two visible flat faces sharing one straight edge at a fold.':
+        'Выберите две видимые плоские грани с одним общим прямым ребром на сгибе.',
+    'Choose flat faces with exactly one shared full straight edge.':
+        'Выберите плоские грани с одним полностью совпадающим прямым ребром.',
+    'A texture fold needs two non-parallel planar faces.':
+        'Для переноса через сгиб нужны две непараллельные плоские грани.',
+    'Texture folding requires two planar faces.': 'Для переноса через сгиб нужны две плоские грани.',
+    'The exact faces of the texture fold are no longer available.': 'Грани сгиба больше недоступны.',
+    'Copy Aligned to Selection': 'Совместить на выбранных гранях',
+    'Aligned targets: {count} selected faces.': 'Выбрано граней для совмещения: {count}.',
+    'Replace textures on {count} target faces and keep their colors and finishes?':
+        'Заменить текстуры на выбранных гранях ({count}), сохранив их цвета и отделку?',
+    'Select from two to sixteen different target faces for aligned texture copying.':
+        'Выберите от двух до шестнадцати разных граней для совмещения текстуры.',
+    'At least one target face already has an image or pattern.':
+        'На одной или нескольких выбранных гранях уже есть изображение или узор.',
+    'Keep texture origin, angle and size shared across coplanar faces.':
+        'Сохранить общее начало, направление и масштаб текстуры в одной плоскости.',
+    'Choose two visible flat faces on the same plane pointing the same way.':
+        'Выберите две видимые грани в одной плоскости с одинаковым направлением нормали.',
+    'Choose two visible, different faces for aligned texture copying.':
+        'Для совмещения текстуры выберите две разные видимые грани.',
+    'Aligned texture copying requires coplanar faces pointing the same way.':
+        'Для совмещения текстуры нужны грани в одной плоскости с одинаковым направлением нормали.',
+    'Aligned texture copying requires two flat faces on the same plane.':
+        'Для совмещения текстуры выберите две плоские грани в одной плоскости.',
+    'Fit Repeat by Two Points': 'Задать повтор двумя точками',
+    'Align Direction by Two Points': 'Задать направление двумя точками',
+    'Place Pattern Origin': 'Указать начало узора',
+    'Set pattern origin, direction and repeat size.': 'Задайте начало, направление и размер повтора.',
+    'Set pattern origin and direction without changing repeat size.':
+        'Задайте начало и направление узора, не меняя размер повтора.',
+    'Move the pattern origin without changing its direction or repeat size.':
+        'Переместите начало узора, не меняя направление и размер повтора.',
+    'Click the start of the pattern direction.': 'Укажите начало направления узора.',
+    'Click the end of the pattern direction.': 'Укажите конец направления узора.',
+    'Click the new pattern origin on the selected face.': 'Укажите новое начало узора на выбранной грани.',
+    'Turn off fitted repeats before using on-face pattern placement.':
+        'Отключите подгонку повторов, прежде чем размещать узор на грани.',
+    'Click the start of one repeat on the selected face.': 'Укажите начало повтора на выбранной грани.',
+    'Click the end of the same repeat.': 'Укажите конец того же повтора.',
+    'Choose both pattern points on the same side of the texture seam.':
+        'Выберите обе точки узора по одну сторону шва текстуры.',
+    'Turn off fitted repeats before placing the pattern by two points.':
+        'Отключите подгонку повторов, прежде чем задать узор двумя точками.',
+    'Select one visible face and reopen the pattern editor.':
+        'Выберите одну видимую грань и откройте редактор узора заново.',
+    'The model or pattern settings changed. Start texture placement again.':
+        'Модель или параметры узора изменились. Начните размещение текстуры заново.',
+    'The selected texture changed. Reopen Texture Map Controls.':
+        'Выбранная текстура изменилась. Откройте управление картой текстуры снова.',
+    'Show all reviewed faces before applying texture map changes.':
+        'Покажите все выбранные грани, прежде чем применить изменение карты текстуры.',
+    'Show all reviewed bodies before removing their appearance overrides.':
+        'Покажите все выбранные тела, прежде чем удалить их локальное оформление.',
+    'Select visible bodies with unique appearance references.':
+        'Выберите видимые тела, которые можно однозначно определить.',
+    'The selected bodies do not have local appearance overrides.':
+        'У выбранных тел нет локального оформления.',
+    'The selected body overrides changed. Review the bodies again.':
+        'Оформление выбранных тел изменилось. Проверьте тела ещё раз.',
+    'Show all reviewed faces before removing their appearance overrides.':
+        'Покажите все выбранные грани, прежде чем удалить их локальное оформление.',
+    'Inherited appearance preview. Select Done to remove the local overrides.':
+        'Предпросмотр наследуемого оформления. Нажмите «Готово», чтобы удалить локальное оформление.',
+    'Select visible faces with unambiguous appearance references.':
+        'Выберите видимые грани, которые можно однозначно определить.',
+    'The selected face overrides changed. Review the faces again.':
+        'Оформление выбранных граней изменилось. Проверьте грани ещё раз.',
+    'The selected faces do not have local appearance overrides.':
+        'У выбранных граней нет локального оформления.',
+    'Select a component row, or drag a swatch onto one of its visible bodies.':
+        'Выберите компонент в дереве или перетащите образец на одно из его видимых тел.',
+    'Show all bodies of each reviewed component before applying Appearance.':
+        'Покажите все тела выбранных компонентов, прежде чем применить оформление.',
     'New Component…': 'Создать компонент…', 'Component name': 'Имя компонента',
     'Move to Component': 'Перенести в компонент', 'Move to Component…': 'Перенести в компонент…',
     'Root (unassigned bodies)': 'Корень (тела без компонента)',

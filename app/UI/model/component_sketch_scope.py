@@ -67,3 +67,80 @@ def check_component_sketch_commit(before, after, identity, occurrence):
         if (scope:=read_datum_scope(plane.parameters)) is not None and scope!=read_sketch_scope(feature.parameters):
             return False
     return all(key == identity or step == new[key] for key, step in old.items())
+
+
+def check_component_sketch_redefinition(before, after, identifier, occurrence):
+    """Allow exactly the reviewed change of parent datum for one owned sketch."""
+    from UI.model.component_datum_scope import COMPONENT_LOCAL_DATUM, read_datum_scope
+    from UI.model.component_graph import component_projection
+
+    if before is None:
+        return False
+    owner = active_component_creation(before, occurrence)
+    previous, revised = before.feature_step(identifier), after.feature_step(identifier)
+    if (owner is None or previous is None or revised is None or previous.kind != 'planar_sketch'
+            or identifier not in before.results or identifier not in after.results
+            or previous.input_id == revised.input_id
+            or read_sketch_scope(previous.parameters) != (owner[0], occurrence)):
+        return False
+    target = before.feature_step(revised.input_id)
+    earlier = set()
+    for item in before.features:
+        if item.id == identifier:
+            break
+        earlier.add(item.id)
+    if (target is None or target.id not in before.results
+            or target.kind != 'datum_plane' or target.parameters.get('method') != COMPONENT_LOCAL_DATUM
+            or read_datum_scope(target.parameters) != (owner[0], occurrence)):
+        return False
+    if target.id not in earlier:
+        from UI.model.sketch_redefine_plane import _stage_later_datum
+
+        try:
+            before, _ = _stage_later_datum(before, identifier, target.id, component_occurrence=occurrence)
+        except (ValueError, RuntimeError):
+            return False
+    from dataclasses import replace
+
+    # A moved live point may refresh its derived fallback. Use the exact
+    # replay as the sole authority for that difference; never trust supplied
+    # link metadata or a candidate's edited geometry as a new recipe.
+    if previous.parameters != revised.parameters:
+        from UI.model.component_origin_redefine import review_component_origin_redefinition
+        from UI.model.sketch_redefine_plane import SketchFrameChange, redefine_sketch_plane
+
+        try:
+            plan = redefine_sketch_plane(before, identifier, target.id, allow_reorient=True, allow_coplanar=True,
+                                         allow_reproject=True, component_occurrence=occurrence)
+            if (not plan.reprojected_links or plan.graph.to_data() != after.to_data()
+                    or before.latest_solid is not after.latest_solid
+                    or plan.graph.body_names != after.body_names or plan.graph.blocked != after.blocked
+                    or plan.graph.link_issues != after.link_issues or plan.graph.measurements != after.measurements):
+                return False
+            frame = SketchFrameChange(before.results[identifier].plane, after.results[identifier].plane)
+            review, _ = review_component_origin_redefinition(before, after, identifier, frame)
+            return review.link_ids == plan.reprojected_links
+        except (ValueError, RuntimeError, KeyError):
+            return False
+    expected = [replace(item, input_id=target.id) if item.id == identifier else item for item in before.features]
+    unchanged = (tuple(expected) == after.features
+            and {key: value for key, value in before.to_data().items() if key != 'features'} ==
+                {key: value for key, value in after.to_data().items() if key != 'features'}
+            and before.body_names == after.body_names and component_projection(before) == component_projection(after))
+
+    if not unchanged or before.link_issues != after.link_issues or before.blocked != after.blocked:
+        return False
+    from UI.model.component_sketch_body_redefine import check_owned_body_consumer, owned_body_consumer
+    from UI.model.sketch_redefine_plane import SketchFrameChange, _fixed_spatial_curves, _same_local_sketch
+
+    try:
+        witness = owned_body_consumer(before, previous, (owner[0], occurrence))
+        original, changed = before.results[identifier], after.results[identifier]
+        transform = SketchFrameChange(original.plane, changed.plane)
+        return (_same_local_sketch(original, changed, transform,
+                                  _fixed_spatial_curves(previous.parameters, original))
+                and before.measurements.get(identifier) == after.measurements.get(identifier)
+                and (before.latest_solid is after.latest_solid if witness is None else
+                     check_owned_body_consumer(before, after, witness, transform)))
+    except (ValueError, RuntimeError):
+        return False

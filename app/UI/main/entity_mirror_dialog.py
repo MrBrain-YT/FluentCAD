@@ -1,6 +1,7 @@
 """One panel for construction, selected-face and reviewed-operation mirrors."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import build123d as cad
 import numpy as np
@@ -22,6 +23,9 @@ from UI.model.geometry_references import make_reference
 from UI.model.native_face_pattern import FACE_MIXED_SEEDS,face_pattern_seed_indices,prepare_face_pattern,prepare_mixed_face_pattern
 from UI.model.ordered_feature_pattern import review_sequence, seed_base_id
 from UI.model.transforms import body_index_for_face
+from UI.model.split_body_planes import root_surface_plane_allowed
+from UI.model.surface_body import SurfaceBody
+from UI.model.surface_construction_axis import SURFACE_PLANE, planar_surface_selection
 
 
 class EntityMirrorDialog(QtWidgets.QDialog):
@@ -52,6 +56,8 @@ class EntityMirrorDialog(QtWidgets.QDialog):
         saved = self.feature.parameters
         support = saved.get('support', {'kind': 'world', 'plane': 'YZ'})
         self.plane_face = support if support.get('kind') == 'face' else None
+        self.saved_surface = support if support.get('kind') == SURFACE_PLANE else None
+        self.surface_tools = {}
         self.indices = set()
         self.pickable_datum_rows = {}
         self.timer = QtCore.QTimer(self)
@@ -135,6 +141,27 @@ class EntityMirrorDialog(QtWidgets.QDialog):
             self.support.addItem(tr(label) if value['kind'] == 'world' else label, value)
         if self.source is not None or self.plane_face is not None:
             self.support.addItem(tr('Planar face'), 'face')
+        for display in manager.visible_independent_surface_sources():
+            native = self.results.get(display.identity)
+            if (not isinstance(native, SurfaceBody) or native.face.geom_type != cad.GeomType.PLANE
+                    or not root_surface_plane_allowed(self.features, display.identity)):
+                continue
+            selection = planar_surface_selection(SimpleNamespace(identity=display.identity, native=native))
+            self.surface_tools[display.identity] = display
+            self.support.addItem(tr('Mirror across surface plane: {name}').format(
+                name=self.prefix.feature_name(display.identity)), selection)
+        if self.saved_surface is not None and self.support.findData(self.saved_surface) < 0:
+            self.support.addItem(tr('Saved surface plane: {name}').format(
+                name=self.prefix.feature_name(self.saved_surface['reference']['feature_id']) or '—'), self.saved_surface)
+        if editing is None:
+            try:
+                selected = manager.project_selection.selected_native_surfaces()
+            except ValueError:
+                selected = ()
+            if len(selected) == 1 and (display := self.surface_tools.get(selected[0].identity)) is not None:
+                if selected[0].corresponds(display):
+                    support = planar_surface_selection(SimpleNamespace(
+                        identity=display.identity, native=self.results[display.identity]))
         self.support.setCurrentIndex(self.support.findData('face' if self.plane_face is not None else support))
         form.addRow(tr('Mirror Plane'), self.support)
         self.plane_input = SelectionInput(tr('Mirror Plane'), lambda: self.toggle_pick('plane'), self.clear_plane)
@@ -285,6 +312,15 @@ class EntityMirrorDialog(QtWidgets.QDialog):
             raise ValueError('Select an exact face on a named body.')
         return ref
 
+    def validate_surface_support(self, support):
+        if support.get('kind') != SURFACE_PLANE or support == self.saved_surface:
+            return
+        identity = support['reference']['feature_id']
+        witness = self.surface_tools.get(identity)
+        if witness is None or not any(witness.corresponds(item)
+                                      for item in self.manager.visible_independent_surface_sources()):
+            raise ValueError('The selected support surface changed or is hidden. Select it again.')
+
     def parameters(self):
         mode = self.object_type.currentData()
         support = self.support.currentData()
@@ -292,6 +328,7 @@ class EntityMirrorDialog(QtWidgets.QDialog):
             support = self.plane_face
         if support is None:
             raise ValueError('Choose a planar face, construction plane or origin plane.')
+        self.validate_surface_support(support)
         args = {'support': support, 'offset': self.offset.stored_expression() or self.offset.value()}
         if mode == 'construction':
             return replace(self.feature, kind=CONSTRUCTION_MIRROR, input_id=None,
@@ -412,6 +449,7 @@ class EntityMirrorDialog(QtWidgets.QDialog):
         try:
             if self.manager.parametric_graph is not self.graph:
                 raise ValueError('The model changed. Reopen Mirror.')
+            self.validate_surface_support(self.live.parameters['support'])
             if self.live == self.editing:
                 self.candidate = self.graph
             elif self.live.kind == CONSTRUCTION_MIRROR:

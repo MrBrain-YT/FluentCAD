@@ -1,6 +1,8 @@
 """Review locally dragged physical material on a current Browser or viewport target."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.model.component_material import component_material_target, visible_component_at_body
+
 
 MATERIAL_MIME = 'application/x-fluentcad-library-material'
 
@@ -35,7 +37,13 @@ class MaterialViewportTarget:
     def __init__(self, owner, manager, browser):
         self.owner, self.manager, self.browser = owner, manager, browser
         self.scene = manager.plotter
+        self.target_kind = 'body'
         self.target = None
+
+    def set_target_kind(self, kind):
+        if kind in ('body', 'component') and kind != self.target_kind:
+            self.target_kind = kind
+            self.highlight()
 
     def resolve(self, point):
         if self.owner.action_manager is not self.manager or self.owner.model_browser is not self.browser:
@@ -57,17 +65,40 @@ class MaterialViewportTarget:
         body = int(topology[1][face])
         if body < 0 or body in self.browser.hidden_bodies:
             return None
-        return 'body',body
+        if self.target_kind == 'component':
+            resolved = visible_component_at_body(self.manager.parametric_graph, body, self.browser.hidden_bodies)
+            return ('component', resolved[0]) if resolved is not None else None
+        return 'body', body
+
+    def review_indices(self, target):
+        if target is None or self.owner.action_manager is not self.manager or self.owner.model_browser is not self.browser:
+            return ()
+        kind, identity = target
+        hidden = self.browser.hidden_bodies
+        if kind != self.target_kind:
+            return ()
+        if kind == 'body':
+            part = self.manager.current_part
+            return (identity,) if (part is not None and type(identity) is int
+                                   and 0 <= identity < len(part.solids()) and identity not in hidden) else ()
+        if kind != 'component':
+            return ()
+        try:
+            ownership = component_material_target(self.manager.parametric_graph, identity)
+        except ValueError:
+            return ()
+        return ownership.indices if not set(ownership.indices).intersection(hidden) else ()
 
     def highlight(self, target=None):
         if self.target == target:
             return
         self.target = target
         self.scene.remove_actor(self.marker, render=False)
-        if target is not None and target[0] == 'body':
+        if indices := self.review_indices(target):
             actor = self.scene.actors.get('main_part')
             if actor is not None and actor.GetVisibility():
-                mesh = self.manager._face_mesh(self.manager.solid_body_face_ids(target[1]),actor)
+                faces = sorted({face for index in indices for face in self.manager.solid_body_face_ids(index)})
+                mesh = self.manager._face_mesh(faces, actor)
                 if mesh is not None and mesh.n_cells:
                     self.scene.add_mesh(mesh, name=self.marker, color='#ffcf65', opacity=.34,
                                         pickable=False, reset_camera=False, render=False)
@@ -82,6 +113,11 @@ class MaterialBrowserDrop(QtCore.QObject):
         self.can_target = can_target
         self.viewport = browser.viewport()
         self.scene_target = scene_target
+        self.drop_from_viewport = False
+        if scene_target is not None and dialog.viewport_drop_scope is not None:
+            dialog.viewport_drop_scope.currentIndexChanged.connect(
+                lambda *_: scene_target.set_target_kind(dialog.viewport_material_target_kind()))
+            scene_target.set_target_kind(dialog.viewport_material_target_kind())
         surfaces = (self.viewport,) if scene_target is None else (self.viewport,scene_target.scene)
         self.drop_surfaces = tuple((widget,widget.acceptDrops()) for widget in surfaces)
         for widget,_ in self.drop_surfaces:
@@ -138,6 +174,7 @@ class MaterialBrowserDrop(QtCore.QObject):
                 self._highlight(key if watched is not self.viewport else None)
             else:
                 self._highlight()
+                self.drop_from_viewport = watched is not self.viewport
                 self.dialog.material_drop = key, self.dialog.table.drag_material.copy()
         event.setDropAction(QtCore.Qt.CopyAction)
         event.accept()

@@ -6,8 +6,8 @@ import math
 
 from UI.model.expressions import evaluate_expression
 from UI.model.sketch_dimensions import (
-    DIMENSION_NAMES, RADIAL_COUNTERPART, RADIAL_REFERENCE_DISPLAY,
-    radial_switch_preserves_scene, toggle_radial_reference_display,
+    ANGULAR_DIMENSIONS, ANGULAR_LABEL_RADIUS, ANGULAR_LABEL_RAYS, DIMENSION_NAMES, RADIAL_COUNTERPART, RADIAL_REFERENCE_DISPLAY,
+    ANGULAR_LABEL_ADJACENT, radial_switch_preserves_scene, toggle_radial_reference_display, validate_angular_label_placement,
 )
 
 
@@ -109,8 +109,16 @@ def _valid_placement(entry):
 def _placement_change(index, old, new):
     # Missing is a meaningful state: let the renderer compute the automatic
     # anchor again, rather than storing that computed point as manual data.
+    try:
+        validate_angular_label_placement(old)
+        validate_angular_label_placement(new)
+    except ValueError:
+        return None
+    fields = ('placement',)
+    if old.get('kind') in ANGULAR_DIMENSIONS:
+        fields += (ANGULAR_LABEL_RADIUS, ANGULAR_LABEL_RAYS, ANGULAR_LABEL_ADJACENT, 'centered_angle_label')
     if (old.get('kind') in DIMENSION_NAMES
-            and _without(old, 'placement') == _without(new, 'placement')
+            and _without(old, *fields) == _without(new, *fields)
             and _valid_placement(old) and _valid_placement(new)):
         return PlacementHistoryChange(index, new)
     return None

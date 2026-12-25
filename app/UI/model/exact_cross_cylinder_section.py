@@ -1,4 +1,4 @@
-"""Native ellipse branches of perpendicular intersecting equal-radius cylinders."""
+"""Native ellipse branches of intersecting equal-radius cylinders."""
 from dataclasses import dataclass
 import math
 
@@ -12,6 +12,9 @@ from UI.model.round_surface_support import support_of
 
 CROSS_CYLINDER_SECTION = 'intersection_exact_perpendicular_cylinders'
 CROSS_CYLINDER_ARCHIVE = 590
+OBLIQUE_CROSS_CYLINDER_SECTION = 'intersection_exact_oblique_cylinders'
+OBLIQUE_CROSS_CYLINDER_ARCHIVE = 614
+CROSS_CYLINDER_MODES = (CROSS_CYLINDER_SECTION, OBLIQUE_CROSS_CYLINDER_SECTION)
 _MIN = 2.e-6
 _LIMIT = 16
 _BRANCHES = ('difference', 'sum')
@@ -43,6 +46,23 @@ def _intersecting_axes(a, b):
     second = b.center-b.axis*delta.dot(b.axis)
     if (first-second).length > max(1e-8, radius*1e-9):
         raise ValueError('The perpendicular cylinder axes do not intersect.')
+    return first, radius
+
+
+def _oblique_axes(a, b):
+    cosine = a.axis.dot(b.axis)
+    denominator = 1. - cosine*cosine
+    if denominator < math.sin(math.radians(15.))**2:
+        raise ValueError('The crossing cylinder axes must be at least 15° from parallel.')
+    radius = a.base_radius
+    if abs(radius-b.base_radius) > max(1e-9, radius*1e-10):
+        raise ValueError('This exact elliptical section requires equal cylinder radii.')
+    delta = b.center-a.center
+    ka, kb = delta.dot(a.axis), delta.dot(b.axis)
+    first = a.center+a.axis*((ka-cosine*kb)/denominator)
+    second = b.center+b.axis*((cosine*ka-kb)/denominator)
+    if (first-second).length > max(1e-8, radius*1e-9):
+        raise ValueError('The crossing cylinder axes do not intersect.')
     return first, radius
 
 
@@ -105,22 +125,36 @@ def _verify_branch(pieces, plane, a, b, singular, faces, tol):
 
 
 def exact_cross_cylinder_sections(first, second):
-    """Keep only distinguishable trimmed elliptical arcs away from the shared tangencies."""
+    """Review legacy perpendicular crossings with the original certificate."""
+    return _cross_cylinder_sections(first, second, oblique=False)
+
+
+def exact_oblique_cross_cylinder_sections(first, second):
+    """Review exact bisector-plane ellipses of intersecting equal-radius cylinders."""
+    return _cross_cylinder_sections(first, second, oblique=True)
+
+
+def _cross_cylinder_sections(first, second, *, oblique):
     faces = first, second
     if any(not isinstance(face, cad.Face) or not face.is_valid or face.geom_type != cad.GeomType.CYLINDER
            or len(face.edges()) > 96 for face in faces):
         raise ValueError('Choose two finite native cylindrical faces for an exact elliptical section.')
     models = a, b = tuple(support_of(face) for face in faces)
-    center, radius = _intersecting_axes(a, b)
+    center, radius = (_oblique_axes if oblique else _intersecting_axes)(a, b)
     tol = max(_MIN, *(support.tolerance for support in models))
     if radius <= 10.*tol or radius > 100_000.:
         raise ValueError('The common cylinder radius is outside the supported ellipse range.')
     transverse = a.axis.cross(b.axis).normalized()
-    major = radius * math.sqrt(2.)
     singular = tuple(cad.Vertex(*(center + transverse*sign*radius)) for sign in (-1, 1))
     result = []
     for branch, sign in zip(_BRANCHES, (1, -1), strict=True):
         along = (a.axis+sign*b.axis).normalized()
+        # At a common axis origin, equality of both radial distances means
+        # (p·axisA)^2 == (p·axisB)^2. Each bisector plane retains one
+        # transverse radius and stretches the other by this projection.
+        major = radius / along.cross(a.axis).length if oblique else radius * math.sqrt(2.)
+        if oblique and major > 100_000.:
+            raise ValueError('The common cylinder radius is outside the supported ellipse range.')
         plane = cad.Plane(center, x_dir=along, z_dir=along.cross(transverse))
         whole = cad.Edge.make_ellipse(major, radius, plane=plane)
         pieces = tuple(edge for part in _clip_ellipse(whole, first, tol) for edge in _clip_ellipse(part, second, tol))

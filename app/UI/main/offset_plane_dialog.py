@@ -18,6 +18,10 @@ from UI.model.construction_size import fitted_plane_mesh
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.geometry_references import make_reference
 from UI.model.sketch_constraint_badges import ConstraintBadges
+from UI.model.surface_construction_axis import (
+    SURFACE_OFFSET_DISTANCE, SURFACE_OFFSET_METHODS, SURFACE_OFFSET_TO_OBJECT, SURFACE_PLANE,
+    planar_surface_selection,
+)
 
 
 ORIGINS = {'XY': (0, 0, 1), 'XZ': (0, 1, 0), 'YZ': (1, 0, 0)}
@@ -67,16 +71,28 @@ class OffsetPlaneDialog(QtWidgets.QDialog):
         self.resize_display.addItem(text('Extended'), 'extended')
         self.resize_display.setCurrentIndex(self.resize_display.findData(params.get(DISPLAY_EXTENT, 'default')))
         refs = params.get('references', ())
+        self.saved_base = refs[0] if refs else None
+        self.surface_witnesses = {}
         if refs:
             self.choose(self.base, refs[0], text('Saved base plane'))
             if len(refs) == 2:
                 self.choose(self.target, refs[1], text('Saved reference point'))
         else:
+            selection = getattr(manager, 'project_selection', None)
+            if self.original is not None and selection is not None:
+                try:
+                    surfaces = selection.selected_native_surfaces()
+                except ValueError:
+                    surfaces = ()
+                for display in surfaces:
+                    source = manager.visible_planar_surface(display.identity)
+                    if source is not None and display.identity in self.eligible and source.native is display.native:
+                        planes = [*planes, self.capture_surface(source)]
             if len(planes) == 1:
                 self.choose(self.base, planes[0], text('Selected base plane'))
             if len(points) == 1:
                 self.choose(self.target, points[0], text('Selected reference point'))
-        self.extent.setCurrentIndex(1 if params.get('method') == OFFSET_TO_OBJECT else 0)
+        self.extent.setCurrentIndex(1 if params.get('method') in (OFFSET_TO_OBJECT, SURFACE_OFFSET_TO_OBJECT) else 0)
         self.distance = ExpressionSpinBox()
         self.distance.setRange(-1e6, 1e6)
         self.distance.setDecimals(6)
@@ -114,13 +130,26 @@ class OffsetPlaneDialog(QtWidgets.QDialog):
     def alive(self):
         return self.manager.parametric_graph is self.original and self.manager.plotter is self.plotter
 
+    def capture_surface(self, source):
+        reference = planar_surface_selection(source)
+        self.surface_witnesses[source.identity] = source.native
+        return reference
+
     def params(self):
         mode = self.extent.currentData()
-        refs = [self.base.currentData()]
+        base = self.base.currentData()
+        refs = [base]
         if mode == OFFSET_TO_OBJECT:
             if self.target.currentData() is None:
                 raise ValueError('Select a sketch point, construction point or model vertex.')
             refs.append(self.target.currentData())
+        if base.get('kind') == SURFACE_PLANE:
+            if base != self.saved_base:
+                identity = base['reference']['feature_id']
+                current = self.manager.visible_planar_surface(identity)
+                if current is None or self.surface_witnesses.get(identity) is not current.native:
+                    raise ValueError('The selected support surface changed or is hidden. Select it again.')
+            mode = SURFACE_OFFSET_TO_OBJECT if mode == OFFSET_TO_OBJECT else SURFACE_OFFSET_DISTANCE
         params = {'method': mode, 'references': refs, 'offset': self.distance.stored_expression() or self.distance.value()}
         if self.resize_display.currentData() == 'extended':
             params[DISPLAY_EXTENT] = 'extended'
@@ -158,7 +187,7 @@ class OffsetPlaneDialog(QtWidgets.QDialog):
         except (ValueError, KeyError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
         if self.pick is not None:
-            self.message.setText(self.translate('Click a planar face or guide plane.' if self.pick == 'base'
+            self.message.setText(self.translate('Click a planar face, surface or guide plane.' if self.pick == 'base'
                                                else 'Click a visible named point or model vertex.'))
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.plane is not None)
         self.plotter.render()
@@ -183,10 +212,20 @@ class OffsetPlaneDialog(QtWidgets.QDialog):
                       and isinstance(self.graph.results.get(key[1]), cad.Plane)}
         if (key := pick_reference_actor(self.manager, candidates)) is not None:
             return origin_reference(key[1]) if key[0] == 'origin' else {'kind': 'plane', 'feature_id': key[1]}
+        hit, _ = self.manager.pick_plane_support_geometry(require_unique_surface=True)
+        if hit is None:
+            raise ValueError('Select an earlier planar support.')
+        if hit[0] == 'surface_plane':
+            surface = self.manager.visible_planar_surface(hit[1])
+            if surface is None or hit[1] not in self.eligible:
+                raise ValueError('Select an earlier visible planar surface.')
+            return self.capture_surface(surface)
+        if hit[0] != 'face':
+            raise ValueError('Select an earlier planar support.')
+        face_index = int(hit[1])
         shape, source = self.graph.latest_solid, self.graph.latest_solid_id
         if shape is None or shape is not self.manager.current_part or source not in self.eligible:
             raise ValueError('Select an earlier planar support.')
-        _, face_index = self.manager.pick_extrusion_target('face')
         reference = make_reference(source, shape, 'face', face_index, self.graph.body_names.get(source), body_frame=True)
         ref = {'kind': 'face', 'reference': reference}
         plane_from_selection(ref, self.graph.results, self.graph.body_names)

@@ -16,6 +16,7 @@ from UI.main.scene_selection import SceneSelectionGesture
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.sketch_dimension_session import dimension_palette
+from UI.model.sketch_dimensions import ANGULAR_LABEL_RADIUS
 from UI.model.snapshot import load_snapshot, save_snapshot
 
 
@@ -161,7 +162,8 @@ class PlacedDimensionDragTest(unittest.TestCase):
         self.assertTrue(moved.commit(pixel((0.,7.))))
         new = manager.history_edit_graph.feature_step(sketch.id).parameters['constraints'][0]
         np.testing.assert_allclose(new['placement'],(3.5*3**.5,3.5),atol=3.e-8)
-        self.assertEqual({key:value for key,value in new.items() if key != 'placement'},
+        self.assertAlmostEqual(new[ANGULAR_LABEL_RADIUS], 7., places=8)
+        self.assertEqual({key:value for key,value in new.items() if key not in ('placement', ANGULAR_LABEL_RADIUS)},
                          {key:value for key,value in original.items() if key != 'placement'})
         self.assertIs(manager.history_edit_graph.results[sketch.id],graph.results[sketch.id])
         self.assertTrue(manager.undo_solid())

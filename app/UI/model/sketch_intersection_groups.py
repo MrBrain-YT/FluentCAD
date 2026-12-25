@@ -359,8 +359,8 @@ def has_native_planar_topology(value):
     return isinstance(value, list) and any(isinstance(chain, dict) and _NATIVE_NESTING in chain for chain in value)
 
 
-def validate_section_topology(value):
-    kinds = {'LINE', 'CIRCLE', 'ELLIPSE', 'BEZIER', 'BSPLINE'}
+def validate_section_topology(value, *, open_conics=False):
+    kinds = ({'PARABOLA', 'HYPERBOLA'} if open_conics else {'LINE', 'CIRCLE', 'ELLIPSE', 'BEZIER', 'BSPLINE'})
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_SECTION_EDGES:
         raise ValueError('Invalid linked intersection topology.')
     nested = has_nested_section_topology(value)

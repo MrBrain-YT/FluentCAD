@@ -5,6 +5,10 @@ import pyvista as pv
 
 from UI.model.construction_geometry import point_from_selection
 from UI.model.geometry_references import resolve_reference
+from UI.model.surface_construction_axis import (
+    SURFACE_CURVED_FACE, SURFACE_OFFSET_METHODS, SURFACE_PLANE, SURFACE_TANGENT_PLANE,
+    resolve_curved_surface, resolve_planar_surface_face,
+)
 
 
 def _reference_shape(graph, ref):
@@ -12,6 +16,12 @@ def _reference_shape(graph, ref):
     source = record.get('feature_id')
     shape = graph.results.get(source)
     kind = ref.get('kind')
+    if kind == SURFACE_CURVED_FACE:
+        from UI.model.native_tangent_plane import TANGENT_FACE_TYPES
+
+        return resolve_curved_surface(ref, graph.results, TANGENT_FACE_TYPES)
+    if kind == SURFACE_PLANE:
+        return resolve_planar_surface_face(ref, graph.results)
     if kind in ('face', 'edge') and shape is not None and hasattr(shape, 'faces'):
         index = resolve_reference(record, shape, source, body_names=graph.body_names.get(source))
         return (shape.faces() if kind == 'face' else shape.edges())[index]
@@ -48,7 +58,7 @@ def _footprint_inputs(graph, feature, visited=None):
     visited.add(feature.id)
     method = feature.parameters.get('method')
     refs = feature.parameters.get('references', ())
-    if method in ('offset', 'offset_to_object', 'tangent', 'native_tangent_plane', 'plane_along_path', 'point_along_path'):
+    if method in (*SURFACE_OFFSET_METHODS, 'offset', 'offset_to_object', 'tangent', 'native_tangent_plane', SURFACE_TANGENT_PLANE, 'plane_along_path', 'point_along_path'):
         refs = refs[:1]  # A witness sets distance/angle, not the physical support size.
     if 'face' in feature.parameters and not refs:
         refs = ({'kind': 'face', 'reference': feature.parameters['face']},)

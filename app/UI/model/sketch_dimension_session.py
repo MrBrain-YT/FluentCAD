@@ -6,8 +6,10 @@ import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkTextActor
 
 from UI.model.sketch_dimensions import (
-    ANGULAR_DIMENSIONS, DimensionReferenceOffer, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension,
-    point_pair_dimension_for_placement, update_sketch_dimension,
+    ANGULAR_DIMENSIONS, ANGULAR_LABEL_ADJACENT, DimensionReferenceOffer, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS,
+    dimension_annotation, dimension_from_selection, dimension_placement_data, measure_dimension,
+    place_dimension, point_pair_dimension_for_placement, supplementary_angle_input, supplementary_editor_text,
+    update_sketch_dimension, uses_relative_angular_placement,
 )
 from UI.model.sketch_constraints import segment_reference
 from UI.model.parametric_sketch import ELLIPSE_AXES, ellipse_radius_name, has_named_ellipse_axes
@@ -17,12 +19,15 @@ from UI.model.feature_graph import RebuildError
 
 
 PREVIEW = '#ae6217'
+SINGLE_ANGULAR_MODES = {'line_angle': 'line', 'arc_sweep': 'arc'}
 CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
+               **{mode: (kind,) for mode, kind in SINGLE_ANGULAR_MODES.items()},
                'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',), 'center_distance': ('circle', 'arc'),
                'circle_tangent_distance': ('circle', 'arc', 'line')}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
 COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line'), ('point', 'line'), ('line', 'point'), ('circle', 'circle')), 'angle': (('line', 'line'),),
+                    **{mode: ((kind,),) for mode, kind in SINGLE_ANGULAR_MODES.items()},
                     'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS,
                     'axis_diameter': (('axis', 'point'), ('point', 'axis')),
                     'center_distance': (('point', 'point'), ('point', 'arc_center'),
@@ -298,7 +303,7 @@ class PlacedDimensionDrag:
         self.projection = manager.history_dimension_projection
         feature = next(item for item in self.graph.features if item.id == self.feature_id)
         self.dimension = feature.parameters['constraints'][index]
-        self.centered_angle = self.dimension['kind'] == 'angle' and self.dimension.get('centered_angle_label') is True
+        self.centered_angle = uses_relative_angular_placement(self.dimension)
         self.state = self.graph.results[self.feature_id].constraint_status
         self.variables = self.graph.values_for(self.feature_id)
         self.original = self.projection.dimensions[index][1]
@@ -327,7 +332,7 @@ class PlacedDimensionDrag:
         manager = self.manager
         try:
             position = self._local(cursor) + self.pointer_offset
-            draft = {**self.dimension, 'placement': list(map(float, position))}
+            draft = dimension_placement_data(self.dimension, self.state, position)
             annotation = dimension_annotation(draft, self.state, self.variables, manager.document_units,
                                               precision=getattr(manager, 'dimension_precision', None))
         except (ValueError, RuntimeError):
@@ -418,6 +423,10 @@ class SketchDimensionSession:
                 return ('Select the named sketch point.' if self.first[0] == 'axis'
                         else 'Select a centerline.')
             return 'Select a centerline and a named sketch point.'
+        if self.mode == 'arc_sweep':
+            return 'Select one circular arc for its signed sweep.'
+        if self.mode == 'line_angle':
+            return 'Select one line for its direction from the sketch X axis.'
         if self.mode == 'angle':
             return 'Select the first line for the angle.' if self.first is None else 'Select the second line for the angle.'
         if self.mode in ('radius', 'diameter'):
@@ -462,6 +471,14 @@ class SketchDimensionSession:
             return reference, edge
         return None, None
 
+    def _existing_single_angle(self, dimension, parameters):
+        if self.mode not in SINGLE_ANGULAR_MODES or dimension is None:
+            return None
+        # The named segment or the ordered arc triple is the identity.
+        # Reversed directions are not silently treated as the same angle.
+        return next((index for index, row in enumerate(parameters.get('constraints', ()))
+                     if row['kind'] == dimension['kind'] and row['entities'] == dimension['entities']), None)
+
     def preselect(self, points, actors):
         state, params = self._sketch()
         manager = self.manager
@@ -470,6 +487,10 @@ class SketchDimensionSession:
             return
         entities = params.get('entities', [])
         targets = dict(self._curve(entities, manager.history_segment_actors[actor]) for actor in actors)
+        if self.mode in SINGLE_ANGULAR_MODES and (None in targets or len(targets) != 1
+                or any(name not in next(iter(targets))[1] for name in points)):
+            manager.status_callback(self.prompt())
+            return
         targets.pop(None, None)
         if self.mode in ('auto', 'axis_diameter', 'center_distance') or self.mode in LINEAR:
             handles = {name for _, refs in targets for name in refs}
@@ -487,6 +508,9 @@ class SketchDimensionSession:
             return
         if kinds in COMPLETE_TARGETS.get(self.mode, LINEAR_TARGETS):
             self.pending = dimension_from_selection(self.mode, list(targets), state)
+            if (existing := self._existing_single_angle(self.pending, params)) is not None:
+                self._edit(params['constraints'][existing], existing)
+                return
         elif kinds in (('point',), ('axis',), ('arc_center',)) or self.mode == 'angle' and kinds == ('line',):
             first, edge = next(iter(targets.items()))
             self._highlight(first, edge, state)
@@ -683,6 +707,8 @@ class SketchDimensionSession:
                 else:
                     manager.status_callback('Select distinct geometry for this dimension.')
                 return False
+            if (existing := self._existing_single_angle(dimension, params)) is not None:
+                return self._edit(params['constraints'][existing], existing)
             self.pending = dimension
             self.auto_point_pair = self.mode == 'auto' and all(item[0] == 'point' for item in selected)
             if self.mode == 'auto' and len(selected) == 1 and reference[0] in ('line', 'circle'):
@@ -715,6 +741,12 @@ class SketchDimensionSession:
             dimension = {**dimension, 'driven': True}
         if dimension.get('driven', False):
             dimension = {**dimension, 'value': measure_dimension(dimension, state)}
+        editor_dimension = dimension
+        initial_supplement = None
+        if dimension.get(ANGULAR_LABEL_ADJACENT):
+            true_angle = measure_dimension(dimension, state)
+            initial_supplement = supplementary_editor_text(dimension['value'], graph.values_for(feature_id), true_angle)
+            editor_dimension = {**dimension, 'value': initial_supplement}
         last = None
         shown = graph
         original_data = graph.to_data()
@@ -747,7 +779,12 @@ class SketchDimensionSession:
             may_offer = (self.inline is not None and index is None and driven is not True
                          and not dimension.get('driven', False))
             try:
-                candidate = update_sketch_dimension(graph, feature_id, dimension, text, index, driven=driven,
+                authored_text = text
+                if initial_supplement is not None and not (dimension.get('driven') if driven is None else driven):
+                    authored_text = supplementary_angle_input(
+                        text, graph.values_for(feature_id), dimension['value'],
+                        signed_value=true_angle, initial=initial_supplement)
+                candidate = update_sketch_dimension(graph, feature_id, dimension, authored_text, index, driven=driven,
                                                     parameter_name=parameter_name)
                 if may_offer and dimension['kind'] != 'ellipse_axis_radius':
                     solved = candidate.results[feature_id].constraint_status
@@ -823,14 +860,14 @@ class SketchDimensionSession:
                 return manager.history_dimension_labels.get(display_index, (initial_anchor, None))[0]
 
             try:
-                self.cancel_inline = self.inline(dimension, preview, finish, anchor, name=name)
+                self.cancel_inline = self.inline(editor_dimension, preview, finish, anchor, name=name)
             except Exception:
                 finish(None)
                 raise
             return True
 
         try:
-            candidate = self.edit_value(dimension, preview)
+            candidate = self.edit_value(editor_dimension, preview)
         except Exception:
             finish(None)
             raise

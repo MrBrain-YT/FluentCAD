@@ -11,10 +11,12 @@ from OCP.Standard import Standard_Failure
 from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.boundary_fill import _corners, _plane_tool, _signed_side
 from UI.model.split_body import splitting_plane
+from UI.model.surface_construction_axis import SURFACE_PLANE, resolve_planar_surface
 from UI.model.transforms import body_index_for_face
 from UI.model.operation_geometry import resolve_operation_geometry
 
 MULTI_PLANE_SPLIT = 'split_planes'
+SURFACE_SPLIT_PLANES_ARCHIVE = 628
 MAX_SPLIT_PLANES = 6
 MAX_SPLIT_CELLS = 32
 
@@ -31,12 +33,46 @@ class PlanePartition:
         return (*original[:i], *(f'body:{feature_id}:cell:{key}' for key in self.signatures), *original[i+1:])
 
 
+def surface_split_tool_ids(args):
+    record = args.get(MULTI_PLANE_SPLIT)
+    choices = record.get('tools') if isinstance(record, dict) else None
+    if not isinstance(choices, list):
+        return ()
+    keys = []
+    for row in choices:
+        plane = row.get('plane') if isinstance(row, dict) else None
+        if isinstance(plane, dict) and plane.get('kind') == SURFACE_PLANE:
+            reference = plane.get('reference')
+            if isinstance(reference, dict) and isinstance(identity := reference.get('feature_id'), str):
+                keys.append(identity)
+    return tuple(dict.fromkeys(keys))
+
+
+def root_surface_plane_allowed(features, surface_id):
+    from UI.model.component_sketch_scope import SKETCH_SCOPE
+    from UI.model.feature_graph import feature_dependencies
+
+    known = {item.id: item for item in features}
+    pending, reviewed = [surface_id], set()
+    while pending:
+        key = pending.pop()
+        if key in reviewed:
+            continue
+        step = known.get(key)
+        if (step is None or step.suppressed or step.kind.startswith(('component_', 'joint_'))
+                or SKETCH_SCOPE in step.parameters):
+            return False
+        reviewed.add(key)
+        pending.extend(feature_dependencies(step) - reviewed)
+    return True
+
+
 def split_plane_dependencies(args):
     record = args.get(MULTI_PLANE_SPLIT)
     choices = record.get('tools') if isinstance(record, dict) else None
     if not isinstance(choices, list):
         return ()
-    result = []
+    result = list(surface_split_tool_ids(args))
     for row in choices:
         tool = row.get('plane') if isinstance(row, dict) else None
         if isinstance(tool, dict) and tool.get('kind') == 'plane' and isinstance(tool.get('feature_id'), str):
@@ -51,7 +87,7 @@ def _review_tools(rows):
         if not isinstance(row, dict) or set(row) != {'plane','offset'}:
             raise ValueError('Each reviewed splitting plane needs its own offset.')
         selection = row['plane']
-        if (not isinstance(selection, dict) or selection.get('kind') not in ('plane','face')
+        if (not isinstance(selection, dict) or selection.get('kind') not in ('plane','face',SURFACE_PLANE)
                 or type(row['offset']) not in (int,float,str)):
             raise ValueError('Choose a datum plane, origin plane or reviewed planar face.')
         if selection.get('kind') == 'face' and (set(selection) != {'kind','reference'}
@@ -144,7 +180,14 @@ def prepare_plane_partition(stock, source_id, names, target, rows, results, numb
             face_index,_=resolve_operation_geometry(selection,stock,source_id,names)
             if body_index_for_face(stock,face_index)==target:
                 raise ValueError('For a planar face tool, pick a different solid from the target.')
-        planes.append(splitting_plane(selection,number(row['offset']),stock,source_id,names,results))
+        offset = number(row['offset'])
+        if selection.get('kind') == SURFACE_PLANE:
+            if not math.isfinite(offset):
+                raise ValueError('Enter a finite plane offset.')
+            support = resolve_planar_surface(selection, results)
+            planes.append(cad.Plane(support.origin + support.z_dir * offset, x_dir=support.x_dir, z_dir=support.z_dir))
+        else:
+            planes.append(splitting_plane(selection,offset,stock,source_id,names,results))
     return partition_by_planes(stock,target,planes)
 
 

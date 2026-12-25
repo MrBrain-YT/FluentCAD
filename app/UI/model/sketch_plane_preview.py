@@ -30,9 +30,14 @@ def _wire_preview(curves):
 
 
 def _terminal_placement_geometry(plan):
-    parents = {move.input_id for move in plan.retained_moves}
-    last = (*plan.rigid_consumer_ids,*(move.identifier for move in plan.retained_moves if move.identifier not in parents))
-    return _wire_preview(tuple(edge for identifier in last for edge in plan.graph.results[identifier].edges()))
+    parents = {stage.input_id for stage in (*plan.retained_moves, *plan.local_booleans)}
+    stage_ids = (*plan.surface_extrusion_ids, *plan.rigid_consumer_ids, *(stage.identifier for stage in (*plan.retained_moves, *plan.local_booleans)))
+    # A generated body superseded by a reviewed placement is not a second output.
+    last = tuple(identifier for identifier in stage_ids if identifier not in parents)
+    curves = tuple(edge for identifier in last for edge in plan.graph.results[identifier].edges())
+    for identifier, body_index in plan.owned_consumer_bodies:
+        curves += tuple(plan.graph.results[identifier].solids()[body_index].edges())
+    return _wire_preview(curves)
 
 
 def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
@@ -109,10 +114,13 @@ class SketchPlanePreview:
                 if (support := plan.support_face) is not None:
                     face = self.graph.results[support.source_id].faces()[support.index]
                     self._add(_wire_preview(tuple(face.edges())), color='#a88bdd', lines=True)
+                if (support := plan.support_surface) is not None:
+                    surface = self.graph.results[support.source_id]
+                    self._add(_wire_preview(tuple(surface.face.edges())), color='#a88bdd', lines=True)
                 self._draw(self.original, '#d6a64f')
                 self._draw(self.pending, '#48cdbb')
                 self._draw_axes(sketch, self.pending)
-                if plan.retained_moves or plan.rigid_consumer_ids:
+                if plan.surface_extrusion_ids or plan.retained_moves or plan.rigid_consumer_ids or plan.local_booleans or plan.owned_consumer_bodies:
                     self.moved_geometry = _terminal_placement_geometry(plan)
                     self._add(self.moved_geometry, color='#75b5ff', lines=True)
             except (ValueError, RuntimeError):

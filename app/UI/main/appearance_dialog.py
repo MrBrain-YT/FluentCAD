@@ -8,15 +8,24 @@ from UI.main.face_image_editor import FaceImageEditor
 from UI.main.face_pattern_editor import FacePatternEditor
 from UI.main.texture_placement_session import TexturePlacementSession
 from UI.main.texture_assignment_review import open_texture_assignment_review
-from UI.model.texture_assignments import drop_texture_assignments, texture_assignments, transfer_texture_assignment
+from UI.main.fold_route_overlay import FoldRouteOverlay
+from UI.model.fold_texture_chain import (MAX_FOLD_TARGETS, fold_route_segments, plan_fold_texture_chain,
+                                         prepare_fold_texture_chain)
+from UI.model.aligned_texture_batch import MAX_ALIGNED_TARGETS, plan_aligned_texture_batch, prepare_aligned_texture_batch
+from UI.model.texture_assignments import (aligned_texture_recipe, drop_texture_assignments, folded_texture_recipe, texture_assignments,
+                                          transfer_texture_assignment)
 from UI.model.appearance_finish import FINISH_KEYS, finish_key
 from UI.model.appearance_draft_history import AppearanceDraftHistory
+from UI.model.component_appearance import visible_appearance_at_body, visible_component_appearance
 from UI.model.appearance_identity import validate_swatch_id
 from UI.model.appearance_palette import (
     new_swatch_id, remove_appearance_asset, remove_appearance_swatch, replace_applied_color,
     swatch_index, unique_swatch_name, update_appearance_asset_links,
 )
 from UI.model.face_appearance import clear_body_face_appearances, replace_face_appearance_color
+from UI.model.texture_map_review import review_texture_map, texture_map_editor, texture_map_targets_current
+from UI.model.body_override_review import body_override_targets_current, remove_body_overrides
+from UI.model.face_override_review import face_override_targets_current, remove_face_overrides
 from UI.model.body_appearance import (
     DEFAULT_BODY_COLOR, edit_body_appearances, resolve_body_appearances, resolve_body_styles, validate_appearance_color,
 )
@@ -104,7 +113,7 @@ class AppearanceDialog(QtWidgets.QDialog):
     kind = 'appearance'
     result_shape = None
 
-    def __init__(self, owner, initial=(), *, initial_faces=()):
+    def __init__(self, owner, initial=(), *, initial_faces=(), initial_components=()):
         super().__init__(owner.window)
         self.owner = owner
         self.favorites = AppearanceFavorites(getattr(owner, 'settings', None))
@@ -114,6 +123,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.graph = self.manager.parametric_graph
         self.documents = getattr(owner, 'documents', None)
         self.document = getattr(self.documents, 'current', None)
+        self.active_occurrence = getattr(self.manager, 'active_component_occurrence', None)
         self.bodies = list(self.part.solids())
         self.names = self.browser._current_body_ids()
         self.face_owners = self.browser.body_topology(self.bodies).owners
@@ -123,7 +133,9 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.faces = self.browser.face_appearance_snapshot()
         self.face_targets = {index for index in initial_faces if self._body_from_face(index) is not None}
         self._body_targets = set()
-        self._face_mode = bool(self.face_targets)
+        self._component_mode = bool(initial_components)
+        self._face_mode = bool(self.face_targets) and not self._component_mode
+        self.component_targets = set(initial_components)
         self.translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
         self.original_palette = self.browser.appearance_palette_snapshot()
         self.palette = self.browser.appearance_palette_snapshot()
@@ -132,12 +144,16 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._body_targets = self.targets
         if self._face_mode:
             self.targets = self.face_targets
+        elif self._component_mode:
+            self.targets = self.component_targets
         self.drop_surfaces = {}
+        self.visibility_connected = False
         self.previous_highlights = []
         self.face_outline = None
         self.drop_outline = None
         self.drop_outline_faces = frozenset()
         self.texture_placement = TexturePlacementSession(self)
+        self._texture_map_review = None
         self.selected_color = DEFAULT_BODY_COLOR
         self.selected_swatch = None
         self.selected_finish = None
@@ -157,8 +173,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         layout.setSpacing(5)
         form = QtWidgets.QFormLayout()
         self.scope = QtWidgets.QComboBox()
-        self.scope.addItems(tuple(map(self.translate, ('Bodies', 'Faces'))))
-        self.scope.setCurrentIndex(int(self._face_mode))
+        self.scope.addItems(tuple(map(self.translate, ('Bodies', 'Faces', 'Components'))))
+        self.scope.setCurrentIndex(2 if self._component_mode else int(self._face_mode))
         self.scope.setAccessibleName('Appearance scope')
         self.scope.currentIndexChanged.connect(self._change_scope)
         form.addRow('Apply to:', self.scope)
@@ -235,6 +251,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.image_pattern_editor.hide()
         layout.addWidget(self.image_pattern_editor)
         self.pattern_editor = FacePatternEditor(self.manager.document_units, self, translate=self.translate)
+        self.pattern_editor.cancelled.connect(self.texture_placement.cancel)
+        self.pattern_editor.pick_requested.connect(self.texture_placement.start)
         self.pattern_editor.accepted.connect(self._apply_procedural_pattern)
         self.pattern_editor.cancelled.connect(self.pattern_editor.hide)
         self.pattern_editor.hide()
@@ -411,11 +429,34 @@ class AppearanceDialog(QtWidgets.QDialog):
             return detail
         return self.translate('1 body' if bodies == 1 else '{count} bodies').format(count=bodies)
 
+    def _component_witnesses(self, occurrences):
+        if not occurrences or not self._current_scene():
+            return ()
+        witnesses = []
+        for occurrence in sorted(occurrences):
+            if self.active_occurrence not in (None, occurrence):
+                return ()
+            target = visible_component_appearance(self.graph, occurrence, self.browser.hidden_bodies)
+            if target is None or len(self.names) != len(self.bodies) or (
+                    tuple(self.names[index] for index in target.indices) != target.body_ids):
+                return ()
+            witnesses.append((occurrence, target))
+        return tuple(witnesses)
+
+    @staticmethod
+    def _component_bodies(witnesses):
+        return {body for _, target in witnesses for body in target.indices}
+
+    def _body_targets_for_scope(self):
+        return (self._component_bodies(self._component_witnesses(self.targets))
+                if self._component_mode else self.targets)
+
     def _refresh_reset(self):
         colors = self._resolved_faces() if self._face_mode else resolve_body_appearances(self.draft, self.bodies, self.names)
+        targets = self._body_targets_for_scope()
         clear_faces = (not self._face_mode and self.clear_faces.isChecked()
-                       and self.faces != clear_body_face_appearances(self.faces, self.names, self.targets))
-        self.reset_button.setEnabled(clear_faces or any(index in colors for index in self.targets))
+                       and self.faces != clear_body_face_appearances(self.faces, self.names, targets))
+        self.reset_button.setEnabled(clear_faces or any(index in colors for index in targets))
         self.pattern_button.setVisible(self._face_mode)
         self.remove_pattern_button.setVisible(self._face_mode)
         self.texture_assignments_button.setVisible(self._face_mode)
@@ -425,7 +466,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.image_pattern_button.setEnabled(bool(self.targets))
         for editor in (self.image_pattern_editor, self.pattern_editor):
             if not self._face_mode or editor.review_targets != self.targets:
-                if editor is self.image_pattern_editor:
+                if self.texture_placement.active_for(editor):
                     self.texture_placement.cancel()
                 editor.hide()
         styles = self.browser.face_appearance_index(self.bodies).resolve_styles(self.faces) if self._face_mode else {}
@@ -435,18 +476,42 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.undo_preview.setEnabled(self.preview_history.can_undo)
         self.redo_preview.setEnabled(self.preview_history.can_redo)
 
-    def _show_appearance_frame(self, frame):
+    def _groups_current(self, groups):
+        return not groups or self._component_witnesses([occurrence for occurrence, _ in groups]) == groups
+
+    def _frame_targets_current(self, frame):
         if not self._current_scene():
+            return False
+        if not self._groups_current(frame.groups):
+            self._status('Show all bodies of each reviewed component before applying Appearance.')
+            return False
+        if frame.face_removals and not face_override_targets_current(
+                self.browser.face_appearance_index(self.bodies), frame.face_removals, self.browser.hidden_bodies):
+            self._status('Show all reviewed faces before removing their appearance overrides.')
+            return False
+        if frame.body_removals and not body_override_targets_current(
+                self.bodies, self.names, frame.body_removals, self.browser.hidden_bodies):
+            self._status('Show all reviewed bodies before removing their appearance overrides.')
+            return False
+        if frame.texture_edits and not texture_map_targets_current(
+                self.browser.face_appearance_index(self.bodies), frame.texture_edits, self.browser.hidden_bodies):
+            self._status('Show all reviewed faces before applying texture map changes.')
+            return False
+        return True
+
+    def _show_appearance_frame(self, frame):
+        if not self._frame_targets_current(frame):
             return False
         self.browser.preview_appearance(bodies=frame.bodies, faces=frame.faces)
         self.draft, self.faces, self.palette = frame.bodies, frame.faces, frame.palette
         return True
 
-    def _record_preview(self, *, bodies=None, faces=None, palette=None):
+    def _record_preview(self, *, bodies=None, faces=None, palette=None, groups=None, face_removals=None, body_removals=None, texture_edits=None):
         try:
             changed = self.preview_history.publish(
                 self.draft if bodies is None else bodies, self.faces if faces is None else faces,
-                self.palette if palette is None else palette, self._show_appearance_frame)
+                self.palette if palette is None else palette, self._show_appearance_frame,
+                groups=groups, face_removals=face_removals, body_removals=body_removals, texture_edits=texture_edits)
         except (RuntimeError, ValueError) as error:
             self._status(str(error))
             return False
@@ -474,7 +539,48 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._status('Preview changed. Select Done to keep it.')
         return True
 
-    def _preview_pattern(self, pattern):
+    def preview_remove_body_overrides(self, review, groups):
+        if not self._current_scene() or self._face_mode or not self._groups_current(groups):
+            return False
+        eligible = self._body_targets_for_scope()
+        if any(target.index not in eligible for target in review):
+            return False
+        try:
+            bodies = remove_body_overrides(self.bodies, self.names, self.draft, review, self.browser.hidden_bodies)
+        except ValueError as error:
+            self._status(str(error))
+            return False
+        current = self.preview_history.current
+        targets = {target.index: target for target in current.body_removals}
+        targets.update((target.index, target) for target in review)
+        witnesses = tuple(sorted({**dict(current.groups), **dict(groups)}.items()))
+        if not self._record_preview(bodies=bodies, groups=witnesses,
+                                    body_removals=tuple(targets[index] for index in sorted(targets))):
+            return False
+        self._update_design()
+        self._refresh_reset()
+        self._status('Inherited appearance preview. Select Done to remove the local overrides.')
+        return True
+
+    def preview_remove_face_overrides(self, review):
+        if not self._current_scene() or not self._face_mode:
+            return False
+        try:
+            faces = remove_face_overrides(self.browser.face_appearance_index(self.bodies), self.faces,
+                                          review, self.browser.hidden_bodies)
+        except ValueError as error:
+            self._status(str(error))
+            return False
+        targets = {target.index: target for target in self.preview_history.current.face_removals}
+        targets.update((target.index, target) for target in review)
+        if not self._record_preview(faces=faces, face_removals=tuple(targets[index] for index in sorted(targets))):
+            return False
+        self._update_design()
+        self._refresh_reset()
+        self._status('Inherited appearance preview. Select Done to remove the local overrides.')
+        return True
+
+    def _preview_pattern(self, pattern, *, texture_review=None):
         if not self._current_scene():
             self._status('The model changed. Reopen Appearance to refresh the selection.')
             return False
@@ -483,6 +589,10 @@ class AppearanceDialog(QtWidgets.QDialog):
             return False
         try:
             index = self.browser.face_appearance_index(self.bodies)
+            if texture_review is not None:
+                if self.targets != {texture_review.face}:
+                    raise ValueError('The selected texture changed. Reopen Texture Map Controls.')
+                texture_map_editor(index, self.faces, texture_review, self.browser.hidden_bodies)
             targets = self.targets if pattern is not None else self.targets & {
                 face for face, style in index.resolve_styles(self.faces).items() if 'pattern' in style}
             draft = index.edit_pattern(self.faces, targets, pattern)
@@ -491,7 +601,12 @@ class AppearanceDialog(QtWidgets.QDialog):
         except (ValueError, RuntimeError) as error:
             self._status(str(error))
             return False
-        if draft != self.faces and not self._record_preview(faces=draft):
+        edits = None
+        if texture_review is not None:
+            records = {review.face: review for review in self.preview_history.current.texture_edits}
+            records[texture_review.face] = texture_review
+            edits = tuple(records[face] for face in sorted(records))
+        if draft != self.faces and not self._record_preview(faces=draft, texture_edits=edits):
             return False
         self._refresh_reset()
         self._status(self.browser.appearance_pattern_warning or 'Pattern preview. Select Done to keep it.')
@@ -530,18 +645,79 @@ class AppearanceDialog(QtWidgets.QDialog):
         if target is not None and self._body_from_face(target) is None:
             target = None
         previous_targets = frozenset(self.targets)
+        batch = (tuple(sorted(previous_targets))
+                 if 2 <= len(previous_targets) <= MAX_ALIGNED_TARGETS
+                 and all(self._body_from_face(face) is not None for face in previous_targets) else ())
         index = self.browser.face_appearance_index(self.bodies)
         rows = texture_assignments(index, before)
         if not rows:
             return False
-        decision = open_texture_assignment_review(self.owner, rows, target, self._texture_face_label,
-                                                  parent=self, translate=self.translate)
+        def can_align(assignment):
+            if not self._current_scene() or self.faces != before or self.targets != previous_targets:
+                return False
+            try:
+                hidden = self.browser.hidden_bodies
+                if batch:
+                    plan_aligned_texture_batch(index, before, assignment.key, batch,
+                                               hidden_bodies=hidden, replace_existing=True)
+                else:
+                    aligned_texture_recipe(index, assignment, target, hidden)
+            except (ValueError, RuntimeError):
+                return False
+            return True
+
+        def can_fold(assignment):
+            if not self._current_scene() or self.faces != before or self.targets != previous_targets:
+                return False
+            try:
+                folded_texture_recipe(index, assignment, target, self.browser.hidden_bodies)
+            except (ValueError, RuntimeError):
+                return False
+            return True
+
+        def fold_chain(assignment):
+            if not self._current_scene() or self.faces != before or self.targets != previous_targets:
+                return ()
+            try:
+                _, source, plan = plan_fold_texture_chain(
+                    index, before, assignment.key, batch, hidden_bodies=self.browser.hidden_bodies, replace_existing=True,
+                )
+            except (ValueError, RuntimeError):
+                return ()
+            return (source, *(face for face, _ in plan))
+
+        offers_chain = 2 <= len(batch) <= MAX_FOLD_TARGETS
+        overlay = FoldRouteOverlay(self.manager.plotter) if offers_chain else None
+
+        def preview_route(route):
+            if not route or not self._current_scene() or self.targets != previous_targets or self.faces != before:
+                overlay.clear()
+                return
+            try:
+                segments = fold_route_segments(index, route, self.browser.hidden_bodies)
+            except (ValueError, RuntimeError):
+                overlay.clear()
+                return
+            overlay.show(segments)
+
+        try:
+            decision = open_texture_assignment_review(
+                self.owner, rows, target, self._texture_face_label, parent=self, translate=self.translate,
+                can_align=can_align, aligned_targets=batch, can_fold=can_fold if target is not None else None,
+                fold_chain=fold_chain if offers_chain else None,
+                route_preview=preview_route if overlay is not None else None,
+                visibility_signal=self.browser.body_visibility_changed if overlay is not None else None,
+            )
+        finally:
+            if overlay is not None:
+                overlay.clear()
         if decision is None:
             return False
         if (not self._current_scene() or not self._face_mode or self.faces != before
                 or previous_targets != self.targets):
             self._status('The model or selected texture changed. Reopen Texture Assignments.')
             return False
+        texture_edits = None
         try:
             if decision.action == 'select':
                 match = next(row for row in rows if row.key == decision.keys[0])
@@ -552,16 +728,44 @@ class AppearanceDialog(QtWidgets.QDialog):
             if decision.action == 'remove':
                 draft = drop_texture_assignments(before, decision.keys)
             else:
-                if target is None or self._body_from_face(target) is None:
-                    raise ValueError('Choose one visible target face in Appearance to copy or move a texture.')
-                draft = transfer_texture_assignment(index, before, decision.keys[0], target,
-                                                    move=decision.action == 'move',
-                                                    replace_existing=decision.replace_existing)
+                keep_alignment = decision.action == 'copy_aligned'
+                across_fold = decision.action == 'copy_fold'
+                chain_requested = decision.action == 'copy_fold_chain'
+                hidden = self.browser.hidden_bodies
+                if chain_requested:
+                    draft, affected = prepare_fold_texture_chain(
+                        index, before, decision.keys[0], batch, hidden_bodies=hidden,
+                        replace_existing=decision.replace_existing,
+                    )
+                    if affected != decision.route:
+                        raise ValueError('The reviewed texture route has changed. Review the faces again.')
+                elif keep_alignment and batch:
+                    draft, affected = prepare_aligned_texture_batch(
+                        index, before, decision.keys[0], batch, hidden_bodies=hidden,
+                        replace_existing=decision.replace_existing,
+                    )
+                else:
+                    if target is None or self._body_from_face(target) is None:
+                        raise ValueError('Choose one visible target face in Appearance to copy or move a texture.')
+                    draft = transfer_texture_assignment(index, before, decision.keys[0], target,
+                                                        move=decision.action == 'move',
+                                                        replace_existing=decision.replace_existing,
+                                                        keep_alignment=keep_alignment, across_fold=across_fold, hidden_bodies=hidden)
+                    affected = (next(row.face for row in rows if row.key == decision.keys[0]), target)
+                if keep_alignment or across_fold or chain_requested:
+                    source, *changed_faces = affected
+                    refs = (review_texture_map(index, before, (source,), hidden),
+                            *(review_texture_map(index, draft, (face,), hidden) for face in changed_faces))
+                    if any(review is None for review in refs):
+                        raise ValueError('Choose two visible, different faces for aligned texture copying.')
+                    targets = {review.face: review for review in self.preview_history.current.texture_edits}
+                    targets.update((review.face, review) for review in refs)
+                    texture_edits = tuple(targets[face] for face in sorted(targets))
                 self.browser.preflight_face_patterns(draft)
         except (ValueError, RuntimeError) as error:
             self._status(str(error))
             return False
-        if not self._record_preview(faces=draft):
+        if not self._record_preview(faces=draft, texture_edits=texture_edits):
             return False
         self.image_pattern_editor.hide()
         self.pattern_editor.hide()
@@ -569,7 +773,26 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._status('Preview changed. Select Done to keep it.')
         return True
 
+    def open_texture_map_controls(self, review):
+        if not self._current_scene() or not self._face_mode or self.targets != {review.face}:
+            return False
+        try:
+            editor = texture_map_editor(self.browser.face_appearance_index(self.bodies), self.faces, review,
+                                        self.browser.hidden_bodies)
+        except (ValueError, RuntimeError) as error:
+            self._status(str(error))
+            return False
+        if not (self._edit_image_pattern() if editor == 'image' else self._edit_pattern()):
+            return False
+        self._texture_map_review = review
+        control = self.image_pattern_editor if editor == 'image' else self.pattern_editor
+        scroll = getattr(self.owner, 'operation_scroll', None)
+        if isinstance(scroll, QtWidgets.QScrollArea):
+            QtCore.QTimer.singleShot(0, self, lambda: scroll.ensureWidgetVisible(control) if control.isVisible() else None)
+        return True
+
     def _edit_image_pattern(self):
+        self._texture_map_review = None
         self.texture_placement.cancel()
         try:
             seed, extent, chart, full_selection, _full_meridian = self._pattern_inputs()
@@ -586,13 +809,15 @@ class AppearanceDialog(QtWidgets.QDialog):
         if self.image_pattern_editor.review_targets != self.targets:
             self.image_pattern_editor.set_error('The selected faces changed. Reopen Image Texture.')
             return False
-        if not self._preview_pattern(pattern):
+        if not self._preview_pattern(pattern, texture_review=self._texture_map_review):
             self.image_pattern_editor.set_error(self.message.text())
             return False
+        self._texture_map_review = None
         self.image_pattern_editor.hide()
         return True
 
     def _edit_pattern(self):
+        self._texture_map_review = None
         self.texture_placement.cancel()
         try:
             seed, extent, chart, full_selection, full_meridian = self._pattern_inputs()
@@ -606,12 +831,14 @@ class AppearanceDialog(QtWidgets.QDialog):
         return True
 
     def _apply_procedural_pattern(self, pattern):
+        self.texture_placement.cancel()
         if self.pattern_editor.review_targets != self.targets:
             self.pattern_editor.set_error('The selected faces changed. Reopen Face Pattern.')
             return False
-        if not self._preview_pattern(pattern):
+        if not self._preview_pattern(pattern, texture_review=self._texture_map_review):
             self.pattern_editor.set_error(self.message.text())
             return False
+        self._texture_map_review = None
         self.pattern_editor.hide()
         return True
 
@@ -619,10 +846,14 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.texture_placement.cancel()
         if self._face_mode:
             self.face_targets = self.targets
+        elif self._component_mode:
+            self.component_targets = self.targets
         else:
             self._body_targets = self.targets
         self._face_mode = index == 1
-        self.targets = self.face_targets if self._face_mode else self._body_targets
+        self._component_mode = index == 2
+        self.targets = (self.component_targets if self._component_mode else
+                        self.face_targets if self._face_mode else self._body_targets)
         self._status('')
         self._sync_targets(sync_tree=True)
 
@@ -785,7 +1016,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.color_source.setText(message)
         self.color_source.setVisible(bool(message))
         self.color_button.setIcon(swatch_icon(self.selected_color))
-        self.apply_button.setEnabled(valid and bool(self.targets))
+        self.apply_button.setEnabled(valid and bool(self._body_targets_for_scope()))
         self.save_color_button.setEnabled(valid)
 
     def _sync_targets(self, *, sync_tree=False):
@@ -793,13 +1024,18 @@ class AppearanceDialog(QtWidgets.QDialog):
         if self._face_mode:
             labels = [self.translate('Face {number}').format(number=index + 1) for index in selected]
             hint = 'Select faces on the model, or drag a swatch onto a face. Ctrl-click toggles a face.'
+        elif self._component_mode:
+            rows = self.browser.object_rows
+            labels = [rows['component', identity].text(0) for identity in selected
+                      if ('component', identity) in rows]
+            hint = 'Select a component row, or drag a swatch onto one of its visible bodies.'
         else:
             labels = [self.browser.object_rows[('body', index)].text(0) if ('body', index) in self.browser.object_rows
                       else f'Body {index + 1}' for index in selected]
             hint = 'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.'
         self.hint.setText(self.translate(hint))
         self.clear_faces.setVisible(not self._face_mode)
-        scope = 'faces' if self._face_mode else 'bodies'
+        scope = 'components' if self._component_mode else 'faces' if self._face_mode else 'bodies'
         self.apply_button.setAccessibleName(f'Apply appearance to selected {scope}')
         self.reset_button.setToolTip(self.translate(
             'Restore the body color on selected faces' if self._face_mode
@@ -810,7 +1046,10 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._update_color_controls()
         self._refresh_reset()
         if sync_tree:
-            self.browser.show_body_targets(() if self._face_mode else self.targets)
+            if self._component_mode:
+                self.browser.show_inspection_targets('component', self.targets)
+            else:
+                self.browser.show_body_targets(() if self._face_mode else self.targets)
             self._sync_face_outline()
 
     def _clear_face_outline(self):
@@ -832,8 +1071,13 @@ class AppearanceDialog(QtWidgets.QDialog):
         if not self._current_scene():
             return
         targets = {face for face in self.targets if self._body_from_face(face) is not None} if self._face_mode else ()
+        if self._component_mode:
+            targets = self._faces_for_component_bodies(self._body_targets_for_scope())
         self.face_outline = self._outline_faces(targets, self.manager.selection_color, 2.)
         self.manager.plotter.render()
+
+    def _faces_for_component_bodies(self, bodies):
+        return {face for body in bodies for face in self.manager.solid_body_face_ids(body)}
 
     def _show_drop_faces(self, faces=(), *, render=True):
         targets = frozenset(faces)
@@ -852,7 +1096,8 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def _current_scene(self):
         return (self.manager.current_part is self.part and self.manager.parametric_graph is self.graph
-                and getattr(self.documents, 'current', None) is self.document)
+                and getattr(self.documents, 'current', None) is self.document
+                and getattr(self.manager, 'active_component_occurrence', None) == self.active_occurrence)
 
     def _paint(self, targets, color, *, identity=None, finish=None):
         if not self._current_scene():
@@ -882,6 +1127,14 @@ class AppearanceDialog(QtWidgets.QDialog):
             self._update_design()
             self._status('Face color preview. Select Done to keep it.')
             return True
+        groups = None
+        if self._component_mode:
+            witnesses = self._component_witnesses(targets)
+            if not witnesses:
+                self._status('Show all bodies of each reviewed component before applying Appearance.')
+                return False
+            groups = tuple(sorted(({**dict(self.preview_history.current.groups), **dict(witnesses)}).items()))
+            targets = self._component_bodies(witnesses)
         try:
             draft = edit_body_appearances(self.draft, self.bodies, self.names, targets, color, swatch=identity, finish=finish)
         except ValueError as exc:
@@ -892,7 +1145,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         if draft == self.draft and faces == self.faces:
             self._status('The selected bodies already have this appearance.')
             return True
-        if not self._record_preview(bodies=draft, faces=faces):
+        if not self._record_preview(bodies=draft, faces=faces, groups=groups):
             return False
         self._update_design()
         count = len(targets)
@@ -916,6 +1169,11 @@ class AppearanceDialog(QtWidgets.QDialog):
         if self._face_mode:
             self.browser.show_body_targets(())
             return
+        if self._component_mode:
+            self.targets = {identity for kind, identity in keys if kind == 'component'}
+            self._sync_targets()
+            self._sync_face_outline()
+            return
         self.targets = {index for kind, index in keys if kind == 'body' and 0 <= index < len(self.bodies)}
         self._sync_targets()
 
@@ -927,6 +1185,9 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def _target_from_face(self, face):
         owner = self._body_from_face(face)
+        if self._component_mode:
+            match = visible_appearance_at_body(self.graph, owner, self.browser.hidden_bodies)
+            return match[0] if match is not None and self.active_occurrence in (None, match[0]) else None
         return (int(face) if self._face_mode else owner) if owner is not None else None
 
     def cancel_geometry_pick(self):
@@ -945,7 +1206,8 @@ class AppearanceDialog(QtWidgets.QDialog):
                 return None
             item = self.browser.itemAt(point)
             key = item.data(0, self.browser.OBJECT_ROLE) if item else None
-            return key[1] if key and key[0] == 'body' else None
+            scope = 'component' if self._component_mode else 'body'
+            return key[1] if key and key[0] == scope else None
         x, y = self.owner.scene_selection._display_point(point)
         interactor = self.manager.plotter.iren.interactor
         previous = interactor.GetEventPosition()
@@ -1013,8 +1275,16 @@ class AppearanceDialog(QtWidgets.QDialog):
                     self._show_drop_faces()
                     event.ignore()
                     return True
+            faces = targets if self._face_mode else ()
+            if self._component_mode:
+                witnesses = self._component_witnesses(targets)
+                if not witnesses:
+                    self._show_drop_faces()
+                    event.ignore()
+                    return True
+                faces = self._faces_for_component_bodies(self._component_bodies(witnesses))
             if kind == QtCore.QEvent.DragMove:
-                self._show_drop_faces(targets if self._face_mode else ())
+                self._show_drop_faces(faces)
             elif kind == QtCore.QEvent.Drop:
                 self._show_drop_faces(render=False)
                 if not self._paint(targets, color[0], identity=color[1], finish=color[2] if len(color) > 2 else None):
@@ -1026,6 +1296,12 @@ class AppearanceDialog(QtWidgets.QDialog):
         event.setDropAction(QtCore.Qt.CopyAction)
         event.accept()
         return True
+
+    def _appearance_visibility_changed(self):
+        if self._component_mode:
+            self._show_drop_faces(render=False)
+            self._sync_targets()
+            self._sync_face_outline()
 
     def activate(self):
         # Do not let the opaque selection fill cover the color preview. Keep
@@ -1039,6 +1315,8 @@ class AppearanceDialog(QtWidgets.QDialog):
                 actor.SetVisibility(False)
         self.browser.prefer_appearance_preview(True)
         self.browser.body_target_picker = self._browser_selection
+        self.browser.body_visibility_changed.connect(self._appearance_visibility_changed)
+        self.visibility_connected = True
         self._sync_targets(sync_tree=True)
         for widget in (self.owner.plotter, self.browser.viewport()):
             self.drop_surfaces[widget] = widget.acceptDrops()
@@ -1046,11 +1324,20 @@ class AppearanceDialog(QtWidgets.QDialog):
             widget.installEventFilter(self)
         self.manager.plotter.render()
 
+    def accept(self):
+        if self._frame_targets_current(self.preview_history.current):
+            super().accept()
+        elif not self._current_scene():
+            self._status('The model changed. Reopen Appearance to refresh the selection.')
+
     def finish_preview(self, result):
         self.texture_placement.cancel()
         self._show_drop_faces(render=False)
         self._clear_face_outline()
         self.browser.body_target_picker = None
+        if self.visibility_connected:
+            self.browser.body_visibility_changed.disconnect(self._appearance_visibility_changed)
+            self.visibility_connected = False
         for widget, previous in self.drop_surfaces.items():
             widget.removeEventFilter(self)
             widget.setAcceptDrops(previous)
@@ -1060,7 +1347,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.previous_highlights.clear()
         self.browser.sync_scene_selection()
         self.browser.prefer_appearance_preview(False)
-        if result == QtWidgets.QDialog.Accepted and self._current_scene():
+        if result == QtWidgets.QDialog.Accepted and self._frame_targets_current(self.preview_history.current):
             self.browser.finish_appearance_preview(
                 bodies=self.draft if self.draft != self.original else None,
                 faces=self.faces if self.faces != self.original_faces else None,

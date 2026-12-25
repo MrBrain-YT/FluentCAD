@@ -248,6 +248,10 @@ class SketchPalette(QtWidgets.QFrame):
             return True
         event_type = event.type()
         spatial = self.spatial_editor
+        if (watched is self.owner.plotter and watched.hasFocus()
+                and event_type in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease)
+                and spatial.canvas_key_event(event)):
+            return True
         if (watched is self.owner.plotter and event_type == QtCore.QEvent.KeyPress
                 and event.key() == QtCore.Qt.Key_Alt and not event.isAutoRepeat() and spatial.active):
             spatial.plane.setCurrentIndex((spatial.plane.currentIndex() + 1) % spatial.plane.count())

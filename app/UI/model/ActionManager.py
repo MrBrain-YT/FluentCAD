@@ -140,6 +140,7 @@ class ActionManager():
         self.history_drag_name = None
         self.history_drag_start = None
         self.sketch_plane_support = None
+        self.sketch_plane_surface_witness = None
         self._sketch_hidden_body = None
         self._insert_sketch_body = None
         self.graph_undo = []
@@ -244,14 +245,18 @@ class ActionManager():
         support = self._preselected_sketch_support() if use_preselection else None
         self.sketch_link_preselection = self._capture_sketch_link_selection()
         self.sketch_plane_support = None
+        self.sketch_plane_surface_witness = None
         self.clear_scene_selection(render=False)
         self.profile_selection_callback = None
         self.selecting_multiple_profiles = False
         if support is not None:
             kind, value = support
-            if kind == 'face':
+            if kind in ('face', 'surface_plane'):
                 try:
-                    self.start_sketch_on_face(value)
+                    if kind == 'surface_plane':
+                        self.start_sketch_on_surface(value)
+                    else:
+                        self.start_sketch_on_face(value)
                     return
                 except ValueError as exc:
                     self.status_callback(str(exc))
@@ -282,6 +287,14 @@ class ActionManager():
             return None
         names = self.project_plane_names()
         keys = set(self.project_selection.outlines)
+        if (self.active_component_occurrence is None and not self.selected_scene_actors and len(keys) == 1
+                and next(iter(keys))[0] == 'surface_body'):
+            try:
+                surfaces = self.project_selection.selected_native_surfaces()
+                if len(surfaces) == 1 and self.visible_planar_surface(surfaces[0].identity) is not None:
+                    return 'surface_plane', surfaces[0].identity
+            except ValueError:
+                return None
         picked = {actor: key for key, name in names.items()
                   if (actor := self.plotter.actors.get(name)) is not None
                   and actor.GetVisibility() and self._look_at_plane(key) is not None}
@@ -485,6 +498,21 @@ class ActionManager():
         edge = self._edge_on_face(face, tolerance=8.)
         return ('edge', edge, None) if edge is not None else ('face', face, None)
 
+    def visible_independent_surface_sources(self):
+        from UI.model.surface_body import SurfaceBody
+
+        scene = self.project_selection.surface_scene
+        if (scene is None or self.parametric_graph is None or scene.timeline_end is not None
+                or self.active_component_occurrence is not None):
+            return ()
+        return tuple(source for source in scene.selection_sources(self.parametric_graph)
+                     if isinstance(source.native, SurfaceBody)
+                     and self.object_visibility.visible(project_object_category(self, ('surface_body', source.identity))))
+
+    def visible_planar_surface(self, identity):
+        return next((source for source in self.visible_independent_surface_sources()
+                     if source.identity == identity and source.native.face.geom_type == cad_core.GeomType.PLANE), None)
+
     def _pick_sketch_support(self):
         actors = [self.plotter.actors.get(name) for name in self.start_helper_planes]
         actors += [self.plotter.actors.get(plane["name"]) for plane in self.construction_planes]
@@ -492,8 +520,28 @@ class ActionManager():
             actors.extend(self.plotter.actors.get(self.datum_actor_name(key))
                           for key in self.visible_datum_planes
                           if isinstance(self.parametric_graph.results.get(key), cad_core.Plane))
+        return self.pick_plane_support_geometry(actors)
+
+    def pick_plane_support_geometry(self, guide_actors=(), *, require_unique_surface=False):
         body = self.plotter.actors.get("main_part")
-        picker = self._pick_actor(actors + [body])
+        surfaces = self.visible_independent_surface_sources()
+        pickability = [(source.actor, source.actor.GetPickable()) for source in surfaces]
+        try:
+            for surface_actor, _ in pickability:
+                surface_actor.PickableOn()
+            picker = self._pick_actor([*guide_actors, body, *(source.actor for source in surfaces)])
+            if require_unique_surface and picker is not None and any(
+                    picker.GetActor() == source.actor for source in surfaces):
+                point = np.asarray(picker.GetPickPosition())
+                for source in surfaces:
+                    if source.actor == picker.GetActor():
+                        continue
+                    alternate = self._pick_actor([source.actor])
+                    if alternate is not None and np.linalg.norm(point - alternate.GetPickPosition()) <= 1.e-7:
+                        raise ValueError('Coincident surfaces overlap at this pick. Select the intended surface in the Browser.')
+        finally:
+            for surface_actor, previous in pickability:
+                surface_actor.SetPickable(previous)
         if picker is None:
             return None, None
         actor = picker.GetActor()
@@ -502,9 +550,16 @@ class ActionManager():
                     self.plotter.renderer, self.plotter.iren.get_event_position(), picker.GetPickPosition()):
                 return None, None
             data = actor.GetMapper().GetInput().GetCellData().GetArray("face_id")
-            if data is not None:
-                return ('face', data.GetValue(picker.GetCellId())), picker
+            cell = picker.GetCellId()
+            if data is not None and 0 <= cell < data.GetNumberOfTuples():
+                return ('face', data.GetValue(cell)), picker
             return None, None
+        for source in surfaces:
+            if actor == source.actor:
+                if self.section_obscures_pick is not None and self.section_obscures_pick(
+                        self.plotter.renderer, self.plotter.iren.get_event_position(), picker.GetPickPosition()):
+                    return None, None
+                return ('surface_plane', source.identity), picker
         return ('actor', actor), picker
 
     def _select_sketch_plane(self):
@@ -517,6 +572,11 @@ class ActionManager():
                 self.start_sketch_on_face(value, getattr(picker, 'GetPickPosition', lambda: None)())
             except ValueError as exc:
                 self.status_callback(str(exc))
+        elif kind == 'surface_plane':
+            try:
+                self.start_sketch_on_surface(value)
+            except ValueError as exc:
+                self.status_callback(str(exc))
         else:
             for name, normal in ORIGIN_NORMALS.items():
                 if value == self.plotter.actors.get(f'helper_{name}'):
@@ -524,6 +584,18 @@ class ActionManager():
                     return
             mesh = pv.wrap(value.GetMapper().GetInput())
             self.on_plane_selected(mesh)
+
+    def start_sketch_on_surface(self, identity):
+        from UI.model.surface_construction_axis import planar_surface_selection, resolve_planar_surface
+
+        source = self.visible_planar_surface(identity)
+        if source is None:
+            raise ValueError('Choose a visible independent planar surface for the sketch.')
+        selection = planar_surface_selection(source)
+        plane = resolve_planar_surface(selection, self.parametric_graph.results)
+        self.sketch_plane_support = (identity, selection)
+        self.sketch_plane_surface_witness = source.native
+        self._start_sketch(tuple(plane.z_dir), tuple(plane.origin), x_dir=tuple(plane.x_dir))
 
     def start_sketch_on_face(self, face_id, point=None):
         occurrence = self.active_component_occurrence
@@ -533,6 +605,7 @@ class ActionManager():
         if face is None:
             raise ValueError('Choose a planar face.')
         center = np.asarray(tuple(face.center()) if point is None or self.parametric_graph is not None else point)
+        self.sketch_plane_surface_witness = None
         if self.parametric_graph is not None:
             source_id = self.parametric_graph.latest_solid_id
             reference = make_reference(source_id, self.current_part, 'face', face_id,
@@ -1066,6 +1139,8 @@ class ActionManager():
             target, _ = self._pick_sketch_support()
             if target is not None and target[0] == 'face' and self._planar_sketch_face(target[1]) is None:
                 target = None
+            if target is not None and target[0] == 'surface_plane' and self.visible_planar_surface(target[1]) is None:
+                target = None
         elif self.sketch_editing:
             if self.interaction_locked or self.history_drag_name is not None or (
                     self.active_tool is not None and self.active_tool.is_drawing):
@@ -1082,6 +1157,9 @@ class ActionManager():
         else:
             self.clear_scene_hover()
             return
+        if target is not None and target[0] == 'surface_plane':
+            surface = self.visible_planar_surface(target[1])
+            target = ('actor', surface.actor) if surface is not None else None
         if target == self.hover_target:
             return
         self.clear_scene_hover(render=False)
@@ -1840,14 +1918,8 @@ class ActionManager():
         if self.parametric_graph is not None or self.current_part is None:
             from UI.model.sketch_capture import capture_sketch
             definition = capture_sketch(self.get_current_sketch_data(), self.active_center, self.u_axis, self.v_axis)
-            plane_args = {'origin':self.active_center.tolist(), 'normal':self.active_normal.tolist(), 'x_dir':self.u_axis.tolist()}
-            support_id = None
-            if self.sketch_plane_support:
-                support_id, plane_args['face'] = self.sketch_plane_support
             previous = self.parametric_graph
-            from UI.model.component_datum_scope import datum_scope_for
-            plane_args.update(datum_scope_for(previous,self.active_component_occurrence))
-            plane = Feature.create('Sketch plane', 'datum_plane', plane_args, support_id)
+            plane = self._pending_sketch_plane(previous)
             from UI.model.component_sketch_scope import sketch_scope_for
 
             definition.update(sketch_scope_for(previous, self.active_component_occurrence))
@@ -1861,6 +1933,7 @@ class ActionManager():
         self.plotter.disable_picking()
         for tool in self.get_current_sketch_data()["sketch_func"]:
             tool.is_drawing = False
+        self.sketch_plane_support = self.sketch_plane_surface_witness = None
         self.sketch_editing = False
         if graph is not None:
             self.install_parametric_graph(graph, component_sketch=sketch_feature.id)
@@ -2008,19 +2081,31 @@ class ActionManager():
             self.datum_plane_labels.rename(feature_id, name)
             self.timeline_callback()
 
+    def _pending_sketch_plane(self, previous):
+        from UI.model.component_datum_scope import datum_scope_for
+        from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
+
+        support = None
+        args = {'origin': self.active_center.tolist(), 'normal': self.active_normal.tolist(), 'x_dir': self.u_axis.tolist()}
+        if self.sketch_plane_support:
+            support, reference = self.sketch_plane_support
+            if (witness := getattr(self, 'sketch_plane_surface_witness', None)) is not None:
+                if previous is None or previous.results.get(support) is not witness:
+                    raise ValueError('The sketch support surface changed. Start the sketch on the updated face.')
+                args = {'method': SURFACE_SKETCH_PLANE, 'references': [reference]}
+            else:
+                args['face'] = reference
+        args.update(datum_scope_for(previous, self.active_component_occurrence))
+        return Feature.create('Sketch plane', 'datum_plane', args, support)
+
     def new_sketch_candidate(self, *, allow_empty=False):
         from UI.model.sketch_capture import capture_sketch
         sketch_data = self.get_current_sketch_data()
         definition = capture_sketch(sketch_data, self.active_center, self.u_axis, self.v_axis)
         if not definition['points'] and not allow_empty:
             raise ValueError('Draw sketch geometry before using this command.')
-        args = {'origin':self.active_center.tolist(), 'normal':self.active_normal.tolist(), 'x_dir':self.u_axis.tolist()}
-        support = None
-        if self.sketch_plane_support: support, args['face'] = self.sketch_plane_support
         previous = self.parametric_graph
-        from UI.model.component_datum_scope import datum_scope_for
-        args.update(datum_scope_for(previous,self.active_component_occurrence))
-        plane = Feature.create('Sketch plane','datum_plane',args,support)
+        plane = self._pending_sketch_plane(previous)
         from UI.model.component_sketch_scope import sketch_scope_for
 
         definition.update(sketch_scope_for(previous, self.active_component_occurrence))
@@ -3539,6 +3624,7 @@ class ActionManager():
         self.plotter.disable_picking()
         self.sketchs_data.pop(self.activated_sketch_id, None)
         self.activated_sketch_id = None
+        self.sketch_plane_support = self.sketch_plane_surface_witness = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
         self.sketch_annotations_callback(None)
@@ -4050,7 +4136,7 @@ class ActionManager():
                            (bounds.z_max + bounds.z_min) / 2])
         self._start_sketch(np.array(picked_mesh.cell_normals[0]), center)
 
-    def _start_sketch(self, normal, center):
+    def _start_sketch(self, normal, center, *, x_dir=None):
         self.selecting_sketch_plane = False
         self.plotter.disable_picking()
         self._end_sketch_plane_visibility()
@@ -4092,7 +4178,7 @@ class ActionManager():
         normal = np.asarray(normal, dtype=float)
         # Ищем любой вектор, не параллельный нормали
         ref = np.array([0, 1, 0]) if abs(normal[1]) < 0.9 else np.array([1, 0, 0])
-        self.u_axis = np.cross(normal, ref)
+        self.u_axis = np.cross(normal, ref) if x_dir is None else np.asarray(x_dir, dtype=float)
         self.u_axis /= np.linalg.norm(self.u_axis)
         self.v_axis = np.cross(normal, self.u_axis)
         self.active_normal = normal
@@ -4148,19 +4234,44 @@ class ActionManager():
 
     def redraw_grid(self, *, render=True):
         actor = self.plotter.actors.get('sketch_grid')
-        if not self.grid_visible:
+
+        def clear():
             self._sketch_grid_stamp = self._sketch_grid_actor = None
             if actor is not None:
                 self.plotter.remove_actor('sketch_grid', render=render)
+
+        if not self.grid_visible:
+            clear()
             return
-        # The grid is anchored to the model, not to individual camera
-        # increments. Small pans and zooms often leave these values unchanged.
+        origin, u_axis, v_axis = self.active_center, self.u_axis, self.v_axis
+        camera = self.plotter.camera
+        scale = camera.parallel_scale
+        spatial = getattr(self, 'inline_spatial_session', None)
+        using_spatial = spatial is not None and spatial.active
+        if using_spatial:
+            try:
+                origin, u_axis, v_axis = spatial.working_grid_frame()
+            except ValueError:
+                clear()
+                return
+            if not camera.GetParallelProjection():
+                scale = camera.GetDistance() * np.tan(np.radians(camera.GetViewAngle()) / 2.)
+        # Follow the visible range, not the camera position, when choosing
+        # lattice phase. Rendering and snapping use the same local spacing.
         step = self.grid_step
-        radius = min(250, max(10, int(np.ceil(self.plotter.camera.parallel_scale * 2 / step))))
-        u, v = self.get_local_pos_in_sketch(self.plotter.camera.focal_point)
-        u_center, v_center = round(u / step), round(v / step)
+        if not np.isfinite(step) or step <= 0. or not np.isfinite(scale) or scale <= 0.:
+            clear()
+            return
+        radius = int(np.ceil(min(250., max(10., scale * 2 / step))))
+        offset = np.asarray(camera.focal_point) - origin
+        with np.errstate(over='ignore', invalid='ignore'):
+            center = np.array((np.dot(offset, u_axis), np.dot(offset, v_axis))) / step
+        if not np.isfinite(center).all():
+            clear()
+            return
+        u_center, v_center = (round(value) for value in center)
         light = self._light_sketch_canvas()
-        stamp = (radius, u_center, v_center, step, tuple(self.active_center), tuple(self.u_axis), tuple(self.v_axis), light)
+        stamp = (radius, u_center, v_center, step, tuple(origin), tuple(u_axis), tuple(v_axis), light, using_spatial)
         owned_actor = actor is not None and actor is self._sketch_grid_actor
         if owned_actor and stamp == self._sketch_grid_stamp:
             return
@@ -4173,7 +4284,7 @@ class ActionManager():
         lines[:, 2:4, 0] = u_values[[0, -1]]
         lines[:, 2:4, 1] = v_values[:, None]
         uv = lines.reshape(-1, 2)
-        points = self.active_center + uv[:, :1] * self.u_axis + uv[:, 1:] * self.v_axis
+        points = origin + uv[:, :1] * u_axis + uv[:, 1:] * v_axis
         cells = np.empty((len(points) // 2, 3), dtype=np.int64)
         cells[:, 0] = 2
         cells[:, 1:] = np.arange(len(points), dtype=np.int64).reshape(-1, 2)
@@ -4190,6 +4301,7 @@ class ActionManager():
         else:
             actor = self.plotter.add_mesh(grid, scalars='sketch_grid_rgba', rgb=True, name='sketch_grid',
                                           pickable=False, reset_camera=False, render=False)
+        actor.SetUseBounds(not using_spatial)
         self._sketch_grid_actor, self._sketch_grid_stamp = actor, stamp
         if render:
             self.plotter.render()
@@ -4692,6 +4804,25 @@ class ActionManager():
             if graph is not None and len({record.get('sketch_id') for record in records}) != 1:
                 self._multi_sketch_extrusion_selections(records)
             profiles, normal = [record['face'] for record in records], self.extrusion_profile_normal(indices[0])
+        if active is not None and operation == 'new_body' and not curves and len(indices) > 1:
+            from UI.model.component_graph import active_component_creation
+            from UI.model.component_multi_profile_extrude import owned_extrude_profile_keys
+            from UI.model.component_sketch_scope import read_sketch_scope
+
+            owner = active_component_creation(graph, active) if graph is not None else None
+            source_id = records[0].get('sketch_id')
+            source = graph.feature_step(source_id) if graph is not None and source_id is not None else None
+            if (owner is None or source is None or source.kind != 'planar_sketch'
+                    or read_sketch_scope(source.parameters) != (owner[0], active)
+                    or any(row.get('temporary') or row.get('direct_face') or row.get('sketch_id') != source_id
+                           for row in records)):
+                raise ValueError('Choose named closed profiles of one component sketch.')
+            sketch = graph.results[source_id]
+            selectors = [self.profile_selection_parameters(sketch, row['profile_index'], row.get('pick_point'))
+                         for row in records]
+            owned_extrude_profile_keys({**options, 'operation': operation, 'extent': extent, 'profiles': selectors,
+                                        'target': target})
+            options['separate_profiles'] = True
         base_id = self.profile_operation_base()
         names, results = (graph.body_names.get(base_id), graph.results) if graph else (None, None)
         if scope is not None:
@@ -4956,7 +5087,8 @@ class ActionManager():
 
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
                                  *, preserve_camera=False, component_new_body=False, component_sketch=None,
-                                 initial_undo=None, modeling_mode_switch=False, component_datum=None):
+                                 initial_undo=None, modeling_mode_switch=False, component_datum=None,
+                                 component_sketch_redefinition=None, component_profile_extrude_edit=None):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
 
         active_graph = self.parametric_graph
@@ -4977,12 +5109,21 @@ class ActionManager():
         baseline = initial_undo.to_data() if initial_undo is not None else None
         active = self.active_component_occurrence
         if active is not None and record and not reset_history and not component_new_body:
-            from UI.model.component_sketch_scope import check_component_sketch_commit
-
+            from UI.model.component_sketch_scope import (
+                check_component_sketch_commit, check_component_sketch_redefinition,
+            )
             from UI.model.component_datum_scope import check_component_datum_commit
             allowed_sketch=component_sketch is not None and check_component_sketch_commit(active_graph,graph,component_sketch,active)
             allowed_datum=component_datum is not None and check_component_datum_commit(active_graph,graph,component_datum,active)
-            if not (allowed_sketch or allowed_datum):
+            allowed_redefinition = (component_sketch_redefinition is not None and check_component_sketch_redefinition(
+                active_graph, graph, component_sketch_redefinition, active))
+            allowed_profile_edit = False
+            if component_profile_extrude_edit is not None:
+                from UI.model.component_multi_profile_extrude import check_owned_extrude_history_edit
+
+                allowed_profile_edit = check_owned_extrude_history_edit(
+                    active_graph, graph, component_profile_extrude_edit, active)
+            if not (allowed_sketch or allowed_datum or allowed_redefinition or allowed_profile_edit):
                 raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:
@@ -5180,6 +5321,37 @@ class ActionManager():
             self.render_history_sketch()
         self.status_callback('Radius / Diameter display changed; geometry is unchanged.' if annotation is not None else
                              'Radius / Diameter display changed.')
+        return True
+
+    def move_history_angle_to_opposite_sector(self, index, *, expected_graph, expected_sketch, adjacent=False):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked
+                or self.history_dimension_editor_index is not None or self.history_dimension_drag is not None):
+            return False
+        graph, identity = self.history_edit_graph, self.history_edit_id
+        if expected_graph is not graph or expected_sketch != identity:
+            self.status_callback('The sketch changed. Select the dimension again.')
+            return False
+        projection = self.history_dimension_projection
+        if (tuple(self.history_selection_items) != (('constraint', index),)
+                or projection is None or index not in projection.dimensions):
+            return False
+        from UI.model.sketch_dimensions import dimension_annotation
+        try:
+            change = graph.with_adjacent_angular_label if adjacent else graph.with_opposite_angular_label
+            candidate = change(identity, index)
+            constraint = candidate.feature_step(identity).parameters['constraints'][index]
+            annotation = dimension_annotation(
+                constraint, candidate.results[identity].constraint_status, candidate.values_for(identity),
+                self.document_units, precision=self.dimension_precision)
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        projection.update_annotation(index, annotation, kind='angle')
+        self.plotter.render()
+        self.status_callback('Angle label moved; geometry is unchanged.')
         return True
 
     def toggle_history_dimension_mode(self, index):

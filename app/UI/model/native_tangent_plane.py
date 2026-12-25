@@ -93,22 +93,28 @@ class SurfaceFrame:
 def build_native_tangent_plane(kind, args, results, names, number):
     from UI.model.construction_geometry import OFFSET_OBJECT_KINDS, point_from_selection
 
+    from UI.model.surface_construction_axis import SURFACE_CURVED_FACE, SURFACE_TANGENT_PLANE, resolve_curved_surface
+
     refs = args.get('references')
     mode = args.get('extent')
+    independent = args.get('method') == SURFACE_TANGENT_PLANE
     if (kind != 'datum_plane' or mode not in ('angle', 'point') or not isinstance(refs, (list, tuple))
             or len(refs) != (1 if mode == 'angle' else 2) or not refs
             or any(not isinstance(ref, dict) for ref in refs)
-            or refs[0].get('kind') != 'face'):
+            or refs[0].get('kind') != (SURFACE_CURVED_FACE if independent else 'face')):
         raise ValueError('Choose one cylindrical or conical support face and a valid extent.')
-    ref = refs[0].get('reference')
-    if not isinstance(ref, dict) or ref.get('kind') != 'face':
-        raise ValueError('The tangent plane requires a persistent face reference.')
-    source = ref.get('feature_id')
-    shape = results.get(source)
-    if shape is None or not hasattr(shape, 'faces'):
-        raise ValueError('The selected tangent face is unavailable.')
-    index = resolve_reference(ref, shape, source, body_names=names.get(source))
-    face = shape.faces()[index]
+    if independent:
+        face = resolve_curved_surface(refs[0], results, TANGENT_FACE_TYPES)
+    else:
+        ref = refs[0].get('reference')
+        if not isinstance(ref, dict) or ref.get('kind') != 'face':
+            raise ValueError('The tangent plane requires a persistent face reference.')
+        source = ref.get('feature_id')
+        shape = results.get(source)
+        if shape is None or not hasattr(shape, 'faces'):
+            raise ValueError('The selected tangent face is unavailable.')
+        index = resolve_reference(ref, shape, source, body_names=names.get(source))
+        face = shape.faces()[index]
     geometry = SurfaceFrame.from_face(face)
     if mode == 'angle':
         if set(args) - {'method', 'references', 'extent', 'angle', 'offset'}:

@@ -12,10 +12,24 @@ from UI.model.sketch_trimmed_round_closest import NativeAxes, _curve_arc, _verif
 ELLIPTICAL_CYLINDER_CLOSEST = 'closest_ellipse_cylinder'
 ECCENTRIC_CIRCLE_CYLINDER_CLOSEST = 'closest_eccentric_circle_cylinder'
 ELLIPTICAL_CLOSEST_ARCHIVE = 320
+ELLIPTICAL_CYLINDER_COVERAGE = 'closest_ellipse_cylinder_coverage'
+CIRCULAR_CYLINDER_COVERAGE = 'closest_circle_cylinder_coverage'
+FULL_CONIC_CYLINDER_COVERAGE_MODES = (ELLIPTICAL_CYLINDER_COVERAGE, CIRCULAR_CYLINDER_COVERAGE)
+CONIC_CYLINDER_COVERAGE_ARCHIVE = 633
+ELLIPTICAL_SECTOR_COVERAGE = 'closest_ellipse_cylinder_sector_coverage'
+CIRCULAR_SECTOR_COVERAGE = 'closest_circle_cylinder_sector_coverage'
+CONIC_SECTOR_COVERAGE_MODES = (ELLIPTICAL_SECTOR_COVERAGE, CIRCULAR_SECTOR_COVERAGE)
+CONIC_SECTOR_COVERAGE_ARCHIVE = 634
+CONIC_CYLINDER_COVERAGE_MODES = (*FULL_CONIC_CYLINDER_COVERAGE_MODES, *CONIC_SECTOR_COVERAGE_MODES)
 _MM = 1.e-7
 _ANGLE = 1.e-10
 _AXIS_ERROR = 'The ellipse reaches the cylinder axis or reverses its closest azimuth. Split the source first.'
 _GAP_ERROR = 'Closest Point is ambiguous between the two sector boundaries.'
+
+
+class ConicAzimuthUncertain(ValueError):
+    """Strict directed projection cannot prove an axis-avoiding monotone trace."""
+
 
 
 def _det(a, b):
@@ -71,6 +85,20 @@ class RadialTrace:
         a = min(high, max(low, start))
         b = min(high, max(low, end))
         return RadialTrace(a, b - a)
+
+
+def azimuth_clamp_with_positive_depth(trace, low, high):
+    """Return the unique clamped coverage and a conservative radial-depth factor."""
+    clipped = trace.on_cylinder(low, high, full=False)
+    cut = low - (math.tau - (high - low)) * .5
+    first = cut + (trace.start - cut) % math.tau
+    last = first + trace.sweep
+    excursion = max(abs(first - clipped.start), abs(last - (clipped.start + clipped.sweep)))
+    if excursion >= math.pi * .5 - 3.e-9:
+        raise ValueError('The conic reaches beyond the proven meridian clamp.')
+    # The maximum angular correction is at an extremal ray. Its cosine
+    # bounds every remaining radial depth used in the meridian calculation.
+    return clipped, math.cos(excursion + 3.e-9)
 
 
 def monotonic_azimuth(center, cosine, sine, length, *, closed=False):
@@ -162,8 +190,10 @@ def _transverse_conic(edge, axes, *, circle, radial_error=None):
     except ValueError as exc:
         if radial_error is not None and str(exc) == _AXIS_ERROR:
             raise ValueError(radial_error) from exc
-        if circle and str(exc) == _AXIS_ERROR:
-            raise ValueError('The circle reaches the cylinder axis or reverses its closest azimuth. Split the source first.') from exc
+        if str(exc) == _AXIS_ERROR:
+            message = (_AXIS_ERROR if not circle else
+                       'The circle reaches the cylinder axis or reverses its closest azimuth. Split the source first.')
+            raise ConicAzimuthUncertain(message) from exc
         raise
     return trace, height
 
@@ -178,4 +208,67 @@ def closest_ellipse_on_cylinder(edge, face, *, circle=False):
     z = min(support.LastVParameter(), max(support.FirstVParameter(), height))
     center = axes.center + axes.normal * z
     result = _curve_arc(center, axes.x, axes.y, cylinder.Radius(), arc.start, arc.sweep, _MM)
+    return _verify_face(result, face, _MM)
+
+
+
+def conic_azimuth_coverage(center, cosine, sine, length):
+    """Exact angular range from endpoint and stationary rays of a cleared conic trim.
+
+    Cartesian-axis events only unwrap the ray angle; extrema are evaluated
+    at analytic roots of det(P,P'). There is no sampled spline or path
+    duplication when the nearest image reverses its direction.
+    """
+    if (not math.isfinite(length) or not _ANGLE < length <= math.tau + _ANGLE
+            or any(len(pair) != 2 or not all(map(math.isfinite, pair)) for pair in (center, cosine, sine))):
+        raise ValueError('The conic has an invalid directed parameter interval.')
+    determinant = _det(cosine, sine)
+    if abs(determinant) <= _MM**2:
+        raise ValueError('Could not establish the conic orientation.')
+    derivative = determinant, _det(center, sine), -_det(center, cosine)
+    stationary = _events(*derivative, length)
+    cuts = {0., length, *stationary}
+    for terms in zip(center, cosine, sine, strict=True):
+        cuts.update(_events(*terms, length))
+    orders = sorted(cuts)
+    rays = [tuple(_trig_at(*terms, t) for terms in zip(center, cosine, sine, strict=True)) for t in orders]
+    if any(math.hypot(*ray) <= _MM for ray in rays):
+        raise ValueError('The conic touches the cylinder axis. Split the source first.')
+    angles = [math.atan2(rays[0][1], rays[0][0])]
+    for first, second in zip(rays, rays[1:]):
+        change = math.atan2(_det(first, second), _dot(first, second))
+        if abs(change) > math.pi * .5 + _ANGLE:
+            raise ValueError('Could not establish a continuous closest azimuth.')
+        angles.append(angles[-1] + change)
+    critical = {0., length, *stationary}
+    candidates = [angle for station, angle in zip(orders, angles, strict=True) if station in critical]
+    low, high = min(candidates), max(candidates)
+    span = high - low
+    if not _ANGLE < span < math.tau - _ANGLE:
+        raise ValueError('The closest conic coverage is not a single finite arc.')
+    # The source conic direction is stable even when the first nearest ray
+    # moves the other way after a parameter edit.
+    return RadialTrace(low, span) if determinant > 0. else RadialTrace(high, -span)
+
+
+def closest_conic_coverage_on_cylinder(edge, face, *, circle=False, sector=False):
+    cylinder, _, full, _, _ = cylindrical_rectangle(face)
+    if type(sector) is not bool:
+        raise ValueError('Choose a valid cylindrical coverage scope.')
+    if sector == full:
+        raise ValueError('Conic coverage requires an angular cylinder sector.' if sector
+                         else 'Conic coverage requires a full cylindrical side.')
+    axes = NativeAxes.of(cylinder)
+    center, cosine, sine, height, length, axial = transverse_conic_coordinates(edge, axes, circle=circle)
+    if axial > _MM or edge.distance_to(cad.Vertex(*(axes.center + axes.normal * height))) <= _MM:
+        raise ValueError('The conic touches the cylinder axis. Split the source first.')
+    trace = conic_azimuth_coverage(center, cosine, sine, length)
+    support = BRepAdaptor_Surface(face.wrapped, True)
+    # The complete angular coverage is continuous. If its interval touches
+    # the bisector of the missing angle, some actual source point has two
+    # equally near rims; never choose one by sampling or branch order.
+    trace = trace.on_cylinder(support.FirstUParameter(), support.LastUParameter(), full=full)
+    z = min(support.LastVParameter(), max(support.FirstVParameter(), height))
+    result = _curve_arc(axes.center + axes.normal * z, axes.x, axes.y, cylinder.Radius(),
+                        trace.start, trace.sweep, _MM)
     return _verify_face(result, face, _MM)

@@ -206,3 +206,55 @@ class TextureAssignmentUiTest(unittest.TestCase):
             self.assertFalse(dialog._review_texture_assignments())
         self.assertEqual(dialog.faces, initial)
         self.assertEqual(fixture.browser.face_appearance_snapshot(), initial)
+
+
+    def test_aligned_batch_replacement_reviews_every_occupied_target(self):
+        panel = TextureAssignmentReview(
+            self.window, self.rows, None, lambda i: f'Face {i + 1}', self.window,
+            aligned_targets=(0, 2), can_align=lambda _entry: True,
+        )
+        self.addCleanup(panel.deleteLater)
+        self.assertIn('2 selected faces', panel.detail.text())
+        panel.table.setCurrentItem(panel.table.topLevelItem(2))
+        self.assertFalse(panel.actions['copy_aligned'].isEnabled())
+
+        targets = (2, 4)
+        data = self.index.edit_pattern(self.data, (4,), stripe())
+        rows = texture_assignments(self.index, data)
+        eligible = TextureAssignmentReview(self.window, rows, None, lambda i: str(i), self.window,
+                                           aligned_targets=targets, can_align=lambda _entry: True)
+        self.addCleanup(eligible.deleteLater)
+        position = next(i for i, row in enumerate(rows) if row.face == 0)
+        eligible.table.setCurrentItem(eligible.table.topLevelItem(position))
+        self.assertTrue(eligible.actions['copy_aligned'].isEnabled())
+        self.assertFalse(eligible.actions['copy'].isEnabled())
+        self.assertFalse(eligible.actions['move'].isEnabled())
+        with patch.object(eligible, '_confirm_replace', return_value=False) as check:
+            self.assertFalse(eligible.choose('copy_aligned'))
+            check.assert_called_once_with(2)
+        self.assertIsNone(eligible.decision)
+        with patch.object(eligible, '_confirm_replace', return_value=True):
+            self.assertTrue(eligible.choose('copy_aligned'))
+        self.assertEqual(eligible.decision, AssignmentDecision('copy_aligned', (rows[position].key,), True))
+
+    def test_fold_route_changing_during_replacement_confirmation_keeps_the_chooser_open(self):
+        planned = [(0, 2, 4)]
+        panel = TextureAssignmentReview(self.window, self.rows, None, lambda i: f'Face {i}', self.window,
+                                        aligned_targets=(2, 4), fold_chain=lambda _entry: planned[0])
+        self.addCleanup(panel.deleteLater)
+        position = next(i for i, row in enumerate(self.rows) if row.face == 0)
+        panel.table.setCurrentItem(panel.table.topLevelItem(position))
+        self.assertTrue(panel.actions['copy_fold_chain'].isEnabled())
+
+        def approve_old_route(_count):
+            planned[0] = (0, 4, 2)
+            return True
+
+        with patch.object(panel, '_confirm_replace', side_effect=approve_old_route) as question:
+            self.assertFalse(panel.choose('copy_fold_chain'))
+            question.assert_called_once_with(1)
+        self.assertIsNone(panel.decision)
+        self.assertIn('Face 0 → Face 4 → Face 2', panel.detail.text())
+        with patch.object(panel, '_confirm_replace', return_value=True):
+            self.assertTrue(panel.choose('copy_fold_chain'))
+        self.assertEqual(panel.decision.route, (0, 4, 2))

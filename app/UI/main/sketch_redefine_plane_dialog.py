@@ -6,34 +6,45 @@ from UI.model.sketch_redefine_plane import (
     can_review_redefine_placements, compatible_redefine_face_supports, compatible_redefine_origin_supports,
     compatible_redefine_later_datums, compatible_redefine_planes, redefine_sketch_plane, redefine_sketch_plane_from_face,
     redefine_sketch_plane_from_later_datum, redefine_sketch_plane_from_origin,
+    compatible_redefine_surface_supports, redefine_sketch_plane_from_surface,
+    compatible_redefine_later_surfaces, redefine_sketch_plane_from_later_surface,
 )
 from UI.model.sketch_plane_reprojection import can_reproject_live_links
 from UI.model.sketch_reprojected_moves import ReprojectedMirror, ReprojectedScale, ReprojectedSupportMove
 
 
 class SketchRedefinePlaneDialog(QtWidgets.QDialog):
-    def __init__(self, graph, sketch_id, parent=None, *, units='mm', preview=None, translate=str, protected_ids=()):
+    def __init__(self, graph, sketch_id, parent=None, *, units='mm', preview=None, translate=str,
+                 protected_ids=(), visible_surface_ids=(), component_occurrence=None):
         super().__init__(parent)
         self.translate = translate
         self.setWindowTitle(translate('Redefine Sketch Plane'))
         self.setMinimumWidth(440)
         self.graph, self.sketch_id = graph, sketch_id
+        self.component_occurrence = component_occurrence
+        component = component_occurrence is not None
         self.plan = None
         self.units = units
         self.preview = preview
         if self.preview is not None:
             self.finished.connect(lambda _result: self.preview(None))
         review_options = dict(allow_reorient=True, allow_coplanar=True)
-        self.choices = compatible_redefine_planes(graph, sketch_id, **review_options)
+        self.choices = compatible_redefine_planes(graph, sketch_id, component_occurrence=component_occurrence,
+                                                  **review_options)
         self.face_choices = {choice.key: choice for choice in
-                             compatible_redefine_face_supports(graph, sketch_id, **review_options)}
+                             (() if component else compatible_redefine_face_supports(graph, sketch_id, **review_options))}
         self.origin_choices = {choice.key: choice for choice in
-                               compatible_redefine_origin_supports(graph, sketch_id, **review_options)}
+                               (() if component else compatible_redefine_origin_supports(graph, sketch_id, **review_options))}
+        self.surface_choices = {} if component else {choice.key: choice for choice in compatible_redefine_surface_supports(
+            graph, sketch_id, visible_ids=visible_surface_ids, **review_options)}
         self.protected_ids = frozenset(protected_ids)
         self.later_choices = {choice.identifier: choice for choice in
                               compatible_redefine_later_datums(graph, sketch_id, protected_ids=self.protected_ids,
-                                                               **review_options)}
-        choices = (*self.choices, *self.face_choices.values(), *self.origin_choices.values(), *self.later_choices.values())
+                                                               component_occurrence=component_occurrence, **review_options)}
+        self.later_surface_choices = {} if component else {choice.key: choice for choice in compatible_redefine_later_surfaces(
+            graph, sketch_id, visible_ids=visible_surface_ids, protected_ids=self.protected_ids, **review_options)}
+        choices = (*self.choices, *self.face_choices.values(), *self.origin_choices.values(),
+                   *self.later_choices.values(), *self.surface_choices.values(), *self.later_surface_choices.values())
         if not choices:
             raise ValueError('No compatible sketch support is available.')
         features = {step.id: step for step in graph.features}
@@ -57,10 +68,16 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.use_face.setToolTip(translate(
             'Use a face from the solid as it existed before this sketch. Later geometry is not eligible.'))
         form.addRow(self.use_face)
+        self.use_surface = QtWidgets.QCheckBox(translate('Use an earlier independent planar surface'))
+        self.use_surface.setObjectName('sketchRedefineUseEarlierSurface')
+        self.use_surface.setVisible(bool(self.surface_choices))
+        self.use_surface.setChecked(bool(self.surface_choices) and not self.choices and not self.face_choices)
+        self.use_surface.setToolTip(translate('The sketch remains linked to this named surface and follows later edits.'))
+        form.addRow(self.use_surface)
         self.use_origin = QtWidgets.QCheckBox(translate('Use a model origin plane'))
         self.use_origin.setObjectName('sketchRedefineUseOrigin')
         self.use_origin.setVisible(bool(self.origin_choices))
-        self.use_origin.setChecked(bool(self.origin_choices) and not self.choices and not self.face_choices)
+        self.use_origin.setChecked(bool(self.origin_choices) and not self.choices and not self.face_choices and not self.surface_choices)
         self.use_origin.setToolTip(translate('Choose the native XY, XZ or YZ frame without a pre-existing datum.'))
         form.addRow(self.use_origin)
         self.use_later = QtWidgets.QCheckBox(translate('Move an independent later datum before this sketch'))
@@ -69,14 +86,24 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.use_later.setToolTip(translate(
             'Preview one explicit Timeline move. The selected datum keeps its existing identity.'))
         form.addRow(self.use_later)
+        self.use_later_surface = QtWidgets.QCheckBox(translate('Move an independent later surface before this sketch'))
+        self.use_later_surface.setObjectName('sketchRedefineUseLaterSurface')
+        self.use_later_surface.setVisible(bool(self.later_surface_choices))
+        self.use_later_surface.setToolTip(translate('Only the selected surface moves in the Timeline; its existing sketch stays put.'))
+        form.addRow(self.use_later_surface)
         self.allow_reproject = QtWidgets.QCheckBox(translate('Reproject linked geometry onto the new plane'))
         self.allow_reproject.setToolTip(translate(
             'Keep live links. Affected profiles and extrusions may change size; review the preview before applying.'))
-        self.allow_reproject.setVisible(can_reproject_live_links(features[sketch_id].parameters))
+        if component:
+            from UI.model.component_origin_redefine import can_reproject_component_origins
+
+            self.allow_reproject.setVisible(can_reproject_component_origins(graph, sketch_id))
+        else:
+            self.allow_reproject.setVisible(can_reproject_live_links(features[sketch_id].parameters))
         self.allow_reproject.toggled.connect(self.review)
         form.addRow(self.allow_reproject)
         self.allow_placements = QtWidgets.QCheckBox(translate('Review downstream Move, Scale and Mirror'))
-        self.allow_placements.setVisible(can_review_redefine_placements(graph, sketch_id))
+        self.allow_placements.setVisible(not component and can_review_redefine_placements(graph, sketch_id))
         self.allow_placements.setToolTip(translate(
             'Keep the world-space placement settings and review the resulting bodies before applying.'))
         self.allow_placements.toggled.connect(self.review)
@@ -104,13 +131,13 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.plane.currentIndexChanged.connect(self.review)
         self.allow_reorient.toggled.connect(self.populate_planes)
         self.allow_coplanar.toggled.connect(self.populate_planes)
-        for control in (self.use_face, self.use_origin, self.use_later):
+        for control in (self.use_face, self.use_origin, self.use_later, self.use_surface, self.use_later_surface):
             control.toggled.connect(lambda checked, item=control: self.switch_support(checked, item))
         self.populate_planes()
 
     def switch_support(self, checked, selected):
         if checked:
-            for other in (self.use_face, self.use_origin, self.use_later):
+            for other in (self.use_face, self.use_origin, self.use_later, self.use_surface, self.use_later_surface):
                 if other is not selected and other.isChecked():
                     with QtCore.QSignalBlocker(other):
                         other.setChecked(False)
@@ -124,7 +151,12 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         previous = self.plane.currentData()
         with QtCore.QSignalBlocker(self.plane):
             self.plane.clear()
-            if self.use_later.isChecked():
+            if self.use_later_surface.isChecked():
+                self.plane.addItem(self.translate('Choose an independent later planar surface…'), None)
+                for choice in self.later_surface_choices.values():
+                    if self.allowed_choice(choice):
+                        self.plane.addItem(f'{choice.position}. {choice.source_name}', choice.key)
+            elif self.use_later.isChecked():
                 self.plane.addItem(self.translate('Choose an independent later datum…'), None)
                 for choice in self.later_choices.values():
                     if self.allowed_choice(choice):
@@ -134,6 +166,11 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                 for choice in self.origin_choices.values():
                     if self.allowed_choice(choice):
                         self.plane.addItem(self.translate('Origin · {plane}').format(plane=choice.name), choice.key)
+            elif self.use_surface.isChecked():
+                self.plane.addItem(self.translate('Choose an earlier planar surface…'), None)
+                for choice in self.surface_choices.values():
+                    if self.allowed_choice(choice):
+                        self.plane.addItem(f'{choice.position}. {choice.source_name}', choice.key)
             elif self.use_face.isChecked():
                 self.plane.addItem(self.translate('Choose an earlier planar face…'), None)
                 for choice in self.face_choices.values():
@@ -159,21 +196,34 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                                allow_coplanar=self.allow_coplanar.isChecked())
                 support = self.face_choices.get(plane) if self.use_face.isChecked() else None
                 origin = self.origin_choices.get(plane) if self.use_origin.isChecked() else None
-                if self.use_later.isChecked():
+                if self.use_later_surface.isChecked():
+                    source = self.later_surface_choices[plane]
+                    self.plan = redefine_sketch_plane_from_later_surface(
+                        self.graph, self.sketch_id, source.source_id, protected_ids=self.protected_ids,
+                        support_name=self.translate('Sketch surface support'), **options)
+                elif self.use_later.isChecked():
                     self.plan = redefine_sketch_plane_from_later_datum(
-                        self.graph, self.sketch_id, plane, protected_ids=self.protected_ids, **options)
+                        self.graph, self.sketch_id, plane, protected_ids=self.protected_ids,
+                        component_occurrence=self.component_occurrence, **options)
                 elif origin is not None:
                     self.plan = redefine_sketch_plane_from_origin(
                         self.graph, self.sketch_id, origin.name,
                         support_name=self.translate('Sketch origin plane {plane}').format(plane=origin.name), **options)
+                elif self.use_surface.isChecked():
+                    source = self.surface_choices[plane]
+                    self.plan = redefine_sketch_plane_from_surface(
+                        self.graph, self.sketch_id, source.source_id,
+                        support_name=self.translate('Sketch surface support'), **options)
                 elif support is not None:
                     self.plan = redefine_sketch_plane_from_face(
                         self.graph, self.sketch_id, support.source_id, support.index,
                         support_name=self.translate('Sketch face support'), **options)
                 else:
-                    self.plan = redefine_sketch_plane(self.graph, self.sketch_id, plane, **options)
+                    self.plan = redefine_sketch_plane(self.graph, self.sketch_id, plane,
+                                                       component_occurrence=self.component_occurrence, **options)
                 shift = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in self.plan.shift)
-                consumers = (*self.plan.extrusions,*self.plan.sweeps,*self.plan.revolutions,*self.plan.pipes)
+                consumers = (*self.plan.extrusions, *self.plan.sweeps, *self.plan.revolutions, *self.plan.pipes,
+                             *(item.name for item in self.plan.local_booleans))
                 dependencies = (self.translate('Rebuilds: {features}').format(features=', '.join(consumers))
                                 if consumers else self.translate('No dependent extrusions.'))
                 rotation = (' ' + self.translate('Frame rotation: {rotation:.6g}°; plane tilt: {tilt:.6g}°.').format(
@@ -207,6 +257,8 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                                     new=body.new_volume / factor, unit=self.units))
                 else:
                     summary = self.translate('Local geometry and constraints are retained.')
+                if (count := len(self.plan.owned_consumer_bodies)) > 1:
+                    summary += '\n' + self.translate('Moving bodies in this component: {count}.').format(count=count)
                 for move in self.plan.retained_moves:
                     if isinstance(move, ReprojectedSupportMove):
                         motion = move.motion
@@ -262,6 +314,21 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     summary += '\n' + self.translate('Fixed origin plane: {plane}.').format(plane=self.plan.origin_plane)
                 if self.plan.in_plane_shift:
                     summary += '\n' + self.translate('The sketch moves within its plane without changing its orientation.')
+                if (advanced := self.plan.advanced_surface) is not None:
+                    summary += '\n' + self.translate(
+                        '{surface} moves from Timeline step {old} to {new}; its source sketch stays in place.'
+                    ).format(surface=advanced.name, old=advanced.old_position, new=advanced.new_position)
+                if self.plan.support_surface is not None:
+                    summary += ' ' + self.translate('Purple shows the earlier planar surface.')
+                    if self.plan.surface_extrusion_ids and not self.plan.resized_extrusions:
+                        factor = LENGTH_UNITS[self.units] ** 3
+                        summary += ' ' + self.translate('Blue shows the rebuilt extrusion.')
+                        for identifier in self.plan.surface_extrusion_ids:
+                            previous = self.graph.results[identifier]
+                            result = self.plan.graph.results[identifier]
+                            summary += '\n' + self.translate('{name}: {old:.6g} → {new:.6g} {unit}³').format(
+                                name=self.graph.feature_step(identifier).name, old=previous.volume / factor,
+                                new=result.volume / factor, unit=self.units)
                 if self.plan.support_face is not None:
                     summary += '\n' + self.translate(
                         'Purple shows the source face. The new sketch plane stays linked to that face.')
@@ -269,7 +336,43 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     summary += '\n' + self.translate(
                         'Embedded 3D curves that move with the sketch: {count}.').format(
                             count=len(self.plan.moved_inline_curves))
-                if self.plan.rigid_consumer_ids:
+                next_placement = {item.input_id: item for item in self.plan.retained_moves}
+                bare_booleans = False
+                for item in self.plan.local_booleans:
+                    volume_scale = LENGTH_UNITS[self.units] ** 3
+                    summary += '\n' + self.translate(
+                        '{name}: stock and tool stay linked to this sketch. Volume: {old:.6g} → {new:.6g} {unit}³.'
+                    ).format(name=item.name, old=item.stock_volume / volume_scale,
+                             new=item.result_volume / volume_scale, unit=self.units)
+                    if len(item.profile_keys) > 1:
+                        for index, change in enumerate(item.tool_changes, 1):
+                            summary += '\n' + self.translate(
+                                'Profile {index}: material change {change:+.6g} {unit}³.'
+                            ).format(index=index, change=change / volume_scale, unit=self.units)
+                    length_scale = LENGTH_UNITS[self.units]
+                    if item.span.mode != 'one-sided' or item.span.offset or item.draft_angles:
+                        summary += ' ' + self.translate(
+                            'Local tool limits: {lower:+.6g} to {upper:+.6g} {unit}; start offset {offset:+.6g} {unit}.'
+                        ).format(lower=item.span.lower / length_scale, upper=item.span.upper / length_scale,
+                                 offset=item.span.offset / length_scale, unit=self.units)
+                    if len(item.draft_angles) == 1:
+                        summary += ' ' + self.translate('Tool taper: {angle:+.6g}°.').format(angle=item.draft_angles[0])
+                    elif item.draft_angles:
+                        primary, opposite = item.draft_angles
+                        summary += ' ' + self.translate(
+                            'Tool taper: first side {primary:+.6g}°, opposite side {opposite:+.6g}°.'
+                        ).format(primary=primary, opposite=opposite)
+                    downstream = next_placement.get(item.identifier)
+                    if downstream is None:
+                        bare_booleans = True
+                    else:
+                        while following := next_placement.get(downstream.identifier):
+                            downstream = following
+                        summary += ' ' + self.translate('Final placement: {name}.').format(name=downstream.name)
+                if bare_booleans:
+                    summary += ' ' + self.translate('Blue shows the checked Boolean result.')
+                covered = {stage.input_id for stage in (*self.plan.retained_moves, *self.plan.local_booleans)}
+                if any(identifier not in covered for identifier in self.plan.rigid_consumer_ids):
                     summary += ' ' + self.translate('Blue shows the rebuilt Sweep, Revolve or Pipe bodies.')
                 if self.plan.retained_moves:
                     summary += ' ' + self.translate('Blue shows the final positioned bodies.')
@@ -279,8 +382,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                 self.review_label.setText(self.translate(str(exc)))
         else:
             hint = ('Enable rotation or in-plane shifting to see additional supports.' if self.plane.count() == 1 else
+                    'The surface stays in place until Redefine.' if self.use_later_surface.isChecked() else
                     'The datum stays in place until Redefine.' if self.use_later.isChecked() else
                     'Choose an origin plane. Nothing moves until Redefine.' if self.use_origin.isChecked() else
+                    'Choose an earlier planar surface. Nothing moves until Redefine.' if self.use_surface.isChecked() else
                     'Choose an earlier planar face. Nothing moves until Redefine.' if self.use_face.isChecked() else
                     'Choose an earlier datum plane. Nothing moves until Redefine.')
             self.review_label.setText(self.translate(hint))

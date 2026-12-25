@@ -13,10 +13,16 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import FeatureGraph, resolve_parameters
 from UI.model.spatial_axis_frame import drawing_frame_along_axis
 from UI.main.spatial_coordinate_field import SpatialCoordinateField
-from UI.main.spatial_sketch_manipulator import PLANE_AXES, SpatialSketchManipulator, handle_hint
+from UI.main.spatial_face_orientation import SpatialReferencePicker, orientation_sources
+from UI.main.spatial_sketch_manipulator import PLANE_AXES, SpatialHandle, SpatialSketchManipulator, handle_hint
 
 
 ORIENTATION_KIND = QtCore.Qt.UserRole + 1
+AXIS_KEYS = {QtCore.Qt.Key_X: 0, QtCore.Qt.Key_Y: 1, QtCore.Qt.Key_Z: 2}
+RUSSIAN_AXIS_KEYS = {'Ч': 0, 'Н': 1, 'Я': 2}
+PLANE_BY_NORMAL = {axes[2]: plane for plane, axes in PLANE_AXES.items()}
+CANVAS_KEY_HINT = ('In the viewport, X / Y / Z locks the next point to an axis. '
+                   'Shift + X / Y / Z chooses the plane perpendicular to that axis.')
 
 
 CURVE_TITLES = {'line': 'Line', 'arc': '3-point arc', 'fit_spline': 'Fit-point spline'}
@@ -36,6 +42,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.manipulator = None
         self._display_record_ids = ()
         self._axis_selection = None
+        self._model_reference = None
+        self.reference_picker = SpatialReferencePicker(owner)
         self.checkbox = QtWidgets.QCheckBox('3D Sketch')
         self.checkbox.setToolTip('Draw spatial curves in this sketch without finishing it')
         self.checkbox.toggled.connect(self.toggle)
@@ -61,10 +69,24 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.orientation = QtWidgets.QComboBox()
         self.orientation.setObjectName('spatialDrawingOrientation')
         self.orientation.setAccessibleName('Drawing orientation')
-        self.orientation.setToolTip('Use an earlier construction plane or axis for canvas direction, not for typed XYZ.')
+        self.orientation.setToolTip('Use an earlier construction plane, axis or model face for canvas direction, not for typed XYZ.')
         self.orientation.addItem('Sketch axes',None)
         self.orientation.currentIndexChanged.connect(self.change_orientation)
-        form.addRow('Drawing orientation',self.orientation)
+        form.addRow('Drawing orientation', self.orientation)
+        reference_row = QtWidgets.QHBoxLayout()
+        self.pick_face = QtWidgets.QPushButton('Pick Planar Face')
+        self.pick_face.setObjectName('pickSpatialOrientationFace')
+        self.pick_face.setCheckable(True)
+        self.pick_face.setToolTip('Use a flat face from an earlier visible solid or surface. Picking does not draw a point.')
+        self.pick_face.toggled.connect(lambda checked: self.toggle_orientation_pick('face', checked))
+        reference_row.addWidget(self.pick_face)
+        self.pick_edge = QtWidgets.QPushButton('Pick Straight Edge')
+        self.pick_edge.setObjectName('pickSpatialOrientationEdge')
+        self.pick_edge.setCheckable(True)
+        self.pick_edge.setToolTip('Use the direction of a straight edge on a visible flat face. Typed XYZ is unchanged.')
+        self.pick_edge.toggled.connect(lambda checked: self.toggle_orientation_pick('edge', checked))
+        reference_row.addWidget(self.pick_edge)
+        form.addRow(reference_row)
         self.start_on_reference = QtWidgets.QCheckBox('Start on reference plane')
         self.start_on_reference.setObjectName('spatialStartOnReferencePlane')
         self.start_on_reference.setToolTip(
@@ -81,7 +103,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         form.addRow(view_controls)
         self.axis_lock = QtWidgets.QComboBox()
         self.axis_lock.setAccessibleName('Scene axis lock')
-        self.axis_lock.setToolTip('Lock the next scene point to a local axis through the last point. Typed XYZ is unchanged.')
+        self.axis_lock.setToolTip(CANVAS_KEY_HINT)
         for label, index in (('Free in plane', -1), ('X', 0), ('Y', 1), ('Z', 2)):
             self.axis_lock.addItem(label, index)
         self.axis_lock.currentIndexChanged.connect(self._axis_lock_changed)
@@ -145,6 +167,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
 
     def reset(self):
         self.stop()
+        self._model_reference = None
+        self._refresh_orientations()
         with QtCore.QSignalBlocker(self.checkbox):
             self.checkbox.setChecked(False)
         with QtCore.QSignalBlocker(self.plane), QtCore.QSignalBlocker(self.orientation):
@@ -174,7 +198,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             params['inline_spatial_curves'] = records
         else:
             params.pop('inline_spatial_curves', None)
-        staged = FeatureGraph.from_data(graph.to_data())
+        staged = FeatureGraph.from_data(graph.to_data(), previous=graph)
         staged.edit(feature.id, parameters=params)
         self.manager.history_edit_graph = staged
         self.manager.render_history_sketch()
@@ -250,6 +274,21 @@ class InlineSpatialSketch(QtWidgets.QWidget):
 
     def _refresh_orientations(self):
         rows = [(None, self._translate('Sketch axes'), None), *self._orientation_options()]
+        stale_reference = False
+        if (reference := self._model_reference) is not None:
+            graph = self.manager.history_edit_graph
+            name = graph.feature_name(reference.source_id) if isinstance(graph, FeatureGraph) else None
+            on_edge = reference.kind == 'edge'
+            label = 'Edge {index}: {source}' if on_edge else 'Face {index}: {source}'
+            index = reference.edge_index if on_edge else reference.face_index
+            caption = self._translate(label).format(index=index + 1, source=name or self._translate('Unavailable reference'))
+            try:
+                reference.resolve(self.owner)
+            except ValueError:
+                stale_reference = self.orientation.currentData() == reference.key
+                caption = self._translate('Unavailable edge. Pick another orientation.' if on_edge
+                                          else 'Unavailable face. Pick another orientation.')
+            rows.append((reference.key, caption, reference.kind))
         chosen = self.orientation.currentData()
         stale_axis = (self.active and self.orientation.currentData(ORIENTATION_KIND) == 'axis'
                       and all(item[0] != chosen for item in rows))
@@ -261,6 +300,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         current = [(self.orientation.itemData(i), self.orientation.itemText(i),
                     self.orientation.itemData(i, ORIENTATION_KIND)) for i in range(self.orientation.count())]
         if current == rows:
+            if self.active and stale_reference and self.manipulator is not None:
+                self.change_plane(self.plane.currentText())
             if self.active and self.orientation.currentData(ORIENTATION_KIND) == 'axis':
                 try:
                     self._orientation_reference()
@@ -276,7 +317,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                     self.orientation.model().item(row).setEnabled(False)
             self.orientation.setCurrentIndex(max(0, self.orientation.findData(chosen)))
         self.orientation.setEnabled(len(rows) > 1)
-        if stale_axis:
+        if stale_axis or stale_reference:
             self.change_plane(self.plane.currentText())
         elif chosen is not None and self.orientation.currentData() != chosen:
             self.change_orientation()
@@ -289,9 +330,15 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         identity = self.orientation.currentData()
         if identity is None:
             return None
+        kind = self.orientation.currentData(ORIENTATION_KIND)
+        if kind in ('face', 'edge'):
+            if self._model_reference is None or self._model_reference.key != identity:
+                raise ValueError('The reference edge changed. Pick it again before drawing in the viewport.'
+                                 if kind == 'edge'
+                                 else 'The reference face changed. Pick it again before drawing in the viewport.')
+            return self._model_reference.resolve(self.owner)
         graph = self.manager.history_edit_graph
         geometry = graph.results.get(identity) if isinstance(graph, FeatureGraph) else None
-        kind = self.orientation.currentData(ORIENTATION_KIND)
         expected = {'plane': cad.Plane, 'axis': cad.Axis}.get(kind)
         if (expected is None or not isinstance(geometry, expected)
                 or not graph.feature_precedes(identity, self.manager.history_edit_id)):
@@ -311,8 +358,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         return axes
 
     def change_orientation(self, *_):
+        self.cancel_orientation_pick()
         self._axis_selection = None
-        axis = self.orientation.currentData(ORIENTATION_KIND) == 'axis'
+        kind = self.orientation.currentData(ORIENTATION_KIND)
+        axis = kind == 'axis'
         if axis:
             try:
                 reference = self._orientation_reference(selecting=True)
@@ -322,12 +371,16 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         with QtCore.QSignalBlocker(self.axis_lock), QtCore.QSignalBlocker(self.start_on_reference):
             self.axis_lock.setCurrentIndex(0)
             self.start_on_reference.setChecked(False)
-            name = self._translate('Start in a plane through the axis origin' if axis else 'Start on reference plane')
-            hint = self._translate('Put the first canvas point in a plane through the axis origin. Typed XYZ is unchanged.'
-                                   if axis else
-                                   'Put the first canvas point on the selected plane. Typed XYZ still uses the sketch origin.')
-            self.start_on_reference.setText(name)
-            self.start_on_reference.setToolTip(hint)
+            labels = {
+                'axis': ('Start in a plane through the axis origin',
+                         'Put the first canvas point in a plane through the axis origin. Typed XYZ is unchanged.'),
+                'edge': ('Start in a plane through the edge midpoint',
+                         'Use a plane through the middle of the selected edge. Typed XYZ is unchanged.'),
+            }
+            name, hint = labels.get(kind, ('Start on reference plane',
+                'Put the first canvas point on the selected plane. Typed XYZ still uses the sketch origin.'))
+            self.start_on_reference.setText(self._translate(name))
+            self.start_on_reference.setToolTip(self._translate(hint))
         self.change_plane(self.plane.currentText())
 
     def refresh(self):
@@ -348,6 +401,9 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self._display_record_ids = keys
             self.sync_points()
         self._sync_axis_lock()
+        pickable = self.reference_picker.active or self.active and bool(orientation_sources(self.owner))
+        self.pick_face.setEnabled(pickable)
+        self.pick_edge.setEnabled(pickable)
         self.draw.setEnabled(not self.active and len(records) < MAX_SPATIAL_CURVES)
         self.add.setEnabled(self.active)
         self.done.setEnabled(self.active and (self.kind == 'line' or len(self.points) >= CURVE_MINIMUM[self.kind]))
@@ -397,6 +453,24 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                 raise ValueError('The chosen work plane has no finite origin.')
             return center
         return origin+self.anchor@axes
+
+    def _grid_origin(self, origin, center, normal):
+        reference = self._orientation_reference()
+        if reference is None:
+            base = origin
+        else:
+            location = reference.position if isinstance(reference, cad.Axis) else reference.origin
+            base = np.asarray(tuple(location), dtype=float)
+        # Keep the selected frame's lattice phase while moving the whole grid
+        # along its normal to the current (possibly last-point) working plane.
+        return base + np.dot(center - base, normal) * normal
+
+    def working_grid_frame(self):
+        origin, sketch_axes = self.basis()
+        axes = self._working_axes(sketch_axes)
+        center = self._working_anchor(origin, sketch_axes)
+        u, v, normal = PLANE_AXES[self.plane.currentText()]
+        return self._grid_origin(origin, center, axes[normal]), axes[u], axes[v]
 
     def _orient(self, direction, up):
         manager = self.manager
@@ -506,8 +580,11 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                         return point if axes is sketch_axes else sketch_axes@(point@axes)
         if manager.snap_to_grid:
             step = manager.grid_step
+            if not np.isfinite(step) or step <= 0.:
+                raise ValueError('Grid spacing must be positive and finite.')
+            lattice = axes @ (self._grid_origin(origin, center, axes[normal]) - origin)
             for index in varying:
-                point[index] = round(point[index] / step) * step
+                point[index] = lattice[index] + round((point[index] - lattice[index]) / step) * step
         return point if axes is sketch_axes else sketch_axes@(point@axes)
 
     def _update_preview(self, pointer):
@@ -556,6 +633,9 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         elif self.manipulator is not None:
             self.manipulator.close()
             self.manipulator = None
+        redraw = getattr(self.manager, 'redraw_grid', None)
+        if redraw is not None:
+            redraw(render=False)
         if render:
             self.manager.plotter.render()
 
@@ -565,15 +645,47 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         return self.manipulator.hit(self.manager.plotter.iren.get_event_position(),
                                     allow_axes=self.can_lock_axis)
 
+    def canvas_key_event(self, event):
+        """Keep work-frame shortcuts in the drawing viewport, never in XYZ editors."""
+        axis = AXIS_KEYS.get(event.key())
+        if axis is None:
+            axis = RUSSIAN_AXIS_KEYS.get(event.text().upper())
+        modifiers = event.modifiers()
+        if (axis is None or modifiers not in (QtCore.Qt.NoModifier, QtCore.Qt.ShiftModifier)
+                or not self.active or self.reference_picker.active or self.manipulator is None
+                or getattr(self.manager, 'viewport_navigation_mode', None)
+                or QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton):
+            return False
+        # Reserve the key before a global ribbon shortcut or the VTK
+        # interactor can use it. Auto-repeat must not toggle the lock.
+        event.accept()
+        if event.type() != QtCore.QEvent.KeyPress or event.isAutoRepeat():
+            return True
+        if modifiers == QtCore.Qt.ShiftModifier:
+            plane = PLANE_BY_NORMAL[axis]
+            if self.manipulator.plane_visible(plane):
+                self._choose_handle(SpatialHandle('plane', plane))
+            else:
+                self.manager.status_callback(self._translate(
+                    'Rotate the view to expose this 3D drawing plane.'))
+        elif self.can_lock_axis:
+            self._choose_handle(SpatialHandle('axis', axis))
+        else:
+            self.manager.status_callback(self._translate('Place the first 3D point before locking an axis.'))
+        return True
+
     def _choose_handle(self, handle):
         if handle.kind == 'plane':
             plane, locked = handle.value, -1
+        elif self.axis_lock.currentData() == handle.value:
+            # Release the existing lock even after orbiting to an edge-on view.
+            plane, locked = self.plane.currentText(), -1
         else:
             plane = self.manipulator.axis_plane(handle.value)
             if plane is None:
-                self.manager.status_callback('Rotate the view to expose a drawing plane for this axis.')
+                self.manager.status_callback(self._translate('Rotate the view to expose a drawing plane for this axis.'))
                 return False
-            locked = -1 if self.axis_lock.currentData() == handle.value and self.plane.currentText() == plane else handle.value
+            locked = handle.value
         # The palette may deliberately look at a plane. Choosing a canvas
         # manipulator target instead preserves the user's current 3D view.
         with QtCore.QSignalBlocker(self.plane), QtCore.QSignalBlocker(self.axis_lock):
@@ -589,7 +701,63 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.manager.status_callback(translate(status).format(plane=plane, axis='XYZ'[locked] if locked >= 0 else ''))
         return True
 
+    def toggle_orientation_pick(self, mode, requested):
+        if not requested:
+            if self.reference_picker.mode == mode:
+                self.cancel_orientation_pick()
+            return
+        if not self.active or not self.enabled or not self.manager.sketch_editing:
+            self.cancel_orientation_pick()
+            return
+        with QtCore.QSignalBlocker(self.pick_face), QtCore.QSignalBlocker(self.pick_edge):
+            self.pick_face.setChecked(mode == 'face')
+            self.pick_edge.setChecked(mode == 'edge')
+        try:
+            self._update_preview(None)
+            self.reference_picker.begin(mode)
+        except (ValueError, RuntimeError) as error:
+            self.cancel_orientation_pick()
+            self.manager.status_callback(self._translate(str(error)))
+            return
+        prompt = ('Pick near the middle of a visible straight edge. Esc cancels the edge pick.' if mode == 'edge'
+                  else 'Pick a visible flat model face. Esc cancels the face pick.')
+        self.manager.status_callback(self._translate(prompt))
+        self.owner.plotter.setFocus()
+
+    def cancel_orientation_pick(self):
+        closed = self.reference_picker.close()
+        with QtCore.QSignalBlocker(self.pick_face), QtCore.QSignalBlocker(self.pick_edge):
+            self.pick_face.setChecked(False)
+            self.pick_edge.setChecked(False)
+        return closed
+
+    def _select_model_reference(self):
+        reference = self.reference_picker.choose()
+        self.cancel_orientation_pick()
+        self._model_reference = reference
+        self._refresh_orientations()
+        row = self.orientation.findData(reference.key)
+        with QtCore.QSignalBlocker(self.plane):
+            self.plane.setCurrentText('XY')
+        if row == self.orientation.currentIndex():
+            self.change_orientation()
+        else:
+            self.orientation.setCurrentIndex(row)
+        if not self.points:
+            self.start_on_reference.setChecked(True)
+        done = ('Model edge selected. Pick a point or enter XYZ.' if reference.kind == 'edge'
+                else 'Model face selected. Pick a point or enter XYZ.')
+        self.manager.status_callback(self._translate(done))
+        return True
+
     def hover(self):
+        if self.reference_picker.active:
+            try:
+                self.reference_picker.hover()
+            except (ValueError, RuntimeError) as error:
+                self.cancel_orientation_pick()
+                self.manager.status_callback(self._translate(str(error)))
+            return
         target = self._handle_at_cursor()
         if self.manipulator is not None and self.manipulator.set_hover(target):
             if target is not None:
@@ -608,6 +776,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.manager.plotter.render()
 
     def clear_cursor_preview(self):
+        self.reference_picker.clear_hover()
         if self.manipulator is not None:
             self.manipulator.set_hover(None)
         self._update_preview(None)
@@ -615,10 +784,14 @@ class InlineSpatialSketch(QtWidgets.QWidget):
 
     def click(self):
         try:
+            if self.reference_picker.active:
+                return self._select_model_reference()
             if (target := self._handle_at_cursor()) is not None:
                 return self._choose_handle(target)
             return self.add_point(self._point_at_cursor())
         except (ValueError, RuntimeError) as exc:
+            if not self.reference_picker.active and (self.pick_face.isChecked() or self.pick_edge.isChecked()):
+                self.cancel_orientation_pick()
             message = str(exc)
             if message == 'View is parallel to the sketch plane.':
                 self._update_preview(None)
@@ -657,6 +830,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         if not self.active:
             return False
         try:
+            self.cancel_orientation_pick()
             point, entry = self._typed_coordinates()
             # Preserve the ordinary point-placement path for fixed coordinates.
             added = self.add_point(point,entry=entry) if any(isinstance(v,str) for v in entry) else self.add_point(point)
@@ -726,6 +900,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         return True
 
     def stop(self):
+        self.cancel_orientation_pick()
         if not self.active:
             return False
         self.kind = self.identity = None

@@ -10,6 +10,7 @@ from UI.main.material_component_drop import MaterialViewportTarget
 from UI.main.material_library_dialog import MaterialLibraryDialog
 from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.model.component_graph import component_occurrence_projection, new_component_parameters
+from UI.model.component_material import visible_component_at_body
 from UI.model.feature_graph import Feature
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -23,7 +24,8 @@ class NativePhysicalMaterialDragTest(TestCase):
         if self.view.panel_inputs.active_dialog is not None:
             self.view.panel_inputs.active_dialog.reject()
 
-    def _exercise(self, target, *, accept, expects_review=True, canvas=False):
+    def _exercise(self, target, *, accept, expects_review=True, canvas=False, component=False,
+                  expected_hover_faces=None, before_confirm=None):
         original = self.manager.parametric_graph
         accept_states = self.plotter.acceptDrops(), self.browser.viewport().acceptDrops()
         observations, hover, errors = [], [], []
@@ -35,6 +37,10 @@ class NativePhysicalMaterialDragTest(TestCase):
                 self.reject_panel()
                 return
             try:
+                if component:
+                    combo = dialog.viewport_drop_scope
+                    self.assertIsNotNone(combo)
+                    combo.setCurrentIndex(combo.findData('component'))
                 dialog.search.setText('copper 8960')
                 table = dialog.table
                 self.assertEqual(table.topLevelItemCount(),1)
@@ -60,6 +66,11 @@ class NativePhysicalMaterialDragTest(TestCase):
                 def capture_hover():
                     actor = self.plotter.actors.get(MaterialViewportTarget.marker)
                     hover.append((actor is not None,actor is not None and not actor.GetPickable()))
+                    if expected_hover_faces is not None and actor is not None:
+                        try:
+                            self.assertEqual(set(actor.mapper.dataset.cell_data['face_id']), set(expected_hover_faces))
+                        except Exception as exc:
+                            errors.append(exc)
 
                 QtCore.QTimer.singleShot(40,lambda:QtGui.QCursor.setPos(origin+QtCore.QPoint(28,0)))
                 QtCore.QTimer.singleShot(190,lambda:QtGui.QCursor.setPos(to))
@@ -82,6 +93,8 @@ class NativePhysicalMaterialDragTest(TestCase):
             observations.append((dialog.name.text(),dialog.density.text(),
                                  [item.text() for item in dialog.findChildren(QtWidgets.QLabel)],
                                  self.manager.parametric_graph is original))
+            if before_confirm is not None:
+                before_confirm()
             dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok if accept else
                                   QtWidgets.QDialogButtonBox.StandardButton.Cancel).click()
 
@@ -102,7 +115,7 @@ class NativePhysicalMaterialDragTest(TestCase):
             timeout.stop()
         if errors:
             raise errors[0]
-        self.assertEqual(result,accept and expects_review)
+        self.assertEqual(result, accept and expects_review and before_confirm is None)
         self.assertEqual(len(observations),int(expects_review))
         self.assertEqual(hover,[(canvas and expects_review,canvas and expects_review)])
         self.assertEqual((self.plotter.acceptDrops(),self.browser.viewport().acceptDrops()),accept_states)
@@ -163,6 +176,59 @@ class NativePhysicalMaterialDragTest(TestCase):
         self.assertIn('Target component: Copper fixture',labels)
         self.assertIsNone(self.manager.parametric_graph.body_material(0))
         self.assertEqual(self.manager.parametric_graph.body_material(1)['density_kg_m3'],8960.)
+
+    def material_component(self):
+        outside = Feature.create('Unrelated center piece', 'primitive', {
+            'type': 'box', 'dimensions': [2., 2., 3.], 'position': [4., 5., 0.],
+        }, self.graph.latest_solid_id)
+        graph = self.graph.inserting(len(self.graph.features), [outside])
+        names = graph.body_names[graph.latest_solid_id]
+        initial = Feature.create('Paired fixture', 'component_create', new_component_parameters('Paired fixture'))
+        assign = Feature.create('Assign two independent handles', 'component_assign', {
+            'body_ids': list(names[:2]), 'destination': initial.id,
+        }, graph.latest_solid_id)
+        graph = graph.inserting(len(graph.features), [initial, assign])
+        self.manager.install_parametric_graph(graph, reset_history=True)
+        self.graph, self.part = graph, graph.latest_solid
+        self.plotter.render()
+        occurrence = component_occurrence_projection(graph)[0][initial.id].occurrence.identity
+        return occurrence
+
+    def test_native_component_scope_highlights_and_assigns_exact_owned_group(self):
+        occurrence = self.material_component()
+        target = self.top_faces()[0]
+        expected = {face for index in (0, 1) for face in self.manager.solid_body_face_ids(index)}
+        self.assertIsNone(visible_component_at_body(self.graph, 2))
+        self.assertEqual(visible_component_at_body(self.graph, 1)[0], occurrence)
+        labels = self._exercise(lambda:self.screen_face(target), accept=True, canvas=True, component=True,
+                                expected_hover_faces=expected)
+        self.assertIn('Target component: Paired fixture', labels)
+        result = self.manager.parametric_graph
+        self.assertEqual([result.body_material(i)['density_kg_m3'] for i in (0, 1)], [8960., 8960.])
+        self.assertIsNone(result.body_material(2))
+        self.assertEqual(result.body_names, self.graph.body_names)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertEqual(self.manager.parametric_graph.to_data(), self.graph.to_data())
+
+    def test_component_mode_does_not_fall_back_to_a_root_body_or_hidden_group(self):
+        self.material_component()
+        self._exercise(lambda:self.screen_face(self.top_faces()[2]), accept=False, expects_review=False,
+                       canvas=True, component=True)
+        self.browser.set_object_visibility({('body',1):False})
+        self.assertIn(1, self.browser.hidden_bodies)
+        self.assertIsNone(visible_component_at_body(self.graph, 0, self.browser.hidden_bodies))
+        self._exercise(lambda:self.screen_face(self.top_faces()[0]), accept=False, expects_review=False,
+                       canvas=True, component=True)
+        self.assertEqual(self.manager.parametric_graph.to_data(), self.graph.to_data())
+        self.assertFalse(self.manager.graph_undo)
+
+    def test_component_visibility_changed_during_review_prevents_assignment(self):
+        self.material_component()
+        self._exercise(lambda:self.screen_face(self.top_faces()[0]), accept=True, canvas=True,
+                       component=True, before_confirm=lambda:self.browser.set_object_visibility({('body',1):False}))
+        self.assertEqual(self.manager.parametric_graph.to_data(), self.graph.to_data())
+        self.assertFalse(self.manager.graph_undo)
 
     def test_unnamed_boolean_body_is_explicitly_reviewed_once_and_undo_removes_its_new_id(self):
         graph, cut, selected, other, named = identity_fixture.split_stock()

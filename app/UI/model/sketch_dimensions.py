@@ -69,6 +69,73 @@ def toggle_radial_reference_display(constraint):
 
 SLOT_DIMENSIONS = {'slot_width', 'slot_length'}
 ANGULAR_DIMENSIONS = {'angle', 'line_angle', 'arc_sweep'}
+ANGULAR_LABEL_RADIUS = 'angular_label_radius'
+ANGULAR_LABEL_RAYS = 'angular_label_rays'
+ANGULAR_LABEL_RADIUS_ARCHIVE = 613
+ANGULAR_LABEL_ADJACENT = 'angular_label_adjacent'
+ANGULAR_ADJACENT_ARCHIVE = 631
+
+
+def centered_angular_label(dimension):
+    return dimension.get('kind') in ANGULAR_DIMENSIONS and dimension.get('centered_angle_label') is True
+
+
+def uses_relative_angular_placement(dimension):
+    # Unplaced angular labels were already drawn on the bisector. On the first
+    # drag preserve that style; keep manually placed older labels free.
+    return (centered_angular_label(dimension) or dimension.get('kind') in ANGULAR_DIMENSIONS
+            and 'placement' not in dimension and dimension.get('centered_angle_label') is not False)
+
+
+def validate_angular_label_placement(dimension):
+    if ANGULAR_LABEL_RADIUS in dimension:
+        radius = dimension[ANGULAR_LABEL_RADIUS]
+        if (not centered_angular_label(dimension) or type(radius) not in (int, float)
+                or not 1.e-8 < radius <= 1.e7):
+            raise ValueError('A centered angular label needs a finite positive arc radius.')
+    adjacent = dimension.get(ANGULAR_LABEL_ADJACENT) is True
+    if ANGULAR_LABEL_ADJACENT in dimension and (not adjacent or ANGULAR_LABEL_RAYS not in dimension):
+        raise ValueError('A supplementary angle label needs two explicit adjacent rays.')
+    if ANGULAR_LABEL_RAYS in dimension:
+        rays = dimension[ANGULAR_LABEL_RAYS]
+        if (ANGULAR_LABEL_RADIUS not in dimension or dimension.get('kind') != 'angle'
+                or not isinstance(rays, list) or len(rays) != 2
+                or any(type(value) is not int or value not in (-1, 1) for value in rays)
+                or (adjacent and rays[0] == rays[1])
+                or (not adjacent and dimension.get('angle_sector') and rays[0] != rays[1])):
+            raise ValueError('Invalid fixed rays for a centered angular label.')
+
+
+def _angular_label_pivot(dimension, state):
+    refs = dimension['entities']
+    if dimension['kind'] == 'arc_sweep':
+        return arc_center_radius(*(state.points[name] for name in refs[0]))[0]
+    if dimension['kind'] == 'line_angle':
+        return state.points[refs[0][0]]
+    return _angle_geometry(refs, state)[0]
+
+
+def dimension_placement_data(dimension, state, placement):
+    """Move a display-only label without changing the solved angular sector."""
+    point = np.asarray(placement, dtype=float)
+    if point.shape != (2,) or not np.isfinite(point).all():
+        raise ValueError('Dimension placement needs two finite coordinates.')
+    updated = {**dimension, 'placement': point.tolist()}
+    if uses_relative_angular_placement(dimension):
+        updated['centered_angle_label'] = True
+        radius = float(np.linalg.norm(point - _angular_label_pivot(dimension, state)))
+        # A click exactly at the pivot has no usable radius; keep the prior
+        # radius or the natural annotation size instead of storing a zero arc.
+        if radius > 1.e-8:
+            updated[ANGULAR_LABEL_RADIUS] = radius
+            if (ANGULAR_LABEL_RADIUS not in dimension and dimension.get('kind') == 'angle'
+                    and not dimension.get('angle_sector') and dimension.get('placement') is not None):
+                pivot, _, u, v = _angle_geometry(dimension['entities'], state)
+                ray = np.asarray(dimension['placement'], dtype=float) - pivot
+                if np.linalg.norm(ray) > 1.e-8:
+                    updated[ANGULAR_LABEL_RAYS] = list(_sector_for_pointer(u, v, ray, allow_supplement=False))
+        validate_angular_label_placement(updated)
+    return updated
 
 
 def dimension_from_selection(mode, selected, state, *, rim_pick=None, ellipse_pick=None, ellipse_tolerance=0.):
@@ -171,6 +238,13 @@ def dimension_from_selection(mode, selected, state, *, rim_pick=None, ellipse_pi
         value = float(np.linalg.norm(delta) if mode == 'distance' else delta[int(mode == 'vertical_distance')])
         if mode == 'distance' and value < 1e-7:
             return None
+    elif mode in ('line_angle', 'arc_sweep'):
+        required = 'line' if mode == 'line_angle' else 'arc'
+        if len(selected) != 1 or geometry != required:
+            return None
+        entities = [list(refs)]
+        value = measure_dimension({'kind': mode, 'entities': entities}, state)
+        return {'kind': mode, 'entities': entities, 'value': value, 'centered_angle_label': True}
     elif mode == 'angle' and len(selected) == 2 and all(kind == 'line' for kind, _ in selected):
         if selected[0] == selected[1]:
             return None
@@ -316,9 +390,14 @@ def point_pair_dimension_for_placement(dimension, state, placement):
 
 def place_dimension(dimension, state, placement):
     """Encode the selected sector in the ordered line references, not the solver."""
-    placed = {**dimension, 'placement': list(map(float, placement))}
     if dimension['kind'] != 'angle':
-        return placed
+        if dimension['kind'] in ANGULAR_DIMENSIONS:
+            dimension = {**dimension, 'centered_angle_label': True}
+        return dimension_placement_data(dimension, state, placement)
+    point = np.asarray(placement, dtype=float)
+    if point.shape != (2,) or not np.isfinite(point).all():
+        raise ValueError('Dimension placement needs two finite coordinates.')
+    placed = {**dimension, 'placement': point.tolist()}
     first, second = dimension['entities']
     pivot, _, u, v = _angle_geometry((first, second), state)
     ray = np.asarray(placement) - pivot
@@ -329,7 +408,114 @@ def place_dimension(dimension, state, placement):
     value = math.degrees(math.atan2(i * j * _cross(u, v), i * j * np.dot(u, v)))
     # Preserve selection order so edits still prefer rotating the second line.
     placed.update(entities=[first, second], value=value, angle_sector=True, centered_angle_label=True)
-    return placed
+    placed.pop(ANGULAR_LABEL_RAYS, None)
+    return dimension_placement_data(placed, state, placement)
+
+
+def _visual_angle_rays(constraint, pivot, u, v, anchor):
+    if centered_angular_label(constraint) and ANGULAR_LABEL_RADIUS in constraint:
+        validate_angular_label_placement(constraint)
+        return constraint.get(ANGULAR_LABEL_RAYS, (1, 1))
+    if anchor is not None and not constraint.get('angle_sector'):
+        return _sector_for_pointer(u, v, anchor - pivot, allow_supplement=False)
+    return 1, 1
+
+
+def opposite_angular_label(constraint, state):
+    """Reverse both displayed rays, not either signed solver reference."""
+    return _angular_sector_label(constraint, state, opposite=True)
+
+
+def toggle_adjacent_angular_label(constraint, state):
+    """Show the supplementary direction by reversing one display ray only."""
+    return _angular_sector_label(constraint, state, opposite=False)
+
+
+def _angular_sector_label(constraint, state, *, opposite):
+    if constraint.get('kind') != 'angle':
+        raise ValueError('Choose an angle dimension between two lines.')
+    pivot, size, u, v = _angle_geometry(constraint['entities'], state)
+    if abs(_cross(u, v)) <= 1.e-7:
+        raise ValueError('Parallel lines have no distinct opposite angle sector.')
+    anchor = constraint.get('placement')
+    anchor = None if anchor is None else np.asarray(anchor, dtype=float)
+    i, j = _visual_angle_rays(constraint, pivot, u, v, anchor)
+    radius = constraint.get(ANGULAR_LABEL_RADIUS)
+    if radius is None:
+        radius = float(size * .65 if anchor is None else np.linalg.norm(anchor - pivot))
+        if radius < 1.e-9:
+            radius = float(size * .65)
+    i, j = (-i, -j) if opposite else (i, -j)
+    first, second = i * u, j * v
+    direction = first + second
+    center = pivot + radius * direction / np.linalg.norm(direction)
+    result = {**constraint, 'placement': center.tolist(), 'centered_angle_label': True,
+              ANGULAR_LABEL_RADIUS: radius, ANGULAR_LABEL_RAYS: [i, j]}
+    if not opposite:
+        if i != j:
+            result[ANGULAR_LABEL_ADJACENT] = True
+        else:
+            result.pop(ANGULAR_LABEL_ADJACENT, None)
+    validate_angular_label_placement(result)
+    return result
+
+
+def supplementary_angle(value):
+    return 180. - abs(value)
+
+
+def _supplementary_branch_formula(text, signed_value):
+    expression = f'180 - ({text})'
+    return expression if signed_value > 0. else f'-({expression})'
+
+
+def supplementary_editor_text(original, variables, signed_value):
+    """Show the user expression in the displayed basis without changing saved CAD data."""
+    numeric = f'{supplementary_angle(signed_value):.10g}'
+    if not isinstance(original, str):
+        return numeric
+    original = original.strip()
+    try:
+        float(original)
+    except ValueError:
+        pass
+    else:
+        return numeric
+    prefix, suffix = ('180 - (', ')') if signed_value > 0. else ('-(180 - (', '))')
+    if original.startswith(prefix) and original.endswith(suffix):
+        inner = original[len(prefix):-len(suffix)]
+        proposals = (inner,) if _supplementary_branch_formula(inner, signed_value) == original else ()
+    else:
+        proposals = ()
+    fallback = f'180 - ({original})' if signed_value > 0. else f'180 + ({original})'
+    for expression in (*proposals, fallback):
+        if not expression or len(expression) > 256:
+            continue
+        try:
+            value = evaluate_expression(expression, variables)
+        except (ValueError, TypeError):
+            continue
+        if abs(value - supplementary_angle(signed_value)) <= 2.e-7:
+            return expression
+    return numeric
+
+
+def supplementary_angle_input(text, variables, original, *, signed_value, initial):
+    """Edit the shown angle while retaining the solver's signed branch."""
+    text = text.strip()
+    value = evaluate_expression(text, variables)
+    if not 1.e-7 < value < 180. - 1.e-7:
+        raise ValueError('Enter a supplementary angle strictly between 0° and 180°.')
+    if not 1.e-7 < abs(signed_value) < 180. - 1.e-7:
+        raise ValueError('Parallel lines do not define an editable supplementary angle.')
+    if text == initial:
+        return str(original)
+    sign = 1 if signed_value > 0 else -1
+    try:
+        float(text)
+    except ValueError:
+        return _supplementary_branch_formula(text, signed_value)
+    return str(sign * supplementary_angle(value))
 
 
 def _angular_placement(origin, start, turn, radius, anchor, *, lines=(), centered=False):
@@ -487,23 +673,30 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
             u, v = np.array([1., 0.]), _line_direction(state, first)
         else:
             pivot, size, u, v = _angle_geometry(refs, state)
-            # Old files can only choose sectors with the same magnitude.
-            # Newly placed dimensions already encode the exact selected rays.
-            if anchor is not None and not constraint.get('angle_sector'):
-                i, j = _sector_for_pointer(u, v, anchor - pivot, allow_supplement=False)
-                u, v = i * u, j * v
+            i, j = _visual_angle_rays(constraint, pivot, u, v, anchor)
+            u, v = i * u, j * v
         cross = _cross(u, v)
         turn = math.radians(measure_dimension(constraint, state)) if kind == 'arc_sweep' else math.atan2(cross, np.dot(u, v))
         start = math.atan2(u[1], u[0])
-        radius = np.linalg.norm(anchor - pivot) if anchor is not None else size * .65
+        centered = centered_angular_label(constraint)
+        if centered and ANGULAR_LABEL_RADIUS in constraint:
+            validate_angular_label_placement(constraint)
+            radius = constraint[ANGULAR_LABEL_RADIUS]
+        else:
+            radius = np.linalg.norm(anchor - pivot) if anchor is not None else size * .65
         if radius < 1e-9:
             radius, anchor = size * .65, None
         lines = [tuple(state.points[name] for name in line) for line in refs] if kind == 'angle' else ()
         # The pointer chooses the sector and radius. New angular dimensions
         # place their text at the arc center rather than at its pointer ray.
         # Older dimensions with manual placements retain their saved labels.
-        centered = kind == 'angle' and constraint.get('centered_angle_label') is True
         anchor, paths = _angular_placement(pivot, start, turn, radius, anchor, lines=lines, centered=centered)
+        if kind == 'arc_sweep':
+            # Connect the dimension to the actual endpoints of the finite arc,
+            # whether the user positions the readout inside or outside it.
+            paths[0] = start_point, paths[1][0]
+            paths[2] = end_point, paths[1][-1]
+
         prefix, suffix = '', '°'
     driven = constraint.get('driven', False)
     value = measure_dimension(constraint, state) if driven else constraint['value']
@@ -521,6 +714,13 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
         return formatted.rstrip('0').rstrip('.') if places else formatted
 
     named = constraint.get('parameter_name')
+    if constraint.get(ANGULAR_LABEL_ADJACENT):
+        shown = number_label(supplementary_angle(value))
+        label = f'{shown}°'
+        if driven:
+            # The external name still exports the authored signed solver angle.
+            label = f'({label} · {named} = {number_label(value)}°)' if named else f'({label})'
+        return anchor, paths, label
     if RADIAL_REFERENCE_DISPLAY in constraint:
         validate_radial_reference_display(constraint)
         shown = SCALE[radial_display_kind(constraint)] / SCALE[kind] * value

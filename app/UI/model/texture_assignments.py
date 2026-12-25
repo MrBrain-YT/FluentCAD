@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from UI.model.coplanar_texture_transfer import aligned_coplanar_texture
+from UI.model.fold_texture_transfer import texture_across_straight_fold
 from UI.model.face_appearance import validate_face_appearances
 
 
@@ -49,9 +51,40 @@ def drop_texture_assignments(entries, selected):
     return validate_face_appearances(result)
 
 
-def transfer_texture_assignment(index, entries, source, target, *, move=False, replace_existing=False):
+def _reviewed_pair(index, source, target, hidden_bodies):
+    hidden = set(hidden_bodies)
+    target_key = index.key(target)
+    if (source.face is None or index.key(source.face) != source.key or target_key is None
+            or source.key == target_key or index.owners[source.face] in hidden or index.owners[target] in hidden):
+        raise ValueError('Choose two visible, different faces for aligned texture copying.')
+    return target_key
+
+
+def aligned_texture_recipe(index, source, target, hidden_bodies=()):
+    """Rebind an exact known source while keeping world origin and direction."""
+    _reviewed_pair(index, source, target, hidden_bodies)
+    return aligned_coplanar_texture(index.pattern_frame(source.face, source.pattern),
+                                    index.pattern_frame(target), source.pattern)
+
+
+def folded_texture_recipe(index, source, target, hidden_bodies=()):
+    """Preserve texture continuity around the one straight edge shared by both faces."""
+    target_key = _reviewed_pair(index, source, target, hidden_bodies)
+    source_ref = index.resolve_face_reference(*source.key)
+    target_ref = index.resolve_face_reference(*target_key)
+    if source_ref is None or target_ref is None:
+        raise ValueError('The exact faces of the texture fold are no longer available.')
+    return texture_across_straight_fold(
+        source_ref[1], target_ref[1], index.pattern_frame(source.face, source.pattern),
+        index.pattern_frame(target), source.pattern,
+    )
+
+
+def transfer_texture_assignment(index, entries, source, target, *, move=False, replace_existing=False,
+                                keep_alignment=False, across_fold=False, hidden_bodies=()):
     """Prepare a detached edit; the owning Appearance flow preflights it."""
-    if type(move) is not bool or type(replace_existing) is not bool:
+    if (any(type(value) is not bool for value in (move, replace_existing, keep_alignment, across_fold))
+            or sum((move, keep_alignment, across_fold)) > 1):
         raise ValueError('Invalid texture assignment transfer.')
     records = validate_face_appearances(entries)
     live = texture_assignments(index, records)
@@ -70,4 +103,10 @@ def transfer_texture_assignment(index, entries, source, target, *, move=False, r
     # A permitted target gets its own support and current native dimensions.
     # The recipe is validated against the new chart. Seamless options are
     # never silently discarded when they do not apply to the target.
-    return index.edit_pattern(records, [target], assignment.pattern)
+    if keep_alignment:
+        recipe = aligned_texture_recipe(index, assignment, target, hidden_bodies)
+    elif across_fold:
+        recipe = folded_texture_recipe(index, assignment, target, hidden_bodies)
+    else:
+        recipe = assignment.pattern
+    return index.edit_pattern(records, [target], recipe)

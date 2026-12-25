@@ -10,6 +10,7 @@ from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Fuse
 from UI.model.body_visibility import resolve_solid_body_reference
 from UI.model.construction_pattern import DATUM_TYPES, child_id
 from UI.model.mirror_plane import mirror_plane
+from UI.model.surface_construction_axis import SURFACE_PLANE, resolve_planar_surface
 from UI.model.native_face_pattern import (_FaceCoverage, _boolean, _near_box, _pieces, _touching, _volume,
                                           apply_face_pattern, face_pattern_seed_indices, prepare_face_pattern,
                                           FACE_MIXED_SEEDS,prepare_mixed_face_pattern,_validate_mixed_records)
@@ -19,6 +20,7 @@ CONSTRUCTION_MIRROR = 'construction_mirror'
 MIRROR_CHILD = 'construction_mirror_instance'
 MATERIAL_MIRROR = 'material_mirror'
 MIXED_FACE_MIRROR_ARCHIVE=367
+SURFACE_PLANE_MIRROR_ARCHIVE=629
 MAX_DATUM_SEEDS = 48
 MAX_BODY_MIRRORS = 24
 VOLUME_TOLERANCE = 1.e-8
@@ -44,6 +46,12 @@ def support_dependencies(support):
         return set()
     if kind == 'plane' and set(support) == {'kind', 'feature_id'} and _is_identity(support.get('feature_id')):
         return {support['feature_id']}
+    if kind == SURFACE_PLANE and set(support) == {'kind', 'reference'}:
+        from UI.model.sketch_projection_support import valid_surface_support_reference
+
+        ref = support['reference']
+        if valid_surface_support_reference(ref) and ref.get('geometry') == 'PLANE' and 'member' not in ref:
+            return {ref['feature_id']}
     if kind == 'face' and set(support) == {'kind', 'reference'} and isinstance(ref := support['reference'], dict):
         if (ref.get('kind') == 'face' and _is_identity(ref.get('feature_id')) and
                 ref.get('version') == 3 and ref.get('body_frame') is True):
@@ -51,10 +59,22 @@ def support_dependencies(support):
     raise ValueError('Choose a valid, stable mirror plane reference.')
 
 
+def validate_root_mirror_surface(args, features):
+    from UI.model.split_body_planes import root_surface_plane_allowed
+
+    support = args.get('support')
+    if isinstance(support, dict) and support.get('kind') == SURFACE_PLANE:
+        identity, = support_dependencies(support)
+        if not root_surface_plane_allowed(features, identity):
+            raise ValueError('The independent mirror plane must belong to the root model.')
+
+
 def resolve_mirror_plane(support, offset, results, names, number):
     ids = support_dependencies(support)
     if support['kind'] == 'world':
         base = WORLD_PLANES[support['plane']]
+    elif support['kind'] == SURFACE_PLANE:
+        base = resolve_planar_surface(support, results)
     else:
         identity, = ids
         datum = results.get(identity)
@@ -165,6 +185,9 @@ def construction_mirror_graph(graph, feature):
 def material_dependencies(args):
     selection = args.get('selection')
     fields = {'support', 'offset', 'selection', 'target'}
+    if (isinstance(support := args.get('support'), dict)
+            and support.get('kind') == SURFACE_PLANE and selection != 'bodies'):
+        raise ValueError('Use an independent surface as a mirror plane for whole bodies or construction objects.')
     if selection == 'bodies' and set(args) == (fields - {'target'}) | {'bodies', 'operation'}:
         bodies = args.get('bodies')
         if (not isinstance(bodies, list) or not 1 <= len(bodies) <= MAX_BODY_MIRRORS

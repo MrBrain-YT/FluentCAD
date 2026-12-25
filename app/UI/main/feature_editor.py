@@ -103,9 +103,11 @@ class FeatureEditor(QtWidgets.QDialog):
             if feature.kind == 'datum_point' and feature.parameters.get('method') in (
                     'point_edge_plane', 'point_center', 'point_three_planes', 'point_two_edges') and key == 'method':
                 continue
-            if feature.kind == 'datum_axis' and feature.parameters.get('method') in ('axis_two_planes', 'axis_normal_through_point') and key == 'method':
+            if feature.kind == 'datum_axis' and feature.parameters.get('method') in (
+                    'axis_two_planes', 'axis_normal_through_point', 'axis_surface_two_planes',
+                    'axis_surface_normal_through_point', 'axis_surface_center', 'axis_surface_curved_normal') and key == 'method':
                 continue
-            if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'two_edges', 'perpendicular_plane') and key == 'method':
+            if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'two_edges', 'perpendicular_plane', 'sketch_plane_on_surface') and key == 'method':
                 continue
             if feature.kind == 'hole' and key == 'clearance':
                 form.addRow('Standard', QtWidgets.QLabel('ISO 273'))

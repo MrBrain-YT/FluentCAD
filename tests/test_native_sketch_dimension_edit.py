@@ -110,7 +110,12 @@ class NativeSketchDimensionTest(TestCase):
         # The real viewport widget receives the double-click event. No
         # model-side pick results or editor callbacks are replaced.
         QtTest.QTest.mouseDClick(self.plotter,QtCore.Qt.LeftButton,pos=position)
+        # QTest sends the double-click press without the final native release.
+        # Finish the gesture so the shared QApplication does not leave
+        # shortcuts disabled for subsequent viewport tests.
+        QtTest.QTest.mouseRelease(self.plotter,QtCore.Qt.LeftButton,pos=position)
         QtTest.QTest.qWait(70)
+        self.assertEqual(self.app.mouseButtons(), QtCore.Qt.NoButton)
         self.assertTrue(self.editor.active)
         self.assertTrue(self.editor.isVisible())
         self.assertTrue(self.editor.field.hasFocus())
@@ -297,6 +302,7 @@ class NativeSketchDimensionTest(TestCase):
             self.assertEqual(self.manager._history_dimension_at(hit(QtCore.QPointF(expected))), 0)
             self.assertIsNone(self.manager._history_dimension_at(hit(QtCore.QPointF(vacant))))
             QtTest.QTest.mouseDClick(self.plotter, QtCore.Qt.LeftButton, pos=vacant)
+            QtTest.QTest.mouseRelease(self.plotter, QtCore.Qt.LeftButton, pos=vacant)
             QtTest.QTest.qWait(45)
             self.assertFalse(self.editor.active)
             self.open_value()
@@ -356,3 +362,61 @@ class NativeSketchDimensionTest(TestCase):
         self.assertIsNone(self.view.scene_selection.dimension_drag)
         self.verify_placement_shortcuts(projection, sketch.id,
                                         self.manager.history_edit_graph.to_data(), before_anchor)
+
+    def test_opposite_sector_context_moves_only_the_angle_actor_and_is_transactional(self):
+        self.finish_test()
+        plane = Feature.create('Opposite angle support', 'datum_plane', {})
+        original = {'kind': 'angle', 'entities': [['a', 'b'], ['c', 'd']],
+                    'angle_sector': True, 'centered_angle_label': True, 'value': 60.}
+        neighbor = {'kind': 'diameter', 'entities': [['e', '@circle:2']], 'value': 3., 'placement': [5., 5.]}
+        sketch = Feature.create('Context angle', 'planar_sketch', {
+            'points': {'a': [0., 0.], 'b': [7., 0.], 'c': [0., 0.],
+                       'd': [3.5, 3.5*math.sqrt(3.)], 'e': [6., 2.]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}, {'type': 'line', 'points': ['c', 'd']},
+                         {'type': 'circle', 'center': 'e', 'radius': 1.5}],
+            'constraints': [original, neighbor],
+        }, plane.id)
+        self.load_sketch(FeatureGraph([plane, sketch]), sketch)
+        projection = self.manager.history_dimension_projection
+        angle, original_annotation = projection.dimensions[0]
+        other_label = self.manager.history_dimension_text[1]
+        previous_result = self.manager.history_edit_graph.results[sketch.id]
+        old_pixel = self.label_pixel(0)
+
+        def selection_action():
+            menu = QtWidgets.QMenu(self.window)
+            self.view.add_sketch_context_items(menu)
+            action = next((item for item in menu.actions()
+                           if item.text() == 'Перенести в противоположный сектор'), None)
+            return menu, action
+
+        self.manager.set_history_selection([('constraint', 1)])
+        self.assertIsNone(selection_action()[1])
+        self.manager.set_history_selection([('constraint', 0)])
+        menu, action = selection_action()
+        self.assertIsNotNone(action)
+        self.manager.set_history_selection([('constraint', 1)])
+        action.trigger()
+        self.assertEqual(self.manager.history_edit_graph.to_data(), self.before)
+        self.manager.set_history_selection([('constraint', 0)])
+        action.trigger()
+        moved = self.manager.history_edit_graph.to_data()
+        moved_pixel = self.label_pixel(0)
+        self.assertNotEqual(moved_pixel, old_pixel)
+        np.testing.assert_allclose(projection.dimensions[0][1][0], -original_annotation[0], atol=1.e-9)
+        self.assertIs(self.manager.history_edit_graph.results[sketch.id], previous_result)
+        self.assertEqual(self.current()[1], neighbor)
+        action.trigger()  # stale menu captured the old graph
+        self.assertEqual(self.manager.history_edit_graph.to_data(), moved)
+        self.open_value()
+        self.assertEqual(self.editor.field.text(), '60')
+        QtTest.QTest.keyClick(self.editor.field, QtCore.Qt.Key_Escape)
+        self.plotter.setFocus()
+        QtTest.QTest.keySequence(self.plotter, QtGui.QKeySequence('Ctrl+Z'))
+        self.assertEqual(self.manager.history_edit_graph.to_data(), self.before)
+        self.assertEqual(self.label_pixel(0), old_pixel)
+        QtTest.QTest.keySequence(self.plotter, QtGui.QKeySequence('Ctrl+Y'))
+        self.assertEqual(self.manager.history_edit_graph.to_data(), moved)
+        self.assertEqual(self.label_pixel(0), moved_pixel)
+        self.assertIs(projection.dimensions[0][0], angle)
+        self.assertIs(self.manager.history_dimension_text[1], other_label)

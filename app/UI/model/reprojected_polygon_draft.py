@@ -40,7 +40,7 @@ class PolygonDraft:
         return (self.angle,)
 
     @classmethod
-    def from_feature(cls, step, values):
+    def from_feature(cls, step, values, *, moving_stock=False):
         args = step.parameters
         if BINDINGS in args and any(args.get(name, 0.) not in (0., '0', None) for name in ('taper', 'second_taper')):
             raise ValueError(_PROFILE_ERROR)
@@ -53,11 +53,15 @@ class PolygonDraft:
         extent = args.get('second_extent')
         measurement = args.get('distance_measurement', 'half')
         symmetric, reverse = args.get('symmetric', False), args.get('reverse', False)
-        if (step.kind != 'extrude' or args.get('operation', 'new_body') != 'new_body'
+        operation = args.get('operation', 'new_body')
+        valid_stock = (operation in ('join', 'cut') and isinstance(args.get('base_id'), str)
+                       and args.get('along_sketch_normal') is True) if moving_stock else (
+                           operation == 'new_body' and args.get('base_id') is None)
+        if (step.kind != 'extrude' or not valid_stock
                 or args.get('extent', 'distance') != 'distance' or extent not in (None, 'distance')
                 or type(symmetric) is not bool or type(reverse) is not bool
                 or measurement not in ('half', 'whole') or args.get('directional_all', False)
-                or any(args.get(name) is not None for name in ('start', 'target', 'second_target', 'thickness', 'base_id'))
+                or any(args.get(name) is not None for name in ('start', 'target', 'second_target', 'thickness'))
                 or args.get('thin_tangent_chain') or args.get('tangent_chain')):
             raise ValueError(_PROFILE_ERROR)
         distance = _number(args.get('distance', 0.), 'length', values)

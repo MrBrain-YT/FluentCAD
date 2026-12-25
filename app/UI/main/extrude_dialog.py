@@ -60,9 +60,11 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def __init__(self, manager, index, parent=None, *, target=None, curves=(), automatic_profile=None,
                  tangent_chain=None, hidden_body_ids=None, saved_cut_scope=None, saved_intersect_scope=None, editing=False,
-                 directional_all=False, saved_wall=None, allow_active_component=False, saved_component_target=None):
+                 directional_all=False, saved_wall=None, allow_active_component=False, saved_component_target=None,
+                 lock_profiles=False):
         super().__init__(parent)
         self.manager = manager
+        self.lock_profiles = lock_profiles
         self.component_context = None
         self.component_review = None
         component_targets = ()
@@ -801,6 +803,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.request_preview()
 
     def focus_profile_selection(self):
+        if getattr(self, 'lock_profiles', False):
+            return
         if self.picking_geometry:
             self.cancel_geometry_pick()
         plotter = self.manager.plotter
@@ -870,6 +874,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.curves.append(ref)
 
     def scene_click(self):
+        if getattr(self, 'lock_profiles', False):
+            return
         if self.picking_geometry:
             if (plane_field := self._picking_extrude_plane()) is not None:
                 self._pick_extrude_plane(plane_field)
@@ -924,6 +930,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self._pick_face_profile()
 
     def choose_sketch(self, feature_id, *, additive=False):
+        if getattr(self, 'lock_profiles', False):
+            return False
         manager = self.manager
         graph = manager.parametric_graph
         sketch = graph.results.get(feature_id) if graph is not None else None
@@ -1066,6 +1074,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.request_preview()
 
     def clear_profile_fields(self):
+        if getattr(self, 'lock_profiles', False):
+            return
         self.indices = ()
         self.index = None
         if hasattr(self, 'curves'):

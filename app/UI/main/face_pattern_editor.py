@@ -12,6 +12,7 @@ from UI.model.planar_appearance_pattern import PatternSampling, sample_planar_pa
 class FacePatternEditor(QtWidgets.QGroupBox):
     accepted = QtCore.Signal(object)
     cancelled = QtCore.Signal()
+    pick_requested = QtCore.Signal(str)
 
     def __init__(self, units, parent=None, *, translate=str):
         self.text = translate
@@ -27,6 +28,7 @@ class FacePatternEditor(QtWidgets.QGroupBox):
         self._original_pitch = 4.
         self._initial_pitch = self._original_pitch / self.scale
         self._original_phase = self._initial_phase = (0., 0.)
+        self._original_angle = self._initial_angle = 0.
         self.form = form = QtWidgets.QFormLayout(self)
         form.setRowWrapPolicy(QtWidgets.QFormLayout.DontWrapRows)
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
@@ -80,6 +82,25 @@ class FacePatternEditor(QtWidgets.QGroupBox):
         self.reset_phase.setAutoDefault(False)
         self.reset_phase.clicked.connect(self._reset_phase)
         form.addRow(self.reset_phase)
+        def placement_button(label, mode, help_text):
+            button = QtWidgets.QPushButton(translate(label))
+            button.setToolTip(translate(help_text))
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda: self.pick_requested.emit(mode))
+            form.addRow(button)
+            return button
+
+        self.fit_on_face = placement_button('Fit Repeat by Two Points', 'pattern_fit',
+                                            'Set pattern origin, direction and repeat size.')
+        self.align_on_face = placement_button('Align Direction by Two Points', 'pattern_align',
+                                              'Set pattern origin and direction without changing repeat size.')
+        self.anchor_on_face = placement_button('Place Pattern Origin', 'pattern_origin',
+                                               'Move the pattern origin without changing its direction or repeat size.')
+        self.placement_hint = QtWidgets.QLabel()
+        self.placement_hint.setWordWrap(True)
+        self.placement_hint.setTextFormat(QtCore.Qt.PlainText)
+        self.placement_hint.hide()
+        form.addRow(self.placement_hint)
         self.chart_label = QtWidgets.QLabel()
         self.chart_label.setWordWrap(True)
         form.addRow(self.chart_label)
@@ -113,14 +134,24 @@ class FacePatternEditor(QtWidgets.QGroupBox):
         self.message.setText(self.text(message))
         self.message.setVisible(bool(message))
 
+    def set_placement_hint(self, message):
+        self.placement_hint.setText(self.text(message))
+        self.placement_hint.setVisible(bool(message))
+
+    def apply_placement(self, recipe):
+        self.restart(recipe, self.review_targets, self._extent, chart=self._chart,
+                     full_selection=self._full_selection, full_meridian=self._full_meridian)
+
     def restart(self, seed, targets, width, *, chart=None, full_selection=False, full_meridian=False):
         self._chart, self._full_selection, self._full_meridian = chart, full_selection, full_meridian
         self._extent = max(.05, min(1000., width))
         self.review_targets = frozenset(targets)
+        self.set_placement_hint('')
         self.setTitle(self.text(texture_editor_title(chart, image=False)))
         default = {'kind': 'stripes', 'pitch_mm': 4., 'angle_deg': 0., 'strength': 60}
         raw = seed if seed and seed.get('kind') != 'image' else default
         self._original_pitch = raw['pitch_mm']
+        self._original_angle = raw['angle_deg']
         self._original_phase = (raw.get('offset_x_mm', 0.), raw.get('offset_y_mm', 0.))
         if chart is not None:
             self.chart_label.setText(self.text('Unwrapped size: {width} × {height} {unit}').format(
@@ -142,6 +173,7 @@ class FacePatternEditor(QtWidgets.QGroupBox):
             with QtCore.QSignalBlocker(control):
                 getattr(control, setter)(value)
         self._initial_pitch = self.pitch.value()
+        self._initial_angle = self.angle.value()
         self._initial_phase = self.offset_x.value(), self.offset_y.value()
         self.refresh_preview()
 
@@ -157,7 +189,9 @@ class FacePatternEditor(QtWidgets.QGroupBox):
     def settings(self):
         fit = bool(self._full_selection and self.seamless.isChecked())
         pitch = self.pitch.value()
-        value = {'kind': self.pattern.currentData(), 'angle_deg': 0. if fit else self.angle.value(),
+        angle = self.angle.value()
+        angle = self._original_angle if angle == self._initial_angle else angle
+        value = {'kind': self.pattern.currentData(), 'angle_deg': 0. if fit else angle,
                  'pitch_mm': self._original_pitch if pitch == self._initial_pitch else pitch * self.scale,
                  'strength': self.contrast.value()}
         offsets = tuple(old if display == original else display * self.scale
@@ -179,6 +213,8 @@ class FacePatternEditor(QtWidgets.QGroupBox):
     def refresh_preview(self, *_):
         fit = self._full_selection and self.seamless.isChecked()
         self.pitch.setEnabled(not fit)
+        for button in (self.fit_on_face, self.align_on_face, self.anchor_on_face):
+            button.setEnabled(not fit and len(self.review_targets) == 1)
         self.angle.setEnabled(not fit)
         self.form.setRowVisible(self.seamless, self._full_selection)
         self.form.setRowVisible(self.repeats, fit)

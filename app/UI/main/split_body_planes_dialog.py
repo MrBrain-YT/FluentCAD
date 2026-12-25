@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from functools import partial
+from types import SimpleNamespace
 
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
@@ -23,7 +24,11 @@ from UI.model.component_split_scope import owned_component_split_plane
 from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import resolve_operation_geometry
-from UI.model.split_body_planes import MAX_SPLIT_PLANES, MULTI_PLANE_SPLIT, prepare_plane_partition
+from UI.model.split_body_planes import (
+    MAX_SPLIT_PLANES, MULTI_PLANE_SPLIT, prepare_plane_partition, root_surface_plane_allowed,
+)
+from UI.model.surface_construction_axis import SURFACE_PLANE, planar_surface_selection
+from UI.model.surface_body import SurfaceBody
 from UI.model.transforms import body_index_for_face
 
 _COLORS=('#81cce4','#dda86b','#92c18d','#c6a9e3','#e5c27f','#75d2c8','#e59ab4','#a6bff2')
@@ -109,6 +114,26 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             if local not in visible:
                 continue
             self.catalog.addItem(f'{translate("Body")} {local+1} · {translate("Face")} {i+1}',i)
+        self.surface_tools = {}
+        self.saved_surface_tools = tuple(row['plane'] for row in editing.parameters[MULTI_PLANE_SPLIT]['tools']
+                                         if row['plane'].get('kind') == SURFACE_PLANE) if editing else ()
+        if self.occurrence is None:
+            for display in self.manager.visible_independent_surface_sources():
+                native = self.prefix.results.get(display.identity)
+                if (not isinstance(native, SurfaceBody) or native.face.geom_type != cad.GeomType.PLANE
+                        or not root_surface_plane_allowed(self.prefix.features, display.identity)):
+                    continue
+                selection = planar_surface_selection(SimpleNamespace(identity=display.identity, native=native))
+                self.surface_tools[display.identity] = display
+                label = self.prefix.feature_name(display.identity)
+                self.catalog.addItem(translate('Extend surface as plane: {name}').format(name=label), selection)
+                self.catalog.setItemData(self.catalog.count() - 1, translate(
+                    'Cut with the mathematical plane of this surface, not just the visible patch.'),
+                    QtCore.Qt.ToolTipRole)
+            for selection in self.saved_surface_tools:
+                if self._catalog_index(selection) < 0:
+                    label = self.prefix.feature_name(selection['reference']['feature_id']) or '—'
+                    self.catalog.addItem(translate('Saved surface plane: {name}').format(name=label), selection)
         self.catalog_input = ClearableChoiceInput(self, translate, 'Splitting plane', self.catalog)
         form.addRow(translate('Splitting plane'), self.catalog_input)
         self.offset=ExpressionSpinBox()
@@ -290,6 +315,17 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             self._show(self.partition)
         self.manager.plotter.render()
 
+    def _validate_surface_tools(self):
+        current = {item.identity: item for item in self.manager.visible_independent_surface_sources()}
+        for row in self.tools:
+            selection = row['plane']
+            if selection.get('kind') != SURFACE_PLANE or selection in self.saved_surface_tools:
+                continue
+            source = selection['reference']['feature_id']
+            witness = self.surface_tools.get(source)
+            if witness is None or not witness.corresponds(current.get(source)):
+                raise ValueError('The selected support surface changed or is hidden. Select it again.')
+
     def refresh(self):
         self._sync_controls()
         self.ok.setEnabled(False)
@@ -302,6 +338,7 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
             self.error.setText(self.text('Choose one solid body and add at least two splitting planes.'))
         else:
             try:
+                self._validate_surface_tools()
                 base=self.target.currentData()
                 number=lambda expr: evaluate_expression(expr,self.variables) if isinstance(expr,str) else float(expr)
                 partition=prepare_plane_partition(self.source,self.source_id,self.names,base,list(self.tools),
@@ -335,6 +372,11 @@ class MultiPlaneSplitDialog(QtWidgets.QDialog):
 
     def accept(self):
         if self.value is not None and self._active():
+            try:
+                self._validate_surface_tools()
+            except ValueError:
+                self.refresh()
+                return
             super().accept()
 
     def close_preview(self):

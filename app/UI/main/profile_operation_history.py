@@ -6,6 +6,9 @@ import build123d as cad
 from UI.main.extrude_dialog import ExtrudeDialog, RevolveDialog
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ActionManager import ActionManager
+from UI.model.component_multi_profile_extrude import (
+    OWNED_EXTRUDE_PROFILES, check_owned_extrude_history_edit, owned_extrude_edit_recipe, owned_extrude_record,
+)
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import sketch_profile_index
 from UI.model.expressions import evaluate_expression
@@ -31,6 +34,15 @@ class ProfileOperationHistory(ActionManager):
         self.translate = translate
         self.hidden_body_ids = hidden_body_ids
         self.original_graph = manager.parametric_graph
+        self.opening_occurrence = manager.active_component_occurrence
+        self.owned_profile_edit = feature.kind == 'extrude' and OWNED_EXTRUDE_PROFILES in feature.parameters
+        if self.owned_profile_edit:
+            record = owned_extrude_record(feature.parameters)
+            if self.opening_occurrence not in (None, record['occurrence']):
+                raise ValueError('Activate Root or the original owner before editing this Extrude.')
+            if not check_owned_extrude_history_edit(self.original_graph, self.original_graph,
+                                                    feature.id, self.opening_occurrence):
+                raise ValueError('This independent component extrusion or its assignment is no longer editable.')
         self.parametric_graph = self.original_graph.before(feature.id)
         self.base_id = feature.parameters.get('base_id')
         self.current_part = self.parametric_graph.results.get(self.base_id)
@@ -51,6 +63,15 @@ class ProfileOperationHistory(ActionManager):
 
     def profile_operation_base(self):
         return self.base_id
+
+    def build_extrusion(self, *arguments, **options):
+        if not self.owned_profile_edit:
+            return super().build_extrusion(*arguments, **options)
+        edited = owned_extrude_edit_recipe(self.feature, self.extrusion_feature(*arguments, **options))
+        preview = self.parametric_graph.inserting(len(self.parametric_graph.features), [edited])
+        if edited.id not in preview.results:
+            raise ValueError(preview.blocked.get(edited.id, 'The independent component extrusion could not be rebuilt.'))
+        return preview.results[edited.id]
 
     def _get_face_under_mouse(self, actor=None):
         if (actor := actor or self.operation_history_preview.actor) is None:
@@ -158,7 +179,8 @@ class ProfileOperationHistory(ActionManager):
                                    saved_intersect_scope=args.get('extrude_intersect_targets'), editing=True,
                                    directional_all=args.get('directional_all', False),
                                    saved_wall=args.get('wall', 'symmetric') if 'thickness' in args else None,
-                                   saved_component_target=args.get('component_extrude_target'))
+                                   saved_component_target=args.get('component_extrude_target'),
+                                   lock_profiles=self.owned_profile_edit)
             for name in dialog.parameter_fields:
                 if args.get(name) is not None:
                     getattr(dialog, name).load_parameter(args[name], variables)
@@ -199,6 +221,15 @@ class ProfileOperationHistory(ActionManager):
             if 'thickness' in args:
                 _choose(dialog.wall, args.get('wall', 'symmetric'))
         _choose(dialog.operation, args.get('operation', 'new_body'))
+        if self.owned_profile_edit:
+            for control in (dialog.profile_input, dialog.operation, dialog.thin, dialog.extent, dialog.second_extent):
+                control.setEnabled(False)
+            for option in ('face', 'plane'):
+                index = dialog.start.findData(option)
+                if index >= 0:
+                    dialog.start.removeItem(index)
+            label = 'The saved profiles stay selected; only extrusion dimensions can change.'
+            dialog.profile_input.setToolTip(self.translate(label) if self.translate else label)
         self._set_scope(dialog, args.get('affected'))
         dialog.setWindowTitle(f'Edit {dialog.windowTitle()}')
         dialog.history_operation = self
@@ -210,6 +241,8 @@ class ProfileOperationHistory(ActionManager):
     def rebuild_with(self, dialog):
         if self.feature.kind == 'extrude':
             edited = self.extrusion_feature(*dialog.extrusion_arguments(), **dialog.feature_options())
+            if self.owned_profile_edit:
+                edited = owned_extrude_edit_recipe(self.feature, edited)
         else:
             edited = self.revolution_feature(dialog.profile_selection(), dialog.current_axis(), dialog.effective_angle(),
                                              dialog.operation.currentData(), **dialog.feature_options())
@@ -218,7 +251,12 @@ class ProfileOperationHistory(ActionManager):
                 for field in ('axis_origin', 'axis_direction'):
                     if field in self.feature.parameters:
                         edited.parameters[field] = self.feature.parameters[field]
-        return self.original_graph.replacing(replace(self.feature, parameters=edited.parameters, input_id=edited.input_id))
+        replacement = self.original_graph.replacing(
+            replace(self.feature, parameters=edited.parameters, input_id=edited.input_id))
+        if self.owned_profile_edit and not check_owned_extrude_history_edit(
+                self.original_graph, replacement, self.feature.id, self.opening_occurrence):
+            raise ValueError('This independent component extrusion or its assignment is no longer editable.')
+        return replacement
 
     def close(self, *_):
         for actor in self.actors:

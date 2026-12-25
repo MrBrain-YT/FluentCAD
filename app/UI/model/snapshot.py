@@ -123,7 +123,10 @@ from UI.model.sketch_eccentric_planar_region import ECCENTRIC_PLANAR_ARCHIVE, EC
 from UI.model.sketch_segment_pierced_region import PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_ARCHIVE
 from UI.model.sketch_spline_pierced_region import PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SPLINE_PIERCED_ARCHIVE
 from UI.model.sketch_spline_region_closest import PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_REGION_ARCHIVE
-from UI.model.sketch_spline_cylinder_closest import SPLINE_CYLINDER_CLOSEST,SPLINE_CYLINDER_ARCHIVE
+from UI.model.sketch_spline_cylinder_closest import (
+    SPLINE_CYLINDER_CLOSEST, SPLINE_CYLINDER_ARCHIVE, SPLINE_CYLINDER_COVERAGE, SPLINE_CYLINDER_COVERAGE_ARCHIVE,
+    SPLINE_SECTOR_COVERAGE, SPLINE_SECTOR_COVERAGE_ARCHIVE,
+)
 from UI.model.sketch_spline_round_closest import PLANAR_SPLINE_ROUND_MODES,PLANAR_SPLINE_ROUND_ARCHIVE
 from UI.model.sketch_polygon_closest import PLANAR_POLYGON_CLOSEST, PLANAR_POLYGON_CLOSEST_ARCHIVE
 from UI.model.solid_sweep_translation import TRANSLATION_ARCHIVE, TRANSLATION_MODE
@@ -133,6 +136,8 @@ from UI.model.project_to_surface import FREEFORM_SECTION_MODES, GENERATED_SECTIO
 
 from UI.model.sketch_ellipse_cylinder_closest import (
     ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, ELLIPTICAL_CLOSEST_ARCHIVE, ELLIPTICAL_CYLINDER_CLOSEST,
+    CONIC_CYLINDER_COVERAGE_ARCHIVE, FULL_CONIC_CYLINDER_COVERAGE_MODES,
+    CONIC_SECTOR_COVERAGE_ARCHIVE, CONIC_SECTOR_COVERAGE_MODES,
 )
 from UI.model.component_sketch_scope import COMPONENT_SKETCH_ARCHIVE_VERSION, read_sketch_scope
 from UI.model.modeling_orientation import ORIENTED_VIEWCUBE_ARCHIVE_VERSION, validate_cube_front
@@ -206,7 +211,11 @@ from UI.model.draft_round_pair import ROUND_PAIR_ANGLES, ROUND_PAIR_ANGLES_VERSI
 from UI.model.boundary_fill_groups import BOUNDARY_FILL_GROUPS, BOUNDARY_FILL_GROUPS_VERSION
 from UI.model.split_face_tool_options import SPLIT_FACE_TOOL_OPTIONS_VERSION
 from UI.model.split_face_complete_surface import COMPLETE_SURFACE_SPLIT, COMPLETE_SURFACE_SPLIT_VERSION
-from UI.model.sketch_dimensions import RADIAL_REFERENCE_DISPLAY, RADIAL_REFERENCE_DISPLAY_ARCHIVE
+from UI.model.sketch_dimensions import (
+    ANGULAR_ADJACENT_ARCHIVE, ANGULAR_LABEL_ADJACENT, ANGULAR_LABEL_RADIUS,
+    ANGULAR_LABEL_RADIUS_ARCHIVE, ANGULAR_LABEL_RAYS, RADIAL_REFERENCE_DISPLAY,
+    RADIAL_REFERENCE_DISPLAY_ARCHIVE, validate_angular_label_placement,
+)
 from UI.model.advanced_solid_offsets import ADVANCED_SOLID_OFFSETS, ADVANCED_SOLID_OFFSETS_VERSION
 from UI.model.advanced_seam_domains import HEAL_ADVANCED_PARTITIONS, HEAL_ADVANCED_PARTITIONS_VERSION
 from UI.model.cone_line_projection import (
@@ -243,6 +252,7 @@ from UI.model.sweep_curved_rail import (
 )
 from UI.model.direct_document_mode import DIRECT_DOCUMENT_ARCHIVE,validate_direct_document_archive
 from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_ARCHIVE,component_extrude_archive_used
+from UI.model.component_multi_profile_extrude import OWNED_EXTRUDE_PROFILES_ARCHIVE, owned_extrude_profiles_archive_used
 from UI.model.component_coil_scope import COMPONENT_COIL_ARCHIVE,component_coil_archive_used
 from UI.model.component_split_face_scope import COMPONENT_SPLIT_FACE_ARCHIVE, component_split_face_archive_used
 from UI.model.component_split_planes import COMPONENT_SPLIT_PLANES_ARCHIVE, component_split_planes_archive_used
@@ -787,6 +797,25 @@ def _feature_records(manifest, kind):
 
 
 
+def _uses_angular_label_radius(manifest):
+    used = False
+    for args in _feature_records(manifest, 'planar_sketch'):
+        rows = args.get('constraints')
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and (ANGULAR_LABEL_RADIUS in row or ANGULAR_LABEL_RAYS in row):
+                validate_angular_label_placement(row)
+                used = True
+    return used
+
+
+def _uses_adjacent_angular_label(manifest):
+    return any(ANGULAR_LABEL_ADJACENT in row for args in _feature_records(manifest, 'planar_sketch')
+               for row in (args.get('constraints') if isinstance(args.get('constraints'), list) else ())
+               if isinstance(row, dict))
+
+
 def _uses_radial_reference_display(manifest):
     for args in _feature_records(manifest, 'planar_sketch'):
         rows = args.get('constraints')
@@ -1026,11 +1055,25 @@ from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_ARCHIV
 from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_ARCHIVE, CYLINDER_RAIL_SECTION
 from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_ARCHIVE, COAXIAL_ROUND_SECTION
 from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_ARCHIVE, TOROIDAL_ROUND_SECTION
-from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_ARCHIVE, CONIC_SPHERE_BAND_CLOSEST
+from UI.model.sketch_conic_torus_rim import (
+    TORUS_CONIC_RIM_ARCHIVE, TORUS_FULL_RIM_MODES, TORUS_SECTOR_RIM_ARCHIVE, TORUS_SECTOR_RIM_MODES,
+)
+from UI.model.sketch_conic_cone_rim import (
+    CONE_CONIC_RIM_ARCHIVE, CONE_FULL_RIM_MODES, CONE_SECTOR_RIM_ARCHIVE, CONE_SECTOR_RIM_MODES,
+)
+from UI.model.sketch_conic_sphere_band import (
+    CONIC_SPHERE_BAND_ARCHIVE, CONIC_SPHERE_BAND_CLOSEST,
+    SPHERE_CONIC_RIM_COVERAGE_ARCHIVE, SPHERE_FULL_RIM_COVERAGE_MODES,
+    SPHERE_SECTOR_RIM_COVERAGE_ARCHIVE, SPHERE_SECTOR_RIM_COVERAGE_MODES,
+)
 from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_ARCHIVE, CONIC_SPHERE_SECTOR_CLOSEST
 from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_ARCHIVE, CENTRAL_CONIC_SPHERE_CLOSEST
 from UI.model.exact_conic_rail_section import CONIC_RAIL_ARCHIVE, CONIC_RAIL_SECTION
-from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_ARCHIVE, CROSS_CYLINDER_SECTION
+from UI.model.exact_inclined_torus_section import INCLINED_TORUS_ARCHIVE, INCLINED_TORUS_SECTION
+from UI.model.exact_open_cone_section import OPEN_CONE_ARCHIVE, OPEN_CONE_SECTION
+from UI.model.exact_cross_cylinder_section import (
+    CROSS_CYLINDER_ARCHIVE, CROSS_CYLINDER_SECTION, OBLIQUE_CROSS_CYLINDER_ARCHIVE, OBLIQUE_CROSS_CYLINDER_SECTION,
+)
 from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_ARCHIVE, PIECEWISE_CONE_CLOSEST
 from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_ARCHIVE, PIECEWISE_SPHERE_CLOSEST
 from UI.model.sketch_piecewise_torus_closest import (
@@ -1056,6 +1099,8 @@ _PROJECTION_ARCHIVE_MODES = (
     (261, SECTION_GROUP_MODES),
     (ROUND_PATCH_PROJECTION_VERSION, NEW_ROUND_PATCH_ARCHIVE_MODES),
     (ELLIPTICAL_CLOSEST_ARCHIVE, (ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)),
+    (CONIC_CYLINDER_COVERAGE_ARCHIVE, FULL_CONIC_CYLINDER_COVERAGE_MODES),
+    (CONIC_SECTOR_COVERAGE_ARCHIVE, CONIC_SECTOR_COVERAGE_MODES),
     (FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_MODES),
     (GENERATED_SECTION_ARCHIVE, GENERATED_SECTION_MODES),
     (PLANAR_RECTANGLE_CLOSEST_ARCHIVE, (PLANAR_RECTANGLE_CLOSEST,)),
@@ -1075,6 +1120,8 @@ _PROJECTION_ARCHIVE_MODES = (
     (PLANAR_CONIC_ROUND_ARCHIVE,PLANAR_CONIC_ROUND_MODES),
     (PLANAR_SPLINE_ROUND_ARCHIVE,PLANAR_SPLINE_ROUND_MODES),
     (SPLINE_CYLINDER_ARCHIVE,(SPLINE_CYLINDER_CLOSEST,)),
+    (SPLINE_CYLINDER_COVERAGE_ARCHIVE,(SPLINE_CYLINDER_COVERAGE,)),
+    (SPLINE_SECTOR_COVERAGE_ARCHIVE,(SPLINE_SECTOR_COVERAGE,)),
     (MERIDIAN_SPLINE_ARCHIVE, MERIDIAN_SPLINE_MODES),
     (SECTOR_SPLINE_ARCHIVE, SECTOR_SPLINE_MODES),
     (EQUATORIAL_SECTOR_ARCHIVE, EQUATORIAL_SECTOR_MODES),
@@ -1109,10 +1156,19 @@ _PROJECTION_ARCHIVE_MODES = (
     (COAXIAL_ROUND_ARCHIVE, (COAXIAL_ROUND_SECTION,)),
     (TOROIDAL_ROUND_ARCHIVE, (TOROIDAL_ROUND_SECTION,)),
     (CROSS_CYLINDER_ARCHIVE, (CROSS_CYLINDER_SECTION,)),
+    (OBLIQUE_CROSS_CYLINDER_ARCHIVE, (OBLIQUE_CROSS_CYLINDER_SECTION,)),
+    (OPEN_CONE_ARCHIVE, (OPEN_CONE_SECTION,)),
+    (INCLINED_TORUS_ARCHIVE, (INCLINED_TORUS_SECTION,)),
     (CONIC_RAIL_ARCHIVE, (CONIC_RAIL_SECTION,)),
     (CENTRAL_CONIC_SPHERE_ARCHIVE, (CENTRAL_CONIC_SPHERE_CLOSEST,)),
     (CONIC_SPHERE_SECTOR_ARCHIVE, (CONIC_SPHERE_SECTOR_CLOSEST,)),
     (CONIC_SPHERE_BAND_ARCHIVE, (CONIC_SPHERE_BAND_CLOSEST,)),
+    (SPHERE_CONIC_RIM_COVERAGE_ARCHIVE, SPHERE_FULL_RIM_COVERAGE_MODES),
+    (SPHERE_SECTOR_RIM_COVERAGE_ARCHIVE, SPHERE_SECTOR_RIM_COVERAGE_MODES),
+    (CONE_CONIC_RIM_ARCHIVE, CONE_FULL_RIM_MODES),
+    (CONE_SECTOR_RIM_ARCHIVE, CONE_SECTOR_RIM_MODES),
+    (TORUS_CONIC_RIM_ARCHIVE, TORUS_FULL_RIM_MODES),
+    (TORUS_SECTOR_RIM_ARCHIVE, TORUS_SECTOR_RIM_MODES),
     (PIECEWISE_CONE_ARCHIVE, (PIECEWISE_CONE_CLOSEST,)),
     (PIECEWISE_SPHERE_ARCHIVE, (PIECEWISE_SPHERE_CLOSEST,)),
     (PIECEWISE_TORUS_ARCHIVE, (PIECEWISE_TORUS_CLOSEST,)),
@@ -1256,6 +1312,13 @@ def _advanced_projection_archive_version(manifest):
     return version
 
 
+from UI.model.surface_construction_axis import (
+    CURVED_SURFACE_AXIS_ARCHIVE, CURVED_SURFACE_AXIS_METHODS, SURFACE_AXIS_ARCHIVE, PLANAR_SURFACE_AXIS_METHODS,
+    SURFACE_SKETCH_ARCHIVE, SURFACE_SKETCH_PLANE, SURFACE_OFFSET_ARCHIVE, SURFACE_OFFSET_METHODS,
+    SURFACE_ANGLE_ARCHIVE, SURFACE_ANGLE_PLANE, SURFACE_MIDPLANE, SURFACE_SUPPORT_CONSTRUCTION_ARCHIVE,
+    SURFACE_TANGENT_ARCHIVE, SURFACE_TANGENT_PLANE, SURFACE_THREE_PLANES_POINT,
+    SURFACE_EDGE_CONSTRUCTION_ARCHIVE, SURFACE_EDGE_PLANE_POINT, SURFACE_PERPENDICULAR_PLANE,
+)
 from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMAL_ARCHIVE
 from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_ARCHIVE
 from UI.model.spline_line_point import LINE_SPLINE_POINT_ARCHIVE, POINT_LINE_SPLINE
@@ -1280,7 +1343,16 @@ from UI.model.closed_solid_path import CLOSED_SOLID_CHAIN_ARCHIVE, PLANE_CLOSED_
 from UI.model.closed_spline_path import CLOSED_SPLINE_ARCHIVE, PLANE_CLOSED_SPLINE, POINT_CLOSED_SPLINE
 
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, PROJECTED_ORIGIN_SNAP_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE)
+from UI.model.surface_center_point import SURFACE_CENTER_POINT, SURFACE_CENTER_POINT_ARCHIVE
+
+
+from UI.model.split_body_planes import SURFACE_SPLIT_PLANES_ARCHIVE, surface_split_tool_ids
+from UI.model.entity_mirror import SURFACE_PLANE_MIRROR_ARCHIVE
+from UI.model.surface_body_mirror import INDEPENDENT_SURFACE_MIRROR_ARCHIVE
+from UI.model.surface_construction_axis import SURFACE_PLANE
+
+
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, PROJECTED_ORIGIN_SNAP_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE, SURFACE_AXIS_ARCHIVE, CURVED_SURFACE_AXIS_ARCHIVE, SURFACE_SKETCH_ARCHIVE, SURFACE_OFFSET_ARCHIVE, SURFACE_SUPPORT_CONSTRUCTION_ARCHIVE, SURFACE_ANGLE_ARCHIVE, SURFACE_TANGENT_ARCHIVE, SURFACE_EDGE_CONSTRUCTION_ARCHIVE, SURFACE_CENTER_POINT_ARCHIVE, SURFACE_SPLIT_PLANES_ARCHIVE, SURFACE_PLANE_MIRROR_ARCHIVE, INDEPENDENT_SURFACE_MIRROR_ARCHIVE)
 
 
 def _sketch_construction_archive_version(manifest):
@@ -1296,6 +1368,17 @@ def _sketch_construction_archive_version(manifest):
         ('datum_plane', PERPENDICULAR_PLANE_AXIS): 115,
         ('datum_axis', AXIS_NORMAL_CURVED): 173,
         ('datum_axis', AXIS_NORMAL_CONE_TORUS): 179,
+        ('datum_plane', SURFACE_SKETCH_PLANE): SURFACE_SKETCH_ARCHIVE,
+        ('datum_plane', SURFACE_PERPENDICULAR_PLANE): SURFACE_EDGE_CONSTRUCTION_ARCHIVE,
+        ('datum_point', SURFACE_CENTER_POINT): SURFACE_CENTER_POINT_ARCHIVE,
+        ('datum_point', SURFACE_EDGE_PLANE_POINT): SURFACE_EDGE_CONSTRUCTION_ARCHIVE,
+        ('datum_plane', SURFACE_TANGENT_PLANE): SURFACE_TANGENT_ARCHIVE,
+        ('datum_plane', SURFACE_ANGLE_PLANE): SURFACE_ANGLE_ARCHIVE,
+        ('datum_plane', SURFACE_MIDPLANE): SURFACE_SUPPORT_CONSTRUCTION_ARCHIVE,
+        ('datum_point', SURFACE_THREE_PLANES_POINT): SURFACE_SUPPORT_CONSTRUCTION_ARCHIVE,
+        **{('datum_plane', method): SURFACE_OFFSET_ARCHIVE for method in SURFACE_OFFSET_METHODS},
+        **{('datum_axis', method): SURFACE_AXIS_ARCHIVE for method in PLANAR_SURFACE_AXIS_METHODS},
+        **{('datum_axis', method): CURVED_SURFACE_AXIS_ARCHIVE for method in CURVED_SURFACE_AXIS_METHODS},
         ('datum_axis', AXIS_NORMAL_SPLINE): SPLINE_NORMAL_ARCHIVE,
         ('datum_point', POINT_CONIC_PLANE): 177,
         ('datum_point', POINT_SPLINE_PLANE): SPLINE_POINT_ARCHIVE,
@@ -1326,6 +1409,14 @@ def _sketch_construction_archive_version(manifest):
         ('spatial_sketch', CONTEXT_CIRCLE_METHOD): CONTEXT_CIRCLE_ARCHIVE,
     }
     version = MULTI_CONTEXT_ARCHIVE if _assembly_context_point_count(manifest) > 1 else 0
+    if any(surface_split_tool_ids(args) for args in _feature_records(manifest, 'split_body')):
+        version = max(version, SURFACE_SPLIT_PLANES_ARCHIVE)
+    if any(isinstance(support := args.get('support'), dict) and support.get('kind') == SURFACE_PLANE
+           for kind in ('construction_mirror', 'material_mirror') for args in _feature_records(manifest, kind)):
+        version = max(version, SURFACE_PLANE_MIRROR_ARCHIVE)
+    if any(isinstance(support := args.get('support'), dict) and support.get('kind') == SURFACE_PLANE
+           for args in _feature_records(manifest, 'surface_body_mirror')):
+        version = max(version, INDEPENDENT_SURFACE_MIRROR_ARCHIVE)
     for kind in ('datum_plane', 'datum_axis', 'datum_point', 'spatial_sketch'):
         for args in _feature_records(manifest, kind):
             method = args.get('method')
@@ -2711,6 +2802,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               PLANAR_NATIVE_CONIC_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, PLANAR_NATIVE_CONIC_SPLIT) else 0,
                               COMPLETE_SURFACE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, COMPLETE_SURFACE_SPLIT) else 0,
                               RADIAL_REFERENCE_DISPLAY_ARCHIVE if _uses_radial_reference_display(manifest) else 0,
+                              ANGULAR_LABEL_RADIUS_ARCHIVE if _uses_angular_label_radius(manifest) else 0,
+                              ANGULAR_ADJACENT_ARCHIVE if _uses_adjacent_angular_label(manifest) else 0,
                               FACE_MIXED_SEEDS_ARCHIVE if _uses_mixed_face_pattern(manifest) else 0,
                               MIXED_FACE_MIRROR_ARCHIVE if _uses_mixed_face_mirror(manifest) else 0,
                               MODELED_TAPER_TAP_ARCHIVE if _uses_modeled_taper_tap(manifest) else 0,
@@ -2727,6 +2820,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               ISO_GUIDE_PATH_ARCHIVE if iso_guide_path_archive_used(manifest) else 0,
                               DIRECT_DOCUMENT_ARCHIVE if validate_direct_document_archive(manifest) else 0,
                               COMPONENT_EXTRUDE_ARCHIVE if component_extrude_archive_used(manifest) else 0,
+                              OWNED_EXTRUDE_PROFILES_ARCHIVE if owned_extrude_profiles_archive_used(manifest) else 0,
                               COMPONENT_REVOLVE_ARCHIVE if component_revolve_archive_used(manifest) else 0,
                               COMPONENT_LOFT_ARCHIVE if component_loft_archive_used(manifest) else 0,
                               COMPONENT_SWEEP_ARCHIVE if component_sweep_archive_used(manifest) else 0,
@@ -3253,7 +3347,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          TRIMMED_CONIC_SPHERE_SPLIT_VERSION,
                                                                          PLANAR_NATIVE_CONIC_SPLIT_VERSION,
                                                                          COMPLETE_SURFACE_SPLIT_VERSION,
-                                                                         RADIAL_REFERENCE_DISPLAY_ARCHIVE,
+                                                                         RADIAL_REFERENCE_DISPLAY_ARCHIVE, ANGULAR_LABEL_RADIUS_ARCHIVE, ANGULAR_ADJACENT_ARCHIVE,
                                                                          _MEAN_CURVATURE_ARCHIVE_VERSION,
                                                                          _ASSEMBLY_ARCHIVE_VERSION,
                                                                          _NESTED_ASSEMBLY_ARCHIVE_VERSION,
@@ -3277,7 +3371,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          DRAFT_FACE_ANGLES_VERSION, ROUND_SHELL_WALLS_VERSION,
                                                                          ROUND_PAIR_ANGLES_VERSION, BOUNDARY_FILL_GROUPS_VERSION,
                                                                          HEAL_CURVED_MOUTHS_VERSION, HEAL_PARTITIONED_MOUTHS_ARCHIVE, SPLIT_FACE_TOOL_OPTIONS_VERSION,
-                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, MERIDIAN_SPLINE_SPLIT_VERSION, EQUATORIAL_SPLINE_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, SYNCHRONIZED_CURVED_RAIL_ARCHIVE, ROUND_GUIDE_PATH_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, HOLED_SPLINE_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, RATIONAL_SPLINE_SPLIT_ARCHIVE, WEIGHTED_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, SPATIAL_COORDINATE_LINK_ARCHIVE, CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE, CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE, TAPERED_PASSAGE_WALL_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_STOCK_MOVE_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
+                                                                         ADVANCED_SOLID_OFFSETS_VERSION, CONE_VECTOR_SPLIT_VERSION, CLOSEST_ROUND_CURVES_SPLIT_VERSION, MERIDIAN_SPLINE_SPLIT_VERSION, EQUATORIAL_SPLINE_SPLIT_VERSION, FACE_MIXED_SEEDS_ARCHIVE, MIXED_FACE_MIRROR_ARCHIVE, MODELED_TAPER_TAP_ARCHIVE, MODELED_TAPER_SINK_ARCHIVE, CURVED_RAIL_SCALE_ARCHIVE, SYNCHRONIZED_CURVED_RAIL_ARCHIVE, ROUND_GUIDE_PATH_ARCHIVE, INTERIOR_GUIDE_ARCHIVE, INDEPENDENT_GUIDE_ARCHIVE, ISO_GUIDE_PATH_ARCHIVE, DIRECT_DOCUMENT_ARCHIVE, COMPONENT_EXTRUDE_ARCHIVE, OWNED_EXTRUDE_PROFILES_ARCHIVE, COMPONENT_REVOLVE_ARCHIVE, COMPONENT_LOFT_ARCHIVE, COMPONENT_SWEEP_ARCHIVE, COMPONENT_PIPE_ARCHIVE, COMPONENT_COIL_ARCHIVE, GENERATED_SPLIT_ARCHIVE, HOLED_SPLINE_SPLIT_ARCHIVE, GENERATED_VECTOR_SPLIT_ARCHIVE, SPLINE_ISO_SPLIT_ARCHIVE, RATIONAL_SPLINE_SPLIT_ARCHIVE, WEIGHTED_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_SPLIT_ARCHIVE, CONIC_SPLINE_OPENINGS_ARCHIVE, CURVES_SPLINE_OPENINGS_ARCHIVE, COMPONENT_DATUM_ARCHIVE, STEPPED_ROUND_ARCHIVE, SPATIAL_COORDINATE_LINK_ARCHIVE, CYLINDRICAL_BORE_CAP_OFFSET_ARCHIVE, CYLINDRICAL_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_OFFSET_ARCHIVE, TAPERED_PASSAGE_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_WALL_OFFSET_ARCHIVE, TAPERED_PASSAGE_WALL_REPLACEMENT_ARCHIVE, TAPERED_PASSAGE_STOCK_MOVE_ARCHIVE, STEPPED_ROUND_REPLACEMENT_ARCHIVE, SPHERICAL_BAND_TRANSITION_ARCHIVE, SPLINE_CAP_REPLACEMENT_ARCHIVE, ROUND_PRISMATIC_CAP_ARCHIVE, PRESERVED_EXTERNAL_ARCHIVE, COMPONENT_COMBINE_ARCHIVE, COMPONENT_COMBINE_MULTI_ARCHIVE, COMPONENT_SPLIT_ARCHIVE, COMPONENT_SPLIT_PLANES_ARCHIVE, COMPONENT_SPLIT_FACE_ARCHIVE,
                                                                          CONE_VECTOR_LINK_VERSION, HEAL_ADVANCED_PARTITIONS_VERSION,
                                                                          DESIGN_INTENT_ARCHIVE_VERSION,
                                                                          COMPONENT_OPACITY_ARCHIVE_VERSION,
@@ -3360,6 +3454,13 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          *_LEGACY_NESTED_ASSEMBLY_ARCHIVES)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            angular_label_radius = _uses_angular_label_radius(manifest)
+            if (version <= ANGULAR_LABEL_RADIUS_ARCHIVE
+                    and angular_label_radius != (version == ANGULAR_LABEL_RADIUS_ARCHIVE)):
+                raise ValueError('Invalid centered angular label radius archive version.')
+            if (version <= ANGULAR_ADJACENT_ARCHIVE
+                    and _uses_adjacent_angular_label(manifest) != (version == ANGULAR_ADJACENT_ARCHIVE)):
+                raise ValueError('Invalid supplementary angular label archive version.')
             uses_faceted_surface=has_component_manifest(manifest,(FACETED_SURFACE_KIND,))
             if version<=FACETED_SURFACE_ARCHIVE and uses_faceted_surface!=(version==FACETED_SURFACE_ARCHIVE):
                 raise ValueError('Invalid native faceted sheet archive version.')
@@ -3726,6 +3827,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= COMPONENT_EXTRUDE_ARCHIVE
                     and component_extrude_archive_used(manifest)!=(version==COMPONENT_EXTRUDE_ARCHIVE)):
                 raise ValueError('Invalid component Extrude archive version.')
+            if (version <= OWNED_EXTRUDE_PROFILES_ARCHIVE
+                    and owned_extrude_profiles_archive_used(manifest) != (version == OWNED_EXTRUDE_PROFILES_ARCHIVE)):
+                raise ValueError('Invalid independent component Extrude profiles archive version.')
             if (version <= DIRECT_DOCUMENT_ARCHIVE
                     and validate_direct_document_archive(manifest)!=(version==DIRECT_DOCUMENT_ARCHIVE)):
                 raise ValueError('Invalid direct modeling document archive version.')

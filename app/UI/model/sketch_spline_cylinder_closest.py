@@ -21,6 +21,15 @@ from UI.model.variable_ring_loft import bernstein_product
 
 SPLINE_CYLINDER_CLOSEST='closest_spline_cylinder'
 SPLINE_CYLINDER_ARCHIVE=364
+SPLINE_CYLINDER_COVERAGE='closest_spline_cylinder_coverage'
+SPLINE_CYLINDER_COVERAGE_ARCHIVE=626
+SPLINE_SECTOR_COVERAGE='closest_spline_cylinder_sector_coverage'
+SPLINE_SECTOR_COVERAGE_ARCHIVE=627
+TRANSVERSE_SPLINE_CYLINDER_MODES=(SPLINE_CYLINDER_CLOSEST,SPLINE_CYLINDER_COVERAGE,SPLINE_SECTOR_COVERAGE)
+
+
+class SplineAzimuthReversal(ValueError):
+    """A certified radial trace changes direction without touching the axis."""
 _TOL=1.e-7
 
 
@@ -73,7 +82,7 @@ class RadialSplineSpan:
         ww=np.array(bernstein_product(self.weights,self.weights))
         return _unique((0.,*_roots(_rational_derivative(r,ww)),1.))
 
-    def angular_certificate(self):
+    def angular_steps(self):
         h=self.homogeneous
         angular=_det_product(h,(len(h)-1)*np.diff(h,axis=0))
         scale=float(np.max(np.abs(angular)))
@@ -84,7 +93,7 @@ class RadialSplineSpan:
         if len(cuts)>128:
             raise ValueError('The spline closest azimuth exceeds the native event budget.')
         signs=set()
-        sweep=0.
+        steps=[]
         for lo,hi in zip(cuts,cuts[1:]):
             if hi-lo<=1.e-10:
                 continue
@@ -98,13 +107,17 @@ class RadialSplineSpan:
                 raise ValueError('Could not establish a continuous closest spline azimuth.')
             if abs(sign)<=threshold and abs(angle)>1.e-9:
                 raise ValueError('The spline closest azimuth is numerically ambiguous.')
-            sweep+=angle
+            steps.append(angle)
+        return signs, tuple(steps)
+
+    def angular_certificate(self):
+        signs, steps = self.angular_steps()
         if len(signs)>1:
-            raise ValueError('The spline reverses its closest azimuth; divide the source into monotone arcs.')
-        return (next(iter(signs)) if signs else 0),sweep
+            raise SplineAzimuthReversal('The spline reverses its closest azimuth; divide the source into monotone arcs.')
+        return (next(iter(signs)) if signs else 0),sum(steps)
 
 
-def closest_spline_on_cylinder(source,face):
+def _native_transverse_spline(source,face):
     if source.geom_type not in SPLINE_KINDS or not source.is_valid or source.length<=_TOL:
         raise ValueError('Choose a nondegenerate native spline for cylindrical Closest Point.')
     cylinder,_,full,_,_=cylindrical_rectangle(face)
@@ -117,6 +130,14 @@ def closest_spline_on_cylinder(source,face):
     height=native[0].height
     if any(abs(span.height-height)>_TOL for span in native[1:]):
         raise ValueError('The complete spline must have one transverse axial height.')
+    for left, right in zip(native, native[1:]):
+        if np.linalg.norm(left.position(1.) - right.position(0.)) > _TOL:
+            raise ValueError('The transverse spline does not have connected native spans.')
+    return cylinder, full, support, axes, native, height
+
+
+def closest_spline_on_cylinder(source,face):
+    cylinder, full, support, axes, native, height = _native_transverse_spline(source, face)
     # The converter preserves traversal, including reversed edges and
     # periodic spline seams. Preserve that order in the final circle.
     first=native[0].position(0.)
@@ -128,8 +149,10 @@ def closest_spline_on_cylinder(source,face):
         if sign:
             signs.add(sign)
         sweeps.append(sweep)
-    if len(signs)!=1:
-        raise ValueError('The spline collapses or reverses its closest azimuth; divide the source first.')
+    if len(signs)>1:
+        raise SplineAzimuthReversal('The spline reverses its closest azimuth; divide the source into monotone arcs.')
+    if not signs:
+        raise ValueError('The spline collapses in its closest azimuth.')
     sign=next(iter(signs))
     sweep=math.fsum(sweeps)
     if source.is_closed:
@@ -147,3 +170,50 @@ def closest_spline_on_cylinder(source,face):
     center=axes.center+axes.normal*z
     edge=_curve_arc(center,axes.x,axes.y,cylinder.Radius(),trace.start,trace.sweep,_TOL)
     return _verify_face(edge,face,_TOL)
+
+
+def closest_spline_coverage_on_cylinder(source, face, *, sector=False):
+    """Return the exact nearest image once, without overlapping retraced edges.
+
+    Between angular extrema the radial trace is monotone. Unwrapped, the
+    continuous image is an interval including both its minimum and maximum.
+    If this interval spans a turn, the nearest image is one complete circle.
+    """
+    cylinder, full, support, axes, native, height = _native_transverse_spline(source, face)
+    if sector and full:
+        raise ValueError('Choose a cylindrical sector for the saved finite spline projection.')
+    if not sector and not full:
+        raise ValueError('A retraced spline image requires a complete cylindrical side.')
+    first = native[0].position(0.)
+    start = math.atan2(first[1], first[0])
+    turn = low = high = 0.
+    for span in native:
+        _, steps = span.angular_steps()
+        for advance in steps:
+            turn += advance
+            low, high = min(low, turn), max(high, turn)
+    last = native[-1].position(1.)
+    if abs(math.remainder(start + turn - math.atan2(last[1], last[0]), math.tau)) > 1.e-8:
+        raise ValueError('The exact spline coverage did not preserve its continuous azimuth.')
+    width = high - low
+    if width <= 1.e-10:
+        raise ValueError('The spline collapses in its closest azimuth.')
+    if math.isclose(width, math.tau, rel_tol=0., abs_tol=1.e-9):
+        if not (source.is_closed and abs(turn) > math.pi):
+            raise ValueError('The retraced spline is too close to a complete turn to represent exactly.')
+        width = math.tau
+    phase = start + low
+    if sector:
+        if width >= math.tau:
+            raise ValueError('The spline spans the ambiguous nearest boundary of the cylindrical sector.')
+        trace = RadialTrace(phase, width).on_cylinder(
+            support.FirstUParameter(), support.LastUParameter(), full=False)
+        phase, width = trace.start, trace.sweep
+        if width <= 1.e-10:
+            raise ValueError('The closest spline image collapses at the cylindrical sector boundary.')
+    elif width >= math.tau:
+        width, phase = math.tau, 0.
+    z = min(support.LastVParameter(), max(support.FirstVParameter(), height))
+    center = axes.center + axes.normal * z
+    result = _curve_arc(center, axes.x, axes.y, cylinder.Radius(), phase, width, _TOL)
+    return _verify_face(result, face, _TOL)

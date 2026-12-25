@@ -290,7 +290,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         fitted_sources = [(index, item['points']) for index, item in enumerate(entities)
                           if isinstance(item, dict) and item.get('type') == 'fit_spline'
                           and has_edited_fit_geometry(item)]
-        from UI.model.sketch_dimensions import validate_radial_reference_display
+        from UI.model.sketch_dimensions import validate_angular_label_placement, validate_radial_reference_display
 
         bound_origin_endpoints = set()
         line_endpoints = {name for item in entities if isinstance(item, dict) and item.get('type') == 'line'
@@ -300,6 +300,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             if not isinstance(entry, dict) or not isinstance(entry.get('kind'), str) or not isinstance(entry.get('entities'), list):
                 raise ValueError('Invalid sketch constraint.')
             validate_radial_reference_display(entry)
+            validate_angular_label_placement(entry)
             driven = entry.get('driven', False)
             if not isinstance(driven, bool) or driven and entry['kind'] not in DRIVING_DIMENSIONS:
                 raise ValueError('Only sketch dimensions can be reference measurements.')

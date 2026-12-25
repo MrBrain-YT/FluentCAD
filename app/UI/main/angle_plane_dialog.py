@@ -18,6 +18,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.geometry_references import make_reference
 from UI.model.sketch_constraint_badges import ConstraintBadges
+from UI.model.surface_construction_axis import SURFACE_ANGLE_PLANE, SURFACE_PLANE, planar_surface_selection
 
 
 AXIS_REFS = frozenset(('coordinates', 'datum_axis', 'edge', 'sketch_curve'))
@@ -54,12 +55,23 @@ class AnglePlaneDialog(QtWidgets.QDialog):
             elif isinstance(result, cad.Plane):
                 self.bases.addItem(f'{index}. {feature.name}', {'kind': 'plane', 'feature_id': feature.id})
         params = self.feature.parameters
-        if refs := params.get('references'):
+        self.surface_witnesses = {}
+        refs = params.get('references', ())
+        self.saved_base = refs[1] if len(refs) == 2 else None
+        if refs:
             choose_reference(self.axes, refs[0], text('Saved rotation axis'))
             if len(refs) == 2:
                 choose_reference(self.bases, refs[1], text('Saved base plane'))
         elif self.original is not None:
             _, planes, axes = selected_construction_references(manager, body_local_planes=True, body_local_axes=True)
+            try:
+                surfaces = manager.project_selection.selected_native_surfaces()
+            except ValueError:
+                surfaces = ()
+            for display in surfaces:
+                source = manager.visible_planar_surface(display.identity)
+                if source is not None and source.native is display.native and source.identity in self.eligible:
+                    planes.append(self.capture_surface(source))
             axes = [ref for ref in axes if ref['kind'] in AXIS_REFS]
             if len(axes) == 1:
                 choose_reference(self.axes, axes[0], text('Selected rotation axis'))
@@ -109,13 +121,26 @@ class AnglePlaneDialog(QtWidgets.QDialog):
     def alive(self):
         return self.manager.parametric_graph is self.original and self.manager.plotter is self.plotter
 
+    def capture_surface(self, source):
+        reference = planar_surface_selection(source)
+        self.surface_witnesses[source.identity] = source.native
+        return reference
+
     def authored(self):
         if (axis := self.axes.currentData()) is None:
             raise ValueError('Select a rotation axis or straight edge.')
         refs = [axis]
+        method = ANGLE_PLANE
         if (base := self.bases.currentData()) is not None:
             refs.append(base)
-        params = {'method': ANGLE_PLANE, 'references': refs, 'angle': self.angle.stored_expression() or self.angle.value(),
+            if base.get('kind') == SURFACE_PLANE:
+                method = SURFACE_ANGLE_PLANE
+                if base != self.saved_base:
+                    identity = base['reference']['feature_id']
+                    current = self.manager.visible_planar_surface(identity)
+                    if current is None or self.surface_witnesses.get(identity) is not current.native:
+                        raise ValueError('The selected support surface changed or is hidden. Select it again.')
+        params = {'method': method, 'references': refs, 'angle': self.angle.stored_expression() or self.angle.value(),
                   'offset': self.offset.stored_expression() or self.offset.value()}
         if self.extent.currentData() == 'extended':
             params[DISPLAY_EXTENT] = 'extended'
@@ -150,7 +175,7 @@ class AnglePlaneDialog(QtWidgets.QDialog):
             self.message.setText(self.translate(str(exc)))
         if self.picking is not None:
             self.message.setText(self.translate('Click a straight model edge, sketch line or construction axis.'
-                                               if self.picking == 'axis' else 'Click a planar face or guide plane.'))
+                                               if self.picking == 'axis' else 'Click a planar face, surface or guide plane.'))
         self.confirm.setEnabled(self.plane is not None)
         self.plotter.render()
 
@@ -187,10 +212,20 @@ class AnglePlaneDialog(QtWidgets.QDialog):
                     candidates[(feature_id, curves[index][0])] = actor
             if (key := pick_reference_actor(manager, candidates)) is not None:
                 return {'kind': 'sketch_curve', 'feature_id': key[0], 'curve': key[1]}
+        planar_index = None
+        if role == 'base':
+            hit, _ = manager.pick_plane_support_geometry(require_unique_surface=True)
+            if hit is not None and hit[0] == 'surface_plane':
+                support = manager.visible_planar_surface(hit[1])
+                if support is None or hit[1] not in self.eligible:
+                    raise ValueError('Select an earlier visible planar surface.')
+                return self.capture_surface(support)
+            if hit is not None and hit[0] == 'face':
+                planar_index = hit[1]
         shape, source = self.graph.latest_solid, self.graph.latest_solid_id
         if shape is None or shape is not manager.current_part or source not in self.eligible:
             raise ValueError('Choose an earlier datum or visible model edge or face.')
-        index = (manager._edge_at_cursor(straight_only=True) if role == 'axis' else manager._get_face_under_mouse()[0])
+        index = (manager._edge_at_cursor(straight_only=True) if role == 'axis' else planar_index)
         if index is None or index < 0:
             raise ValueError('Choose an earlier datum or visible model edge or face.')
         kind = 'edge' if role == 'axis' else 'face'

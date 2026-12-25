@@ -186,6 +186,11 @@ def build_scene_context_menu(owner, position):
     if len(alternatives) > 1:
         other = menu.addMenu(translate('Select Other'))
         populate_select_other(other, manager, alternatives)
+    def add_appearance_removal(keys):
+        if review_removal := getattr(owner, 'review_appearance_removal', None):
+            if remove_override := review_removal(keys):
+                add('Remove Appearance Override…', remove_override, 'appearance')
+
     commands = owner.scene_context_commands
     kind = target[0] if target is not None else None
     if kind == 'edge' and manager.selected_edge_indices:
@@ -198,9 +203,12 @@ def build_scene_context_menu(owner, position):
         command('split_face')
         command('inspect')
         add('Look at face', owner.look_at_selection, 'view_menu')
-        add('Face Appearance…', lambda: owner.open_appearance(
-            {('face', index) for index in manager.selected_face_ids} or {('face', manager.selected_face_id)}),
-            'appearance')
+        faces = frozenset(manager.selected_face_ids) or frozenset({manager.selected_face_id})
+        add('Face Appearance…', lambda: owner.open_appearance({('face', index) for index in faces}), 'appearance')
+        add_appearance_removal({('face', index) for index in faces})
+        if review_texture := getattr(owner, 'review_texture_map_controls', None):
+            if edit_texture := review_texture(faces):
+                add('Texture Map Controls…', edit_texture, 'appearance')
         if manager.current_part.faces()[manager.selected_face_id].geom_type.name == 'PLANE':
             add('Create Sketch on Face', owner.open_sketch_command, 'sketch')
             add('Hole', commands['hole'], 'hole')
@@ -214,6 +222,7 @@ def build_scene_context_menu(owner, position):
         command('seed_boundary')
     if kind == 'component':
         add('Component Properties', lambda: owner.show_component_properties(target[1]), 'inspect_body')
+        add_appearance_removal({target})
         add('Remove', lambda: owner.run_browser_command('remove_component:' + target[1]), 'delete_body',
             enabled=manager.active_component_occurrence is None)
         from UI.main.delete_objects import delete_object_reason
@@ -246,6 +255,8 @@ def build_scene_context_menu(owner, position):
         add('Delete', None, 'delete_body', wheel=(primary, NORTH_WEST), enabled=False)
     if body_keys:
         add('Appearance…', lambda: owner.open_appearance(body_keys), 'appearance')
+        if kind == 'body':
+            add_appearance_removal(body_keys)
         add('Isolate selected bodies', lambda: owner.isolate_objects(body_keys), 'view_options')
         if len(body_keys) == 1:
             add('Move / Copy', commands['move'], 'move')

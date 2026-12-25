@@ -508,6 +508,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._face_appearance_preview = None
         self._face_appearance_index = None
         self.body_target_picker = None
+        self.appearance_removal_review = None
         self._colored_actor = None
         self._body_topology = None
         self._body_id_cache = None
@@ -974,6 +975,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             command(self._translate('Create Components from Bodies'), 'create_components_from_bodies',
                     'new_component', can_create_components(self.manager, self, key))
             command('Appearance…', 'appearance', 'appearance')
+            selected = {row for row in self.selected_object_keys() if row[0] == 'body'}
+            self._add_appearance_removal(menu, selected if key in selected else {key})
             direct_owner=self.manager.project_selection.component_index()[0].get(key[1])
             if direct_owner is not None:
                 self._add_reviewed_selection_action(menu,'Select Owning Component',
@@ -1144,6 +1147,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 editable = False
         action.setEnabled(editable)
 
+    def _add_appearance_removal(self, menu, keys):
+        if self.visibility_editable() and self.appearance_removal_review is not None:
+            if invoke := self.appearance_removal_review(keys):
+                menu.addAction(tool_icon('appearance'), self._translate('Remove Appearance Override…'), invoke)
+
     def _component_placement_menu(self, item):
         graph = self.manager.parametric_graph if self.manager is not None else None
         records, _ = component_projection(graph)
@@ -1300,8 +1308,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                          lambda: self.command_requested.emit('edit_component_mirror:' + key))
             edit_mirror.setEnabled(editable_bodies)
         menu.addSeparator()
+        from UI.model.component_appearance import visible_component_appearance
         from UI.model.component_material import component_material_target
 
+        appearance = menu.addAction(tool_icon('appearance'), self._translate('Appearance…'))
+        appearance.setEnabled(self.visibility_editable() and active in (None, role[0]) and
+                              visible_component_appearance(graph, role[0], self.hidden_bodies) is not None)
+        appearance.triggered.connect(lambda: self.command_requested.emit('component_appearance:' + role[0]))
+        self._add_appearance_removal(menu, {('component', role[0])})
         material = menu.addAction(tool_icon('physical_material'), self._translate('Physical Material…'))
         try:
             component_material_target(graph, role[0])
@@ -1772,7 +1786,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         from UI.model.sketch_dimensions import DIMENSION_NAMES
         if kind in DIMENSION_NAMES:
             icon = {
-                'angle': 'dimension_angle', 'line_angle': 'dimension_angle', 'arc_sweep': 'dimension_angle',
+                'angle': 'dimension_angle', 'line_angle': 'dimension_line_angle', 'arc_sweep': 'dimension_arc_sweep',
                 'horizontal_distance': 'dimension_horizontal', 'vertical_distance': 'dimension_vertical',
                 'radius': 'dimension_radius', 'arc_radius': 'dimension_radius',
                 'diameter': 'dimension_diameter', 'arc_diameter': 'dimension_diameter',

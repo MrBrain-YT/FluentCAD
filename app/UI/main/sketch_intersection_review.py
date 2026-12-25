@@ -148,6 +148,9 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         'meridian-negative': 'Meridian branch A, arc {index}',
                         'meridian-positive': 'Meridian branch B, arc {index}',
                         'difference': 'First elliptical branch, arc {index}',
+                        'villarceau-negative': 'First inclined circle, arc {index}',
+                        'villarceau-positive': 'Second inclined circle, arc {index}',
+                        'parabola': 'Parabola arc {index}', 'hyperbola': 'Hyperbola arc {index}',
                         'sum': 'Second elliptical branch, arc {index}',
                     }
                     if side in analytic_names:

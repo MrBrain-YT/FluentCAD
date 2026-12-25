@@ -127,21 +127,23 @@ def pick_spatial_handle(vertices, pointer, project, *, ratio=1., allow_axes=True
     return min(candidates, key=lambda row: row[:3])[-1] if candidates else None
 
 
+def _projected_plane_area(name, vertices, project):
+    path = vertices.get(SpatialHandle('plane', name))
+    if path is None:
+        return 0.
+    projected = _visible_projection(path, project)
+    return 0. if projected is None else _polygon_area(projected[:, :2])
+
+
 def drawing_plane_for_axis(axis, current, vertices, project, *, ratio=1.):
     """Keep the current well-exposed workplane, or choose the strongest one."""
-    areas = {}
-    for name, indices in PLANE_AXES.items():
-        if axis not in indices[:2]:
-            continue
-        projected = _visible_projection(vertices[SpatialHandle('plane', name)], project)
-        if projected is not None:
-            areas[name] = _polygon_area(projected[:, :2])
-    if areas.get(current, 0.) >= _MIN_VISIBLE_PLANE * ratio**2:
+    areas = {name: _projected_plane_area(name, vertices, project)
+             for name, indices in PLANE_AXES.items() if axis in indices[:2]}
+    minimum = _MIN_VISIBLE_PLANE * ratio**2
+    if areas.get(current, 0.) >= minimum:
         return current
-    if not areas:
-        return None
-    best = max(areas, key=areas.get)
-    return best if areas[best] >= _MIN_VISIBLE_PLANE * ratio**2 else None
+    best = max(areas, key=areas.get, default=None)
+    return best if best is not None and areas[best] >= minimum else None
 
 
 class SpatialSketchManipulator:
@@ -318,6 +320,10 @@ class SpatialSketchManipulator:
         # the mouse itself still lies inside it. Only visible points snap.
         screen[1:][~inside[1:]] = np.nan
         return _rank_spatial_snap(screen,candidates,ratio=self.ratio)
+
+    def plane_visible(self, plane):
+        self._sync_geometry()
+        return _projected_plane_area(plane, self.vertices, self.project) >= _MIN_VISIBLE_PLANE * self.ratio**2
 
     def axis_plane(self, axis):
         return drawing_plane_for_axis(axis, self.plane, self.vertices, self.project, ratio=self.ratio)

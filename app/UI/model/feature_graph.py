@@ -258,8 +258,10 @@ def feature_dependencies(feature):
             dependencies.add(target['feature_id'])
     if feature.kind=='extrude':
         from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET
-        if isinstance(scope:=args.get(COMPONENT_EXTRUDE_TARGET),dict) and isinstance(scope.get('component'),str):
-            dependencies.add(scope['component'])
+        from UI.model.component_multi_profile_extrude import OWNED_EXTRUDE_PROFILES
+        for field in (COMPONENT_EXTRUDE_TARGET, OWNED_EXTRUDE_PROFILES):
+            if isinstance(scope:=args.get(field),dict) and isinstance(scope.get('component'),str):
+                dependencies.add(scope['component'])
     for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
                           ('profiles', 'sketch_id'), ('tools', 'feature_id')):
         refs = args.get(field)
@@ -506,6 +508,26 @@ def feature_dependencies(feature):
         dependencies.update(motion_link_endpoint_ids(args))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
+        from UI.model.surface_construction_axis import (
+            SURFACE_ANGLE_PLANE, SURFACE_AXIS_METHODS, SURFACE_EDGE_PLANE_POINT, SURFACE_MIDPLANE,
+            SURFACE_OFFSET_METHODS, SURFACE_PERPENDICULAR_PLANE,
+            SURFACE_TANGENT_PLANE, SURFACE_THREE_PLANES_POINT,
+            mixed_planar_support_dependencies, surface_axis_dependencies,
+        )
+        if ((feature.kind == 'datum_plane' and args.get('method') == SURFACE_MIDPLANE)
+                or (feature.kind == 'datum_point' and args.get('method') == SURFACE_THREE_PLANES_POINT)):
+            dependencies.update(mixed_planar_support_dependencies(args.get('references', ())))
+        from UI.model.surface_center_point import SURFACE_CENTER_POINT
+        if ((feature.kind == 'datum_axis' and args.get('method') in SURFACE_AXIS_METHODS)
+                or (feature.kind == 'datum_plane' and args.get('method') in (
+                    *SURFACE_OFFSET_METHODS, SURFACE_ANGLE_PLANE, SURFACE_PERPENDICULAR_PLANE, SURFACE_TANGENT_PLANE))
+                or (feature.kind == 'datum_point' and args.get('method') in (SURFACE_CENTER_POINT, SURFACE_EDGE_PLANE_POINT))):
+            dependencies.update(surface_axis_dependencies(args.get('references', ())))
+        if feature.kind == 'datum_plane' and args.get('method') == SURFACE_ANGLE_PLANE:
+            refs = args.get('references', ())
+            if refs and isinstance(axis := refs[0], dict) and axis.get('kind') == 'edge':
+                if isinstance(ref := axis.get('reference'), dict):
+                    dependencies.add(ref.get('feature_id'))
     if (feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD
             and isinstance(origin_id := args.get('origin_id'), str)):
         dependencies.add(origin_id)
@@ -734,10 +756,39 @@ class FeatureGraph:
 
     def with_dimension_placement(self, feature_id, index, placement):
         """Copy display metadata; placement is not an input to any solved result."""
-        xy = tuple(map(float, placement))
-        if len(xy) != 2 or not all(math.isfinite(value) for value in xy):
-            raise ValueError('Dimension placement needs two finite coordinates.')
-        return self._with_dimension_presentation(feature_id, index, lambda entry: entry.update(placement=list(xy)))
+        from UI.model.sketch_dimensions import dimension_placement_data
+
+        def update(entry):
+            sketch = self.results.get(feature_id)
+            if sketch is None or sketch.constraint_status is None:
+                raise ValueError('Choose an active sketch dimension.')
+            entry.update(dimension_placement_data(entry, sketch.constraint_status, placement))
+
+        return self._with_dimension_presentation(feature_id, index, update)
+
+    def with_opposite_angular_label(self, feature_id, index):
+        from UI.model.sketch_dimensions import opposite_angular_label
+
+        def update(entry):
+            sketch = self.results.get(feature_id)
+            if sketch is None or sketch.constraint_status is None:
+                raise ValueError('Choose an active sketch dimension.')
+            entry.update(opposite_angular_label(entry, sketch.constraint_status))
+
+        return self._with_dimension_presentation(feature_id, index, update)
+
+    def with_adjacent_angular_label(self, feature_id, index):
+        from UI.model.sketch_dimensions import toggle_adjacent_angular_label
+
+        def update(entry):
+            sketch = self.results.get(feature_id)
+            if sketch is None or sketch.constraint_status is None:
+                raise ValueError('Choose an active sketch dimension.')
+            updated = toggle_adjacent_angular_label(entry, sketch.constraint_status)
+            entry.clear()
+            entry.update(updated)
+
+        return self._with_dimension_presentation(feature_id, index, update)
 
     def with_radial_reference_display(self, feature_id, index):
         from UI.model.sketch_dimensions import toggle_radial_reference_display
@@ -788,6 +839,11 @@ class FeatureGraph:
 
     def solid_id_at(self, step):
         return self._solid_id(self._features, self.results, step)
+
+    def solid_id_before(self, feature_id):
+        """Use the evaluated prefix without copying Timeline recipes for a viewport pick."""
+        index = next((i for i, step in enumerate(self._features) if step.id == feature_id), None)
+        return self.solid_id_at(index) if index is not None else None
 
     @staticmethod
     def _solid_id(features, results, step):
@@ -1329,7 +1385,9 @@ class FeatureGraph:
                     if result is None:
                         result = patch_two_interior_points(source, *points)
                 elif feature.kind == 'surface_body_mirror':
-                    from UI.model.surface_body_mirror import surface_mirror, surface_mirror_dependencies
+                    from UI.model.surface_body_mirror import (
+                        surface_mirror, surface_mirror_dependencies, validate_independent_surface_mirror,
+                    )
                     refs = surface_mirror_dependencies(args)
                     if feature.id in refs or not refs.issubset(seen):
                         raise ValueError('Choose an earlier mirror plane.')
@@ -1337,6 +1395,7 @@ class FeatureGraph:
                         blocked[feature.id] = 'The selected mirror plane is suppressed or blocked.'
                         continue
                     try:
+                        validate_independent_surface_mirror(feature, features[:index])
                         result = surface_mirror(source, args, results, body_names)
                     except ValueError as error:
                         blocked[feature.id] = str(error)
@@ -2050,7 +2109,7 @@ class FeatureGraph:
                             raise ValueError('Frozen body cannot have an input.')
                         result = decode_body(args['brep'])
                 elif feature.kind == 'construction_mirror':
-                    from UI.model.entity_mirror import build_construction_mirror
+                    from UI.model.entity_mirror import build_construction_mirror, validate_root_mirror_surface
                     if feature.input_id is not None:
                         raise ValueError('A construction mirror cannot have a solid input.')
                     deps = feature_dependencies(feature)
@@ -2059,6 +2118,7 @@ class FeatureGraph:
                     if deps - results.keys():
                         blocked[feature.id] = 'A mirror seed or plane is suppressed or blocked.'
                         continue
+                    validate_root_mirror_surface(args, features[:index])
                     kinds = {item.id: item.kind for item in features[:index] if item.id in deps}
                     result = build_construction_mirror(args, kinds, results, body_names, number)
                 elif (feature.kind in ('datum_plane', 'datum_axis', 'datum_point')
@@ -2103,6 +2163,9 @@ class FeatureGraph:
                     from UI.model.construction_geometry import build_construction
                     references = args.get('references', ())
                     ids = {ref.get('feature_id') or ref.get('reference', {}).get('feature_id') for ref in references}
+                    if feature.kind == 'datum_plane' and args.get('method') == 'sketch_plane_on_surface':
+                        if not isinstance(feature.input_id, str) or ids != {feature.input_id}:
+                            raise ValueError('The sketch plane needs one linked planar surface.')
                     ids.discard(None)
                     if feature.id in ids or ids - seen:
                         raise ValueError('A construction source is missing or comes later in the timeline.')
@@ -2805,6 +2868,16 @@ class FeatureGraph:
                             raise ValueError('Base body is unavailable.')
                     base = results.get(base_id)
                     if feature.kind == 'extrude':
+                        from UI.model.component_multi_profile_extrude import OWNED_EXTRUDE_PROFILES, checked_owned_extrude_names
+
+                        independent_profiles = OWNED_EXTRUDE_PROFILES in args
+                        if independent_profiles:
+                            if not isinstance(source, ParametricSketch) or any(
+                                    'sketch_id' in selection for selection in selections):
+                                raise ValueError('Choose named closed profiles of one component sketch.')
+                            actual_keys = [source.profile_keys[sketch_profile_index(source, item)] for item in selections]
+                            reviewed_pattern_names = checked_owned_extrude_names(
+                                feature, features[:index], results, body_names.get(base_id), base, actual_keys)
                         extent = args.get('extent', 'distance')
                         target = None
                         if extent == 'to_object':
@@ -2878,7 +2951,7 @@ class FeatureGraph:
                             target_extend=args.get('target_extend', 'to_target'),
                             second_target_extend=args.get('second_target_extend', 'to_target'),
                             directional_all=args.get('directional_all', False),
-                            capture_scope_provenance=bool(scopes), **scopes)
+                            capture_scope_provenance=bool(scopes), separate_profiles=independent_profiles, **scopes)
                         if scopes:
                             if COMPONENT_EXTRUDE_TARGET in args:
                                 reviewed_touched[feature.id]=tuple(body_names[base_id][index] for index in result.touched)
@@ -3573,7 +3646,9 @@ class FeatureGraph:
                     from UI.model.component_split_planes import (
                         COMPONENT_SPLIT_PLANES, rebuild_component_split_planes, validate_component_split_planes,
                     )
-                    from UI.model.split_body_planes import rebuild_plane_partition, split_plane_dependencies
+                    from UI.model.split_body_planes import (
+                        rebuild_plane_partition, root_surface_plane_allowed, split_plane_dependencies, surface_split_tool_ids,
+                    )
 
                     if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Split Body by Planes must use the active source at this Timeline position.')
@@ -3587,6 +3662,10 @@ class FeatureGraph:
                         blocked[feature.id] = 'A splitting plane is suppressed or blocked.'
                         continue
                     names = body_names.get(feature.input_id, ())
+                    surface_ids = surface_split_tool_ids(args)
+                    if surface_ids and (scoped is not None or any(
+                            not root_surface_plane_allowed(features[:index], key) for key in surface_ids)):
+                        raise ValueError('Independent planar surface tools must belong to the root model.')
                     if scoped is not None:
                         result, reviewed_pattern_names, reviewed_touched[feature.id] = rebuild_component_split_planes(
                             feature, args, features[:index], results, source, names, number)
@@ -3766,7 +3845,7 @@ class FeatureGraph:
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))
                 elif feature.kind == 'material_mirror':
-                    from UI.model.entity_mirror import apply_material_mirror
+                    from UI.model.entity_mirror import apply_material_mirror, validate_root_mirror_surface
 
                     if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Mirror must use the active body state at this Timeline position.')
@@ -3776,6 +3855,7 @@ class FeatureGraph:
                     if deps - results.keys():
                         blocked[feature.id] = 'A mirror seed or plane is suppressed or blocked.'
                         continue
+                    validate_root_mirror_surface(args, features[:index])
                     result, reviewed_pattern_names, touched = apply_material_mirror(
                         feature.id, source, feature.input_id, args, features[:index], results, body_names, number)
                     reviewed_touched[feature.id] = touched

@@ -10,11 +10,17 @@ from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
 from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
 from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
-from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST
+from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST, SPHERE_CONIC_RIM_COVERAGE_MODES
+from UI.model.sketch_conic_cone_rim import CONE_CONIC_RIM_MODES
+from UI.model.sketch_conic_torus_rim import TORUS_CONIC_RIM_MODES
 from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
 from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
-from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_SECTION
+from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
+from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
+from UI.model.exact_cross_cylinder_section import (
+    CROSS_CYLINDER_MODES, CROSS_CYLINDER_SECTION, OBLIQUE_CROSS_CYLINDER_SECTION,
+)
 from UI.model.exact_affine_sketch_section import (
     EXACT_COMPOSED_EXTRUDED_SECTION, EXACT_COMPOSED_SKETCH_SECTION, EXACT_NATIVE_CHART_EXTRUDED_SECTION,
     EXACT_REDUCED_EXTRUDED_SECTION, EXACT_REDUCED_SKETCH_SECTION,
@@ -38,8 +44,10 @@ from UI.model.sketch_eccentric_planar_region import (
 )
 from UI.model.project_to_surface import (
     AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
-    EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
-    LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, ELLIPTIC_CLOSEST_MODES, PLANAR_ELLIPTIC_DISK_CLOSEST, PLANAR_ELLIPTIC_OPENINGS_CLOSEST, PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES,
+    EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE,
+    CONIC_CYLINDER_COVERAGE_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE,
+    CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
+    LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, ELLIPTIC_CLOSEST_MODES, PLANAR_ELLIPTIC_DISK_CLOSEST, PLANAR_ELLIPTIC_OPENINGS_CLOSEST, PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, TRANSVERSE_SPLINE_CYLINDER_MODES, ROUND_SPLINE_MODES,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
     named_surface_projection_lines, allowed_affine_spline_source, same_surface_projection,
 )
@@ -97,10 +105,10 @@ def available_projection_curves(sketch, mode=None):
         curves = {name: edge for name, edge in curves.items()
                       if allowed_affine_spline_source(mode, edge)}
     if mode in CIRCULAR_CLOSEST_MODES:
-        curve_types = ('CIRCLE','ELLIPSE') if mode in (CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
-            'ELLIPSE',) if mode == ELLIPTICAL_CYLINDER_CLOSEST else ('CIRCLE',)
+        curve_types = ('CIRCLE','ELLIPSE') if mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
+            'ELLIPSE',) if mode in (ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE) else ('CIRCLE',)
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name in curve_types}
-    if mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+    if mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
         curves={name:edge for name,edge in curves.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
     if mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name != 'LINE'}
@@ -553,7 +561,10 @@ class SketchSurfaceProjectionSession:
                 exact_coaxial=mode == COAXIAL_ROUND_SECTION,
                 exact_toroidal=mode == TOROIDAL_ROUND_SECTION,
                 exact_cross=mode == CROSS_CYLINDER_SECTION,
+                exact_oblique_cross=mode == OBLIQUE_CROSS_CYLINDER_SECTION,
                 exact_conic=mode == CONIC_RAIL_SECTION,
+                exact_open_cone=mode == OPEN_CONE_SECTION,
+                exact_inclined_torus=mode == INCLINED_TORUS_SECTION,
                 preserve_exact_extruded=self.original_mode if self.original_mode in EXACT_STATION_EXTRUDED_MODES else None,
                 exact_spline_spline=mode in SPLINE_SPLINE_SECTION_MODES,
                 preserve_spline_spline=self.original_mode if self.original_mode in SPLINE_SPLINE_SECTION_MODES else None,
@@ -588,9 +599,13 @@ class SketchSurfaceProjectionSession:
             preserve_central_sphere_conic=self.original_mode == CENTRAL_CONIC_SPHERE_CLOSEST,
             preserve_sphere_sector_conic=self.original_mode == CONIC_SPHERE_SECTOR_CLOSEST,
             preserve_sphere_band_conic=self.original_mode == CONIC_SPHERE_BAND_CLOSEST,
+            preserve_sphere_rim_coverage=self.original_mode if self.original_mode in SPHERE_CONIC_RIM_COVERAGE_MODES else None,
+            preserve_cone_rim=self.original_mode if self.original_mode in CONE_CONIC_RIM_MODES else None,
+            preserve_torus_rim=self.original_mode if self.original_mode in TORUS_CONIC_RIM_MODES else None,
             preserve_piecewise_torus=self.original_mode == PIECEWISE_TORUS_CLOSEST,
             preserve_piecewise_torus_arc=self.original_mode == PIECEWISE_TORUS_ARC_CLOSEST,
             preserve_eccentric=self.original_mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
+            preserve_conic_coverage=self.original_mode if self.original_mode in CONIC_CYLINDER_COVERAGE_MODES else None,
             preserve_rectangle=self.original_mode == PLANAR_RECTANGLE_CLOSEST,
             preserve_disk=self.original_mode == PLANAR_DISK_CLOSEST,
             preserve_elliptic_disk=self.original_mode == PLANAR_ELLIPTIC_DISK_CLOSEST,
@@ -606,6 +621,7 @@ class SketchSurfaceProjectionSession:
             preserve_spline_pierced=self.original_mode==PLANAR_SPLINE_PIERCED_CLOSEST,
             preserve_spline_round=self.original_mode if self.original_mode in PLANAR_SPLINE_ROUND_MODES else None,
             preserve_round_spline=self.original_mode if self.original_mode in ROUND_SPLINE_MODES else None,
+            preserve_transverse_spline=(self.original_mode if self.original_mode in TRANSVERSE_SPLINE_CYLINDER_MODES else None),
             preserve_affine_spline=self.original_mode if self.original_mode in AFFINE_SPLINE_VECTOR_MODES else None,
             preserve_polygon=self.original_mode == PLANAR_POLYGON_CLOSEST,
             preserve_annulus=self.original_mode == PLANAR_ANNULUS_CLOSEST,
@@ -733,10 +749,13 @@ class SketchSurfaceProjectionSession:
                             color = colors.get(roles[piece_index], color)
                         actor = manager.draw_sketch_edge(edge, color, 5, pickable=False)
                         self.preview.append(actor)
-                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
                             circular_results.append(edge)
                             if self.closest_guides:
-                                self._closest_guides(self.lines[source], edge)
+                                coverage = link['direction_mode'] in (
+                                    *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES,
+                                    *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE)
+                                self._closest_guides(self.lines[source], edge, use_locus=coverage)
                         by_branch.setdefault(branch if topology else 1, []).append((actor, edge.length, edge.geom_type.name))
                     if (topology or self.cross_feature_targets) and (self.face is not None or self.faces):
                         certificates = topology or ({'closed': len(geometry.edges) == 1 and geometry.edges[0][1].is_closed},)
@@ -765,7 +784,7 @@ class SketchSurfaceProjectionSession:
                                                           target_label, face_index+1 if target_label else None,
                                                           roles[branch-1] if link['direction_mode'] in
                                                           (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION,
-                                                           TOROIDAL_ROUND_SECTION, CROSS_CYLINDER_SECTION, CONIC_RAIL_SECTION) else None))
+                                                           TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, INCLINED_TORUS_SECTION) else None))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:
@@ -835,12 +854,15 @@ class SketchSurfaceProjectionSession:
         self.closest_guides = bool(enabled)
         self.hover()
 
-    def _closest_guides(self, source, result):
-        # Source distance along a line is not linear in the projected angle.
-        # Endpoints are exact correspondence witnesses; do not connect equal
-        # normalized interior parameters and imply a false closest distance.
+    def _closest_guides(self, source, result, *, use_locus=False):
+        # A coverage arc's end is an extremal ray, not necessarily the source
+        # endpoint's image. Use the native closest witness on the verified arc.
         for t in ((0.,) if source.is_closed else (0., 1.)):
-            first, last = source.position_at(t), result.position_at(t)
+            first = source.position_at(t)
+            if use_locus:
+                _, _, last = cad.Vertex(*first).distance_to_with_closest_points(result)
+            else:
+                last = result.position_at(t)
             if (first - last).length > 1.e-6:
                 artist = self.manager.draw_sketch_edge(cad.Edge.make_line(first, last), '#85b6cf', 2,
                                                        pickable=False)

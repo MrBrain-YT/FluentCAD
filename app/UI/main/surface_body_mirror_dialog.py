@@ -1,6 +1,7 @@
 """Hosted repeatable New Body mirror for exact surfaces."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 from build123d import GeomType
 from PySide6 import QtCore, QtWidgets
@@ -11,6 +12,8 @@ from UI.model.feature_graph import Feature
 from UI.model.geometry_references import make_reference
 from UI.model.surface_body import SurfaceBody
 from UI.model.surface_body_mirror import SURFACE_MIRROR_KIND
+from UI.model.surface_construction_axis import SURFACE_PLANE, planar_surface_selection
+from UI.model.split_body_planes import root_surface_plane_allowed
 
 
 def open_surface_body_mirror(owner, *, surface_id=None, edit_id=None):
@@ -62,8 +65,20 @@ def open_surface_body_mirror(owner, *, surface_id=None, edit_id=None):
                 ref['track_survivors'] = False
                 supports.addItem(tr('Selected planar face {index}').format(index=index + 1),
                                  {'kind': 'face', 'reference': ref})
+    witnesses = {}
+    saved = editing.parameters['support'] if editing else None
+    for display in manager.visible_independent_surface_sources():
+        native = prefix.results.get(display.identity)
+        if (display.identity == surface_id or not isinstance(native, SurfaceBody)
+                or native.face.geom_type != GeomType.PLANE
+                or not all(root_surface_plane_allowed(prefix.features, identity)
+                           for identity in (surface_id, display.identity))):
+            continue
+        witness = SimpleNamespace(identity=display.identity, native=native)
+        ref = planar_surface_selection(witness)
+        witnesses[display.identity] = display
+        supports.addItem(tr('Mirror across surface plane: {name}').format(name=prefix.feature_name(display.identity)), ref)
     if editing is not None:
-        saved = editing.parameters['support']
         previous = supports.findData(saved)
         if previous < 0:
             supports.addItem(tr('Saved mirror plane'), saved)
@@ -87,6 +102,16 @@ def open_surface_body_mirror(owner, *, surface_id=None, edit_id=None):
     candidate = None
     key = 'surface-body-mirror-preview'
 
+    def validate_selection():
+        selection = supports.currentData()
+        if selection.get('kind') == SURFACE_PLANE and selection != saved:
+            identity = selection['reference']['feature_id']
+            witness = witnesses.get(identity)
+            if witness is None or not any(witness.corresponds(display)
+                                          for display in manager.visible_independent_surface_sources()):
+                raise ValueError('The selected support surface changed or is hidden. Select it again.')
+        return selection
+
     def preview(*_):
         nonlocal candidate
         plotter.remove_actor(key, render=False)
@@ -95,15 +120,16 @@ def open_surface_body_mirror(owner, *, surface_id=None, edit_id=None):
         try:
             if not current() or unit != manager.document_units:
                 raise ValueError('The model changed while editing the surface.')
-            args = {'support': supports.currentData(), 'offset': offset.value() * scale}
+            args = {'support': validate_selection(), 'offset': offset.value() * scale}
             step = (Feature.create(tr('Mirror Surface Body'), SURFACE_MIRROR_KIND, args, surface_id)
                     if editing is None else replace(editing, parameters=args))
             draft = graph.inserting(len(graph.features), [step]) if editing is None else graph.replacing(step)
             mirrored = draft.results.get(step.id)
             if not isinstance(mirrored, SurfaceBody) or set(draft.blocked) - set(graph.blocked):
                 raise ValueError(draft.blocked.get(step.id, 'A dependent feature would be unavailable.'))
-            plotter.add_mesh(b123d_to_pro_mesh(mirrored.face), name=key, color='#f4a62a',
-                             opacity=.7, pickable=False, reset_camera=False, render=False)
+            preview_actor = plotter.add_mesh(b123d_to_pro_mesh(mirrored.face), name=key, color='#f4a62a',
+                                             opacity=.7, pickable=False, reset_camera=False, render=False)
+            preview_actor.UseBoundsOff()
             candidate = draft
             okay.setEnabled(True)
             note.setText(tr('The original surface is kept. The mirror stays linked.'))
@@ -121,6 +147,11 @@ def open_surface_body_mirror(owner, *, surface_id=None, edit_id=None):
             return False
         if not current() or unit != manager.document_units:
             owner.report_status(tr('The model changed while editing the surface.'))
+            return False
+        try:
+            validate_selection()
+        except ValueError as error:
+            owner.report_status(tr(str(error)))
             return False
         if candidate.to_data() == graph.to_data():
             return False
