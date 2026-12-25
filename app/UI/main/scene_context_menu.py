@@ -186,8 +186,10 @@ def build_scene_context_menu(owner, position):
     if len(alternatives) > 1:
         other = menu.addMenu(translate('Select Other'))
         populate_select_other(other, manager, alternatives)
+    has_appearance_browser = getattr(owner, 'model_browser', None) is not None
+
     def add_appearance_removal(keys):
-        if review_removal := getattr(owner, 'review_appearance_removal', None):
+        if has_appearance_browser and (review_removal := getattr(owner, 'review_appearance_removal', None)):
             if remove_override := review_removal(keys):
                 add('Remove Appearance Override…', remove_override, 'appearance')
 
@@ -206,7 +208,7 @@ def build_scene_context_menu(owner, position):
         faces = frozenset(manager.selected_face_ids) or frozenset({manager.selected_face_id})
         add('Face Appearance…', lambda: owner.open_appearance({('face', index) for index in faces}), 'appearance')
         add_appearance_removal({('face', index) for index in faces})
-        if review_texture := getattr(owner, 'review_texture_map_controls', None):
+        if has_appearance_browser and (review_texture := getattr(owner, 'review_texture_map_controls', None)):
             if edit_texture := review_texture(faces):
                 add('Texture Map Controls…', edit_texture, 'appearance')
         if manager.current_part.faces()[manager.selected_face_id].geom_type.name == 'PLANE':

@@ -142,7 +142,11 @@ class SeedBoundaryTest(unittest.TestCase):
             return dialog.exec()
 
         owner.panel_inputs.exec_dialog.side_effect = execute
+        self.assertFalse(hasattr(owner, 'model_browser'))
         menu = build_scene_context_menu(owner, QtCore.QPoint()).context
+        labels = {action.text() for action in menu.actions()}
+        self.assertNotIn('Remove Appearance Override…', labels)
+        self.assertNotIn('Texture Map Controls…', labels)
         action = next(action for action in menu.actions() if action.text() == 'Seed and Boundary…')
         action.trigger()
         self.assertEqual(frames, [('Seed and Boundary', 'Faces inside boundary: 1', baseline_actors + 1)])
