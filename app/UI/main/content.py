@@ -9038,7 +9038,10 @@ class LayoutManager:
         self.plotter.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.plotter.customContextMenuRequested.connect(self.show_scene_context_menu)
         self.add_viewport_navigation()
-        self.sketch_precision = SketchPrecisionEditor(self.plotter, self.finish_sketch_interaction, self.cancel_selection)
+        self.sketch_precision = SketchPrecisionEditor(
+            self.plotter, self.finish_sketch_interaction, self.cancel_selection,
+            translate=lambda phrase: self.shell_language.text(phrase),
+        )
         from UI.main.sketch_polygon_sides import SketchPolygonSides
         self.sketch_polygon_sides = SketchPolygonSides(self.plotter)
         self.sketch_dimension_editor = SketchDimensionEditor(
@@ -11166,7 +11169,6 @@ class LayoutManager:
                 if key in SKETCH_SHORTCUTS:
                     if default := SKETCH_SHORTCUTS[key]:
                         action.setProperty('shortcutLabel', default)
-                        action.setToolTip(f'{title} ({default})')
                     self.sketch_actions[key] = action
 
     def ribbon_layout(self):
@@ -11570,7 +11572,11 @@ class LayoutManager:
         solids = list(manager.current_part.solids())
         if not 0 <= index < len(solids):
             return False
-        data = measure_model(solids[index])
+        try:
+            data = measure_model(solids[index])
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
         graph = manager.parametric_graph
         material = graph.body_material(index) if graph is not None and graph.latest_solid is manager.current_part else None
         unit = manager.document_units
@@ -11792,6 +11798,8 @@ class LayoutManager:
         self.show_scene_operation(dialog, 'Extrude')
 
     def create_solid_tab(self):
+        from UI.model.placed_primitive import PRIMITIVE_NAMES
+
         tool_bar, top_layout = self.ribbon_layout()
         
         extrude = self.open_extrude_command
@@ -11881,11 +11889,11 @@ class LayoutManager:
             ("boundary_fill", "Boundary Fill", self.open_boundary_fill),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("emboss", "Emboss", self.open_native_emboss),
-            ("box", "Box", lambda: self.open_primitive_command("box")),
-            ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),
-            ("sphere", "Sphere", lambda: self.open_primitive_command("sphere")),
-            ("cone", "Cone / frustum", lambda: self.open_primitive_command("cone")),
-            ("torus", "Torus", lambda: self.open_primitive_command("torus")),
+            ("box", PRIMITIVE_NAMES["box"], lambda: self.open_primitive_command("box")),
+            ("cylinder", PRIMITIVE_NAMES["cylinder"], lambda: self.open_primitive_command("cylinder")),
+            ("sphere", PRIMITIVE_NAMES["sphere"], lambda: self.open_primitive_command("sphere")),
+            ("cone", PRIMITIVE_NAMES["cone"], lambda: self.open_primitive_command("cone")),
+            ("torus", PRIMITIVE_NAMES["torus"], lambda: self.open_primitive_command("torus")),
             ("placed_primitive", "Placed Primitive…", self.open_placed_primitive),
             ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
         ] + pattern_commands, {"sketch", "extrude", "revolve", "sweep", "loft", "hole"},
@@ -13117,10 +13125,14 @@ class LayoutManager:
         from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
         from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
         from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST, SPHERE_CONIC_RIM_COVERAGE_MODES
+        from UI.model.sketch_tilted_ellipse_cone import TILTED_ELLIPSE_CONE_MODES
+        from UI.model.sketch_tilted_ellipse_cylinder import TILTED_ELLIPSE_CYLINDER_MODES
+        from UI.model.sketch_surface_projection_session import available_projection_curves
         from UI.model.sketch_conic_cone_rim import CONE_CONIC_RIM_MODES
         from UI.model.sketch_conic_torus_rim import TORUS_CONIC_RIM_MODES
         from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
         from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
+        from UI.model.sketch_central_spline_sphere import CENTRAL_SPLINE_SPHERE_SECTION_MODES
         from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
         from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
         from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
@@ -13129,7 +13141,7 @@ class LayoutManager:
         )
         from UI.main.sketch_tool_settings import SketchModifierPanel
         from UI.model.project_to_surface import (
-            AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES,
+            AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES, EXACT_SKETCH_PAIR_MODES,
             ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
             FACE_PAIR_MODES, INTERSECTION_MODES, SECTION_GROUP_MODES, allowed_affine_spline_source,
             LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
@@ -13139,7 +13151,7 @@ class LayoutManager:
 
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
-        from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES, EXACT_STATION_SKETCH_MODES
+        from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES
         from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 
         tr = getattr(getattr(self, 'shell_language', None), 'text', str)
@@ -13174,10 +13186,10 @@ class LayoutManager:
                 kind = (original_mode.removeprefix('curtain_').removesuffix('_group').upper()
                         if original_mode in (*CURTAIN_MODES, *CURTAIN_GROUP_MODES)
                         else 'EXTRUSION' if original_mode.endswith('_extrusion')
-                        else 'CYLINDER' if original_mode == 'closest' or original_mode.endswith('cylinder')
+                        else 'CYLINDER' if original_mode in TILTED_ELLIPSE_CYLINDER_MODES or original_mode == 'closest' or original_mode.endswith('cylinder')
                         or original_mode in VECTOR_CYLINDER_MODES
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
-                        else 'CONE' if original_mode.endswith('_cone')
+                        else 'CONE' if original_mode in TILTED_ELLIPSE_CONE_MODES or original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
                 types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, *CROSS_CYLINDER_MODES) else
                          ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
@@ -13189,13 +13201,15 @@ class LayoutManager:
                          if original_mode in (*AFFINE_SPLINE_VECTOR_MODES, *EXACT_SPLINE_SECTION_MODES) else (kind,))
 
             def usable_sources(sketch):
+                if original_mode in (*TILTED_ELLIPSE_CONE_MODES, *TILTED_ELLIPSE_CYLINDER_MODES):
+                    return available_projection_curves(sketch, original_mode)
                 if original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES, *ANALYTIC_INTERSECTION_MODES,
                                      *VECTOR_ROUND_MODES, *EXACT_SPLINE_SECTION_MODES):
                     return named_surface_projection_lines(sketch)
                 curves = named_surface_projection_curves(sketch)
                 if original_mode in AFFINE_SPLINE_VECTOR_MODES:
                     return [(key, edge) for key, edge in curves if allowed_affine_spline_source(original_mode, edge)]
-                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
                     kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
@@ -13405,9 +13419,9 @@ class LayoutManager:
                     all_segments.setToolTip(tr('Keep disconnected curves and pieces separated by a seam as one linked group.'))
                     panel.form.addRow(all_segments)
                     all_segments.toggled.connect(panel.refresh)
-                    exact = QtWidgets.QCheckBox(tr('Exact shared-station sketch intersection'))
+                    exact = QtWidgets.QCheckBox(tr('Exact sketch intersection'))
                     exact.setObjectName('sketchIntersectionExactAffine')
-                    exact.setToolTip(tr('Use matching monotone stations, or let a linear station law follow a monotone native spline.'))
+                    exact.setToolTip(tr('Use matching monotone stations, or intersect a straight curve with a spline, circle or ellipse in another sketch.'))
                     panel.form.addRow(exact)
                     exact.toggled.connect(lambda active: all_segments.setEnabled(not active))
                     exact.toggled.connect(panel.refresh)
@@ -13416,7 +13430,7 @@ class LayoutManager:
                     if original is None:
                         return ('intersection_exact_affine_sketch' if exact.isChecked() else
                                 'intersection_group' if all_segments.isChecked() else 'intersection_sketches'), None
-                    if original_mode in EXACT_STATION_SKETCH_MODES:
+                    if original_mode in EXACT_SKETCH_PAIR_MODES:
                         return 'intersection_exact_affine_sketch', None
                     return 'intersection_group' if original_mode in SECTION_GROUP_MODES else 'intersection_sketches', None
             elif original:

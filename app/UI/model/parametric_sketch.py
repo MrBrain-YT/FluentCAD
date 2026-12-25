@@ -442,6 +442,9 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 value = number(value)
             parsed.append(Constraint(entry['kind'], tuples(expand_nurbs(constraint_entities)), value, driven))
         solved = solve_constraints(named_points, radii, parsed)
+        from UI.model.sketch_polygon_constraint import POLYGON_DIAMETERS, validate_polygon_diameter_entities
+        if any(entry.kind in POLYGON_DIAMETERS for entry in parsed):
+            validate_polygon_diameter_entities(parsed, entities)
         if axis_direction:
             passive_axes = {name: value for name, (_, value) in eligible_axes.items() if name not in active_axes}
             solved = replace(solved, radii={**passive_axes, **solved.radii}, ellipse_axes=axis_direction)

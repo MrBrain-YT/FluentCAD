@@ -181,7 +181,8 @@ def project_coplanar_sketch_edges(graph, sketch_id, displayed_curves):
                 _, edge = available[index]
                 if not _coplanar_native_edge(edge, sketch.plane):
                     continue
-                link, image = make_sketch_link('project', 'sketch_curve', source_id, source, index, (), sketch.plane)
+                link, image = make_sketch_link('project', 'sketch_curve', source_id, source, index, (), sketch.plane,
+                                               exact_conic=False, exact_spline=False, conic_shadow=False)
                 if image.points or len(image.edges) != 1:
                     return False
                 key, projected = image.edges[0]

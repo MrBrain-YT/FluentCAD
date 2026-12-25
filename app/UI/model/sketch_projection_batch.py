@@ -11,10 +11,11 @@ class ProjectionPairFinding:
     reason: str = ''
     source_key: str = ''
     included: bool = True
+    point_count: int = 0
 
     @property
     def usable(self):
-        return self.included and not self.reason and self.edge_count > 0
+        return self.included and not self.reason and self.edge_count + self.point_count > 0
 
     @property
     def key(self):
@@ -38,13 +39,15 @@ def review_projection_pairs(sources, targets, build, address, *, limit, excluded
                 continue
             try:
                 link, geometry = build(source, choice)
-                if not geometry.edges:
+                point_count = len(getattr(geometry, 'points', ()))
+                if not geometry.edges and not point_count:
                     raise ValueError('This curve produces no projected edges on the face.')
             except (ValueError, RuntimeError) as exc:
                 findings.append(ProjectionPairFinding(*args, 0, str(exc) or 'The projection was rejected.', source))
             else:
                 entries.append((link, geometry))
-                findings.append(ProjectionPairFinding(*args, len(geometry.edges), source_key=source))
+                findings.append(ProjectionPairFinding(*args, len(geometry.edges), source_key=source,
+                                                      point_count=point_count))
     failures = any(row.included and not row.usable for row in findings)
     return (() if failures else tuple(entries)), tuple(findings)
 

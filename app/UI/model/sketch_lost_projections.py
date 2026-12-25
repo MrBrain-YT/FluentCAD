@@ -42,7 +42,13 @@ _MAX_GEOMETRY_PER_RECORD = 64
 _MAX_GROUP_GEOMETRY = 256
 
 
-def _can_freeze(fallback, linked_edges, *, surface_projection):
+def _allows_exact_surface_point(link):
+    from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
+
+    return link.get('direction_mode') in TILTED_CONE_CORNER_POINT_MODES
+
+
+def _can_freeze(fallback, linked_edges, *, surface_projection, exact_surface_point=False):
     expected_space = 'model' if surface_projection else 'sketch'
     if not isinstance(fallback, dict) or fallback.get('space', 'sketch') != expected_space:
         return False
@@ -50,8 +56,9 @@ def _can_freeze(fallback, linked_edges, *, surface_projection):
     if (not isinstance(edges, list) or not isinstance(points, list)
             or not 1 <= len(edges) + len(points) <= _MAX_GEOMETRY_PER_RECORD):
         return False
-    if (surface_projection and points
-            or any(not isinstance(point, list) or len(point) != 2 for point in points)):
+    if surface_projection and points and (not exact_surface_point or edges or len(points) != 1):
+        return False
+    if any(not isinstance(point, list) or len(point) != (3 if surface_projection else 2) for point in points):
         return False
     for name, _ in edges:
         matches = linked_edges.get(name, ())
@@ -133,7 +140,8 @@ def lost_projections(graph, sketch_id):
         missing_direction = unresolved_projection_direction(link, graph.results, graph.body_names, issues[identifier]) if surface_projection else None
         rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink and missing_direction is None,
                                    identifier not in bound_origins and
-                                   _can_freeze(fallback, linked_edges, surface_projection=surface_projection),
+                                   _can_freeze(fallback, linked_edges, surface_projection=surface_projection,
+                                               exact_surface_point=_allows_exact_surface_point(link)),
                                    surface_projection, link.get('direction_mode', ''), missing_direction))
     return tuple(rows)
 
@@ -203,6 +211,13 @@ def _review_replacement(row, original, replacement, geometry, sketch):
         raise ValueError('Relink here requires a compatible edge, vertex, sketch curve, intersection group or supported planar face.')
     if any(replacement.get(field) != original[field] for field in ('id', 'operation', 'kind')):
         raise ValueError('The replacement must match the original projection type and identity.')
+    from UI.model.sketch_exact_orthographic import EXACT_ORTHOGRAPHIC_CONIC, ORTHOGRAPHIC_CONIC_SHADOW
+
+    from UI.model.sketch_spline_orthographic import EXACT_ORTHOGRAPHIC_SPLINE
+
+    if any(replacement.get(mode) != original.get(mode)
+           for mode in (EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, ORTHOGRAPHIC_CONIC_SHADOW)):
+        raise ValueError('Relink must keep the original orthographic projection mode.')
     last = restore_sketch_geometry(original['fallback'], sketch.plane, row.identifier)
     if (len(last.points) != len(geometry.points) or last.spatial != geometry.spatial
             or sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in last.edges) !=
@@ -217,6 +232,8 @@ def _review_replacement(row, original, replacement, geometry, sketch):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         if replacement.get('section_roles') != original.get('section_roles'):
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
+        if replacement.get('section_corner_roles') != original.get('section_corner_roles'):
+            raise ValueError('Relink must keep the original closest-point corner plateaus.')
         if replacement.get('section_ring') != original.get('section_ring'):
             raise ValueError('Relink must keep the original toroidal ring or minor rim.')
     if original['kind'] == 'face' and not row.surface_projection:
@@ -410,7 +427,8 @@ def _freeze_projection_records(graph, sketch_id, params, records):
         identifier, saved = link['id'], link['fallback']
         geometry = restore_sketch_geometry(saved, before.plane, identifier)
         if link['operation'] == 'project_surface' and not _can_freeze(
-                saved, _named_curves(before.linked_edges), surface_projection=True):
+                saved, _named_curves(before.linked_edges), surface_projection=True,
+                exact_surface_point=_allows_exact_surface_point(link)):
             raise ValueError('This surface projection has no supported exact cached model-space curve.')
         edges.extend((name, edge, geometry.spatial) for name, edge in geometry.edges)
         points.extend(geometry.points)

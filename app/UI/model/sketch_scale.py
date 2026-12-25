@@ -2,6 +2,7 @@
 import numpy as np
 
 from UI.model.sketch_fit_geometry import transform_fit_geometry
+from UI.model.sketch_polygon_constraint import POLYGON_DIAMETERS
 from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_drag import solve_sketch_transform
@@ -10,6 +11,7 @@ from UI.model.sketch_projection_curves import sketch_curve_name
 
 
 LENGTH_CONSTRAINTS = frozenset({
+    *POLYGON_DIAMETERS,
     'distance', 'horizontal_distance', 'vertical_distance',
     'radius', 'diameter', 'arc_radius', 'arc_diameter',
     'slot_width', 'slot_length', 'ellipse_axis_radius',

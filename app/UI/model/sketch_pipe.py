@@ -10,6 +10,19 @@ from UI.model.thin_tangent_chain import candidate_curves, resolve_tangent_plan
 PIPE_KIND = 'pipe'
 EMBEDDED_PIPE_ARCHIVE = 578
 EMBEDDED_PIPE_PATH = 'embedded_pipe_path'
+FIXED_SECTION_PIPE_ARCHIVE = 647
+FIXED_SECTION_PIPE_AXIS = 'fixed_section_pipe_axis'
+NATIVE_BEZIER_PIPE_ARCHIVE = 652
+NATIVE_BEZIER_PIPE_PATH = 'native_bezier_pipe_path'
+NATIVE_C1_PIPE_ARCHIVE = 653
+NATIVE_C1_PIPE_PATH = 'native_c1_spline_pipe_path'
+NATIVE_SPLINE_PIPE_KINDS = {NATIVE_BEZIER_PIPE_PATH: cad.GeomType.BEZIER, NATIVE_C1_PIPE_PATH: cad.GeomType.BSPLINE}
+NATIVE_SPLINE_PIPE_OPTIONS = frozenset({
+    'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', 'base_id', *NATIVE_SPLINE_PIPE_KINDS,
+})
+FIXED_SECTION_PIPE_OPTIONS = frozenset({
+    'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', FIXED_SECTION_PIPE_AXIS,
+})
 PIPE_OPERATIONS = ('new_body', 'join', 'cut', 'intersect')
 PIPE_SECTIONS = ('circular', 'square', 'triangular')
 PIPE_CURVE_TYPES = (cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE)
@@ -75,6 +88,60 @@ def section_pipe_paths(sketch_id, sketch, eligible):
             paths.append(members)
     return tuple(paths)
 
+
+
+def native_spline_pipe_mode(args):
+    chosen = tuple(key for key in NATIVE_SPLINE_PIPE_KINDS if key in args)
+    if len(chosen) > 1:
+        raise ValueError('A spline intersection Pipe needs Circular and New Body with one native curve kind.')
+    return chosen[0] if chosen else None
+
+
+def _certified_radius(edge):
+    from UI.model.bezier_pipe_certificate import certified_bezier_pipe_radius, certified_bspline_pipe_radius
+
+    if edge.geom_type == cad.GeomType.BEZIER:
+        return certified_bezier_pipe_radius(edge)
+    if edge.geom_type == cad.GeomType.BSPLINE:
+        return certified_bspline_pipe_radius(edge)
+    raise ValueError('Choose an open native Bézier or C1 B-spline intersection branch.')
+
+
+def native_spline_section_candidates(sketch_id, sketch, *, family=None):
+    """Expose complete live single-edge branches with a whole-path proof."""
+    families = NATIVE_SPLINE_PIPE_KINDS.values() if family is None else (family,)
+    sources = getattr(sketch, 'reference_section_curves', ())
+    unresolved = getattr(sketch, 'unresolved_section_curves', ())
+    eligible = {(sketch_id, 'derived:' + name): edge for name, edge in getattr(sketch, 'linked_edges', ())
+                if name in sources and name not in unresolved and edge.geom_type in families}
+    accepted = {}
+    for branch in section_pipe_paths(sketch_id, sketch, eligible):
+        if len(branch) != 1:
+            continue
+        ref, = branch
+        edge = eligible[ref]
+        try:
+            _certified_radius(edge)
+        except (ValueError, RuntimeError):
+            continue
+        accepted[ref] = edge
+    return accepted
+
+
+def native_bezier_section_candidates(sketch_id, sketch):
+    return native_spline_section_candidates(sketch_id, sketch, family=cad.GeomType.BEZIER)
+
+
+def _native_spline_edges(args, results, reverse, mode):
+    path = args['path']
+    sketch_id = pipe_path_source(path)
+    ref = tuple(path[0])
+    choices = native_spline_section_candidates(sketch_id, results.get(sketch_id),
+                                                family=NATIVE_SPLINE_PIPE_KINDS[mode])
+    edge = choices.get(ref)
+    if edge is None:
+        raise ValueError('Restore one complete live branch of the original spline kind for this Pipe.')
+    return [edge.reversed() if reverse else edge]
 
 
 def pipe_tangent_expansion(path, results, *, embedded_spatial=False):
@@ -171,7 +238,8 @@ def _regular_bend_radius(edge):
     return math.inf
 
 
-def build_pipe_on_edges(edges, *, section='circular', size=10., thickness=None, percent=100., section_axis=None):
+def build_pipe_on_edges(edges, *, section='circular', size=10., thickness=None, percent=100., section_axis=None,
+                        native_spline_kind=None):
     chosen = pipe_prefix(edges, percent)
     path_wire = cad.Wire(chosen, sequenced=True)
     start, tangent = chosen[0].position_at(0), chosen[0].tangent_at(0).normalized()
@@ -190,6 +258,12 @@ def build_pipe_on_edges(edges, *, section='circular', size=10., thickness=None, 
                    key=lambda v: round(abs(v.dot(tangent)), 10))
     frame = cad.Plane(start, x_dir=(axis - tangent * axis.dot(tangent)).normalized(), z_dir=tangent)
     outer, holes, radius = pipe_section(frame, section, size, thickness)
+    if native_spline_kind is not None:
+        if section != 'circular' or len(edges) != 1 or edges[0].geom_type != native_spline_kind:
+            raise ValueError('A spline intersection Pipe needs Circular and New Body with one native curve kind.')
+        # Certify the saved path, not just its selected percentage.
+        if _certified_radius(edges[0]) <= radius + _PATH_TOLERANCE:
+            raise ValueError('The Pipe diameter exceeds the safe bound along this spline branch.')
     if any(_regular_bend_radius(edge) <= radius + _PATH_TOLERANCE for edge in chosen):
         raise ValueError('The section is too large for the tightest bend.')
     _require_path_clearance(chosen, radius, path_wire.is_closed)
@@ -264,6 +338,15 @@ def is_embedded_pipe_path(path):
 
 def pipe_input_id(args):
     has_sketch, has_edge = 'path' in args, 'solid_path' in args
+    if (mode := native_spline_pipe_mode(args)) is not None:
+        if (args[mode] is not True or args.keys() - NATIVE_SPLINE_PIPE_OPTIONS
+                or not has_sketch or args.get('section', 'circular') != 'circular'
+                or args.get('operation', 'new_body') != 'new_body'):
+            raise ValueError('A spline intersection Pipe needs Circular and New Body with one native curve kind.')
+        sketch_id = pipe_path_source(args['path'])
+        if len(args['path']) != 1:
+            raise ValueError('Choose a single complete spline intersection branch.')
+        return sketch_id
     if EMBEDDED_PIPE_PATH in args and (args[EMBEDDED_PIPE_PATH] is not True
             or not has_sketch or not is_embedded_pipe_path(args['path'])):
         raise ValueError('An embedded Pipe path requires a saved native 3D sketch segment.')
@@ -287,6 +370,8 @@ def pipe_input_edges(args, results, body_names):
     reverse = args.get('reverse', False)
     if type(reverse) is not bool:
         raise ValueError('Choose a valid pipe direction.')
+    if (mode := native_spline_pipe_mode(args)) is not None:
+        return _native_spline_edges(args, results, reverse, mode)
     if 'path' in args:
         return pipe_path(args['path'],results,reverse=reverse,embedded_spatial=args.get(EMBEDDED_PIPE_PATH,False))
     edge, start, _ = resolve_path_frame(args['solid_path'], results, body_names, extended=True)
@@ -299,7 +384,34 @@ def pipe_input_edges(args, results, body_names):
     return [edge.reversed() if reverse else edge]
 
 
+def _fixed_section_axis(args, edges, results):
+    """Only a live complete native round branch may carry a world section axis."""
+    axis = args[FIXED_SECTION_PIPE_AXIS]
+    if (args.keys() - FIXED_SECTION_PIPE_OPTIONS or args.get('operation', 'new_body') != 'new_body'
+            or args.get('section', 'circular') != 'circular'
+            or not isinstance(axis, list) or len(axis) != 3
+            or any(type(value) not in (int, float) or not -1. <= value <= 1. for value in axis)
+            or abs(math.hypot(*axis) - 1.) > 1.e-10
+            or not edges or any(edge.geom_type not in (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE) for edge in edges)):
+        raise ValueError('A fixed Pipe section axis requires a circular New Body on a complete live conic section.')
+    path = args.get('path')
+    identity = pipe_path_source(path)
+    sketch = results[identity]
+    choices = {(identity, f'derived:{name}') for name, _ in sketch.linked_edges
+               if name not in sketch.unresolved_section_curves}
+    if not any(path == [list(ref) for ref in branch] for branch in section_pipe_paths(identity, sketch, choices)):
+        raise ValueError('Restore the original complete live conic section for this Pipe.')
+    return cad.Vector(*axis)
+
+
+
 def pipe_section_axis(args, edges, results, all_body_names):
+    if native_spline_pipe_mode(args) is not None:
+        # A circular sweep's seam uses stable world axes, not a frame
+        # on the independently movable sketch that receives the curve.
+        return None
+    if FIXED_SECTION_PIPE_AXIS in args:
+        return _fixed_section_axis(args, edges, results)
     if 'path' in args:
         return results[args['path'][0][0]].plane.z_dir
     edge = edges[0]
@@ -319,6 +431,7 @@ def pipe_tool(args,results,number,all_body_names):
     edges = pipe_input_edges(args, results, all_body_names)
     return build_pipe_on_edges(
         edges, section_axis=pipe_section_axis(args, edges, results, all_body_names),
+        native_spline_kind=NATIVE_SPLINE_PIPE_KINDS.get(native_spline_pipe_mode(args)),
         section=args.get('section', 'circular'),
         size=number(args.get('size', 10.)),
         thickness=number(args['thickness']) if 'thickness' in args else None,

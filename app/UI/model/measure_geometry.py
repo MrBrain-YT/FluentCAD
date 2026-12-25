@@ -5,6 +5,9 @@ import math
 
 import build123d as cad
 
+from UI.model.mass_properties import reported_solid_volume
+from UI.model.surface_reporting import reported_edge_length, reported_face_area, reported_face_loop_length
+
 
 @dataclass(frozen=True)
 class GeometryQuantity:
@@ -33,15 +36,15 @@ def geometry_quantities(shape):
         point = tuple(shape.center())
         return tuple(GeometryQuantity(axis, float(value), 'length') for axis, value in zip('XYZ', point))
     if isinstance(shape, cad.Edge):
-        rows = [GeometryQuantity('length', float(shape.length), 'length')]
+        rows = [GeometryQuantity('length', reported_edge_length(shape), 'length')]
         if shape.geom_type == cad.GeomType.CIRCLE:
             radius = float(shape.radius)
             rows.extend([GeometryQuantity('radius', radius, 'length'),
                          GeometryQuantity('diameter', radius * 2, 'length')])
         return tuple(rows)
     if isinstance(shape, cad.Face):
-        rows = [GeometryQuantity('area', float(shape.area), 'area'),
-                GeometryQuantity('loop_length', sum(float(wire.length) for wire in shape.wires()), 'length')]
+        rows = [GeometryQuantity('area', reported_face_area(shape), 'area'),
+                GeometryQuantity('loop_length', reported_face_loop_length(shape), 'length')]
         if shape.geom_type == cad.GeomType.CYLINDER:
             radius = float(shape.radius)
             rows.extend([GeometryQuantity('radius', radius, 'length'),
@@ -50,8 +53,8 @@ def geometry_quantities(shape):
     solids = list(shape.solids()) if hasattr(shape, 'solids') else ()
     if solids:
         bounds = shape.bounding_box().size
-        rows = [GeometryQuantity('volume', float(shape.volume), 'volume'),
-                GeometryQuantity('area', float(shape.area), 'area')]
+        rows = [GeometryQuantity('volume', math.fsum(reported_solid_volume(body) for body in solids), 'volume'),
+                GeometryQuantity('area', math.fsum(reported_face_area(face) for face in shape.faces()), 'area')]
         rows.extend(GeometryQuantity(f'size_{axis}', float(value), 'length')
                     for axis, value in zip('xyz', tuple(bounds)))
         return tuple(rows)

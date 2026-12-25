@@ -167,8 +167,21 @@ class SketchLinkSession:
                 results = [make_reviewed_face_replacement(original, self.source_id, self.shape, index,
                                                               graph.body_names.get(self.source_id), sketch.plane)]
             else:
+                from UI.model.sketch_exact_orthographic import EXACT_ORTHOGRAPHIC_CONIC, ORTHOGRAPHIC_CONIC_SHADOW
+
+                from UI.model.sketch_spline_orthographic import EXACT_ORTHOGRAPHIC_SPLINE
+
+                exact_conic = exact_spline = conic_shadow = None
+                if self.repair_lost:
+                    feature = graph.feature_step(manager.history_edit_id)
+                    original = next(link for link in feature.parameters['links'] if link['id'] == self.replace_id)
+                    exact_conic = original.get(EXACT_ORTHOGRAPHIC_CONIC) is True
+                    exact_spline = original.get(EXACT_ORTHOGRAPHIC_SPLINE) is True
+                    conic_shadow = original.get(ORTHOGRAPHIC_CONIC_SHADOW) is True
                 results = [make_sketch_link(self.command, self.kind, self.source_id, self.shape, index,
-                                            graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id)
+                                            graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id,
+                                            exact_conic=exact_conic, exact_spline=exact_spline,
+                                            conic_shadow=conic_shadow)
                            for index in indices]
             self.links = [link for link, _ in results]
             self.projected_geometry = tuple(geometry for _, geometry in results)

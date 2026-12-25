@@ -332,6 +332,83 @@ class NativeSketchDimensionTest(TestCase):
         self.assertIs(projection.dimensions[0][0], angle)
         self.assertIs(self.manager.history_dimension_text[1], other_label)
 
+    def test_native_unplaced_angle_stays_on_screen_during_lower_left_pointer_motion(self):
+        self.finish_test()
+        plane = Feature.create('Preview plane', 'datum_plane', {})
+        sketch = Feature.create('Unplaced angle', 'planar_sketch', {
+            'points': {'a': [-7., 0.], 'b': [0., 0.], 'c': [0., -6.], 'e': [5., 3.]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']},
+                         {'type': 'line', 'points': ['b', 'c']},
+                         {'type': 'circle', 'center': 'e', 'radius': 1.5}],
+            'constraints': [
+                {'kind': 'diameter', 'entities': [['e', '@circle:2']],
+                 'value': 3., 'placement': [5., 5.]},
+            ],
+        }, plane.id)
+        self.load_sketch(FeatureGraph([plane, sketch]), sketch)
+        self.manager.snap_to_grid = self.manager.snap_to_points = False
+        before = self.manager.history_edit_graph.to_data()
+
+        def move(point):
+            world = self.manager.get_global_pos_in_sketch(point)
+            self.move_mouse(QtCore.QPoint(*map(round, viewport_position(self.plotter, world))))
+
+        def click(point):
+            move(point)
+            self.pointer.button(True)
+            QtTest.QTest.qWait(20)
+            self.pointer.button(False)
+            QtTest.QTest.qWait(55)
+            self.assertEqual(self.app.mouseButtons(), QtCore.Qt.NoButton)
+
+        self.view.command_actions['dimension_angle'].trigger()
+        session = self.manager.sketch_modifier
+        self.assertIsNotNone(session)
+        click((-3.9, 0.))
+        click((0., -3.4))
+        self.assertEqual(session.pending['kind'], 'angle')
+        move((-3.8, -2.))
+        preview = session.dimension_actors
+        neighbor = self.manager.history_dimension_text[0]
+        line, label = preview.actors
+        renderer = self.plotter.renderer
+        frames = []
+
+        def observe(_renderer, _event):
+            frames.append((bool(renderer.HasViewProp(line) and line.GetVisibility()),
+                           bool(renderer.HasViewProp(label) and label.GetVisibility()),
+                           bool(renderer.HasViewProp(neighbor) and neighbor.GetVisibility())))
+
+        observer = renderer.AddObserver('EndEvent', observe)
+        try:
+            anchors = []
+            for point in ((-2.8, -1.6), (-3.6, -2.4), (-4.2, -2.8),
+                          (-5.1, -3.2), (-4.1, -2.7), (-3.5, -2.2)):
+                drawn = len(frames)
+                move(point)
+                self.assertGreater(len(frames), drawn, point)
+                self.assertIs(session.dimension_actors, preview)
+                self.assertIs(self.manager.history_dimension_text[0], neighbor)
+                self.assertEqual(self.manager.history_edit_graph.to_data(), before)
+                x, y = self.manager.get_local_pos_in_sketch(preview.label[0])
+                self.assertLess(x, 0.)
+                self.assertLess(y, 0.)
+                self.assertAlmostEqual(x, y, places=7)
+                self.assertIn('90', label.GetInput())
+                anchors.append((round(x, 4), round(y, 4)))
+            self.assertGreaterEqual(len(set(anchors)), 5)
+            self.assertTrue(all(frame == (True, True, True) for frame in frames), frames)
+        finally:
+            renderer.RemoveObserver(observer)
+
+        click((-4., -2.5))
+        self.assertTrue(self.editor.active)
+        self.assertTrue(self.manager.history_dimension_text[0].GetVisibility())
+        QtTest.QTest.keyClick(self.editor.field, QtCore.Qt.Key_Escape)
+        self.assertFalse(self.editor.active)
+        self.assertTrue(self.manager.history_dimension_text[0].GetVisibility())
+        self.assertEqual(self.manager.history_edit_graph.to_data(), before)
+
     def test_native_angle_drag_keeps_the_readout_on_the_bisector_not_under_the_pointer(self):
         self.finish_test()
         plane = Feature.create('Native angle support','datum_plane',{})

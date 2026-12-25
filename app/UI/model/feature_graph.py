@@ -2267,7 +2267,12 @@ class FeatureGraph:
                                 if 'fallback' not in link:
                                     raise
                                 geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
-                                if not geometry.spatial or geometry.points or not geometry.edges:
+                                from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
+
+                                point_mode = link['direction_mode'] in TILTED_CONE_CORNER_POINT_MODES
+                                valid_cache = (not geometry.edges and len(geometry.points) == 1 if point_mode
+                                               else bool(geometry.edges) and not geometry.points)
+                                if not geometry.spatial or not valid_cache:
                                     raise ValueError('Invalid saved surface projection geometry.') from exc
                                 if link['direction_mode'] in SECTION_GROUP_MODES:
                                     from UI.model.sketch_intersection_groups import verify_cached_section

@@ -21,11 +21,24 @@ def _precision_constraints(tool, entity, entity_index, points):
         from UI.model.sketch_polygon_constraint import polygon_constraint
         names = entity['points']
         result = [polygon_constraint(zip(names, names[1:]), points)]
+        if kind == 'edge_polygon':
+            # These are the two authored edge endpoints, not the solver's
+            # canonical first side (which can change with point names).
+            station = entered.get(1, {})
+            edge = names[:2]
+            if 'Length' in station:
+                result.append({'kind': 'distance', 'entities': edge, 'value': station['Length']})
+            if 'Angle' in station:
+                result.append({'kind': 'line_angle', 'entities': [edge], 'value': station['Angle']})
+            return result
         label = POLYGON_DIAMETER_FIELDS.get(kind)
         station = entered.get(1, {})
         count = len(names) - 1
-        if count % 2 or label not in station:
+        if label not in station:
             return result
+        if count % 2:
+            dimension = 'polygon_circumdiameter' if kind == 'polygon' else 'polygon_inscribed_diameter'
+            return [*result, {'kind': dimension, 'entities': [names[:-1]], 'value': station[label]}]
         opposite = count // 2
         if kind == 'polygon':
             diameter = {'kind': 'distance', 'entities': [names[0], names[opposite]]}

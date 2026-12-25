@@ -9,6 +9,7 @@ from UI.main.history_shortcut_context import draft_history_sequences, route_focu
 from UI.model.base_feature import BASE_FEATURE, BaseFeatureDraft, finalize_base_feature
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.placed_primitive import PRIMITIVE_NAMES
 
 
 class BaseFeatureDialog(QtWidgets.QDialog):
@@ -131,8 +132,8 @@ class BaseFeatureDialog(QtWidgets.QDialog):
         tr = self.translate
         form = self._tab('Add Body')
         self.primitive = QtWidgets.QComboBox()
-        for label, key in (('Box', 'box'), ('Cylinder', 'cylinder'), ('Sphere', 'sphere')):
-            self.primitive.addItem(tr(label), key)
+        for key in ('box', 'cylinder', 'sphere'):
+            self.primitive.addItem(tr(PRIMITIVE_NAMES[key]), key)
         form.addRow(tr('Shape'), self.primitive)
         self.sizes = self._vector(form, ('Length', 'Width', 'Height'), 10., positive=True)
         self.centers = self._vector(form, ('Center X', 'Center Y', 'Center Z'))

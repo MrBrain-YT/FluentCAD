@@ -53,6 +53,10 @@ class SketchStationLawMismatch(ValueError):
     """The historical shared parameter recipe cannot pair these stations."""
 
 
+class SketchStationAdvanceError(ValueError):
+    """The source cannot parameterize the legacy section by monotone station."""
+
+
 class SketchNativeChartRequired(ValueError):
     """The original native U parameter cannot be replaced by linear world station."""
 
@@ -114,7 +118,7 @@ def _read_source(edge, origin, normal, axis, *, chart=None):
         product = bernstein_product(weights, (station[0], station[-1]))
         denominator = _elevate(weights[:, None], len(weights)+1)[:, 0]
         if abs(delta) <= _MIN_STATION_RUN:
-            raise ValueError('Each curve must advance along the common sketch station axis.')
+            raise SketchStationAdvanceError('Each curve must advance along the common sketch station axis.')
         affine = np.max(np.abs(numerator-product)/denominator) <= _TOL
         if not affine:
             ascending = poles if delta > 0. else poles[::-1]
@@ -123,7 +127,7 @@ def _read_source(edge, origin, normal, axis, *, chart=None):
             try:
                 certify_monotone_projection((witness,), cad.Vector(0,0,0), cad.Vector(*axis))
             except ValueError as exc:
-                raise ValueError('A shared sketch station law must advance strictly without turning back.') from exc
+                raise SketchStationAdvanceError('A shared sketch station law must advance strictly without turning back.') from exc
         planar = poles @ normal
         if np.max(np.abs(planar-planar[0])) > _TOL:
             raise ValueError('Each curve must remain in its own sketch plane.')
@@ -135,7 +139,7 @@ def _read_source(edge, origin, normal, axis, *, chart=None):
             result.append(_StationSpan(float(station[-1]), float(station[0]), controls[::-1], affine,
                                        native_u[::-1] if native_u is not None else None))
     if len(set(directions)) != 1:
-        raise ValueError('The source curve reverses along the common sketch station axis.')
+        raise SketchStationAdvanceError('The source curve reverses along the common sketch station axis.')
     ordered = result if directions[0] else result[::-1]
     for prior, following in zip(ordered, ordered[1:]):
         endpoint = _points(prior.controls)[-1]

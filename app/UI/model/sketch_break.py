@@ -9,8 +9,17 @@ from UI.model.feature_graph import FeatureGraph, sketch_profile_index
 from UI.model.sketch_dimensions import LINEAR
 from UI.model.sketch_projection_curves import sketch_curve_name
 from UI.model.profiles import indexed_sketch_edges
-from UI.model.sketch_break_ellipse import break_ellipse_at_points, ellipse_break_parameter
+from UI.model.sketch_break_circle import break_circle_at_points, circle_break_parameter, supports_circle_break
+from UI.model.sketch_break_ellipse import (
+    break_ellipse_at_points, closed_ellipse_break_parameter, ellipse_break_parameter, supports_closed_ellipse_break,
+)
 from UI.model.sketch_break_spline import SPLINE_BREAK_TYPES, break_spline_at_points, break_spline_segment, spline_break_parameter
+from UI.model.sketch_break_periodic_control import (
+    break_periodic_control_at_points, periodic_control_break_parameter, supports_periodic_control_break,
+)
+from UI.model.sketch_break_periodic_fit import (
+    break_periodic_fit_at_points, periodic_fit_break_parameter, supports_periodic_fit_break,
+)
 
 
 def _arc_source(sketch, index, segment):
@@ -45,6 +54,8 @@ def break_intersections(sketch, index, segment, edge, boundaries):
     """Isolated finite intersections on a native Break target, in sketch coordinates."""
     tolerance = BREAK_INTERSECTION_TOLERANCE
     local = sketch.plane.to_local_coords(edge)
+    cyclic = (supports_circle_break(sketch, index, segment) or supports_closed_ellipse_break(sketch, index, segment)
+              or supports_periodic_fit_break(sketch, index, segment) or supports_periodic_control_break(sketch, index, segment))
     points = []
     for boundary in boundaries:
         if boundary.geom_type not in BREAK_INTERSECTION_TYPES:
@@ -67,6 +78,12 @@ def break_intersections(sketch, index, segment, edge, boundaries):
             if local.distance_to(hit) > tolerance or other.distance_to(hit) > tolerance:
                 continue
             try:
+                if cyclic:
+                    # A tangent contact does not bind a cyclic split.
+                    along = local.tangent_at(local.param_at_point(vertex)).normalized()
+                    tangent = other.tangent_at(other.param_at_point(vertex)).normalized()
+                    if along.cross(tangent).length <= tolerance:
+                        continue
                 point = split_point(sketch, index, segment, (vertex.X, vertex.Y), edge=edge)
             except (ValueError, RuntimeError):
                 continue
@@ -80,10 +97,17 @@ def split_point(sketch, index, segment, target, *, edge=None):
     if not (type(index) is int and 0 <= index < len(sketch.entities)):
         raise ValueError('Choose a native straight segment or arc.')
     entity = sketch.entities[index]
+    if entity['type'] == 'circle':
+        return circle_break_parameter(sketch, index, segment, target, edge=edge)[1]
+    if supports_periodic_control_break(sketch, index, segment):
+        return periodic_control_break_parameter(sketch, index, segment, target, edge=edge)[1]
+    if supports_periodic_fit_break(sketch, index, segment):
+        return periodic_fit_break_parameter(sketch, index, segment, target, edge=edge)[1]
     if entity['type'] in SPLINE_BREAK_TYPES:
         return spline_break_parameter(sketch, index, segment, target, edge=edge)[1]
     if entity['type'] == 'ellipse':
-        return ellipse_break_parameter(sketch, index, segment, target, edge=edge)[1]
+        parameter = closed_ellipse_break_parameter if supports_closed_ellipse_break(sketch, index, segment) else ellipse_break_parameter
+        return parameter(sketch, index, segment, target, edge=edge)[1]
     if entity['type'] == 'arc':
         # Hover can reuse the actual picked OCC edge instead of rebuilding it.
         edge = _arc_source(sketch, index, segment) if edge is None else edge
@@ -127,6 +151,12 @@ def break_sketch_at_points(graph, sketch_id, index, targets):
     """Build the complete candidate before publishing any scene or history change."""
     before = graph.results[sketch_id]
     kind = before.entities[index]['type']
+    if kind == 'circle':
+        return break_circle_at_points(graph, sketch_id, index, targets)
+    if kind == 'periodic_nurbs':
+        return break_periodic_control_at_points(graph, sketch_id, index, targets)
+    if kind == 'fit_spline' and before.entities[index].get('fit_closed'):
+        return break_periodic_fit_at_points(graph, sketch_id, index, targets)
     if kind in SPLINE_BREAK_TYPES:
         return break_spline_at_points(graph, sketch_id, index, targets)
     if kind == 'ellipse':
@@ -200,6 +230,12 @@ def break_sketch_segment(graph, sketch_id, index, segment, target):
     before = graph.results[sketch_id]
     if type(index) is int and 0 <= index < len(before.entities):
         kind = before.entities[index]['type']
+        if kind == 'circle':
+            raise ValueError('Break a complete circle at two bounding intersections.')
+        if kind == 'periodic_nurbs':
+            raise ValueError('Break a periodic control spline at two bounding intersections.')
+        if kind == 'fit_spline' and before.entities[index].get('fit_closed'):
+            raise ValueError('Break a periodic fit spline at two bounding intersections.')
         if kind in SPLINE_BREAK_TYPES:
             return break_spline_segment(graph, sketch_id, index, segment, target)
         if kind == 'ellipse':
@@ -280,13 +316,14 @@ def break_sketch_segment(graph, sketch_id, index, segment, target):
     return _finalize_break(graph, sketch_id, features, step, before, middle, point, verify=verify)
 
 
-def _finalize_break(graph, sketch_id, features, step, before, middle, point, *, removed_points=(), verify=None):
+def _finalize_break(graph, sketch_id, features, step, before, middle, point, *, removed_points=(),
+                    removed_radii=(), verify=None):
     local = FeatureGraph(features[:step + 1], graph.parameters, previous=graph)
     after = local.results[sketch_id]
     if (any(np.linalg.norm(pos - after.constraint_status.points[name]) > 1e-6
             for name, pos in before.constraint_status.points.items() if name not in removed_points)
             or any(abs(radius - after.constraint_status.radii[name]) > 1e-6
-                   for name, radius in before.constraint_status.radii.items())
+                   for name, radius in before.constraint_status.radii.items() if name not in removed_radii)
             or np.linalg.norm(after.constraint_status.points[middle] - point) > 1e-6):
         raise ValueError('Break would move existing or newly split sketch geometry.')
     if verify is not None:

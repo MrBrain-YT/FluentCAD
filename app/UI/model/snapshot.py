@@ -134,6 +134,17 @@ from UI.model.sketch_annulus_closest import PLANAR_ANNULUS_CLOSEST, PLANAR_ANNUL
 from UI.model.sketch_surface_intersections import FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_KINDS, GENERATED_SECTION_ARCHIVE, GENERATED_SECTION_KINDS
 from UI.model.project_to_surface import FREEFORM_SECTION_MODES, GENERATED_SECTION_MODES
 
+from UI.model.sketch_tilted_ellipse_cylinder import (
+    TILTED_ELLIPSE_CYLINDER_ARCHIVE, TILTED_ELLIPSE_CYLINDER_CLOSEST,
+    TILTED_ELLIPSE_CYLINDER_SECTOR_ARCHIVE, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST,
+    TILTED_ELLIPSE_SECTOR_SIDE_ARCHIVE, TILTED_ELLIPSE_SECTOR_SIDE_CLOSEST,
+    TILTED_ELLIPSE_SECTOR_BOTH_SIDES_ARCHIVE, TILTED_ELLIPSE_SECTOR_BOTH_SIDES_CLOSEST,
+    TILTED_ELLIPSE_CYLINDER_RIMS_ARCHIVE, TILTED_ELLIPSE_CYLINDER_RIMS_CLOSEST,
+    TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_ARCHIVE, TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_CLOSEST,
+    TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_ARCHIVE, TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_CLOSEST,
+    TILTED_ELLIPSE_SECTOR_CORNERS_ARCHIVE, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST,
+    TILTED_ELLIPSE_SINGLE_RIM_ARCHIVE, TILTED_ELLIPSE_SINGLE_RIM_MODES,
+)
 from UI.model.sketch_ellipse_cylinder_closest import (
     ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, ELLIPTICAL_CLOSEST_ARCHIVE, ELLIPTICAL_CYLINDER_CLOSEST,
     CONIC_CYLINDER_COVERAGE_ARCHIVE, FULL_CONIC_CYLINDER_COVERAGE_MODES,
@@ -816,6 +827,18 @@ def _uses_adjacent_angular_label(manifest):
                if isinstance(row, dict))
 
 
+from UI.model.sketch_polygon_constraint import ODD_POLYGON_DIAMETER_ARCHIVE, POLYGON_DIAMETERS
+
+
+def _uses_odd_polygon_diameter(manifest):
+    for args in _feature_records(manifest, 'planar_sketch'):
+        rows = args.get('constraints')
+        if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get('kind'), str)
+                                          and row['kind'] in POLYGON_DIAMETERS for row in rows):
+            return True
+    return False
+
+
 def _uses_radial_reference_display(manifest):
     for args in _feature_records(manifest, 'planar_sketch'):
         rows = args.get('constraints')
@@ -1044,6 +1067,14 @@ from UI.model.exact_spline_plane_section import (
     EXACT_SPLINE_REGION_PAIR_MODES,
 )
 from UI.model.exact_spline_section_openings import EXACT_OPENED_CURTAIN_ARCHIVE, EXACT_OPENED_CURTAIN_MODES
+from UI.model.exact_spline_line_sketch_section import (
+    EXACT_SPLINE_LINE_SKETCH_ARCHIVE, EXACT_SPLINE_LINE_SKETCH_SECTION,
+    EXACT_SPLINE_LINE_RAIL_ARCHIVE, EXACT_SPLINE_LINE_RAIL_SECTION,
+)
+from UI.model.exact_closed_conic_sketch_section import (
+    EXACT_CLOSED_CONIC_SKETCH_ARCHIVE, EXACT_CLOSED_CONIC_SKETCH_SECTION,
+    EXACT_CLOSED_CONIC_RAIL_ARCHIVE, EXACT_CLOSED_CONIC_RAIL_SECTION,
+)
 from UI.model.exact_spline_spline_section import (
     EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_SECTION_ARCHIVE,
     EXACT_SPLINE_SPLINE_V_SECTION, EXACT_SPLINE_SPLINE_V_ARCHIVE,
@@ -1058,6 +1089,18 @@ from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_ARCHIVE, TOROID
 from UI.model.sketch_conic_torus_rim import (
     TORUS_CONIC_RIM_ARCHIVE, TORUS_FULL_RIM_MODES, TORUS_SECTOR_RIM_ARCHIVE, TORUS_SECTOR_RIM_MODES,
 )
+from UI.model.sketch_tilted_ellipse_cone import (
+    TILTED_CLOSED_ELLIPSE_CONE_ARCHIVE, TILTED_CLOSED_ELLIPSE_CONE_CLOSEST,
+    TILTED_ELLIPSE_CONE_MIXED, TILTED_ELLIPSE_CONE_MIXED_ARCHIVE, TILTED_CLOSED_ELLIPSE_CONE_MIXED,
+    TILTED_ELLIPSE_CONE_SECTOR_ARCHIVE, TILTED_ELLIPSE_CONE_SECTOR_MODES,
+    TILTED_ELLIPSE_CONE_SECTOR_SIDES, TILTED_ELLIPSE_CONE_SECTOR_SIDES_ARCHIVE,
+    TILTED_ELLIPSE_CONE_SECTOR_CORNERS, TILTED_ELLIPSE_CONE_SECTOR_CORNERS_ARCHIVE,
+    TILTED_ELLIPSE_CONE_SINGLE_SIDE_ARCHIVE, TILTED_ELLIPSE_CONE_SINGLE_SIDE_MODES,
+    TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNERS_ARCHIVE, TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES,
+    TILTED_ELLIPSE_CONE_SECTOR_CLIPPED, TILTED_ELLIPSE_CONE_SECTOR_CLIPPED_ARCHIVE,
+    TILTED_CONE_CORNER_POINT_ARCHIVE, TILTED_CONE_CORNER_POINT_MODES,
+    TILTED_ELLIPSE_CONE_ARCHIVE, TILTED_ELLIPSE_CONE_CLOSEST, TILTED_ELLIPSE_CONE_RIM_ARCHIVE, TILTED_ELLIPSE_CONE_RIM_MODES,
+)
 from UI.model.sketch_conic_cone_rim import (
     CONE_CONIC_RIM_ARCHIVE, CONE_FULL_RIM_MODES, CONE_SECTOR_RIM_ARCHIVE, CONE_SECTOR_RIM_MODES,
 )
@@ -1068,6 +1111,14 @@ from UI.model.sketch_conic_sphere_band import (
 )
 from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_ARCHIVE, CONIC_SPHERE_SECTOR_CLOSEST
 from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_ARCHIVE, CENTRAL_CONIC_SPHERE_CLOSEST
+from UI.model.sketch_central_spline_sphere import (
+    CENTRAL_SPLINE_SPHERE_ARCHIVE, CENTRAL_SPLINE_SPHERE_CLOSEST,
+    CENTRAL_SPLINE_SPHERE_TRIM_ARCHIVE, CENTRAL_SPLINE_SPHERE_TRIM_CLOSEST,
+    CENTRAL_SPLINE_SPHERE_RIM_ARCHIVE, CENTRAL_SPLINE_SPHERE_FULL_RIM_MODES,
+    CENTRAL_SPLINE_SPHERE_SECTOR_RIM_ARCHIVE, CENTRAL_SPLINE_SPHERE_SECTOR_RIM_MODES,
+    CENTRAL_SPLINE_SPHERE_MIXED_ARCHIVE, CENTRAL_SPLINE_SPHERE_MIXED,
+    CENTRAL_SPLINE_SPHERE_SECTOR_MIXED_ARCHIVE, CENTRAL_SPLINE_SPHERE_SECTOR_MIXED,
+)
 from UI.model.exact_conic_rail_section import CONIC_RAIL_ARCHIVE, CONIC_RAIL_SECTION
 from UI.model.exact_inclined_torus_section import INCLINED_TORUS_ARCHIVE, INCLINED_TORUS_SECTION
 from UI.model.exact_open_cone_section import OPEN_CONE_ARCHIVE, OPEN_CONE_SECTION
@@ -1100,6 +1151,26 @@ _PROJECTION_ARCHIVE_MODES = (
     (ROUND_PATCH_PROJECTION_VERSION, NEW_ROUND_PATCH_ARCHIVE_MODES),
     (ELLIPTICAL_CLOSEST_ARCHIVE, (ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST)),
     (CONIC_CYLINDER_COVERAGE_ARCHIVE, FULL_CONIC_CYLINDER_COVERAGE_MODES),
+    (TILTED_ELLIPSE_CYLINDER_ARCHIVE, (TILTED_ELLIPSE_CYLINDER_CLOSEST,)),
+    (TILTED_ELLIPSE_CYLINDER_SECTOR_ARCHIVE, (TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST,)),
+    (TILTED_ELLIPSE_SECTOR_SIDE_ARCHIVE, (TILTED_ELLIPSE_SECTOR_SIDE_CLOSEST,)),
+    (TILTED_ELLIPSE_SECTOR_BOTH_SIDES_ARCHIVE, (TILTED_ELLIPSE_SECTOR_BOTH_SIDES_CLOSEST,)),
+    (TILTED_ELLIPSE_CYLINDER_RIMS_ARCHIVE, (TILTED_ELLIPSE_CYLINDER_RIMS_CLOSEST,)),
+    (TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_ARCHIVE, (TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_CLOSEST,)),
+    (TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_ARCHIVE, (TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_CLOSEST,)),
+    (TILTED_ELLIPSE_SECTOR_CORNERS_ARCHIVE, (TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST,)),
+    (TILTED_ELLIPSE_CONE_ARCHIVE, (TILTED_ELLIPSE_CONE_CLOSEST,)),
+    (TILTED_CLOSED_ELLIPSE_CONE_ARCHIVE, (TILTED_CLOSED_ELLIPSE_CONE_CLOSEST,)),
+    (TILTED_ELLIPSE_CONE_RIM_ARCHIVE, TILTED_ELLIPSE_CONE_RIM_MODES),
+    (TILTED_ELLIPSE_CONE_MIXED_ARCHIVE, (TILTED_ELLIPSE_CONE_MIXED, TILTED_CLOSED_ELLIPSE_CONE_MIXED)),
+    (TILTED_ELLIPSE_CONE_SECTOR_ARCHIVE, TILTED_ELLIPSE_CONE_SECTOR_MODES),
+    (TILTED_ELLIPSE_CONE_SECTOR_SIDES_ARCHIVE, (TILTED_ELLIPSE_CONE_SECTOR_SIDES,)),
+    (TILTED_ELLIPSE_CONE_SECTOR_CORNERS_ARCHIVE, (TILTED_ELLIPSE_CONE_SECTOR_CORNERS,)),
+    (TILTED_ELLIPSE_CONE_SINGLE_SIDE_ARCHIVE, TILTED_ELLIPSE_CONE_SINGLE_SIDE_MODES),
+    (TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNERS_ARCHIVE, TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES),
+    (TILTED_ELLIPSE_CONE_SECTOR_CLIPPED_ARCHIVE, (TILTED_ELLIPSE_CONE_SECTOR_CLIPPED,)),
+    (TILTED_CONE_CORNER_POINT_ARCHIVE, TILTED_CONE_CORNER_POINT_MODES),
+    (TILTED_ELLIPSE_SINGLE_RIM_ARCHIVE, TILTED_ELLIPSE_SINGLE_RIM_MODES),
     (CONIC_SECTOR_COVERAGE_ARCHIVE, CONIC_SECTOR_COVERAGE_MODES),
     (FREEFORM_SECTION_ARCHIVE, FREEFORM_SECTION_MODES),
     (GENERATED_SECTION_ARCHIVE, GENERATED_SECTION_MODES),
@@ -1142,6 +1213,10 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_AFFINE_SKETCH_SECTION_ARCHIVE, (EXACT_AFFINE_SKETCH_SECTION,)),
     (EXACT_COMPOSED_SKETCH_SECTION_ARCHIVE, (EXACT_COMPOSED_SKETCH_SECTION,)),
     (EXACT_REDUCED_SKETCH_SECTION_ARCHIVE, (EXACT_REDUCED_SKETCH_SECTION,)),
+    (EXACT_CLOSED_CONIC_SKETCH_ARCHIVE, (EXACT_CLOSED_CONIC_SKETCH_SECTION,)),
+    (EXACT_CLOSED_CONIC_RAIL_ARCHIVE, (EXACT_CLOSED_CONIC_RAIL_SECTION,)),
+    (EXACT_SPLINE_LINE_SKETCH_ARCHIVE, (EXACT_SPLINE_LINE_SKETCH_SECTION,)),
+    (EXACT_SPLINE_LINE_RAIL_ARCHIVE, (EXACT_SPLINE_LINE_RAIL_SECTION,)),
     (EXACT_EXTRUDED_FACE_SECTION_ARCHIVE, (EXACT_EXTRUDED_FACE_SECTION,)),
     (EXACT_COMPOSED_EXTRUDED_SECTION_ARCHIVE, (EXACT_COMPOSED_EXTRUDED_SECTION,)),
     (EXACT_NATIVE_CHART_EXTRUDED_ARCHIVE, (EXACT_NATIVE_CHART_EXTRUDED_SECTION,)),
@@ -1161,6 +1236,12 @@ _PROJECTION_ARCHIVE_MODES = (
     (INCLINED_TORUS_ARCHIVE, (INCLINED_TORUS_SECTION,)),
     (CONIC_RAIL_ARCHIVE, (CONIC_RAIL_SECTION,)),
     (CENTRAL_CONIC_SPHERE_ARCHIVE, (CENTRAL_CONIC_SPHERE_CLOSEST,)),
+    (CENTRAL_SPLINE_SPHERE_ARCHIVE, (CENTRAL_SPLINE_SPHERE_CLOSEST,)),
+    (CENTRAL_SPLINE_SPHERE_TRIM_ARCHIVE, (CENTRAL_SPLINE_SPHERE_TRIM_CLOSEST,)),
+    (CENTRAL_SPLINE_SPHERE_RIM_ARCHIVE, CENTRAL_SPLINE_SPHERE_FULL_RIM_MODES),
+    (CENTRAL_SPLINE_SPHERE_SECTOR_RIM_ARCHIVE, CENTRAL_SPLINE_SPHERE_SECTOR_RIM_MODES),
+    (CENTRAL_SPLINE_SPHERE_MIXED_ARCHIVE, (CENTRAL_SPLINE_SPHERE_MIXED,)),
+    (CENTRAL_SPLINE_SPHERE_SECTOR_MIXED_ARCHIVE, (CENTRAL_SPLINE_SPHERE_SECTOR_MIXED,)),
     (CONIC_SPHERE_SECTOR_ARCHIVE, (CONIC_SPHERE_SECTOR_CLOSEST,)),
     (CONIC_SPHERE_BAND_ARCHIVE, (CONIC_SPHERE_BAND_CLOSEST,)),
     (SPHERE_CONIC_RIM_COVERAGE_ARCHIVE, SPHERE_FULL_RIM_COVERAGE_MODES),
@@ -1260,7 +1341,10 @@ def _round_face_relink_present(manifest, key, *, multiple=False):
                for args in _feature_records(manifest,'planar_sketch'))
 
 
-from UI.model.sketch_pipe import EMBEDDED_PIPE_ARCHIVE, EMBEDDED_PIPE_PATH
+from UI.model.sketch_pipe import (
+    EMBEDDED_PIPE_ARCHIVE, EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_ARCHIVE, FIXED_SECTION_PIPE_AXIS,
+    NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_PATH, NATIVE_C1_PIPE_ARCHIVE, NATIVE_C1_PIPE_PATH,
+)
 
 
 def _uses_embedded_pipe_path(manifest):
@@ -1272,6 +1356,13 @@ def _uses_projection_construction_direction(manifest):
                and any(isinstance(link, dict) and link.get('operation') == 'project_surface'
                        and PROJECTION_DIRECTION_REFERENCE in link for link in links)
                for args in _feature_records(manifest, 'planar_sketch'))
+
+
+from UI.model.sketch_exact_orthographic import (
+    EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE,
+    ORTHOGRAPHIC_CONIC_SHADOW, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE,
+)
+from UI.model.sketch_spline_orthographic import EXACT_ORTHOGRAPHIC_SPLINE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE
 
 
 def _advanced_projection_archive_version(manifest):
@@ -1304,6 +1395,19 @@ def _advanced_projection_archive_version(manifest):
         version = max(version, ROUND_FACE_MULTI_ARCHIVE)
     if _uses_embedded_pipe_path(manifest):
         version = max(version, EMBEDDED_PIPE_ARCHIVE)
+    if any(FIXED_SECTION_PIPE_AXIS in args for args in _feature_records(manifest, 'pipe')):
+        version = max(version, FIXED_SECTION_PIPE_ARCHIVE)
+    if any(NATIVE_BEZIER_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
+        version = max(version, NATIVE_BEZIER_PIPE_ARCHIVE)
+    if any(NATIVE_C1_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
+        version = max(version, NATIVE_C1_PIPE_ARCHIVE)
+    for marker, revision in ((EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE),
+                             (EXACT_ORTHOGRAPHIC_SPLINE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE),
+                             (ORTHOGRAPHIC_CONIC_SHADOW, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE)):
+        if any(isinstance(links := args.get('links'), list)
+               and any(isinstance(link, dict) and marker in link for link in links)
+               for args in _feature_records(manifest, 'planar_sketch')):
+            version = max(version, revision)
     if version < 96 and any(isinstance(links := args.get('links'), list)
                              and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
                                      for link in links)
@@ -2802,6 +2906,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               PLANAR_NATIVE_CONIC_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, PLANAR_NATIVE_CONIC_SPLIT) else 0,
                               COMPLETE_SURFACE_SPLIT_VERSION if _uses_closest_round_curves_split(manifest, COMPLETE_SURFACE_SPLIT) else 0,
                               RADIAL_REFERENCE_DISPLAY_ARCHIVE if _uses_radial_reference_display(manifest) else 0,
+                              ODD_POLYGON_DIAMETER_ARCHIVE if _uses_odd_polygon_diameter(manifest) else 0,
                               ANGULAR_LABEL_RADIUS_ARCHIVE if _uses_angular_label_radius(manifest) else 0,
                               ANGULAR_ADJACENT_ARCHIVE if _uses_adjacent_angular_label(manifest) else 0,
                               FACE_MIXED_SEEDS_ARCHIVE if _uses_mixed_face_pattern(manifest) else 0,
@@ -3335,7 +3440,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), FACETED_SURFACE_ARCHIVE, *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
-                                                                         ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
+                                                                         ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, FIXED_SECTION_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_C1_PIPE_ARCHIVE, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE, *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
                                                                          _GROUND_ARCHIVE_VERSION,
@@ -3347,7 +3452,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          TRIMMED_CONIC_SPHERE_SPLIT_VERSION,
                                                                          PLANAR_NATIVE_CONIC_SPLIT_VERSION,
                                                                          COMPLETE_SURFACE_SPLIT_VERSION,
-                                                                         RADIAL_REFERENCE_DISPLAY_ARCHIVE, ANGULAR_LABEL_RADIUS_ARCHIVE, ANGULAR_ADJACENT_ARCHIVE,
+                                                                         RADIAL_REFERENCE_DISPLAY_ARCHIVE, ODD_POLYGON_DIAMETER_ARCHIVE, ANGULAR_LABEL_RADIUS_ARCHIVE, ANGULAR_ADJACENT_ARCHIVE,
                                                                          _MEAN_CURVATURE_ARCHIVE_VERSION,
                                                                          _ASSEMBLY_ARCHIVE_VERSION,
                                                                          _NESTED_ASSEMBLY_ARCHIVE_VERSION,
@@ -3787,6 +3892,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= HOLED_SPLINE_SPLIT_ARCHIVE
                     and generated_split_archive_used(manifest, holed=True) != (version == HOLED_SPLINE_SPLIT_ARCHIVE)):
                 raise ValueError('Invalid retained openings Split Body archive.')
+            if (version <= ODD_POLYGON_DIAMETER_ARCHIVE
+                    and _uses_odd_polygon_diameter(manifest) != (version == ODD_POLYGON_DIAMETER_ARCHIVE)):
+                raise ValueError('Invalid odd polygon diameter archive version.')
             if (version <= RADIAL_REFERENCE_DISPLAY_ARCHIVE
                     and _uses_radial_reference_display(manifest) != (version == RADIAL_REFERENCE_DISPLAY_ARCHIVE)):
                 raise ValueError('Invalid named radial reference display archive version.')
@@ -4289,7 +4397,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                 raise ValueError('Unsupported native surface archive data.')
             projection_version = _advanced_projection_archive_version(manifest)
             if (version < projection_version or
-                    ((version in _PROJECTION_ARCHIVE_VERSIONS or version in (ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE))
+                    ((version in _PROJECTION_ARCHIVE_VERSIONS or version in (ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, FIXED_SECTION_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_C1_PIPE_ARCHIVE, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE))
                      and version != projection_version)):
                 raise ValueError('Unsupported surface projection archive data.')
             if (version < construction_version or

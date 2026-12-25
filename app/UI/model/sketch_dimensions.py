@@ -11,6 +11,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import bake_released_ellipse_axes, circle_radius_name
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.sketch_polygon_constraint import POLYGON_DIAMETERS, polygon_diameter_geometry
 
 
 class DimensionReferenceOffer(ValueError):
@@ -22,6 +23,7 @@ class DimensionReferenceOffer(ValueError):
 
 
 DIMENSION_NAMES = {
+    **POLYGON_DIAMETERS,
     **dict.fromkeys(TANGENT_DIMENSIONS, 'Circle tangent distance'),
     **dict.fromkeys(ARC_TANGENT_DIMENSIONS, 'Arc tangent distance'),
     'ellipse_axis_radius': 'Ellipse semi-axis radius',
@@ -293,6 +295,8 @@ def _radial_geometry(kind, refs, state):
 
 def measure_dimension(dimension, state):
     kind, refs = dimension['kind'], dimension['entities']
+    if kind in POLYGON_DIAMETERS:
+        return polygon_diameter_geometry(kind, [state.points[name] for name in refs[0]])[2]
     if kind == 'radial_gap':
         return abs(float(state.radii[refs[1][1]] - state.radii[refs[0][1]]))
     if kind == 'ellipse_axis_radius':
@@ -558,8 +562,13 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
     if anchor is not None and (anchor.shape != (2,) or not np.isfinite(anchor).all()):
         raise ValueError('Dimension placement must contain two finite coordinates.')
     if (kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS
-            or kind in TANGENT_DIMENSIONS or kind == 'center_distance'):
-        if kind in PERPENDICULAR_DIMENSIONS:
+            or kind in TANGENT_DIMENSIONS or kind in POLYGON_DIAMETERS or kind == 'center_distance'):
+        if kind in POLYGON_DIAMETERS:
+            center, ray, diameter = polygon_diameter_geometry(kind, [state.points[name] for name in refs[0]])
+            if diameter <= 1.e-9:
+                raise ValueError('Polygon diameter is undefined for collapsed vertices.')
+            a, b, direction = center - ray, center + ray, 2 * ray / diameter
+        elif kind in PERPENDICULAR_DIMENSIONS:
             origin, tangent, direction, b = perpendicular_dimension_geometry(
                 kind, refs, state.points.__getitem__)
             a = b - direction * np.dot(b - origin, direction)
@@ -621,7 +630,9 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
                  (extension_end if kind in PERPENDICULAR_DIMENSIONS else b, q)]
         if kind == 'axis_diameter':
             paths.append((center, (p + q) / 2))
-        prefix, suffix = ('⌀' if kind == 'axis_diameter' else ''), ''
+        if kind in POLYGON_DIAMETERS:
+            paths.append((center, (p + q) / 2))
+        prefix, suffix = ('⌀' if kind == 'axis_diameter' or kind in POLYGON_DIAMETERS else ''), ''
     elif kind == 'radial_gap':
         (a, r), (b, radius) = (_radial_geometry('radius', circle, state) for circle in refs)
         center = (a + b) / 2
@@ -816,7 +827,7 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     else:
         text = text.strip()
         value = evaluate_expression(text, graph.values_for(feature_id))
-        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in TANGENT_DIMENSIONS
+        if (kind in POLYGON_DIAMETERS or kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in TANGENT_DIMENSIONS
                 or kind in ('distance', 'radial_gap', 'center_distance', 'ellipse_axis_radius')) and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
         if kind == 'ellipse_axis_radius' and value <= 1e-6:

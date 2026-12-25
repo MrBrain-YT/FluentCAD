@@ -21,6 +21,8 @@ _CLAMP_LABELS = {
     'inner-minor-end': 'Inner ring, end rim',
     'outer': 'Outer toroidal ring',
     'inner': 'Inner toroidal ring',
+    'upper-spherical-rim': 'Upper spherical rim',
+    'lower-spherical-rim': 'Lower spherical rim',
 }
 _TYPE_LABELS = {
     'LINE': 'Line', 'CIRCLE': 'Circular arc', 'ELLIPSE': 'Ellipse', 'BEZIER': 'Bézier curve', 'BSPLINE': 'Spline',

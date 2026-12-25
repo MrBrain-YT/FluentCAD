@@ -1,6 +1,8 @@
-"""Exact volume, centroid and central inertia of solid bodies (model units: mm)."""
+"""Read-only BREP volume, centroid and central inertia (model units: mm)."""
 from dataclasses import dataclass
 from math import fsum, isfinite
+
+import build123d as cad
 import numpy as np
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
@@ -39,27 +41,63 @@ def validated_density(value):
     return float(value)
 
 
-def solid_integrals(solid):
-    """Integrate the BREP once; never infer mass from a bounding box or mesh."""
+
+_SPLINE_GEOMETRY = (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+_INTEGRATION_TARGET = 1.e-10
+_MAX_REPORTED_ERROR = 1.e-8
+
+
+def _needs_span_integration(solid):
+    # A trimmed planar cap can depend on a rational spline edge even
+    # when its support is an analytic plane. Inspect both kinds.
+    return (any(face.geom_type in _SPLINE_GEOMETRY for face in solid.faces())
+            or any(edge.geom_type in _SPLINE_GEOMETRY for edge in solid.edges()))
+
+
+def _reporting_integral(solid, *, moments):
     if solid is None or getattr(solid, 'wrapped', None) is None or solid.wrapped.IsNull():
         raise ValueError('Select a closed solid body.')
     if len(parts := solid.solids()) != 1 or not parts[0].is_same(solid):
         raise ValueError('Select a closed solid body.')
     properties = GProp_GProps()
+    origin = cad.Vector(0., 0., 0.)
     try:
-        BRepGProp.VolumeProperties_s(solid.wrapped, properties, True, False, False)
+        if _needs_span_integration(solid):
+            # Move only this temporary measurement copy to a nearby origin
+            # to avoid loss of precision in integrals far from model zero.
+            origin = solid.bounding_box().center()
+            if not all(map(isfinite, origin)):
+                raise ValueError('The selected body has no finite measurement frame.')
+            local = solid.translate(-origin)
+            error = BRepGProp.VolumePropertiesGK_s(local.wrapped, properties, _INTEGRATION_TARGET,
+                                                    True, True, moments, moments)
+            if not isfinite(error) or not 0. <= error <= _MAX_REPORTED_ERROR:
+                raise ValueError('Could not measure the spline-bounded solid to the required accuracy.')
+        else:
+            BRepGProp.VolumeProperties_s(solid.wrapped, properties, True, False, False)
         volume = properties.Mass()
-        point = properties.CentreOfMass()
+        if not isfinite(volume) or volume <= 0.:
+            raise ValueError('The selected body has no valid solid volume.')
+        if not moments:
+            return volume
+        center = tuple(cad.Vector(properties.CentreOfMass()) + origin)
         matrix = properties.MatrixOfInertia()
-        center = (point.X(), point.Y(), point.Z())
         tensor = tuple(tuple(matrix.Value(r, c) for c in (1, 2, 3)) for r in (1, 2, 3))
-    except Standard_Failure as error:
+    except (Standard_Failure, RuntimeError) as error:
         raise ValueError('Could not integrate the selected solid.') from error
-    if (not isfinite(volume) or volume <= 0 or not all(map(isfinite, center))
-            or not all(isfinite(x) for row in tensor for x in row)):
-        raise ValueError('The selected body has no valid solid volume.')
+    if not all(map(isfinite, center)) or not all(isfinite(x) for row in tensor for x in row):
+        raise ValueError('The selected body has no valid solid moments.')
     return SolidIntegrals(volume, center, tensor)
 
+
+def solid_integrals(solid):
+    """Report BREP mass properties without changing geometry or body identity."""
+    return _reporting_integral(solid, moments=True)
+
+
+def reported_solid_volume(solid):
+    """Use the same volume integration without computing central moments."""
+    return _reporting_integral(solid, moments=False)
 
 def combined_mass(inputs):
     """Combine exact body properties, shifting each tensor to the common center."""

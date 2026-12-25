@@ -4,6 +4,23 @@ from dataclasses import dataclass
 from PySide6 import QtCore, QtWidgets
 
 
+# Stable feature kinds mapped to actual ribbon command labels, not guessed
+# from saved names or mechanically title-cased engine keys.
+_OPERATION_LABELS = {
+    'planar_sketch': ('Sketch',), 'rectangle_sketch': ('Sketch',),
+    'extrude': ('Extrude',), 'revolve': ('Revolve',), 'sweep': ('Sweep',), 'loft': ('Loft',),
+    'pipe': ('Pipe',), 'press_pull': ('Press Pull',), 'hole': ('Hole',), 'thread': ('Thread',),
+    'fillet': ('Fillet',), 'chamfer': ('Chamfer',), 'shell': ('Shell',), 'draft': ('Draft',),
+    'move': ('Move / Copy',), 'scale': ('Scale',), 'mirror': ('Mirror',),
+    'combine': ('Combine',), 'split_face': ('Split Face',), 'split_body': ('Split Body',),
+    'replace_face': ('Replace Face',), 'delete_face': ('Delete Face',),
+    'extrude_surface': ('Extrude Surface',), 'revolve_surface': ('Revolve Surface',),
+    'sweep_surface': ('Sweep Surface',), 'loft_surface': ('Loft Surface',),
+    'offset_surface': ('Offset Surface',), 'thicken_surface': ('Thicken Surface',),
+    'placed_primitive': ('Placed Primitive',),
+}
+
+
 @dataclass(frozen=True)
 class TimelineSearchRow:
     number: int
@@ -14,11 +31,27 @@ class TimelineSearchRow:
     detail: str = ''
     components: tuple = ()
     filtered: bool = False
+    variant_labels: tuple[str, ...] = ()
 
-    def matches(self, query, localized_state=''):
+    @property
+    def operation_labels(self):
+        return (*_OPERATION_LABELS.get(self.kind, ()), *self.variant_labels)
+
+    def matches(self, query, localized_state='', localized_operations=()):
+        labels = ' '.join((*self.operation_labels, *localized_operations))
         searchable = (f'{self.number} {self.name} {self.kind.replace("_", " ")} '
-                      f'{self.state} {localized_state} {self.detail} {" ".join(self.components)}').casefold()
+                      f'{self.state} {localized_state} {self.detail} {" ".join(self.components)} {labels}').casefold()
         return all(token in searchable for token in query.casefold().split())
+
+
+def _variant_labels(feature):
+    if feature.kind not in ('primitive', 'placed_primitive'):
+        return ()
+    from UI.model.placed_primitive import PRIMITIVE_NAMES
+
+    primitive = feature.parameters.get('type')
+    label = PRIMITIVE_NAMES.get(primitive) if isinstance(primitive, str) else None
+    return (label,) if label is not None else ()
 
 
 def timeline_search_rows(graph, component_scope=None, filtered=()):
@@ -33,7 +66,7 @@ def timeline_search_rows(graph, component_scope=None, filtered=()):
         if component_scope is not None and (scope := component_scope.affiliations.get(feature.id)) is not None:
             components = tuple(component_scope.names[key] for key in scope.occurrences if key in component_scope.names)
         rows.append(TimelineSearchRow(index, feature.id, feature.name, feature.kind, state, detail,
-                                      components, feature.id in filtered))
+                                      components, feature.id in filtered, _variant_labels(feature)))
     return rows
 
 
@@ -42,6 +75,8 @@ class TimelineFindDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self._text = translate or (lambda value: value)
         self.rows = tuple(rows)
+        self._localized_operations = {label: self._text(label) for label in
+                                      {label for row in self.rows for label in row.operation_labels}}
         self.feature_id = None
         self.setWindowTitle(self._text('Find Feature in Timeline'))
         self.setMinimumSize(420, 290)
@@ -90,7 +125,8 @@ class TimelineFindDialog(QtWidgets.QDialog):
         self.results.clear()
         selected = None
         for row in self.rows:
-            if (not row.matches(query, self._text(row.state))
+            localized = (self._localized_operations[label] for label in row.operation_labels)
+            if (not row.matches(query, self._text(row.state), localized)
                     or self.problems.isChecked() and row.state not in ('Blocked', 'Link warning')
                     or self.only_visible.isChecked() and row.filtered):
                 continue

@@ -2096,6 +2096,49 @@ _RU = {
     'Show closest endpoint guides': 'Показать связь концов',
     'Show the correspondence of source and projected endpoints on regular round faces.':
         'Показать, куда проецируются концы исходной кривой на круглой грани.',
+    'Exact tilted ellipse on cylinder: {length:.6g} {unit}. Click Apply Projection.':
+        'Точный наклонный эллипс на цилиндре: {length:.6g} {unit}. Нажмите «Применить проекцию».',
+    'Exact tilted ellipse on cylinder: {length:.6g} {unit}. Click the face to select it.':
+        'Точный наклонный эллипс на цилиндре: {length:.6g} {unit}. Щёлкните по грани для выбора.',
+    'Exact conical corner points: {count}. Click Apply Projection.':
+        'Точные угловые точки конуса: {count}. Нажмите «Применить проекцию».',
+    'Exact conical corner points: {count}. Click the face to select it.':
+        'Точные угловые точки конуса: {count}. Щёлкните по грани для выбора.',
+    '{edges} projected edges, {points} points': 'Проекция: рёбер {edges}, точек {points}',
+    'Independent surface preview: {edges} curves, {points} points. Applying keeps exact copies without source links.':
+        'Независимая проекция: кривых {edges}, точек {points}. Применение сохранит точные копии без связей.',
+    'The whole tilted ellipse must stay on the original corner of the conical sector.':
+        'Весь наклонный эллипс должен проецироваться в исходную угловую точку сектора конуса.',
+    'Exact generator on cone: {length:.6g} {unit}. Click Apply Projection.':
+        'Точная образующая конуса: {length:.6g} {unit}. Нажмите «Применить проекцию».',
+    'Exact generator on cone: {length:.6g} {unit}. Click the face to select it.':
+        'Точная образующая конуса: {length:.6g} {unit}. Щёлкните по грани для выбора.',
+    'The whole tilted ellipse must stay on the original conical side.':
+        'Весь наклонный эллипс должен проецироваться на исходную образующую конуса.',
+    'Exact rational curve on cone: {length:.6g} {unit}. Click Apply Projection.':
+        'Точная рациональная кривая на конусе: {length:.6g} {unit}. Нажмите «Применить проекцию».',
+    'Exact rational curve on cone: {length:.6g} {unit}. Click the face to select it.':
+        'Точная рациональная кривая на конусе: {length:.6g} {unit}. Щёлкните по грани для выбора.',
+    'The tilted ellipse crosses or touches a finite conical rim.':
+        'Проекция наклонного эллипса пересекает или касается края конического пояса.',
+    'Relink must keep the original closest-point corner plateaus.':
+        'При восстановлении связи нужно сохранить исходные угловые участки проекции.',
+    'Relink must retain the original open or closed conical projection and rim.':
+        'При восстановлении связи нужно сохранить замкнутость проекции и исходный край конуса.',
+    'This tilted elliptical projection requires an angular conical sector.':
+        'Для этой проекции наклонного эллипса нужен угловой сектор конуса.',
+    'Closest Point is ambiguous between the two angular conical sides.':
+        'Ближайшая точка неоднозначна между двумя угловыми сторонами сектора конуса.',
+    'The tilted ellipse reverses or collapses on the conical side generator.':
+        'На образующей конуса проекция наклонного эллипса меняет направление или сжимается в точку.',
+    'The conical sector side path also reaches a finite meridian rim.':
+        'Проекция на образующую также достигает края конечного сектора конуса.',
+    'The whole tilted ellipse must stay inside the angular conical sector.':
+        'Весь наклонный эллипс должен оставаться внутри угловых границ сектора конуса.',
+    'Tilted elliptical Closest Point requires a complete conical band.':
+        'Для ближайшей проекции наклонного эллипса нужен полный конический пояс.',
+    'The tilted ellipse center must lie on the cone axis.':
+        'Центр наклонного эллипса должен лежать на оси конуса.',
     'Exact circular projection: {length:.6g} {unit}. Click Apply Projection.':
         'Точная круговая проекция: {length:.6g} {unit}. Нажмите «Применить проекцию».',
     'Exact circular projection: {length:.6g} {unit}. Click the face to select it.':
@@ -2787,6 +2830,8 @@ _RU = {
         'Направляющая должна доходить до начального и конечного сечения протяжки.',
     'The native guide direction is ambiguous at the two end stations.':
         'Не удалось однозначно определить направление направляющей.',
+    'Box': 'Параллелепипед', 'Cylinder': 'Цилиндр', 'Sphere': 'Сфера',
+    'Cone / frustum': 'Конус / усечённый конус', 'Torus': 'Тор',
     'Placed Primitive': 'Примитив по опоре',
     'Placed Primitive…': 'Примитив по опоре…',
     'Edit Placed Primitive': 'Изменить примитив по опоре',
@@ -2942,7 +2987,36 @@ _RU = {
     'Native edge count: {count}': 'Число рёбер: {count}',
     'Face {face} · {curve}': 'Грань {face} · {curve}',
     'Curve {index}: {type}': 'Кривая {index}: {type}',
+    'Circumdiameter': 'Диаметр описанной окружности',
+    'Inscribed diameter': 'Диаметр вписанной окружности',
+    'Across flats': 'Между противоположными сторонами',
+    'Break: pick a segment, arc, open spline, or a closed curve with two crossings.':
+        'Разрыв: выберите отрезок, дугу, разомкнутый сплайн или замкнутую кривую с двумя пересечениями.',
+    'Break: hover the closed curve between two exact crossings.': 'Разрыв: наведите на замкнутую кривую между двумя точными пересечениями.',
+    'Break a complete circle at two bounding intersections.': 'Разорвите полную окружность по двум граничным пересечениям.',
+    'Break a periodic fit spline at two bounding intersections.': 'Разорвите замкнутый сплайн по двум граничным пересечениям.',
+    'Break a periodic control spline at two bounding intersections.': 'Разорвите замкнутый управляющий сплайн по двум граничным пересечениям.',
+    'Break a closed curve at two bounding intersections.': 'Разорвите замкнутую кривую по двум граничным пересечениям.',
+    'Could not measure a finite native edge length.': 'Не удалось измерить длину ребра в исходной геометрии.',
+    'Could not measure a finite native face area.': 'Не удалось измерить площадь грани в исходной геометрии.',
+    'Could not measure a finite native loop length.': 'Не удалось измерить длину контура в исходной геометрии.',
+    'Could not measure the spline-bounded face to the required accuracy.':
+        'Не удалось измерить сплайн-грань с требуемой точностью.',
+    'Could not measure the spline-bounded solid to the required accuracy.':
+        'Не удалось измерить тело со сплайн-границами с требуемой точностью.',
+    'The selected body has no finite measurement frame.':
+        'Не удалось выбрать конечную систему координат для измерения тела.',
+    'The selected body has no valid solid moments.':
+        'Не удалось вычислить моменты инерции выбранного тела.',
     'Open curve': 'Разомкнутая',
+    'Open Bézier branch': 'Разомкнутая ветвь Безье',
+    'Open B-spline branch': 'Разомкнутая ветвь B-сплайна',
+    'Choose a single complete spline intersection branch.': 'Выберите одну полную сплайн-ветвь пересечения.',
+    'A spline intersection Pipe needs Circular and New Body with one native curve kind.': 'Для одной сплайн-ветви выберите круглое сечение и «Новое тело».',
+    'Restore one complete live branch of the original spline kind for this Pipe.':
+        'Восстановите полную связанную ветвь исходного типа.',
+    'The Pipe diameter exceeds the safe bound along this spline branch.':
+        'Диаметр трубы слишком велик для этой сплайн-ветви.',
     'Closed curve': 'Замкнутая',
     'Show All Curves': 'Показать все кривые',
     'Choose a row to highlight a curve. Apply keeps every listed curve.': 'Выберите строку, чтобы подсветить кривую. При применении сохраняется весь список.',
@@ -3992,6 +4066,155 @@ _RU = {
     'Geometry': 'Геометрия', 'Display': 'Отображение',
     '3D Sketch': '3D-эскиз', 'Drawing plane': 'Плоскость рисования', '3D View': 'Вид 3D',
     'Look at Plane': 'Взгляд на плоскость',
+    'Next work plane angle': 'Поворот рабочей плоскости',
+    'Rotate the next drawing frame about a local axis without moving the camera.':
+        'Повернуть рабочую плоскость для следующей точки вокруг локальной оси, не меняя вид.',
+    'Work plane rotation axis': 'Ось поворота рабочей плоскости',
+    'Local rotation axis': 'Локальная ось поворота',
+    'Work plane angle': 'Угол рабочей плоскости',
+    'Enter degrees, radians, or a formula. Typed XYZ coordinates stay in the sketch frame.':
+        'Введите градусы, радианы или формулу. Ввод XYZ остаётся в координатах эскиза.',
+    'Set Angle': 'Задать угол',
+    'Reset Angle': 'Сбросить угол',
+    'Enter an angle from -360 to 360 degrees.': 'Введите угол от −360 до 360 градусов.',
+    'Next work-plane angle set. Pick a point in the viewport.':
+        'Угол рабочей плоскости задан. Укажите точку в области рисования.',
+    'Next work plane offset': 'Смещение рабочей плоскости',
+    'Exact sketch intersection': 'Точное пересечение эскизов',
+    'Use matching monotone stations, or intersect a straight curve with a spline, circle or ellipse in another sketch.':
+        'Используйте совпадающие монотонные участки или пересеките прямую со сплайном, окружностью или эллипсом другого эскиза.',
+    'Choose a closed circle or ellipse and one straight curve in another sketch.':
+        'Выберите замкнутую окружность или эллипс и одну прямую в другом эскизе.',
+    'The closed conic sweep is parallel to the straight sketch curtain.':
+        'Поверхность, построенная по замкнутой конике, параллельна плоскости прямой.',
+    'The closed conic must cross the straight sketch curtain at two transverse points.':
+        'Замкнутая коника должна пересекать плоскость прямой в двух точках, без касания.',
+    'The sketch curves no longer define parallel conic section rails.':
+        'Кривые больше не образуют два параллельных отрезка пересечения.',
+    'The exact conic rail section needs two separate native straight edges.':
+        'Точное сечение должно содержать два отдельных прямых ребра.',
+    'Choose an open spline and one straight curve in another sketch.':
+        'Выберите открытый сплайн и одну прямую в другом эскизе.',
+    'The spline sweep is parallel to the straight sketch curtain.':
+        'Поверхность по сплайну параллельна плоскости прямой.',
+    'The exact spline intersection must retain open native spline edges.':
+        'Точное пересечение должно сохранить открытые рёбра сплайна.',
+    'The exact spline intersection escaped the finite straight curtain.':
+        'Точное пересечение вышло за границы прямой.',
+    'The exact spline intersection escaped its original sketch curve.':
+        'Точное пересечение отклонилось от исходного сплайна.',
+    'Could not bound the spline travel on the straight curtain.':
+        'Не удалось определить границы сплайна на плоскости прямой.',
+    'The spline must cross the straight curtain without tangency.':
+        'Сплайн должен пересекать плоскость прямой без касания.',
+    'The straight curtain does not meet the selected finite spline.':
+        'Плоскость прямой не пересекает выбранный участок сплайна.',
+    'The sketch curves no longer define parallel spline section rails.':
+        'Кривые больше не образуют параллельные отрезки пересечения.',
+    'The exact spline rail section needs separate native straight edges.':
+        'Точное сечение должно содержать отдельные прямые рёбра.',
+    'Central spline Closest Point requires a complete spherical face.':
+        'Для ближайшей проекции сплайна нужна целая сферическая грань.',
+    'Central spline Closest Point needs one native circular edge.':
+        'Ближайшая проекция сплайна должна образовать одно круговое ребро.',
+    'This central spline projection requires a regular trimmed spherical face.':
+        'Для этой проекции нужна сферическая грань с обычными границами.',
+    'The nearest spline arc leaves the latitude bounds of the spherical face.':
+        'Ближайшая дуга выходит за границы сферической грани по широте.',
+    'The nearest spline arc leaves the longitude bounds of the spherical face.':
+        'Ближайшая дуга выходит за границы сферической грани по долготе.',
+    'A nearest spline arc reaching a pole is ambiguous on a partial spherical longitude sector.':
+        'Дуга проходит через полюс, где её долгота на сферическом секторе неоднозначна.',
+    'The source spline plane must contain the sphere center.':
+        'Плоскость исходного сплайна должна проходить через центр сферы.',
+    'The source spline reaches the sphere center; choose a curve away from the center.':
+        'Сплайн проходит через центр сферы. Выберите кривую, не проходящую через центр.',
+    'Choose an open spline and a regular partial-longitude spherical sector.':
+        'Выберите открытый сплайн и сферический сектор.',
+    'Choose an open spline and a regular full-longitude spherical band.':
+        'Выберите открытый сплайн и сферическую полосу без разрыва по долготе.',
+    'The central spline must keep both a spherical face arc and a latitude rim arc.':
+        'Проекция должна сохранить и дугу на сферической грани, и дугу на её границе по широте.',
+    'Upper spherical rim': 'Верхняя граница сферы',
+    'Lower spherical rim': 'Нижняя граница сферы',
+    'The complete spline must stay beyond the same spherical latitude rim.':
+        'Весь сплайн должен оставаться за той же границей сферы по широте.',
+    'Choose a regular full-longitude spherical band with a nonpolar rim.':
+        'Выберите сферическую полосу без разрыва по долготе и с границей вне полюса.',
+    'Choose a regular partial-longitude spherical sector with a nonpolar rim.':
+        'Выберите сферический сектор с границей вне полюса.',
+    'The nearest latitude rim arc leaves the longitude bounds of the spherical sector.':
+        'Ближайшая дуга выходит за границы сферического сектора по долготе.',
+    'Closest Point on the latitude rim is ambiguous where the spline reaches the sphere axis.':
+        'На оси сферы ближайшая точка её границы неоднозначна.',
+    'Choose bounded positive-weight spline spans on the exact central plane.':
+        'Выберите участки сплайна с положительными весами в плоскости через центр сферы.',
+    'The latitude rim did not preserve the source spline direction.':
+        'Проекция на границу сферы не сохранила направление исходного сплайна.',
+    'Relink requires another central spline and native spherical face with the original mode.':
+        'Для восстановления выберите сплайн в центральной плоскости и сферическую грань с тем же режимом проекции.',
+    'Relink requires another central spline and native spherical face.':
+        'Для восстановления связи выберите сплайн в центральной плоскости и сферическую грань.',
+    'Work Plane Through Edge Midpoint': 'Рабочая плоскость через середину ребра',
+    'Pass the next work plane through the exact midpoint of a visible straight edge without changing its orientation.':
+        'Провести рабочую плоскость через точную середину видимого прямого ребра, не меняя её наклон.',
+    'Pick the midpoint of a visible straight edge. Esc cancels the pick.':
+        'Выберите середину видимого прямого ребра. Esc отменяет выбор.',
+    'Pick the midpoint of one visible straight edge.': 'Укажите середину одного видимого прямого ребра.',
+    'The model edge changed. Pick its midpoint again before setting the work plane.':
+        'Ребро модели изменилось. Выберите его середину заново перед заданием плоскости.',
+    'Construction point for the next work plane': 'Опорная точка для рабочей плоскости',
+    'Choose an earlier named construction point. Applying it does not change the angle or move the view.':
+        'Выберите ранее созданную опорную точку. Наклон плоскости и вид не изменятся.',
+    'Use Point': 'Через точку',
+    'Use Axis Origin': 'Через начало оси',
+    'Meet Plane Along Normal': 'До плоскости по нормали',
+    'Plane along normal: {datum}': 'Плоскость по нормали: {datum}',
+    'Unavailable construction plane': 'Опорная плоскость недоступна',
+    'Choose a point, axis origin, or the station where the current normal meets an earlier plane. The view and plane angles stay fixed.':
+        'Выберите точку, начало оси или пересечение текущей нормали с опорной плоскостью. Вид и наклон не изменятся.',
+    'The construction plane is no longer available. Choose another reference or reset the offset.':
+        'Опорная плоскость недоступна. Выберите другую опору или сбросьте смещение.',
+    'The next drawing normal does not intersect the chosen plane uniquely.':
+        'Текущая нормаль не имеет единственного пересечения с выбранной плоскостью.',
+
+    'Construction reference for the next work plane': 'Опора для следующей рабочей плоскости',
+    'Choose construction reference': 'Выберите опорный элемент',
+    'Axis origin: {datum}': 'Начало оси: {datum}',
+    'Unavailable axis origin': 'Начало оси недоступно',
+    'Choose an earlier construction point or axis origin. Applying it does not change the angle or move the view.':
+        'Выберите ранее созданную точку или начало оси. Наклон плоскости и вид не изменятся.',
+    'The construction axis is no longer available. Choose another reference or reset the offset.':
+        'Опорная ось недоступна. Выберите другую опору или сбросьте смещение.',
+
+    'Choose construction point': 'Выберите опорную точку',
+    'Unavailable construction point': 'Опорная точка недоступна',
+    'The construction point is no longer available. Choose another point or reset the offset.':
+        'Опорная точка недоступна. Выберите другую точку или сбросьте смещение.',
+    'Live spatial reference curves stay fixed in model coordinates.':
+        'Связанные пространственные кривые останутся на прежнем месте в модели.',
+    'Pipes that stay fixed: {features}': 'Трубы останутся на прежнем месте: {features}',
+    'Restore the live spatial reference before changing the sketch plane.':
+        'Перед сменой плоскости восстановите связь с пространственной кривой.',
+    'The live spatial reference recipe changed during sketch plane review.':
+        'Связь с пространственной кривой изменилась во время проверки новой плоскости.',
+    'A live spatial reference does not have a unique identity.':
+        'Не удалось однозначно определить связанную пространственную кривую.',
+    'Work Plane Through Vertex': 'Рабочая плоскость через вершину',
+    'Pass the next work plane through a visible vertex without changing its orientation or adding a point.':
+        'Провести рабочую плоскость через видимую вершину, не меняя её наклон и не добавляя точку.',
+    'Pick a visible model vertex to set the next work plane. Esc cancels the pick.':
+        'Выберите видимую вершину для рабочей плоскости. Esc отменяет выбор.',
+    'Pick near a unique visible model vertex.': 'Укажите рядом с одной видимой вершиной модели.',
+    'No earlier visible model vertex is available.': 'Нет доступной видимой вершины модели.',
+    'The model vertex changed. Pick it again before setting the work plane.':
+        'Вершина модели изменилась. Выберите её заново перед заданием плоскости.',
+    'Choose a model face, straight edge, or vertex.': 'Выберите грань, прямое ребро или вершину.',
+    'Offset the next canvas point along the positive work-plane normal. Typed XYZ is unchanged.':
+        'Сместить плоскость для следующей точки по положительной нормали. Ввод XYZ не меняется.',
+    'Set Offset': 'Задать смещение', 'Reset Offset': 'Сбросить смещение',
+    'Next work-plane offset set. Pick a point in the viewport.':
+        'Смещение рабочей плоскости задано. Укажите точку в области рисования.',
     'Link XYZ to parameters': 'Связать XYZ с параметрами',
     'Keep expressions that use user parameters. Other coordinates remain fixed.':
         'Сохранять формулы с пользовательскими параметрами. Остальные координаты не меняются.',
@@ -9241,6 +9464,9 @@ _RU = {
     "Verifying download…": "Проверка скачанного файла…",
     "Installing slicer…": "Установка слайсера…",
     "Select an official version.": "Выберите официальную версию.",
+    'Refresh official versions': 'Обновить список официальных версий',
+    'That official download is no longer available. Refresh official versions. Your installed slicer is unchanged.':
+        'Эта версия больше не доступна для загрузки. Обновите список официальных версий. Установленный слайсер не изменён.',
     "No matching versions. Use the vendor’s download page.": "Подходящих версий нет. Откройте страницу загрузок производителя.",
     "Slicer installed.": "Слайсер установлен.",
     "Remove version…": "Удалить версию…",

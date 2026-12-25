@@ -22,3 +22,20 @@ def drawing_frame_along_axis(direction, sketch_axes):
     y = np.cross(up, x)
     y /= np.linalg.norm(y)
     return np.array([x, y, np.cross(x, y)])
+
+
+def rotate_drawing_frame(frame, hinge, angle_degrees):
+    """Rotate a temporary orthonormal frame around one of its directed rows."""
+    axes = np.asarray(frame, dtype=float)
+    if (axes.shape != (3, 3) or not np.isfinite(axes).all()
+            or not np.allclose(axes @ axes.T, np.eye(3), rtol=0., atol=1.e-9)
+            or np.linalg.det(axes) <= 0. or type(hinge) is not int or hinge not in (0, 1, 2)):
+        raise ValueError('The drawing orientation is no longer available. Choose Sketch axes or another frame.')
+    if not np.isfinite(angle_degrees) or abs(angle_degrees) > 360.:
+        raise ValueError('Enter an angle from -360 to 360 degrees.')
+    radians = np.deg2rad(angle_degrees)
+    direction = axes[hinge]
+    parallel = np.outer(axes @ direction, direction)
+    result = parallel + (axes - parallel) * np.cos(radians) + np.cross(direction, axes) * np.sin(radians)
+    result[hinge] = direction  # The hinge must not drift through roundoff.
+    return result

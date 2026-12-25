@@ -108,8 +108,15 @@ class SketchProjectionPairReview(QtWidgets.QWidget):
                 target = self.catalog.get(finding.target_id, tr('Target feature'))
                 label = tr('Source {source} · {target} · Face {face}').format(
                     source=finding.source_number, target=target, face=finding.face_number)
-                result = (tr('Excluded') if not finding.included else
-                          tr('{count} projected edges').format(count=finding.edge_count) if finding.usable else tr('Rejected'))
+                if not finding.included:
+                    result = tr('Excluded')
+                elif not finding.usable:
+                    result = tr('Rejected')
+                elif finding.point_count:
+                    result = tr('{edges} projected edges, {points} points').format(
+                        edges=finding.edge_count, points=finding.point_count)
+                else:
+                    result = tr('{count} projected edges').format(count=finding.edge_count)
                 row = QtWidgets.QTreeWidgetItem([label, result, ''])
                 row.setFlags(row.flags() | QtCore.Qt.ItemIsUserCheckable)
                 row.setData(2, QtCore.Qt.UserRole, finding.key)

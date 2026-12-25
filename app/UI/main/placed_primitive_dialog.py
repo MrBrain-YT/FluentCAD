@@ -121,7 +121,7 @@ class PlacedPrimitiveDialog(QtWidgets.QDialog):
         self.choices, self.bodies = primitive_choices(self.prefix, self.hidden, self.tr, editing=editing)
         self.option_by_key = {choice.key: choice for choice in self.choices}
         self.original = editing.parameters if editing is not None else None
-        self.feature = editing or Feature.create(self.tr(PRIMITIVE_NAMES[default_kind]), PLACED_PRIMITIVE_KIND, {})
+        self.feature = editing or Feature.create(PRIMITIVE_NAMES[default_kind], PLACED_PRIMITIVE_KIND, {})
         self.proposal, self._plan_key = None, None
         self.preview_actors = []
         self.pick_actor = self.pick_mesh = self.pick_role = None
@@ -623,10 +623,11 @@ class PlacedPrimitiveDialog(QtWidgets.QDialog):
                 self.clear_preview(render=False)
                 original = self.original
                 stamp = self.feature
-                if original is None and stamp.name != self.tr(PRIMITIVE_NAMES[args['type']]):
+                # Localize the menu and controls, not the existing model naming convention.
+                if original is None and stamp.name != PRIMITIVE_NAMES[args['type']]:
                     from dataclasses import replace
 
-                    stamp = replace(stamp, name=self.tr(PRIMITIVE_NAMES[args['type']]))
+                    stamp = replace(stamp, name=PRIMITIVE_NAMES[args['type']])
                 self.proposal = plan_placed_primitive(self.graph, stamp, args, editing=self.editing is not None)
                 self._display(self.proposal.witness)
                 self._plan_key = key

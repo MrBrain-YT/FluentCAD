@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 import build123d as cad
+import numpy as np
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.exact_spline_plane_section import roles_can_pair, section_support_role, section_support_roles
@@ -11,10 +12,21 @@ from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
 from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
 from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
 from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST, SPHERE_CONIC_RIM_COVERAGE_MODES
+from UI.model.sketch_tilted_ellipse_cone import (
+    TILTED_ELLIPSE_CONE_INTERIOR_MODES, TILTED_ELLIPSE_CONE_MODES, TILTED_ELLIPSE_CONE_RIM_MODES,
+    TILTED_ELLIPSE_CONE_SECTOR_CLOSEST, TILTED_ELLIPSE_CONE_SECTOR_START_RIM, TILTED_ELLIPSE_CONE_SECTOR_END_RIM,
+    TILTED_ELLIPSE_CONE_SINGLE_SIDE_MODES,
+)
 from UI.model.sketch_conic_cone_rim import CONE_CONIC_RIM_MODES
+from UI.model.sketch_tilted_ellipse_cylinder import TILTED_ELLIPSE_CYLINDER_MODES
 from UI.model.sketch_conic_torus_rim import TORUS_CONIC_RIM_MODES
 from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
 from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
+from UI.model.sketch_central_spline_sphere import (
+    CENTRAL_SPLINE_SPHERE_CLOSEST, CENTRAL_SPLINE_SPHERE_SECTION_MODES, CENTRAL_SPLINE_SPHERE_TRIM_CLOSEST,
+    CENTRAL_SPLINE_SPHERE_RIM_MODES, CENTRAL_SPLINE_SPHERE_UPPER_RIM_MODES,
+    CENTRAL_SPLINE_SPHERE_MIXED, CENTRAL_SPLINE_SPHERE_SECTOR_MIXED, CENTRAL_SPLINE_SPHERE_MIXED_MODES,
+)
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
 from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
 from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
@@ -24,7 +36,7 @@ from UI.model.exact_cross_cylinder_section import (
 from UI.model.exact_affine_sketch_section import (
     EXACT_COMPOSED_EXTRUDED_SECTION, EXACT_COMPOSED_SKETCH_SECTION, EXACT_NATIVE_CHART_EXTRUDED_SECTION,
     EXACT_REDUCED_EXTRUDED_SECTION, EXACT_REDUCED_SKETCH_SECTION,
-    EXACT_STATION_EXTRUDED_MODES, EXACT_STATION_SKETCH_MODES,
+    EXACT_STATION_EXTRUDED_MODES,
 )
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -43,9 +55,10 @@ from UI.model.sketch_eccentric_planar_region import (
     ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_PLANAR_MODES, ECCENTRIC_SEGMENT_CLOSEST, ECCENTRIC_SPLINE_CLOSEST,
 )
 from UI.model.project_to_surface import (
+    EXACT_SKETCH_PAIR_MODES,
     AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
     EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE,
-    CONIC_CYLINDER_COVERAGE_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE,
+    CONIC_CYLINDER_COVERAGE_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE, TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, TILTED_ELLIPSE_SECTOR_SIDE_CLOSEST, TILTED_ELLIPSE_SECTOR_BOTH_SIDES_CLOSEST, TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_CLOSEST, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST, TILTED_ELLIPSE_CYLINDER_RIMS_CLOSEST, TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_CLOSEST, TILTED_ELLIPSE_SINGLE_RIM_MODES,
     CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
     LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, ELLIPTIC_CLOSEST_MODES, PLANAR_ELLIPTIC_DISK_CLOSEST, PLANAR_ELLIPTIC_OPENINGS_CLOSEST, PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, TRANSVERSE_SPLINE_CYLINDER_MODES, ROUND_SPLINE_MODES,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
@@ -104,11 +117,13 @@ def available_projection_curves(sketch, mode=None):
     if mode in AFFINE_SPLINE_VECTOR_MODES:
         curves = {name: edge for name, edge in curves.items()
                       if allowed_affine_spline_source(mode, edge)}
+    if mode in (*TILTED_ELLIPSE_CONE_MODES, *TILTED_ELLIPSE_CYLINDER_MODES):
+        return {name: edge for name, edge in curves.items() if edge.geom_type == cad.GeomType.ELLIPSE}
     if mode in CIRCULAR_CLOSEST_MODES:
         curve_types = ('CIRCLE','ELLIPSE') if mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
             'ELLIPSE',) if mode in (ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE) else ('CIRCLE',)
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name in curve_types}
-    if mode in (ECCENTRIC_SPLINE_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
+    if mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
         curves={name:edge for name,edge in curves.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
     if mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name != 'LINE'}
@@ -157,6 +172,7 @@ class SketchSurfaceProjectionSession:
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
         self.original_mode = None
         self.original_round_recipe = None
+        self.original_corner_roles = None
         self.original_polygon_topology = None
         if repair_id is not None:
             feature = next((item for item in graph.features if item.id == manager.history_edit_id), None)
@@ -164,8 +180,10 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
+            self.original_corner_roles = deepcopy(original.get('section_corner_roles'))
             self.fixed_direction_reference = original.get(PROJECTION_DIRECTION_REFERENCE)
-            if self.original_mode in (*PIECEWISE_ROUND_CLOSEST_MODES, *CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES,
+            if self.original_mode in (*CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
+                                       *CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES,
                                        *SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES):
                 self.original_round_recipe = deepcopy((original['section_topology'], original['section_roles'],
                                                        original.get('section_ring')))
@@ -575,7 +593,7 @@ class SketchSurfaceProjectionSession:
                 self.target_id, graph.results[self.target_id], face, link_id=self.repair_id,
                 all_pieces=mode == 'intersection_group',
                 exact_affine=mode == 'intersection_exact_affine_sketch',
-                preserve_exact_mode=self.original_mode if self.original_mode in EXACT_STATION_SKETCH_MODES else None)
+                preserve_exact_mode=self.original_mode if self.original_mode in EXACT_SKETCH_PAIR_MODES else None)
         target_id, face = self._face_feature(face)
         reference = None
         if mode == 'vector':
@@ -597,15 +615,30 @@ class SketchSurfaceProjectionSession:
             preserve_piecewise_cone=self.original_mode == PIECEWISE_CONE_CLOSEST,
             preserve_piecewise_sphere=self.original_mode == PIECEWISE_SPHERE_CLOSEST,
             preserve_central_sphere_conic=self.original_mode == CENTRAL_CONIC_SPHERE_CLOSEST,
+            preserve_central_sphere_spline=self.original_mode == CENTRAL_SPLINE_SPHERE_CLOSEST,
+            preserve_central_sphere_spline_trim=self.original_mode == CENTRAL_SPLINE_SPHERE_TRIM_CLOSEST,
+            preserve_central_sphere_spline_rim=self.original_mode if self.original_mode in CENTRAL_SPLINE_SPHERE_RIM_MODES else None,
+            preserve_central_sphere_spline_mixed=self.original_mode == CENTRAL_SPLINE_SPHERE_MIXED,
+            preserve_central_sphere_spline_sector_mixed=self.original_mode == CENTRAL_SPLINE_SPHERE_SECTOR_MIXED,
             preserve_sphere_sector_conic=self.original_mode == CONIC_SPHERE_SECTOR_CLOSEST,
             preserve_sphere_band_conic=self.original_mode == CONIC_SPHERE_BAND_CLOSEST,
             preserve_sphere_rim_coverage=self.original_mode if self.original_mode in SPHERE_CONIC_RIM_COVERAGE_MODES else None,
+            preserve_tilted_cone=self.original_mode if self.original_mode in TILTED_ELLIPSE_CONE_MODES else None,
             preserve_cone_rim=self.original_mode if self.original_mode in CONE_CONIC_RIM_MODES else None,
             preserve_torus_rim=self.original_mode if self.original_mode in TORUS_CONIC_RIM_MODES else None,
             preserve_piecewise_torus=self.original_mode == PIECEWISE_TORUS_CLOSEST,
             preserve_piecewise_torus_arc=self.original_mode == PIECEWISE_TORUS_ARC_CLOSEST,
             preserve_eccentric=self.original_mode == ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
             preserve_conic_coverage=self.original_mode if self.original_mode in CONIC_CYLINDER_COVERAGE_MODES else None,
+            preserve_tilted_ellipse=self.original_mode == TILTED_ELLIPSE_CYLINDER_CLOSEST,
+            preserve_tilted_ellipse_sector=self.original_mode == TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST,
+            preserve_tilted_ellipse_sector_side=self.original_mode == TILTED_ELLIPSE_SECTOR_SIDE_CLOSEST,
+            preserve_tilted_both_sector_sides=self.original_mode == TILTED_ELLIPSE_SECTOR_BOTH_SIDES_CLOSEST,
+            preserve_tilted_sector_axial_rims=self.original_mode == TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_CLOSEST,
+            preserve_tilted_sector_corners=self.original_mode == TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST,
+            preserve_tilted_ellipse_rims=self.original_mode == TILTED_ELLIPSE_CYLINDER_RIMS_CLOSEST,
+            preserve_closed_tilted_ellipse_rims=self.original_mode == TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_CLOSEST,
+            preserve_tilted_single_rim=self.original_mode if self.original_mode in TILTED_ELLIPSE_SINGLE_RIM_MODES else None,
             preserve_rectangle=self.original_mode == PLANAR_RECTANGLE_CLOSEST,
             preserve_disk=self.original_mode == PLANAR_DISK_CLOSEST,
             preserve_elliptic_disk=self.original_mode == PLANAR_ELLIPTIC_DISK_CLOSEST,
@@ -631,6 +664,8 @@ class SketchSurfaceProjectionSession:
             link[PROJECTION_DIRECTION_REFERENCE] = dict(reference)
         if self.original_mode is not None and link['direction_mode'] != self.original_mode:
             raise ValueError('Relink must keep the original surface projection direction and mode.')
+        if self.original_mode is not None and self.original_corner_roles != link.get('section_corner_roles'):
+            raise ValueError('Relink must keep the original closest-point corner plateaus.')
         if (self.original_round_recipe is not None
                 and self.original_round_recipe != (link.get('section_topology'), link.get('section_roles'),
                                                    link.get('section_ring'))):
@@ -726,18 +761,34 @@ class SketchSurfaceProjectionSession:
                 self.preview_geometry = tuple(geometry for _, geometry in pairs)
                 self.preview_link = self.preview_links[0]
                 groups = [link['section_topology'] for link, _ in pairs if link['direction_mode'] in SECTION_GROUP_MODES]
-                rows, circular_results = [], []
+                rows, circular_results, ellipse_results = [], [], []
+                rational_cone_results, cone_generator_results, point_results = [], [], []
                 for (source_number, support), (link, geometry) in zip(pair_slots, pairs, strict=True):
                     source = active_sources[source_number]
                     support_choice = faces[support]
                     target_id, face_index = self._face_feature(support_choice)
                     target_label = self.target_catalog.get(target_id, '') if self.cross_feature_targets else ''
                     support += 1
+                    if geometry.points:
+                        coords = np.asarray([tuple(point) for point in geometry.points])
+                        self.preview.append(manager.plotter.add_points(coords, color='#8c4ac0', point_size=11,
+                                                                      pickable=False, reset_camera=False, render=False))
+                        point_results.extend(geometry.points)
+                        if self.closest_guides and len(geometry.points) == 1:
+                            point, = geometry.points
+                            for t in (0., 1.):
+                                start = self.lines[source].position_at(t)
+                                if (start-point).length > 1.e-6:
+                                    self.preview.append(manager.draw_sketch_edge(cad.Edge.make_line(start, point),
+                                                                                 '#85b6cf', 2, pickable=False))
                     topology = link.get('section_topology', ())
-                    if self.closest_guides and link['direction_mode'] in (*ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                    if self.closest_guides and link['direction_mode'] in (*CENTRAL_SPLINE_SPHERE_MIXED_MODES, *ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
                         self._closest_path_guides(self.lines[source], geometry.edges)
                     by_branch = {}
                     roles = link.get('section_roles', ())
+                    if link['direction_mode'] in CENTRAL_SPLINE_SPHERE_RIM_MODES:
+                        roles = ('upper-spherical-rim' if link['direction_mode'] in CENTRAL_SPLINE_SPHERE_UPPER_RIM_MODES
+                                 else 'lower-spherical-rim',)
                     colors = (_planar_role_colors(roles) if link['direction_mode'] in (*CIRCULAR_BOUNDARY_ROLE_MODES,*ELLIPTIC_CLOSEST_MODES)
                               else {})
                     for piece_index, (name, edge) in enumerate(geometry.edges):
@@ -749,11 +800,22 @@ class SketchSurfaceProjectionSession:
                             color = colors.get(roles[piece_index], color)
                         actor = manager.draw_sketch_edge(edge, color, 5, pickable=False)
                         self.preview.append(actor)
-                        if link['direction_mode'] in (*ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
-                            circular_results.append(edge)
+                        if link['direction_mode'] in TILTED_ELLIPSE_CONE_SINGLE_SIDE_MODES:
+                            cone_generator_results.append(edge)
                             if self.closest_guides:
+                                self._closest_guides(self.lines[source], edge)
+                        if link['direction_mode'] in (*TILTED_ELLIPSE_CONE_INTERIOR_MODES, TILTED_ELLIPSE_CONE_SECTOR_CLOSEST):
+                            rational_cone_results.append(edge)
+                            if self.closest_guides:
+                                self._closest_guides(self.lines[source], edge)
+                        if link['direction_mode'] in (*TILTED_ELLIPSE_CONE_RIM_MODES, TILTED_ELLIPSE_CONE_SECTOR_START_RIM, TILTED_ELLIPSE_CONE_SECTOR_END_RIM, *ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, *TILTED_ELLIPSE_SINGLE_RIM_MODES, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
+                            if link['direction_mode'] in (TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST):
+                                ellipse_results.append(edge)
+                            else:
+                                circular_results.append(edge)
+                            if self.closest_guides and link['direction_mode'] not in CENTRAL_SPLINE_SPHERE_MIXED_MODES:
                                 coverage = link['direction_mode'] in (
-                                    *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES,
+                                    TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, *TILTED_ELLIPSE_SINGLE_RIM_MODES, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES,
                                     *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE)
                                 self._closest_guides(self.lines[source], edge, use_locus=coverage)
                         by_branch.setdefault(branch if topology else 1, []).append((actor, edge.length, edge.geom_type.name))
@@ -791,8 +853,10 @@ class SketchSurfaceProjectionSession:
                     self.highlight_section(selected, render=False)
                 if not self.keep_projection_link and (self.face is not None or self.faces):
                     self.manager.status_callback(self.translate(
-                        'Independent surface preview: {count} curves. Applying keeps exact copies without source links.'
-                    ).format(count=sum(len(geometry.edges) for _, geometry in pairs)))
+                        'Independent surface preview: {edges} curves, {points} points. Applying keeps exact copies without source links.'
+                        if point_results else 'Independent surface preview: {count} curves. Applying keeps exact copies without source links.'
+                    ).format(edges=sum(len(geometry.edges) for _, geometry in pairs), points=len(point_results),
+                             count=sum(len(geometry.edges) for _, geometry in pairs)))
                 elif groups:
                     pieces = sum(len(chain['types']) for group in groups for chain in group)
                     chains = sum(map(len, groups))
@@ -820,6 +884,32 @@ class SketchSurfaceProjectionSession:
                     self.manager.status_callback(self.translate(
                         'Preview ready: {curves} source curves on {faces} target faces. Click Apply Projection.'
                     ).format(curves=len(active_sources),faces=len(faces)))
+                elif point_results and len(point_results) == len(pairs):
+                    prompt = ('Exact conical corner points: {count}. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact conical corner points: {count}. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt).format(count=len(point_results)))
+                elif cone_generator_results and len(cone_generator_results) == len(pairs):
+                    unit = manager.document_units
+                    length = sum(edge.length for edge in cone_generator_results) / LENGTH_UNITS[unit]
+                    prompt = ('Exact generator on cone: {length:.6g} {unit}. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact generator on cone: {length:.6g} {unit}. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt).format(length=length, unit=unit))
+                elif rational_cone_results and len(rational_cone_results) == len(pairs):
+                    unit = manager.document_units
+                    length = sum(edge.length for edge in rational_cone_results) / LENGTH_UNITS[unit]
+                    prompt = ('Exact rational curve on cone: {length:.6g} {unit}. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact rational curve on cone: {length:.6g} {unit}. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt).format(length=length, unit=unit))
+                elif ellipse_results and len(ellipse_results) == len(pairs):
+                    unit = manager.document_units
+                    length = sum(edge.length for edge in ellipse_results) / LENGTH_UNITS[unit]
+                    prompt = ('Exact tilted ellipse on cylinder: {length:.6g} {unit}. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact tilted ellipse on cylinder: {length:.6g} {unit}. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt).format(length=length, unit=unit))
                 elif circular_results and len(circular_results) == len(pairs):
                     unit = manager.document_units
                     length = sum(edge.length for edge in circular_results) / LENGTH_UNITS[unit]

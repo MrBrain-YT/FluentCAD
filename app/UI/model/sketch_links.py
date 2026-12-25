@@ -17,6 +17,13 @@ from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.gp import gp_Dir
 
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.sketch_exact_orthographic import (
+    EXACT_ORTHOGRAPHIC_CONIC, exact_orthographic_conic, qualifies_exact_orthographic,
+    ORTHOGRAPHIC_CONIC_SHADOW, orthographic_conic_shadow, qualifies_orthographic_shadow,
+)
+from UI.model.sketch_spline_orthographic import (
+    EXACT_ORTHOGRAPHIC_SPLINE, exact_orthographic_spline, qualifies_exact_spline,
+)
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.sketch_silhouette import project_body_silhouette
 from UI.model.transforms import body_index_for_face
@@ -137,6 +144,10 @@ def validate_sketch_links(links):
         if 'round_face_relink' in link or 'round_face_support' in link:
             from UI.model.sketch_face_relink import validate_round_face_relink
             validate_round_face_relink(link)
+        modes = {EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, ORTHOGRAPHIC_CONIC_SHADOW} & link.keys()
+        if modes and (len(modes) != 1 or any(link[mode] is not True for mode in modes)
+                      or operation != 'project' or kind not in ('edge', 'sketch_curve')):
+            raise ValueError('Invalid exact orthographic projection recipe.')
         anchors = link.get('anchors', [])
         if not isinstance(anchors, list) or len(anchors) > 1000:
             raise ValueError('Invalid linked geometry anchors.')
@@ -190,6 +201,16 @@ def _project_edge(edge, plane):
     return result
 
 
+def _project_link_edge(link, edge, plane):
+    if link.get(ORTHOGRAPHIC_CONIC_SHADOW):
+        return orthographic_conic_shadow(edge, plane)
+    if link.get(EXACT_ORTHOGRAPHIC_CONIC):
+        return exact_orthographic_conic(edge, plane)
+    if link.get(EXACT_ORTHOGRAPHIC_SPLINE):
+        return exact_orthographic_spline(edge, plane)
+    return _project_edge(edge, plane)
+
+
 def _section(shape, target, plane):
     section = BRepAlgoAPI_Section(target.wrapped, plane.wrapped, False)
     section.Build()
@@ -224,7 +245,7 @@ def _geometry(link, shape, body_names, plane):
             raise ValueError('The source sketch curve is missing or ambiguous.')
         if link['operation'] == 'include':
             return [(0, curve)], []
-        image = _project_edge(curve, plane)
+        image = _project_link_edge(link, curve, plane)
         return ([(0, image)], []) if isinstance(image, cad.Edge) else ([], [image])
     if not hasattr(shape, 'solids') or not shape.solids():
         raise ValueError('The linked feature has no solid geometry.')
@@ -255,7 +276,7 @@ def _geometry(link, shape, body_names, plane):
     for i, edge in enumerate(source_edges):
         if not any(edge.is_same(item) for item in selected_edges):
             continue
-        image = _project_edge(edge, plane)
+        image = _project_link_edge(link, edge, plane)
         if isinstance(image, cad.Edge):
             projected.append((i, image))
         else:
@@ -288,7 +309,22 @@ def _resolve_project_vertex(reference, shape, source_id, body_names):
     return resolve_reference(reference, shape, source_id, tolerance=1.e-6, body_names=body_names)
 
 
-def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane, link_id=None):
+def _add_orthographic_mode(link, edge, plane, *, exact_conic, exact_spline, conic_shadow):
+    if link['operation'] != 'project':
+        return
+    pinned = any(option is True for option in (exact_conic, exact_spline, conic_shadow))
+    for mode, requested, qualify in (
+        (EXACT_ORTHOGRAPHIC_CONIC, exact_conic, qualifies_exact_orthographic),
+        (EXACT_ORTHOGRAPHIC_SPLINE, exact_spline, qualifies_exact_spline),
+        (ORTHOGRAPHIC_CONIC_SHADOW, conic_shadow, qualifies_orthographic_shadow),
+    ):
+        if requested is True or not pinned and requested is None and qualify(edge, plane):
+            link[mode] = True
+    validate_sketch_links([link])
+
+
+def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane, link_id=None, *,
+                     exact_conic=None, exact_spline=None, conic_shadow=None):
     link = {'id': link_id or uuid4().hex, 'operation': operation, 'kind': kind, 'source_id': source_id}
     validate_sketch_links([link])
     if kind == 'sketch_curve':
@@ -296,6 +332,8 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
         if type(index) is not int or not 0 <= index < len(curves):
             raise ValueError('Select a curve in the source sketch.')
         key, selected = curves[index]
+        _add_orthographic_mode(link, selected, plane, exact_conic=exact_conic, exact_spline=exact_spline,
+                               conic_shadow=conic_shadow)
         link['curve'] = key
         matches = [edge for name, edge in curves if name == key]
         if len(matches) > 1:
@@ -319,6 +357,9 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
     elif 'body_id' not in link:
         link['reference'] = make_reference(source_id, shape, 'edge' if kind == 'edge' else 'face',
                                            index, body_names)
+    if operation == 'project' and kind == 'edge':
+        _add_orthographic_mode(link, shape.edges()[index], plane, exact_conic=exact_conic, exact_spline=exact_spline,
+                               conic_shadow=conic_shadow)
     raw_edges, points = _geometry(link, shape, body_names, plane)
     anchors = {}
     anchor_kind = _ancestors(link)
@@ -365,6 +406,12 @@ def rebuild_sketch_link(link, shape, body_names, plane):
             old_names, new_names = sorted(old_names), sorted(new_names)
         if old_names != new_names or len(previous.get('points', [])) != len(points):
             raise ValueError('The linked geometry changed topology. Choose a replacement source.')
+        if geometry.edges and any(link.get(mode) for mode in (
+                EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, ORTHOGRAPHIC_CONIC_SHADOW)):
+            original = restore_sketch_geometry(previous, plane, link['id'])
+            shape_signature = lambda items: sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in items)
+            if shape_signature(original.edges) != shape_signature(geometry.edges):
+                raise ValueError('The exact projection changed curve family or closure. Choose a replacement source.')
     from UI.model.sketch_projected_endpoints import with_projected_endpoints
     return with_projected_endpoints(geometry, link, shape, plane)
 

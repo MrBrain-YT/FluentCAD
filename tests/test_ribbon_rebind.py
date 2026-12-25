@@ -8,6 +8,9 @@ from unittest.mock import Mock, patch
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from UI.main.preferences import PreferencesDialog, preference_values
+from UI.main.command_palette import CommandPalette
+from UI.main.ribbon_group import RibbonGroup
+from UI.main.shell_language import ShellLanguage
 import test_shell_language_controls as preferences_fixture
 import test_workspace_ribbon as ribbon_fixture
 
@@ -96,6 +99,117 @@ class RibbonRebindTest(unittest.TestCase):
         self.assertEqual(owner.settings.value('shortcuts/Ribbon/solid/box'), 'K')
         self.assertEqual(actions['box'].property('shortcutLabel'), 'K')
         self.assertTrue(owner.ribbon_shortcuts.bindings[key].shortcut.isEnabled())
+
+
+    def test_pinned_box_and_menus_disclose_current_key_and_match_command_search(self):
+        owner = self.owner(configured=False)
+        owner.window.resize(1370, 545)
+        owner.apply_preferences = lambda _settings, keys: owner.apply_shortcut_preferences(keys)
+        owner.shell_language = language = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, language)
+        language.configure('Russian', True)
+        solid = owner.tool_tabs_widgets['solid']
+        group = next(group for group in solid.findChildren(RibbonGroup) if 'box' in group.commands)
+        action = group.commands['box']
+        key = owner.ribbon_shortcut_binding(action)
+        self.assertEqual(key, 'Ribbon/solid/box')
+        for command, toggle in group.pin_actions.items():
+            if command != 'box' and toggle.isChecked():
+                toggle.setChecked(False)
+        QtTest.QTest.qWait(70)
+        dialogs = []
+
+        def focus_preferences(binding):
+            with patch('UI.main.slicer_preferences.SlicerPreferencesPage', preferences_fixture._PrintingStub):
+                dialog = PreferencesDialog(owner)
+            self.addCleanup(dialog.close)
+            self.assertTrue(dialog.focus_shortcut(binding))
+            dialogs.append(dialog)
+
+        group.open_shortcut_settings = focus_preferences
+        spot = group.label.mapToGlobal(QtCore.QPoint(0, 9))
+
+        def options():
+            group.menu.popup(spot)
+            self.app.processEvents()
+            point = group.menu.options_rect(action).center()
+            self.assertFalse(group.menu.options_rect(action).isEmpty())
+            QtTest.QTest.mouseClick(group.menu, QtCore.Qt.LeftButton, pos=point)
+            menu = QtWidgets.QApplication.activePopupWidget()
+            self.assertIsNot(menu, group.menu)
+            return menu
+
+        popup = options()
+        edit = next(row for row in popup.actions() if row.data() == key)
+        QtTest.QTest.mouseClick(popup, QtCore.Qt.LeftButton, pos=popup.actionGeometry(edit).center())
+        dialog, = dialogs
+        dialog.key_fields[key].setKeySequence(QtGui.QKeySequence('K'))
+        self.assertTrue(dialog.apply())
+        self.assertEqual(action.property('shortcutLabel'), 'K')
+        popup = options()
+        pin = next(row for row in popup.actions() if row.isCheckable())
+        QtTest.QTest.mouseClick(popup, QtCore.Qt.LeftButton, pos=popup.actionGeometry(pin).center())
+        group.menu.close()
+        self.app.processEvents()
+        button = group.buttons['box']
+        self.assertTrue(button.isVisible())
+
+        def help_text(widget, local):
+            QtWidgets.QToolTip.hideText()
+            self.app.sendEvent(widget, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, local, widget.mapToGlobal(local)))
+            self.app.processEvents()
+            return QtWidgets.QToolTip.text()
+
+        def menu_text(menu):
+            menu.popup(spot)
+            self.app.processEvents()
+            local = menu.actionGeometry(action).topLeft() + QtCore.QPoint(22, 8)
+            self.assertIs(menu.actionAt(local), action)
+            try:
+                return help_text(menu, local)
+            finally:
+                menu.close()
+
+        def search_row():
+            workspace, entries = owner._active_command_catalog()
+            palette = CommandPalette(owner.window, {'box': entries['box']}, owner.settings, workspace,
+                                     owner.command_unavailable, translate=language.text)
+            self.addCleanup(palette.close)
+            palette.query.setText('box')
+            item = next(palette.results.item(i) for i in range(palette.results.count())
+                        if palette.results.item(i).data(QtCore.Qt.UserRole) == 'box')
+            return item.text()
+
+        def assert_shortcut(expected):
+            self.assertEqual(action.property('shortcutLabel'), expected or None)
+            for tip in (help_text(button, button.rect().center()), menu_text(group.menu),
+                        menu_text(solid.ribbon_overflow.panel_menus[group])):
+                self.assertEqual(tip.count(f'Сочетание клавиш: {expected}') if expected else
+                                 tip.count('Сочетание клавиш:'), int(bool(expected)), tip)
+            self.assertEqual(search_row().endswith(f'    {expected}') if expected else
+                             not search_row().endswith(('    K', '    U')), True)
+
+        assert_shortcut('K')
+        dialog.key_fields[key].setKeySequence(QtGui.QKeySequence('U'))
+        self.assertTrue(dialog.apply())
+        assert_shortcut('U')
+        self.assertEqual(owner.settings.value('shortcuts/Ribbon/solid/box'), 'U')
+        dialog.key_fields[key].setKeySequence(QtGui.QKeySequence())
+        self.assertTrue(dialog.apply())
+        assert_shortcut('')
+        self.assertEqual(owner.settings.value('shortcuts/Ribbon/solid/box'), '')
+
+        owner.apply_shortcut_preferences({key: 'U'})
+        group.set_command_availability(lambda command: 'Временно недоступно' if command == 'box' else '')
+        self.assertEqual(button.toolTip(), 'Временно недоступно')
+        self.assertEqual(menu_text(group.menu), 'Временно недоступно')
+        group.set_command_availability(lambda _command: '')
+        language.configure('Russian', False)
+        with patch.object(QtWidgets.QToolTip, 'showText') as show:
+            self.app.sendEvent(button, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, button.rect().center(),
+                                                        button.mapToGlobal(button.rect().center())))
+            show.assert_not_called()
+        QtWidgets.QToolTip.hideText()
 
 
 if __name__ == '__main__':

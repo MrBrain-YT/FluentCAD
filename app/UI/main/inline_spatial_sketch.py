@@ -7,17 +7,30 @@ import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
-from UI.model.inline_spatial_geometry import (CURVE_MINIMUM, MAX_SPATIAL_POINTS, MAX_SPATIAL_CURVES,
+from UI.model.inline_spatial_geometry import (CURVE_MINIMUM, MAX_SPATIAL_COORDINATE, MAX_SPATIAL_POINTS, MAX_SPATIAL_CURVES,
                                               choose_coordinate_link_mode, spatial_curve_edges)
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import FeatureGraph, resolve_parameters
-from UI.model.spatial_axis_frame import drawing_frame_along_axis
+from UI.model.spatial_axis_frame import drawing_frame_along_axis, rotate_drawing_frame
+from UI.model.spatial_datum_point import (
+    SpatialDatumAxisWitness, SpatialDatumPlaneWitness, SpatialDatumPointWitness, earlier_spatial_plane_datums,
+)
 from UI.main.spatial_coordinate_field import SpatialCoordinateField
+from UI.main.spatial_work_plane_tilt import SpatialWorkPlaneTilt
 from UI.main.spatial_face_orientation import SpatialReferencePicker, orientation_sources
 from UI.main.spatial_sketch_manipulator import PLANE_AXES, SpatialHandle, SpatialSketchManipulator, handle_hint
 
 
 ORIENTATION_KIND = QtCore.Qt.UserRole + 1
+WORK_PLANE_DATUM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1
+_PLANE_DATUM_WITNESSES = {
+    'datum_point': SpatialDatumPointWitness, 'datum_axis': SpatialDatumAxisWitness,
+    'datum_plane': SpatialDatumPlaneWitness,
+}
+_NAMED_PLANE_WITNESSES = tuple(_PLANE_DATUM_WITNESSES.values())
+_PLANE_DATUM_CAPTIONS = {'datum_axis': 'Axis origin: {datum}', 'datum_plane': 'Plane along normal: {datum}'}
+_PLANE_DATUM_UNAVAILABLE = {'datum_axis': 'Unavailable axis origin', 'datum_plane': 'Unavailable construction plane'}
+_PLANE_DATUM_ACTIONS = {'datum_axis': 'Use Axis Origin', 'datum_plane': 'Meet Plane Along Normal'}
 AXIS_KEYS = {QtCore.Qt.Key_X: 0, QtCore.Qt.Key_Y: 1, QtCore.Qt.Key_Z: 2}
 RUSSIAN_AXIS_KEYS = {'Ч': 0, 'Н': 1, 'Я': 2}
 PLANE_BY_NORMAL = {axes[2]: plane for plane, axes in PLANE_AXES.items()}
@@ -43,6 +56,9 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self._display_record_ids = ()
         self._axis_selection = None
         self._model_reference = None
+        self.work_plane_offset = 0.
+        self.work_plane_witness = None
+        self.work_frame_rotation = None
         self.reference_picker = SpatialReferencePicker(owner)
         self.checkbox = QtWidgets.QCheckBox('3D Sketch')
         self.checkbox.setToolTip('Draw spatial curves in this sketch without finishing it')
@@ -66,6 +82,58 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.look_plane.setToolTip('Align the view with the current 3D drawing plane without moving sketch geometry.')
         self.look_plane.clicked.connect(self.look_at_plane)
         form.addRow('Drawing plane', plane_controls)
+        offset_row = QtWidgets.QHBoxLayout()
+        self.next_plane_offset = SpatialCoordinateField('Offset')
+        self.next_plane_offset.setObjectName('spatialNextPlaneOffset')
+        self.next_plane_offset.setAccessibleName('Next work plane offset')
+        self.next_plane_offset.setToolTip(
+            'Offset the next canvas point along the positive work-plane normal. Typed XYZ is unchanged.')
+        self.next_plane_offset.returnPressed.connect(self.apply_work_plane_offset)
+        self.apply_plane_offset = QtWidgets.QPushButton('Set Offset')
+        self.apply_plane_offset.clicked.connect(self.apply_work_plane_offset)
+        self.reset_plane_offset = QtWidgets.QPushButton('Reset Offset')
+        self.reset_plane_offset.clicked.connect(self.clear_work_plane_offset)
+        offset_row.addWidget(self.next_plane_offset, 1)
+        offset_row.addWidget(self.apply_plane_offset)
+        offset_row.addWidget(self.reset_plane_offset)
+        form.addRow('Next work plane offset', offset_row)
+        self.pick_offset_vertex = QtWidgets.QPushButton('Work Plane Through Vertex')
+        self.pick_offset_vertex.setObjectName('pickSpatialWorkPlaneVertex')
+        self.pick_offset_vertex.setCheckable(True)
+        self.pick_offset_vertex.setToolTip(
+            'Pass the next work plane through a visible vertex without changing its orientation or adding a point.')
+        self.pick_offset_vertex.toggled.connect(lambda checked: self.toggle_orientation_pick('vertex', checked))
+        form.addRow(self.pick_offset_vertex)
+        self.pick_offset_midpoint = QtWidgets.QPushButton('Work Plane Through Edge Midpoint')
+        self.pick_offset_midpoint.setObjectName('pickSpatialWorkPlaneEdgeMidpoint')
+        self.pick_offset_midpoint.setCheckable(True)
+        self.pick_offset_midpoint.setToolTip(
+            'Pass the next work plane through the exact midpoint of a visible straight edge without changing its orientation.')
+        self.pick_offset_midpoint.toggled.connect(lambda checked: self.toggle_orientation_pick('edge_midpoint', checked))
+        form.addRow(self.pick_offset_midpoint)
+        self.work_plane_point_controls = QtWidgets.QWidget()
+        point_row = QtWidgets.QHBoxLayout(self.work_plane_point_controls)
+        point_row.setContentsMargins(0, 0, 0, 0)
+        self.work_plane_point = QtWidgets.QComboBox()
+        self.work_plane_point.setObjectName('spatialWorkPlaneDatumPoint')
+        self.work_plane_point.setAccessibleName(self._translate('Construction point for the next work plane'))
+        self.work_plane_point.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.work_plane_point.setMinimumContentsLength(12)
+        self.work_plane_point.setToolTip(self._translate(
+            'Choose an earlier named construction point. Applying it does not change the angle or move the view.'))
+        self.apply_work_plane_point = QtWidgets.QPushButton(self._translate('Use Point'))
+        self.apply_work_plane_point.setObjectName('applySpatialWorkPlaneDatumPoint')
+        self.apply_work_plane_point.clicked.connect(self.pin_datum_work_plane)
+        self.work_plane_point.currentIndexChanged.connect(self._sync_datum_point_button)
+        point_row.addWidget(self.work_plane_point, 1)
+        point_row.addWidget(self.apply_work_plane_point)
+        form.addRow(self.work_plane_point_controls)
+        self.work_plane_point_controls.hide()
+        self.work_plane_tilt = SpatialWorkPlaneTilt(self._translate)
+        self.work_plane_tilt.setEnabled(False)
+        self.work_plane_tilt.submitted.connect(self.apply_work_frame_rotation)
+        self.work_plane_tilt.cleared.connect(self.clear_work_frame_rotation)
+        form.addRow(self.work_plane_tilt)
         self.orientation = QtWidgets.QComboBox()
         self.orientation.setObjectName('spatialDrawingOrientation')
         self.orientation.setAccessibleName('Drawing orientation')
@@ -244,7 +312,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         unit = getattr(self.manager, 'document_units', 'mm')
         if not isinstance(unit,str) or unit not in LENGTH_UNITS:
             unit = 'mm'
-        for field in self.coordinates:
+        for field in (self.next_plane_offset, *self.coordinates):
             field.change_unit(unit)
         self.coordinate_units.setText(self._translate('XYZ in {unit} unless a unit is specified.').format(unit=unit))
         self.coordinate_units.setToolTip(self._translate(
@@ -348,6 +416,12 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         return geometry
 
     def _working_axes(self, sketch_axes):
+        axes = self._reference_axes(sketch_axes)
+        if self.work_frame_rotation is not None:
+            return rotate_drawing_frame(axes, *self.work_frame_rotation)
+        return axes
+
+    def _reference_axes(self, sketch_axes):
         if (reference := self._orientation_reference()) is None:
             return sketch_axes
         if isinstance(reference, cad.Axis):
@@ -383,11 +457,75 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self.start_on_reference.setToolTip(self._translate(hint))
         self.change_plane(self.plane.currentText())
 
+    def _sync_datum_point_button(self, *_):
+        identity = self.work_plane_point.currentData()
+        kind = self.work_plane_point.currentData(WORK_PLANE_DATUM_KIND)
+        index = self.work_plane_point.currentIndex()
+        enabled = index >= 0 and self.work_plane_point.model().item(index).isEnabled()
+        self.apply_work_plane_point.setText(self._translate(_PLANE_DATUM_ACTIONS.get(kind, 'Use Point')))
+        self.apply_work_plane_point.setEnabled(self.active and isinstance(identity, str) and enabled)
+
+    def _refresh_datum_points(self):
+        graph, sketch = self.manager.history_edit_graph, self.manager.history_edit_id
+        rows = earlier_spatial_plane_datums(graph, sketch, include_planes=True)
+        witness = self.work_plane_witness
+        stale = None
+        if isinstance(witness, _NAMED_PLANE_WITNESSES):
+            key = witness.source_id, witness.kind
+            if all(row[:2] != key for row in rows):
+                stale = key
+        has_reference = (any(kind != 'datum_point' for _, kind, _ in rows)
+                         or stale is not None and stale[1] != 'datum_point')
+        selector = self.work_plane_point
+        selector.setAccessibleName(self._translate('Construction reference for the next work plane' if has_reference
+                                                   else 'Construction point for the next work plane'))
+        selector.setToolTip(self._translate(
+            'Choose a point, axis origin, or the station where the current normal meets an earlier plane. The view and plane angles stay fixed.'
+            if has_reference else
+            'Choose an earlier named construction point. Applying it does not change the angle or move the view.'))
+        chosen = selector.currentData(), selector.currentData(WORK_PLANE_DATUM_KIND)
+        options = [(None, None, self._translate('Choose construction reference' if has_reference else 'Choose construction point'))]
+        options.extend((identity, kind, self._translate(_PLANE_DATUM_CAPTIONS[kind]).format(datum=caption)
+                        if kind in _PLANE_DATUM_CAPTIONS else caption) for identity, kind, caption in rows)
+        if stale is not None:
+            options.append((*stale, self._translate(_PLANE_DATUM_UNAVAILABLE.get(stale[1], 'Unavailable construction point'))))
+        existing = [(selector.itemData(i), selector.itemData(i, WORK_PLANE_DATUM_KIND),
+                     selector.itemText(i)) for i in range(selector.count())]
+        if existing != options:
+            with QtCore.QSignalBlocker(selector):
+                selector.clear()
+                selected = 0
+                for index, (identity, kind, caption) in enumerate(options):
+                    selector.addItem(caption, identity)
+                    selector.setItemData(index, kind, WORK_PLANE_DATUM_KIND)
+                    if (identity, kind) == chosen:
+                        selected = index
+                selector.setCurrentIndex(selected)
+        for index, (identity, kind, _) in enumerate(options):
+            selector.model().item(index).setEnabled((identity, kind) != stale)
+        self.work_plane_point_controls.setVisible(bool(rows) or stale is not None)
+        selector.setEnabled(self.active and bool(rows))
+        self._sync_datum_point_button()
+
     def refresh(self):
         if not self.enabled:
             return
         self.refresh_coordinate_units()
         self._refresh_orientations()
+        self._refresh_datum_points()
+        if isinstance(self.work_plane_witness, _NAMED_PLANE_WITNESSES):
+            old_offset = self.work_plane_offset
+            old_invalid = bool(self.next_plane_offset.property('invalid'))
+            self._sync_witness_plane_offset(preserve_unchanged=True)
+            invalid = bool(self.next_plane_offset.property('invalid'))
+            if (self.work_plane_offset != old_offset or invalid != old_invalid
+                    or self.manipulator is None and not invalid):
+                self.change_plane(self.plane.currentText())
+        elif self.work_plane_witness is not None and self.manipulator is not None:
+            try:
+                self.work_plane_witness.resolve(self.owner)
+            except ValueError:
+                self.change_plane(self.plane.currentText())
         records = self._records()
         keys = tuple((item['id'], item['kind']) for item in records)
         if self._display_record_ids != keys:
@@ -404,8 +542,14 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         pickable = self.reference_picker.active or self.active and bool(orientation_sources(self.owner))
         self.pick_face.setEnabled(pickable)
         self.pick_edge.setEnabled(pickable)
+        self.pick_offset_vertex.setEnabled(pickable)
+        self.pick_offset_midpoint.setEnabled(pickable)
         self.draw.setEnabled(not self.active and len(records) < MAX_SPATIAL_CURVES)
         self.add.setEnabled(self.active)
+        self.next_plane_offset.setEnabled(self.active)
+        self.apply_plane_offset.setEnabled(self.active)
+        self.reset_plane_offset.setEnabled(self.active)
+        self.work_plane_tilt.setEnabled(self.active)
         self.done.setEnabled(self.active and (self.kind == 'line' or len(self.points) >= CURVE_MINIMUM[self.kind]))
         self.remove.setEnabled(bool(records) and not self.active)
         self.curves.setEnabled(bool(records) and not self.active)
@@ -427,6 +571,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             raise ValueError('This sketch already contains 100 embedded 3D curves.')
         self.kind, self.identity, self.points = kind, uuid4().hex, []
         self.coordinate_links = {}
+        self._reset_work_plane_offset()
+        self._reset_work_frame_rotation()
         self.live_coordinates.setChecked(False)
         manager.inline_spatial_session = self
         manager.clear_scene_hover(render=False)
@@ -454,6 +600,130 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             return center
         return origin+self.anchor@axes
 
+    def _offset_anchor(self, origin, sketch_axes, working_axes):
+        normal = working_axes[PLANE_AXES[self.plane.currentText()][2]]
+        base = self._working_anchor(origin, sketch_axes)
+        distance = self._witness_plane_offset(self.work_plane_witness, base, normal)
+        return base + distance * normal
+
+    def _witness_plane_offset(self, reference, base, normal):
+        if reference is None:
+            return self.work_plane_offset
+        distance = (reference.signed_offset(self.owner, base, normal) if isinstance(reference, SpatialDatumPlaneWitness)
+                    else float(np.dot(reference.resolve(self.owner) - base, normal)))
+        if not np.isfinite(distance) or abs(distance) > MAX_SPATIAL_COORDINATE:
+            raise ValueError('The coordinate is outside the supported 3D sketch range.')
+        return distance
+
+    def _sync_witness_plane_offset(self, *, preserve_unchanged=False):
+        if self.work_plane_witness is None:
+            return
+        origin, sketch_axes = self.basis()
+        try:
+            axes = self._working_axes(sketch_axes)
+            normal = axes[PLANE_AXES[self.plane.currentText()][2]]
+            base = self._working_anchor(origin, sketch_axes)
+            distance = self._witness_plane_offset(self.work_plane_witness, base, normal)
+        except ValueError:
+            self.next_plane_offset.setProperty('invalid', True)
+            return
+        if (preserve_unchanged and distance == self.work_plane_offset
+                and not self.next_plane_offset.property('invalid')):
+            return
+        self.work_plane_offset = distance
+        self.next_plane_offset.setProperty('invalid', False)
+        self.next_plane_offset.setValue(distance)
+
+    def _reset_work_plane_offset(self):
+        changed = self.work_plane_offset != 0. or self.work_plane_witness is not None
+        self.work_plane_offset = 0.
+        self.work_plane_witness = None
+        self.next_plane_offset.setValue(0.)
+        self.next_plane_offset.setProperty('invalid', False)
+        return changed
+
+    def clear_work_plane_offset(self):
+        changed = self._reset_work_plane_offset()
+        if changed and self.active:
+            self.change_plane(self.plane.currentText())
+
+    def apply_work_plane_offset(self):
+        if not self.active or not self.manager.sketch_editing:
+            return False
+        self.refresh_coordinate_units()
+        graph = self.manager.history_edit_graph
+        try:
+            origin, sketch_axes = self.basis()
+            self._working_axes(sketch_axes)
+            self._working_anchor(origin, sketch_axes)
+        except ValueError as exc:
+            self.manager.status_callback(self._translate(str(exc)))
+            return False
+        try:
+            variables = resolve_parameters(graph.parameters, quantities=True) if graph is not None else {}
+            offset = self.next_plane_offset.resolve(variables)
+        except ValueError as exc:
+            self.next_plane_offset.setProperty('invalid', True)
+            self.manager.status_callback(self._translate(str(exc)))
+            self.next_plane_offset.setFocus()
+            self.next_plane_offset.selectAll()
+            return False
+        self._commit_work_plane_offset(offset)
+        return True
+
+    def _commit_work_plane_offset(self, offset, *, witness=None):
+        self.next_plane_offset.setProperty('invalid', False)
+        if offset != self.work_plane_offset or witness is not self.work_plane_witness:
+            self.work_plane_offset = offset
+            self.work_plane_witness = witness
+            self.change_plane(self.plane.currentText())
+        self.owner.plotter.setFocus()
+        self.manager.status_callback(self._translate('Next work-plane offset set. Pick a point in the viewport.'))
+
+    def _reset_work_frame_rotation(self):
+        changed = self.work_frame_rotation is not None
+        self.work_frame_rotation = None
+        self.work_plane_tilt.clear()
+        return changed
+
+    def clear_work_frame_rotation(self):
+        if self._reset_work_frame_rotation() and self.active:
+            self.change_plane(self.plane.currentText())
+
+    def apply_work_frame_rotation(self):
+        if not self.active or not self.manager.sketch_editing:
+            return False
+        graph = self.manager.history_edit_graph
+        origin, sketch_axes = self.basis()
+        try:
+            axes = self._reference_axes(sketch_axes)
+            self._working_anchor(origin, sketch_axes)
+        except ValueError as exc:
+            self.manager.status_callback(self._translate(str(exc)))
+            return False
+        try:
+            variables = resolve_parameters(graph.parameters, quantities=True) if graph is not None else {}
+            hinge, angle = self.work_plane_tilt.resolve(variables)
+            proposed = rotate_drawing_frame(axes, hinge, angle)
+        except ValueError as exc:
+            self.work_plane_tilt.invalidate()
+            self.manager.status_callback(self._translate(str(exc)))
+            return False
+        try:
+            # Reject a stale witness before committing a different orientation.
+            self._offset_anchor(origin, sketch_axes, proposed)
+        except ValueError as exc:
+            self.manager.status_callback(self._translate(str(exc)))
+            return False
+        self.work_plane_tilt.angle.setProperty('invalid', False)
+        revised = (hinge, angle) if abs(angle) not in (0., 360.) else None
+        if revised != self.work_frame_rotation:
+            self.work_frame_rotation = revised
+            self.change_plane(self.plane.currentText())
+        self.owner.plotter.setFocus()
+        self.manager.status_callback(self._translate('Next work-plane angle set. Pick a point in the viewport.'))
+        return True
+
     def _grid_origin(self, origin, center, normal):
         reference = self._orientation_reference()
         if reference is None:
@@ -468,14 +738,14 @@ class InlineSpatialSketch(QtWidgets.QWidget):
     def working_grid_frame(self):
         origin, sketch_axes = self.basis()
         axes = self._working_axes(sketch_axes)
-        center = self._working_anchor(origin, sketch_axes)
+        center = self._offset_anchor(origin, sketch_axes, axes)
         u, v, normal = PLANE_AXES[self.plane.currentText()]
         return self._grid_origin(origin, center, axes[normal]), axes[u], axes[v]
 
-    def _orient(self, direction, up):
+    def _orient(self, direction, up, *, working_axes):
         manager = self.manager
         origin, axes = self.basis()
-        center = self._working_anchor(origin,axes)
+        center = self._offset_anchor(origin, axes, working_axes)
         camera = manager.plotter.camera
         distance = max(float(camera.GetDistance()), 1.)
         camera.focal_point = center
@@ -516,6 +786,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self._sync_axis_lock()
         if not self.active or not self.enabled or not self.manager.sketch_editing:
             return
+        self._sync_witness_plane_offset()
         if self.manipulator is not None:
             self.manipulator.set_hover(None)
         self._update_preview(None)
@@ -527,11 +798,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         _, sketch_axes = self.basis()
         try:
             axes = self._working_axes(sketch_axes)
+            i, j, _ = PLANE_AXES[self.plane.currentText()]
+            self._orient(np.cross(axes[i], axes[j]), axes[j], working_axes=axes)
         except ValueError as exc:
             self.manager.status_callback(self._translate(str(exc)))
-            return
-        i, j, _ = PLANE_AXES[self.plane.currentText()]
-        self._orient(np.cross(axes[i], axes[j]), axes[j])
 
     def inspect_view(self):
         if not self.enabled or not self.manager.sketch_editing:
@@ -539,11 +809,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         _, sketch_axes = self.basis()
         try:
             axes = self._working_axes(sketch_axes)
+            direction = np.sum(axes, axis=0)
+            self._orient(direction / np.linalg.norm(direction), axes[2], working_axes=axes)
         except ValueError as exc:
             self.manager.status_callback(self._translate(str(exc)))
-            return
-        direction = np.sum(axes, axis=0)
-        self._orient(direction / np.linalg.norm(direction), axes[2])
 
     def _point_at_cursor(self):
         manager = self.manager
@@ -552,8 +821,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         origin, sketch_axes = self.basis()
         axes = self._working_axes(sketch_axes)
         _, _, normal = PLANE_AXES[self.plane.currentText()]
-        center = self._working_anchor(origin,sketch_axes)
-        anchor = axes @ (center-origin) if axes is not sketch_axes else self.anchor
+        center = self._offset_anchor(origin, sketch_axes, axes)
+        transformed = (axes is not sketch_axes or bool(self.work_plane_offset)
+                       or self.work_plane_witness is not None)
+        anchor = axes @ (center - origin) if transformed else self.anchor
         world = manager._screen_to_drawing_plane(center,axes[normal])
         point = axes @ (world - origin)
         point[normal] = anchor[normal]
@@ -622,7 +893,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             origin, sketch_axes = self.basis()
             try:
                 axes = self._working_axes(sketch_axes)
-                center = self._working_anchor(origin,sketch_axes)
+                center = self._offset_anchor(origin, sketch_axes, axes)
             except ValueError as exc:
                 self.manipulator.close()
                 self.manipulator = None
@@ -709,9 +980,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         if not self.active or not self.enabled or not self.manager.sketch_editing:
             self.cancel_orientation_pick()
             return
-        with QtCore.QSignalBlocker(self.pick_face), QtCore.QSignalBlocker(self.pick_edge):
-            self.pick_face.setChecked(mode == 'face')
-            self.pick_edge.setChecked(mode == 'edge')
+        for button, option in ((self.pick_face, 'face'), (self.pick_edge, 'edge'),
+                               (self.pick_offset_vertex, 'vertex'), (self.pick_offset_midpoint, 'edge_midpoint')):
+            with QtCore.QSignalBlocker(button):
+                button.setChecked(mode == option)
         try:
             self._update_preview(None)
             self.reference_picker.begin(mode)
@@ -719,20 +991,53 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self.cancel_orientation_pick()
             self.manager.status_callback(self._translate(str(error)))
             return
-        prompt = ('Pick near the middle of a visible straight edge. Esc cancels the edge pick.' if mode == 'edge'
-                  else 'Pick a visible flat model face. Esc cancels the face pick.')
+        prompt = {
+            'edge': 'Pick near the middle of a visible straight edge. Esc cancels the edge pick.',
+            'face': 'Pick a visible flat model face. Esc cancels the face pick.',
+            'vertex': 'Pick a visible model vertex to set the next work plane. Esc cancels the pick.',
+            'edge_midpoint': 'Pick the midpoint of a visible straight edge. Esc cancels the pick.',
+        }[mode]
         self.manager.status_callback(self._translate(prompt))
         self.owner.plotter.setFocus()
 
     def cancel_orientation_pick(self):
         closed = self.reference_picker.close()
-        with QtCore.QSignalBlocker(self.pick_face), QtCore.QSignalBlocker(self.pick_edge):
-            self.pick_face.setChecked(False)
-            self.pick_edge.setChecked(False)
+        for button in (self.pick_face, self.pick_edge, self.pick_offset_vertex, self.pick_offset_midpoint):
+            with QtCore.QSignalBlocker(button):
+                button.setChecked(False)
         return closed
 
+    def _pin_work_plane_witness(self, reference):
+        origin, sketch_axes = self.basis()
+        working = self._working_axes(sketch_axes)
+        normal = PLANE_AXES[self.plane.currentText()][2]
+        base = self._working_anchor(origin, sketch_axes)
+        distance = self._witness_plane_offset(reference, base, working[normal])
+        self.cancel_orientation_pick()
+        self.refresh_coordinate_units()
+        self.next_plane_offset.setValue(distance)
+        self._commit_work_plane_offset(distance, witness=reference)
+        return True
+
+    def pin_datum_work_plane(self):
+        source = self.work_plane_point.currentData()
+        kind = self.work_plane_point.currentData(WORK_PLANE_DATUM_KIND)
+        witness = _PLANE_DATUM_WITNESSES.get(kind)
+        sketch = self.manager.history_edit_id
+        if (not self.active or not self.manager.sketch_editing or witness is None
+                or not isinstance(source, str) or not isinstance(sketch, str)):
+            return False
+        try:
+            return self._pin_work_plane_witness(witness(sketch, source))
+        except ValueError as exc:
+            self.manager.status_callback(self._translate(str(exc)))
+            return False
+
     def _select_model_reference(self):
+        mode = self.reference_picker.mode
         reference = self.reference_picker.choose()
+        if mode in ('vertex', 'edge_midpoint'):
+            return self._pin_work_plane_witness(reference)
         self.cancel_orientation_pick()
         self._model_reference = reference
         self._refresh_orientations()
@@ -790,7 +1095,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                 return self._choose_handle(target)
             return self.add_point(self._point_at_cursor())
         except (ValueError, RuntimeError) as exc:
-            if not self.reference_picker.active and (self.pick_face.isChecked() or self.pick_edge.isChecked()):
+            if not self.reference_picker.active and any(button.isChecked() for button in
+                    (self.pick_face, self.pick_edge, self.pick_offset_vertex, self.pick_offset_midpoint)):
                 self.cancel_orientation_pick()
             message = str(exc)
             if message == 'View is parallel to the sketch plane.':
@@ -857,6 +1163,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self._save_curve(pending,authored)
         self.coordinate_links = authored
         self.points = pending
+        self._reset_work_plane_offset()
+        self._reset_work_frame_rotation()
         if self.kind == 'arc' and len(self.points) == 3:
             self.stop()
             self.manager.status_callback('3D arc added to the current sketch.')
@@ -906,6 +1214,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.kind = self.identity = None
         self.points = []
         self.coordinate_links.clear()
+        self._reset_work_plane_offset()
+        self._reset_work_frame_rotation()
         self.manager.inline_spatial_session = None
         if self.pending_preview is not None:
             self.manager.plotter.remove_actor(self.pending_preview[1], render=False)

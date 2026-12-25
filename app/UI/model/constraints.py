@@ -8,13 +8,16 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.interpolate import CubicSpline
 from UI.model.expressions import evaluate_expression
+from UI.model.sketch_polygon_constraint import (
+    POLYGON_DIAMETERS, polygon_diameter_geometry, validate_polygon_diameter_links,
+)
 
 
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
 PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance', 'axis_diameter'}
 ARC_TANGENT_DIMENSIONS = {'arc_tangent_minus': -1, 'arc_tangent_plus': 1}
 TANGENT_DIMENSIONS = {'circle_tangent_minus': -1, 'circle_tangent_plus': 1, **ARC_TANGENT_DIMENSIONS}
-DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, *TANGENT_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
+DRIVING_DIMENSIONS = {*POLYGON_DIAMETERS, *AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, *TANGENT_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
                       'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap', 'center_distance', 'ellipse_axis_radius'}
 
 
@@ -196,7 +199,22 @@ def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor
 
     for constraint in constraints:
         kind, entities = constraint.kind, constraint.entities
-        if kind == 'distance' or kind in AXIAL_DIMENSIONS:
+        if kind in POLYGON_DIAMETERS:
+            refs, = entities
+            held = fixed.intersection(refs)
+            if len(held) > 1:
+                continue
+            locations = [point(name) for name in refs]
+            center, _, diameter = polygon_diameter_geometry(kind, locations)
+            value = target(constraint)
+            if diameter <= 1.e-12 or value <= 0.:
+                continue
+            pivot = point(next(iter(held))).copy() if held else center
+            for name in refs:
+                if name not in held:
+                    location = point(name)
+                    location[:] = pivot + (location - pivot) * (value / diameter)
+        elif kind == 'distance' or kind in AXIAL_DIMENSIONS:
             first, second = entities
             a, b = point(first), point(second)
             if first in fixed and second in fixed:
@@ -552,6 +570,8 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
     rmap = {name: 2 * len(point_names) + i for i, name in enumerate(radius_names)}
     parameters = parameters or {}
     active = [c for c in constraints if not c.driven]
+    if any(c.kind in POLYGON_DIAMETERS for c in constraints):
+        validate_polygon_diameter_links(constraints, pmap)
 
     def target(c):
         value = evaluate_expression(c.value, parameters) if isinstance(c.value, str) else float(c.value)
@@ -798,6 +818,12 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 else:
                     position, _, _ = spline_path_contact([p(name) for name in ref], parameter)
                 result.extend(p(e[0]) - position)
+            elif kind in POLYGON_DIAMETERS:
+                desired = target(c)
+                if desired <= 1.e-7:
+                    raise ValueError('Enter a positive polygon diameter.')
+                _, _, actual = polygon_diameter_geometry(kind, [p(name) for name in e[0]])
+                result.append(actual - desired)
             elif kind == 'polygon':
                 from UI.model.sketch_polygon_constraint import MAX_POLYGON_SIDES, polygon_residual
                 if not 3 <= len(e) <= MAX_POLYGON_SIDES or any(len(side) != 2 or side[0] == side[1] for side in e):
@@ -1067,7 +1093,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                            point_directions={name: ((1., 0.), (0., 1.)) for name in point_names})
     start = x0
     if np.max(np.abs(initial_residual)) > tolerance and any(
-            c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in TANGENT_DIMENSIONS or c.kind in ('distance', 'center_distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
+            c.kind in POLYGON_DIAMETERS or c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in TANGENT_DIMENSIONS or c.kind in ('distance', 'center_distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
             for c in active):
         try:
             proposed = _dimension_seed(x0, pmap, active, target, radius_indices=rmap)

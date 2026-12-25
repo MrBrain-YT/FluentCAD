@@ -4,6 +4,17 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.ribbon_help import show_ribbon_help
 
 
+def show_plain_shortcut_help(widget, action, point, bounds, tip, translate):
+    # The binding can change while a command remains pinned or in overflow.
+    # Do not keep a key in the stored Qt tooltip or assign a second shortcut.
+    shortcut = action.property('shortcutLabel')
+    if not action.isEnabled() or not shortcut:
+        return False
+    label = translate('Shortcut')
+    QtWidgets.QToolTip.showText(point, f'{tip}\n{label}: {shortcut}', widget, bounds)
+    return True
+
+
 def migrate_ribbon_command_pin(settings, command, source, destination, defaults):
     """Transfer one explicitly pinned command once when moving it between menus."""
     marker = f'{destination}_moved_{command}_pin_v1'
@@ -143,9 +154,12 @@ class RibbonCommandMenu(QtWidgets.QMenu):
             if action is not None and (reason := action.property('contextDisabledReason')):
                 QtWidgets.QToolTip.showText(event.globalPos(), reason, self)
                 return True
-            if (action is not None and not self.options_rect(action).contains(event.pos())
-                    and show_ribbon_help(self, action, event.globalPos(), self.actionGeometry(action), group.locale)):
-                return True
+            if action is not None and not self.options_rect(action).contains(event.pos()):
+                point, bounds = event.globalPos(), self.actionGeometry(action)
+                if (show_ribbon_help(self, action, point, bounds, group.locale)
+                        or show_plain_shortcut_help(self, action, point, bounds,
+                                                   group.translate(action.toolTip()), group.translate)):
+                    return True
         if getattr(self, 'constraint_panel', False):
             if event.type() == QtCore.QEvent.ToolTip:
                 action = self.actionAt(event.pos())
@@ -320,8 +334,11 @@ class RibbonButton(QtWidgets.QToolButton):
         if event.type() == QtCore.QEvent.ToolTip and not self.moved and self.isEnabled():
             group = self.parentWidget()
             action = group.commands.get(self.tool_key)
-            if action is not None and show_ribbon_help(self, action, event.globalPos(), self.rect(), group.locale):
-                return True
+            if action is not None:
+                point, bounds = event.globalPos(), self.rect()
+                if (show_ribbon_help(self, action, point, bounds, group.locale)
+                        or show_plain_shortcut_help(self, action, point, bounds, self.toolTip(), group.translate)):
+                    return True
         if event.type() in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate,
                             QtCore.QEvent.Hide, QtCore.QEvent.EnabledChange):
             group = self.parentWidget()

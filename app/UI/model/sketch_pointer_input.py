@@ -16,6 +16,7 @@ class SketchPointerInput:
     v: np.ndarray
     fields: tuple[str, ...]
     scale: float = 1.0
+    display_name: str | None = None
 
     def components(self, point):
         vector = np.asarray(point) - self.origin

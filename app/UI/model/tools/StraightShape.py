@@ -80,8 +80,12 @@ class StraightShape(SkecthObj):
             return None
         manager = self.sketch_instance
         u, v = manager.u_axis, manager.v_axis
-        if self.kind in POLYGON_DIAMETER_FIELDS and self.sides % 2 == 0:
-            return SketchPointerInput(self.clicks[0], u, v, (POLYGON_DIAMETER_FIELDS[self.kind],), scale=2.)
+        if self.kind in POLYGON_DIAMETER_FIELDS:
+            display = 'Inscribed diameter' if self.kind == 'circumscribed_polygon' and self.sides % 2 else None
+            return SketchPointerInput(self.clicks[0], u, v, (POLYGON_DIAMETER_FIELDS[self.kind],),
+                                      scale=2., display_name=display)
+        if self.kind == 'edge_polygon':
+            return SketchPointerInput(self.clicks[0], u, v, ('Length', 'Angle'))
         if self.kind in ('rectangle', 'center_rectangle'):
             return SketchPointerInput(self.clicks[0], u, v, ('Width', 'Height'),
                                       scale=2 if self.kind == 'center_rectangle' else 1)
@@ -99,11 +103,8 @@ class StraightShape(SkecthObj):
             changed_diameter_stage = self.kind in POLYGON_DIAMETER_FIELDS and self.sides % 2 != count % 2
             self.sides = count
             if changed_diameter_stage:
-                # An odd polygon has no opposite edge/vertex pair. Never
-                # silently carry a previously typed diameter into that tool.
-                self.precision_values.clear()
-                self.precision_expressions.clear()
-                self.precision_invalid = False
+                # The arity changes, but the typed diameter still sizes
+                # the same circumscribed or inscribed circle.
                 callback = getattr(self.sketch_instance, 'sketch_activity_callback', None)
                 if callback is not None:
                     callback()

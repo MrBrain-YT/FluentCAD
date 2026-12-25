@@ -14,6 +14,9 @@ from UI.model.slicer_removal import has_installation_record, managed_directory, 
 
 SLICER_RUNNING = 'Close this slicer version before removing it.'
 TRASH_FAILED = 'The system trash could not accept this version. Nothing was permanently deleted.'
+OFFICIAL_RELEASE_UNAVAILABLE = (
+    'That official download is no longer available. Refresh official versions. Your installed slicer is unchanged.'
+)
 
 
 def _move_to_trash(directory):
@@ -50,6 +53,7 @@ class BackgroundTask(QtCore.QObject):
     """Pass worker results to the Qt thread without a worker touching widgets."""
     completed = QtCore.Signal(object)
     failed = QtCore.Signal(str)
+    unavailable = QtCore.Signal(object)
     progress = QtCore.Signal(str, int, int)
 
     def __init__(self, parent):
@@ -72,6 +76,8 @@ class BackgroundTask(QtCore.QObject):
 
             try:
                 events.put(('completed', (function(emit),)))
+            except catalog.OfficialReleaseUnavailable as error:
+                events.put(('unavailable', (error,)))
             except Exception as error:
                 events.put(('failed', (str(error),)))
 
@@ -108,6 +114,7 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
         self.task = BackgroundTask(self)
         self.task.completed.connect(self.completed)
         self.task.failed.connect(self.failed)
+        self.task.unavailable.connect(self.release_unavailable)
         self.task.progress.connect(self.download_progress)
         self.operation = ''
         self.detected = {}
@@ -220,6 +227,7 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
 
     def family_changed(self):
         self.releases.clear()
+        self.check.setText(self.text('Find official versions'))
         if self.prepare_root() is not None:
             self.status.clear()
         self.fill()
@@ -385,6 +393,7 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
     def completed(self, value):
         operation, self.operation = self.operation, ''
         if operation == 'versions':
+            self.check.setText(self.text('Find official versions'))
             self.releases.clear()
             for release in value:
                 self.releases.addItem(f'{release.version} · {release.filename}', release)
@@ -406,6 +415,20 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
             self.owner.settings.setValue(f'printing/selected/{self.key()}', str(value))
             self.status.setText(self.text('Slicer installed.'))
         self.fill()
+
+    def release_unavailable(self, error):
+        if self.operation != 'install':
+            return
+        if error.slicer_key == self.key():
+            # Remove only the exact asset that failed, not installed versions
+            # or unrelated official entries. Never auto-select an upgrade.
+            with QtCore.QSignalBlocker(self.releases):
+                for index in range(self.releases.count() - 1, -1, -1):
+                    if self.releases.itemData(index) == error.release:
+                        self.releases.removeItem(index)
+                self.releases.setCurrentIndex(-1)
+            self.check.setText(self.text('Refresh official versions'))
+        self.failed(OFFICIAL_RELEASE_UNAVAILABLE)
 
     def failed(self, message):
         self.operation = ''

@@ -230,6 +230,11 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     rotation=self.plan.rotation, tilt=self.plan.tilt) if self.plan.rotation else '')
                 stationary = ('\n' + self.translate('Detached 3D curves stay at their current world positions.')
                               if self.plan.fixed_curves else '')
+                if self.plan.fixed_live_curves:
+                    stationary += '\n' + self.translate('Live spatial reference curves stay fixed in model coordinates.')
+                if self.plan.fixed_pipes:
+                    stationary += '\n' + self.translate('Pipes that stay fixed: {features}').format(
+                        features=', '.join(self.plan.fixed_pipes))
                 if self.plan.reprojected_links:
                     summary = self.translate('Native geometry and constraints are retained; live links were reprojected.')
                     if self.plan.reprojected_origin_guides:

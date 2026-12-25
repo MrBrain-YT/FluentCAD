@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
@@ -227,6 +228,24 @@ def _zip_parts(info):
     return parts
 
 
+class OfficialReleaseUnavailable(RuntimeError):
+    """The chosen verified asset returned a missing or gone response."""
+    def __init__(self, slicer_key, release):
+        self.slicer_key = slicer_key
+        self.release = release
+        super().__init__('The official slicer download is no longer available.')
+
+
+def _open_release_asset(slicer_key, release):
+    try:
+        return _open_official(release.download_url)
+    except HTTPError as error:
+        if error.code not in (404, 410):
+            raise
+        error.close()
+        raise OfficialReleaseUnavailable(slicer_key, release) from error
+
+
 class InstallCancelled(RuntimeError):
     pass
 
@@ -329,7 +348,7 @@ def install_portable(slicer_key, release, root, *, platform_name='win32', progre
         archive = staging / 'official-download'
         checksum, received = hashlib.sha256(), 0
         report('download', 0, release.size)
-        with _open_official(release.download_url) as response, archive.open('xb') as output:
+        with _open_release_asset(slicer_key, release) as response, archive.open('xb') as output:
             while data := response.read(CHUNK):
                 _check_cancelled(cancelled)
                 received += len(data)

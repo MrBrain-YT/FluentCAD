@@ -77,8 +77,9 @@ class SketchSnapHint(QtWidgets.QLabel):
 
 
 class SketchPrecisionEditor(QtWidgets.QFrame):
-    def __init__(self, view, finish, cancel):
+    def __init__(self, view, finish, cancel, *, translate=str):
         super().__init__(view)
+        self.translate = translate
         self.setObjectName('sketchPrecisionEditor')
         self.setAccessibleName('Exact sketch input')
         self.view, self.finish, self.cancel = view, finish, cancel
@@ -110,11 +111,28 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
         view.installEventFilter(self)
         self.hide()
 
+    def _field_label(self, tool, frame, index):
+        name = frame.fields[index]
+        shown = getattr(frame, 'display_name', None) if index == 0 else None
+        shown = self.translate(shown or name)
+        units = '°' if name == 'Angle' else getattr(tool.sketch_instance, 'document_units', 'mm')
+        caption = shown if name == 'Rho' else f'{shown} ({units})'
+        if self.labels[index].text() == caption:
+            return False
+        self.labels[index].setText(caption)
+        units_name = 'degrees' if name == 'Angle' else units
+        self.fields[index].setAccessibleName(shown if name == 'Rho' else f'{shown} in {units_name}')
+        return True
+
     def set_tool(self, tool):
         frame = tool.numeric_input() if tool is not None else None
         stage = (tool, len(getattr(tool, 'clicks', tool.points)), frame.fields) if frame is not None else None
         # Tools contain arrays of points, so compare them by identity.
         if self.stage is stage or (stage and self.stage and stage[0] is self.stage[0] and stage[1:] == self.stage[1:]):
+            if frame is not None:
+                changed = [self._field_label(tool, frame, index) for index in range(len(frame.fields))]
+                if any(changed):
+                    self.adjustSize()
             return
         if self.stage is not None:
             previous = self.stage[0]
@@ -145,11 +163,7 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
             field.setVisible(active)
             label.setVisible(active)
             if active:
-                name = frame.fields[index]
-                units = '°' if name == 'Angle' else getattr(tool.sketch_instance, 'document_units', 'mm')
-                label.setText(name if name == 'Rho' else f'{name} ({units})')
-                units_name = 'degrees' if name == 'Angle' else units
-                field.setAccessibleName(name if name == 'Rho' else f'{name} in {units_name}')
+                self._field_label(tool, frame, index)
                 field.setToolTip('Tab switches fields. Enter places the point.')
                 field.setText('0')
         self.adjustSize()
