@@ -91,9 +91,26 @@ class TappedHoleGeometryTests(unittest.TestCase):
                 ({'tap_span': {'start': 3., 'length': 10.}}, 'inside the hole'),
                 ({'tap_span': {'start': True, 'length': 4.}}, 'finite'),
                 ({'tap_span': {'start': 3.}}, 'start offset and length'),
-                ({'tap_standard': 'unified_inch', 'designation': '1/4-20 UNC'}, 'basic profile')):
+                ({'tap_standard': 'unified_inch', 'designation': '1/4-20 UNC'}, 'supported Unified internal class')):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, match):
                 hole_at_face_center(self.body, self.index, 0., 12., **{**options, **settings})
+
+    def test_unified_internal_class_combines_with_bounded_cosmetic_counterbore(self):
+        for tolerance in ('1B', '2B', '3B'):
+            with self.subTest(tolerance=tolerance):
+                walls = []
+                option = dict(designation='1/4-20 UNC', tap_standard='unified_inch', tolerance=tolerance,
+                              modeled=False, kind='counterbore', head_depth=2., head_diameter=9.,
+                              tap_span={'start': 3., 'length': 4.}, thread_walls=walls)
+                first = hole_at_face_center(self.body, self.index, 0., 12., **option)
+                second = hole_at_face_center(self.body, self.index, 0., 15., **option)
+                expected_radius = .1959 * 25.4 / 2.
+                self.assertTrue(first.is_valid and second.is_valid)
+                self.assertAlmostEqual(first.volume - second.volume, math.pi * expected_radius**2 * 3.)
+                self.assertEqual(len(walls), 2)
+                for wall in walls:
+                    self.assertAlmostEqual(wall.radius, expected_radius)
+                    self.assertEqual((wall.first, wall.last), (3., 7.))
 
     def test_span_rejects_already_open_side_or_preexisting_wall(self):
         side = cad.Solid.make_cylinder(1.3, 30., cad.Plane(origin=(-15, 0, 5.),
