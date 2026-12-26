@@ -15,6 +15,12 @@ _CLAMP_LABELS = {
     'clamped-start': 'Clamped to start side',
     'clamped-end': 'Clamped to end side',
     'clamped-both': 'Clamped to both sides',
+    'minor-clamped-start': 'Clamped to the first torus rim',
+    'minor-clamped-end': 'Clamped to the last torus rim',
+    'minor-clamped-both': 'Clamped to both torus rims',
+    'latitude-clamped-start': 'Clamped to the lower latitude rim',
+    'latitude-clamped-end': 'Clamped to the upper latitude rim',
+    'latitude-clamped-both': 'Clamped to both latitude rims',
     'outer-minor-start': 'Outer ring, start rim',
     'outer-minor-end': 'Outer ring, end rim',
     'inner-minor-start': 'Inner ring, start rim',
@@ -151,12 +157,39 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         'meridian-positive': 'Meridian branch B, arc {index}',
                         'difference': 'First elliptical branch, arc {index}',
                         'villarceau-negative': 'First inclined circle, arc {index}',
+                        'torus-inner': ('Inner torus circle' if row.closed else 'Inner torus arc {index}'),
+                        'torus-outer': ('Outer torus circle' if row.closed else 'Outer torus arc {index}'),
+                        'tube-negative': ('Negative tube circle' if row.closed else 'Negative tube arc {index}'),
+                        'tube-positive': ('Positive tube circle' if row.closed else 'Positive tube arc {index}'),
+                        'cone-plane': ('Cone section ellipse' if row.closed else 'Cone section, elliptical arc {index}'),
+                        'cylinder-plane': ('Cylinder section ellipse' if row.closed else 'Cylinder section, elliptical arc {index}'),
+                        'sphere-plane': ('Spherical section circle' if row.closed else 'Spherical section, arc {index}'),
                         'villarceau-positive': 'Second inclined circle, arc {index}',
                         'parabola': 'Parabola arc {index}', 'hyperbola': 'Hyperbola arc {index}',
                         'sum': 'Second elliptical branch, arc {index}',
                     }
                     if side in analytic_names:
                         label = tr(analytic_names[side]).format(index=index)
+                    elif side.startswith('sphere-band-trim-'):
+                        owners, sector = side.removeprefix('sphere-band-trim-').split('-sector-')
+                        ends = {'p': tr('Plate edge'), 'l': tr('Lower latitude'), 'h': tr('Upper latitude')}
+                        label = tr('Spherical band arc {sector}: {start} → {end}').format(
+                            sector=sector, start=ends[owners[0]], end=ends[owners[1]])
+                    elif side.startswith('sphere-trim-'):
+                        owners, sector = side.removeprefix('sphere-trim-').split('-sector-')
+                        ends = {'p': tr('Plate edge'), 'l': tr('First meridian'), 'h': tr('Second meridian')}
+                        label = tr('Spherical sector arc {sector}: {start} → {end}').format(
+                            sector=sector, start=ends[owners[0]], end=ends[owners[1]])
+                    elif side.startswith('sphere-plane-sector-'):
+                        label = tr('Spherical section arc, sector {sector}').format(sector=side.rsplit('-', 1)[-1])
+                    elif side.startswith(('tube-negative-sector-', 'tube-positive-sector-')):
+                        heading = ('Negative tube arc, sector {sector}' if side.startswith('tube-negative-')
+                                   else 'Positive tube arc, sector {sector}')
+                        label = tr(heading).format(sector=side.rsplit('-', 1)[-1])
+                    elif side.startswith(('torus-inner-sector-', 'torus-outer-sector-')):
+                        heading = ('Inner torus arc, sector {sector}' if side.startswith('torus-inner-')
+                                   else 'Outer torus arc, sector {sector}')
+                        label = tr(heading).format(sector=side.rsplit('-', 1)[-1])
                     else:
                         sector, _, sense = side.partition('-')
                         heading = 'Entry rail {index}, sector {sector}' if sense == 'enter' else 'Exit rail {index}, sector {sector}'

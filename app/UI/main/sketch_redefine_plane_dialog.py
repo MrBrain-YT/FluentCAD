@@ -239,8 +239,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                               if self.plan.fixed_curves else '')
                 if self.plan.fixed_live_curves:
                     stationary += '\n' + self.translate('Live spatial reference curves stay fixed in model coordinates.')
-                if self.plan.fixed_live_points:
+                if len(self.plan.fixed_live_points) > len(self.plan.fixed_planar_projection_points):
                     stationary += '\n' + self.translate('Live conical corner points stay fixed in model coordinates.')
+                if self.plan.fixed_planar_projection_points:
+                    stationary += '\n' + self.translate('Live point projections on planar faces stay fixed in model coordinates.')
                 if self.plan.fixed_detached_points:
                     stationary += '\n' + self.translate('Detached 3D points stay at their current world positions.')
                 if self.plan.fixed_pipes:

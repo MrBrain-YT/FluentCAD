@@ -135,7 +135,7 @@ def _stl_geometry(meshes, dtype):
 
 
 def _native_quality_fallback(solid, format_name, max_edge, max_aspect, budget, deviation, angle):
-    from UI.model.mesh_prism_quality import convex_prism_quality_grid
+    from UI.model.mesh_prism_quality import concave_prism_quality_grid, convex_prism_quality_grid, ring_prism_quality_grid
     from UI.model.mesh_turned_quality import turned_quality_grid
 
     for method in (rectangular_quality_grid, orthogonal_quality_grid):
@@ -143,7 +143,7 @@ def _native_quality_fallback(solid, format_name, max_edge, max_aspect, budget, d
             return method(solid, format_name, max_edge, max_aspect, budget)
         except UnsupportedRectangularMesh:
             continue
-    for method in (turned_quality_grid, convex_prism_quality_grid):
+    for method in (turned_quality_grid, convex_prism_quality_grid, concave_prism_quality_grid, ring_prism_quality_grid):
         try:
             return method(solid, format_name, max_edge, max_aspect, budget, deviation, angle)
         except UnsupportedRectangularMesh:

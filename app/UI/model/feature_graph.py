@@ -897,7 +897,8 @@ class FeatureGraph:
         drilled_threads, fillet_patch_groups = {}, {}
         start = 0
         active_links = []
-        all_ids = {feature.id for feature in features}
+        feature_kinds = {feature.id: feature.kind for feature in features}
+        all_ids = set(feature_kinds)
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
         from UI.model.rotational_profile_fillet import profile_mode
@@ -2226,6 +2227,8 @@ class FeatureGraph:
                         SurfaceProjectionReferenceLost, rebuild_surface_projection,
                         surface_projection_target_id,
                     )
+                    from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
+                    from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
 
                     links = validate_sketch_links(args.get('links', []))
                     dependencies = {link['source_id'] for link in links}
@@ -2260,6 +2263,9 @@ class FeatureGraph:
                         if link['operation'] == 'project_surface':
                             target_id = surface_projection_target_id(link)
                             try:
+                                if (link['kind'] == DATUM_POINT_KIND
+                                        and feature_kinds.get(source_id) != 'datum_point'):
+                                    raise SurfaceProjectionReferenceLost('The selected construction point is no longer available.')
                                 geometry = rebuild_surface_projection(
                                     link, results.get(source_id), results.get(target_id), body_names.get(target_id),
                                     source_names=body_names.get(source_id), direction_results=results, direction_body_names=body_names)
@@ -2269,7 +2275,7 @@ class FeatureGraph:
                                 geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
                                 from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
-                                point_mode = link['direction_mode'] in TILTED_CONE_CORNER_POINT_MODES
+                                point_mode = link['direction_mode'] in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES)
                                 valid_cache = (not geometry.edges and len(geometry.points) == 1 if point_mode
                                                else bool(geometry.edges) and not geometry.points)
                                 if not geometry.spatial or not valid_cache:

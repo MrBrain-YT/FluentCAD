@@ -146,7 +146,7 @@ class PolygonRegion:
     def in_material(self, point):
         return _inside(point, self.loops[0]) and not any(_inside(point, loop) for loop in self.loops[1:])
 
-    def nearest(self, point):
+    def nearest(self, point, *, ambiguity_message=_AMBIGUOUS):
         if self.in_material(point):
             return point
         feet = self.feet(point)
@@ -159,7 +159,7 @@ class PolygonRegion:
         scale = max(1., float(np.max(np.abs(point))), float(np.max(np.abs(self.anchors))))
         eps = 64.*np.finfo(float).eps*scale*max(1., math.sqrt(float(squared[index])))
         if any(np.linalg.norm(other-nearest) > _TOL for other in feet[squared-squared[index] <= eps]):
-            raise ValueError(_AMBIGUOUS)
+            raise ValueError(ambiguity_message)
         return nearest
 
     def clamp_events(self, first, last):

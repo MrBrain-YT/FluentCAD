@@ -34,7 +34,14 @@ def _terminal_placement_geometry(plan):
     stage_ids = (*plan.surface_extrusion_ids, *plan.rigid_consumer_ids, *(stage.identifier for stage in (*plan.retained_moves, *plan.local_booleans)))
     # A generated body superseded by a reviewed placement is not a second output.
     last = tuple(identifier for identifier in stage_ids if identifier not in parents)
-    curves = tuple(edge for identifier in last for edge in plan.graph.results[identifier].edges())
+    fixed_tube_moves = {stage.identifier: stage.targets for stage in plan.retained_moves
+                        if stage.identifier in plan.fixed_pipe_move_ids}
+    curves = tuple(edge for identifier in last if identifier not in fixed_tube_moves
+                   for edge in plan.graph.results[identifier].edges())
+    for identifier, targets in fixed_tube_moves.items():
+        names = plan.graph.body_names[identifier]
+        bodies = plan.graph.results[identifier].solids()
+        curves += tuple(edge for target in targets for edge in bodies[names.index(target)].edges())
     for identifier, body_index in plan.owned_consumer_bodies:
         curves += tuple(plan.graph.results[identifier].solids()[body_index].edges())
     return _wire_preview(curves)

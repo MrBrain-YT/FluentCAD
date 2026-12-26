@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from UI.model.project_to_surface import live_spherical_section_source
 from UI.model.sketch_link_session import SketchLinkSession
 from UI.model.sketch_group_relink_plan import GroupSurfaceRepairPlan
 from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
@@ -74,6 +75,8 @@ class SketchGroupRelinkSession:
                                     if plan.allowed(self.graph, step, target=False))
                 target_list = tuple(step for step in options(plan.target_kind)
                                     if plan.allowed(self.graph, step, target=True))
+                if live_spherical_section_source(self.graph, plan.archived) is not None:
+                    source_list = tuple(step for step in source_list if step.id == plan.archived['source_id'])
                 source_list = tuple(step for step in source_list if any(
                     plan.allows_pair(self.graph, step.id, item.id) for item in target_list))
                 if not source_list:
@@ -184,7 +187,9 @@ class SketchGroupRelinkSession:
             self._status(str(exc))
             return False
         self._paint_review()
-        hint = ('Choose the two replacement faces. Orange is the last saved section.' if plan and plan.face_pair
+        hint = ('Original spherical section face retained. Pick the replacement second face.'
+                if plan and self.picker.locked_section_source is not None
+                else 'Choose the two replacement faces. Orange is the last saved section.' if plan and plan.face_pair
                 else 'Choose one replacement curve in each sketch. Orange is the last saved section.' if plan and plan.sketch_pair
                 else 'Choose the replacement curve, then a face. Orange is the last saved shape.' if plan
                 else 'Click replacement geometry. Orange is the last saved shape.')

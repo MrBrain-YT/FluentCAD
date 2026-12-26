@@ -634,7 +634,7 @@ def _link(g, key):
         _plane(g)
         if key == 'project_silhouette':
             g.oval(16, 10, 8, 5, fill=LIGHT)
-        elif key in ('project_face', 'project_surface'):
+        elif key in ('project_face', 'project_surface', 'project_vertex_surface'):
             g.polygon((8, 9), (17, 4), (23, 8), (14, 13), fill=LIGHT)
         elif key == 'project_vertex':
             g.dot(19, 7, VIOLET)

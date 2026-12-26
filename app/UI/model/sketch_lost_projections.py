@@ -1,5 +1,6 @@
 """List and transactionally manage unresolved sketch projections."""
 from copy import deepcopy
+from math import dist, isfinite
 from dataclasses import dataclass, replace
 
 import build123d as cad
@@ -7,14 +8,20 @@ import build123d as cad
 from UI.model.feature_graph import FeatureGraph, sketch_profile_index
 from UI.model.project_to_surface import (
     FACE_PAIR_MODES, INTERSECTION_MODES, PROJECTION_DIRECTION_INVALID_PREFIX, SECTION_GROUP_MODES, SKETCH_PAIR_MODES,
-    same_surface_projection, surface_projection_target_id,
+    SurfaceProjectionReferenceLost, rebuild_surface_projection, resolve_projection_face, same_surface_projection,
+    surface_projection_target_id,
 )
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
-from UI.model.sketch_links import restore_sketch_geometry
+from UI.model.sketch_links import LinkedSketchGeometry, restore_sketch_geometry, validate_sketch_links
+from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_AXIS_VECTOR, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
+from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST, resolve_projection_vertex
 from UI.model.sketch_face_relink import reviewed_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_REFERENCE, resolve_projection_direction
 from UI.model.sketch_component_origin import KIND as ORIGIN_KIND, ORIGIN_PLACEMENT_REVIEW
+
+
+_EXACT_POINT_RELINK_MODES = (*PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST)
 
 
 @dataclass(frozen=True)
@@ -31,8 +38,9 @@ class LostProjection:
 
     @property
     def can_group_relink(self):
-        return self.can_relink and self.kind != ORIGIN_KIND and (not self.surface_projection or self.direction_mode.startswith('closest')
-                                    or self.direction_mode in INTERSECTION_MODES)
+        return (self.can_relink and self.kind != ORIGIN_KIND and self.direction_mode not in _EXACT_POINT_RELINK_MODES
+                and (not self.surface_projection or self.direction_mode.startswith('closest')
+                     or self.direction_mode in INTERSECTION_MODES))
 
 
 _FREEZABLE_EXACT_CURVES = {
@@ -45,7 +53,51 @@ _MAX_GROUP_GEOMETRY = 256
 def _allows_exact_surface_point(link):
     from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
-    return link.get('direction_mode') in TILTED_CONE_CORNER_POINT_MODES
+    return link.get('direction_mode') in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES)
+
+
+def _saved_planar_projection_point(link):
+    saved = link.get('fallback')
+    if not isinstance(saved, dict) or set(saved) != {'edges', 'points', 'space'}:
+        return None
+    points = saved['points']
+    if (saved['space'] != 'model' or saved['edges'] != [] or not isinstance(points, list)
+            or len(points) != 1 or not isinstance(points[0], list) or len(points[0]) != 3
+            or not all(type(value) in (float, int) and -1.e100 <= value <= 1.e100 for value in points[0])):
+        return None
+    return tuple(points[0])
+
+
+def lost_planar_projection_point(graph, sketch_id, identifier):
+    row, params, index = _current_lost_projection(graph, sketch_id, identifier)
+    if row.direction_mode not in _EXACT_POINT_RELINK_MODES or not row.can_relink:
+        raise ValueError('The selected point projection is no longer available to relink.')
+    return _saved_planar_projection_point(params['links'][index])
+
+
+def _vertex_repair_role(graph, link):
+    parent, target = link['source_id'], link['target_face']['feature_id']
+    try:
+        resolve_projection_vertex(link['source_vertex'], parent, graph.results.get(parent), graph.body_names.get(parent))
+        vertex_live = True
+    except ValueError:
+        vertex_live = False
+    try:
+        face = resolve_projection_face(link['target_face'], graph.results.get(target), graph.body_names.get(target))
+        face_live = face.geom_type == cad.GeomType.PLANE
+    except SurfaceProjectionReferenceLost:
+        face_live = False
+    if vertex_live == face_live:
+        return None
+    return 'target_face' if vertex_live else 'source_vertex'
+
+
+def lost_vertex_projection_repair(graph, sketch_id, identifier):
+    row, params, index = _current_lost_projection(graph, sketch_id, identifier)
+    if row.direction_mode != PLANAR_VERTEX_CLOSEST or not row.can_relink:
+        raise ValueError('Choose a projection with exactly one lost vertex or face reference.')
+    original = params['links'][index]
+    return _vertex_repair_role(graph, original), original
 
 
 def _can_freeze(fallback, linked_edges, *, surface_projection, exact_surface_point=False):
@@ -75,6 +127,9 @@ def _named_curves(edges):
 
 
 def unresolved_projection_direction(link, results, names, issue):
+    # Point direction repair is still deliberately separate from curve repair.
+    if link.get('direction_mode') == PLANAR_POINT_AXIS_VECTOR:
+        return None
     reference = link.get(PROJECTION_DIRECTION_REFERENCE)
     if not reference:
         return None
@@ -128,9 +183,14 @@ def lost_projections(graph, sketch_id):
             continue
         fallback = link.get('fallback', {})
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
-        relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
+        relink = (single and link.get('direction_mode') not in (PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES)
+                  and link['kind'] in ('edge', 'vertex', 'sketch_curve')
                   or single and link['kind'] == ORIGIN_KIND and link.get(ORIGIN_PLACEMENT_REVIEW) is True
                   or surface_projection and link['direction_mode'] in SECTION_GROUP_MODES
+                  or surface_projection and link['direction_mode'] in PLANAR_POINT_MODES
+                  and _saved_planar_projection_point(link) is not None
+                  or surface_projection and link['direction_mode'] == PLANAR_VERTEX_CLOSEST
+                  and _saved_planar_projection_point(link) is not None and _vertex_repair_role(graph, link) is not None
                   or not surface_projection and link['kind'] == 'face'
                   and reviewed_face_relink_available(link, graph.results[sketch_id].plane))
         name = source.name if source else 'Missing source'
@@ -269,9 +329,54 @@ def _prove_relinked_boundaries(graph, candidate, sketch_id, face_boundaries):
             raise ValueError('The replacement face cannot keep a unique downstream boundary identity.')
 
 
+def _review_point_replacement(graph, params, index, replacement, geometry):
+    validate_sketch_links([replacement])
+    if (not isinstance(geometry, LinkedSketchGeometry) or not geometry.spatial or not geometry.live
+            or geometry.edges or geometry.endpoint_anchors or len(geometry.points) != 1):
+        raise ValueError('Relink requires one exact live model-space point.')
+    if any(i != index and _is_same_replacement(item, replacement) for i, item in enumerate(params['links'])):
+        raise ValueError('That replacement is already projected into the sketch.')
+    parent, support = replacement['source_id'], surface_projection_target_id(replacement)
+    if replacement['direction_mode'] == PLANAR_DATUM_POINT_CLOSEST:
+        step = graph.feature_step(parent)
+        if step is None or step.kind != DATUM_POINT_KIND:
+            raise ValueError('Select a construction point from the Timeline.')
+    elif replacement['direction_mode'] == PLANAR_VERTEX_CLOSEST:
+        old = params['links'][index]
+        role = _vertex_repair_role(graph, old)
+        if role == 'target_face':
+            if parent != old['source_id'] or replacement['source_vertex'] != old['source_vertex']:
+                raise ValueError('Relink only the lost face and retain the original solid vertex.')
+        elif role == 'source_vertex':
+            if replacement['target_face'] != old['target_face']:
+                raise ValueError('Relink only the lost vertex and retain the original target face.')
+        else:
+            raise ValueError('Choose a projection with exactly one lost vertex or face reference.')
+    exact = rebuild_surface_projection(replacement, graph.results.get(parent), graph.results.get(support),
+                                       graph.body_names.get(support), source_names=graph.body_names.get(parent))
+    try:
+        error = dist(exact.points[0], geometry.points[0])
+    except (TypeError, ValueError):
+        error = float('inf')
+    if not isfinite(error) or error > 1.e-8:
+        raise ValueError('The proposed point does not match the exact replacement projection.')
+
+
+def _require_locked_section_source(graph, original, replacement):
+    from UI.model.project_to_surface import live_spherical_section_source
+
+    if (live_spherical_section_source(graph, original) is not None
+            and (replacement['source_id'] != original['source_id']
+                 or replacement.get('source_face') != original['source_face'])):
+        raise ValueError('Keep the original live face of the spherical section.')
+
+
 def check_lost_relink_pick(graph, sketch_id, identifier, replacement, geometry):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
     _review_replacement(row, params['links'][index], replacement, geometry, graph.results[sketch_id])
+    _require_locked_section_source(graph, params['links'][index], replacement)
+    if row.direction_mode in _EXACT_POINT_RELINK_MODES:
+        _review_point_replacement(graph, params, index, replacement, geometry)
 
 
 def relink_lost_projections(graph, sketch_id, picks):
@@ -281,6 +386,8 @@ def relink_lost_projections(graph, sketch_id, picks):
         raise ValueError('Relink at most 12 projections at a time.')
     identifiers = tuple(identifier for identifier, _, _ in picks)
     matches, params = _current_lost_projections(graph, sketch_id, identifiers)
+    if len(matches) > 1 and any(row.direction_mode in _EXACT_POINT_RELINK_MODES for row, _ in matches):
+        raise ValueError('Relink named surface points one at a time.')
     planned = {identifier: (replacement, geometry) for identifier, replacement, geometry in picks}
     sketch = graph.results[sketch_id]
     boundaries = []
@@ -288,6 +395,9 @@ def relink_lost_projections(graph, sketch_id, picks):
         original = params['links'][index]
         replacement, geometry = planned[row.identifier]
         boundaries.extend(_review_replacement(row, original, replacement, geometry, sketch))
+        _require_locked_section_source(graph, original, replacement)
+        if row.direction_mode in _EXACT_POINT_RELINK_MODES:
+            _review_point_replacement(graph, params, index, replacement, geometry)
         params['links'][index] = {**deepcopy(replacement), 'fallback': original['fallback']}
 
     # Check the final record set rather than rejecting a replacement based on a

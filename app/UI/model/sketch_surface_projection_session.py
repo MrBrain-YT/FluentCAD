@@ -29,6 +29,14 @@ from UI.model.sketch_central_spline_sphere import (
 )
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
 from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
+from UI.model.exact_torus_meridian_section import TORUS_MERIDIAN_ARCS_SECTION, TORUS_MERIDIAN_SECTION
+from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
+from UI.model.project_to_surface import live_spherical_section_source
+from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
+from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
+from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
+from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
+from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
 from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
 from UI.model.exact_cross_cylinder_section import (
     CROSS_CYLINDER_MODES, CROSS_CYLINDER_SECTION, OBLIQUE_CROSS_CYLINDER_SECTION,
@@ -50,7 +58,7 @@ from UI.model.sketch_piecewise_cylinder_closest import PIECEWISE_CYLINDER_CLOSES
 from UI.model.sketch_piecewise_cone_closest import PIECEWISE_CONE_CLOSEST
 from UI.model.sketch_piecewise_sphere_closest import PIECEWISE_SPHERE_CLOSEST
 from UI.model.sketch_piecewise_torus_closest import PIECEWISE_TORUS_ARC_CLOSEST, PIECEWISE_TORUS_CLOSEST
-from UI.model.sketch_spline_meridian_closest import EQUATORIAL_SECTOR_MODES, SECTOR_SPLINE_MODES
+from UI.model.sketch_spline_meridian_closest import EQUATORIAL_SECTOR_MODES, SECTOR_SPLINE_MODES, MERIDIAN_RIM_SPLINE_ROLES
 from UI.model.sketch_eccentric_planar_region import (
     ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_PLANAR_MODES, ECCENTRIC_SEGMENT_CLOSEST, ECCENTRIC_SPLINE_CLOSEST,
 )
@@ -174,17 +182,24 @@ class SketchSurfaceProjectionSession:
         self.original_round_recipe = None
         self.original_corner_roles = None
         self.original_polygon_topology = None
+        self.locked_section_source = None
+        self.locked_section_index = None
         if repair_id is not None:
             feature = next((item for item in graph.features if item.id == manager.history_edit_id), None)
             original = next((link for link in feature.parameters.get('links', []) if link['id'] == repair_id), None)
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
+            self.locked_section_index = live_spherical_section_source(graph, original)
+            if self.locked_section_index is not None:
+                if source_id != original['source_id']:
+                    raise ValueError('Keep the original live face of the spherical section.')
+                self.locked_section_source = original['source_face']
             self.original_corner_roles = deepcopy(original.get('section_corner_roles'))
             self.fixed_direction_reference = original.get(PROJECTION_DIRECTION_REFERENCE)
-            if self.original_mode in (*CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
+            if self.original_mode in (SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
                                        *CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES,
-                                       *SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES):
+                                       *SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES, *MERIDIAN_RIM_SPLINE_ROLES):
                 self.original_round_recipe = deepcopy((original['section_topology'], original['section_roles'],
                                                        original.get('section_ring')))
             if self.original_mode in (*ECCENTRIC_PLANAR_MODES, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST):
@@ -227,7 +242,12 @@ class SketchSurfaceProjectionSession:
         self.review_callback = None
         self.highlighted_section = None
         manager.refresh_camera_clipping()
-        self.status('Select a curve from the first sketch (blue).' if sketch_pair else self.source_hint)
+        if self.locked_section_index is not None:
+            self.source = self.locked_section_index
+            self._face_pick_stage(True)
+            self.status('Original spherical section face retained. Pick the replacement second face.')
+        else:
+            self.status('Select a curve from the first sketch (blue).' if sketch_pair else self.source_hint)
         manager.plotter.render()
 
     def status(self, message):
@@ -570,7 +590,7 @@ class SketchSurfaceProjectionSession:
     def _build_link(self, face, graph, mode, vector, *, source=None):
         source = self.source if source is None else source
         if self.face_pair:
-            return make_face_pair_intersection(
+            link, geometry = make_face_pair_intersection(
                 self.source_id, graph.results[self.source_id], graph.body_names.get(self.source_id), source,
                 self.target_id, graph.results[self.target_id], graph.body_names.get(self.target_id), face,
                 link_id=self.repair_id, exact_spline=mode == 'intersection_exact_spline_pair',
@@ -583,10 +603,25 @@ class SketchSurfaceProjectionSession:
                 exact_conic=mode == CONIC_RAIL_SECTION,
                 exact_open_cone=mode == OPEN_CONE_SECTION,
                 exact_inclined_torus=mode == INCLINED_TORUS_SECTION,
+                exact_torus_meridian=mode == TORUS_MERIDIAN_SECTION,
+                exact_torus_axial=mode == TORUS_AXIAL_SECTION,
+                exact_torus_axial_arcs=mode == TORUS_AXIAL_ARCS_SECTION,
+                exact_torus_meridian_arcs=mode == TORUS_MERIDIAN_ARCS_SECTION,
+                exact_sphere_plane=mode == SPHERE_PLANE_SECTION,
+                exact_sphere_plane_arcs=mode == SPHERE_PLANE_ARCS_SECTION,
+                exact_sphere_sector_arcs=mode == SPHERE_SECTOR_ARCS_SECTION,
+                exact_sphere_band_arcs=mode == SPHERE_BAND_ARCS_SECTION,
+                exact_cylinder_plane=mode == CYLINDER_PLANE_SECTION,
+                exact_cone_ellipse=mode == CONE_PLANE_ELLIPSE_SECTION,
+                locked_sphere_plane_source=self.locked_section_source,
                 preserve_exact_extruded=self.original_mode if self.original_mode in EXACT_STATION_EXTRUDED_MODES else None,
                 exact_spline_spline=mode in SPLINE_SPLINE_SECTION_MODES,
                 preserve_spline_spline=self.original_mode if self.original_mode in SPLINE_SPLINE_SECTION_MODES else None,
                 preserve_exact_pair=self.original_mode if self.original_mode in EXACT_SPLINE_FACE_PAIR_MODES else None)
+            if (self.original_mode in (SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION)
+                    and self.original_round_recipe != (link.get('section_topology'), link.get('section_roles'), None)):
+                raise ValueError('Relink must preserve the split circular section sectors.')
+            return link, geometry
         if self.sketch_pair:
             return make_sketch_curve_intersection(
                 self.source_id, graph.results[self.source_id], source,
@@ -846,7 +881,7 @@ class SketchSurfaceProjectionSession:
                                                           target_label, face_index+1 if target_label else None,
                                                           roles[branch-1] if link['direction_mode'] in
                                                           (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION,
-                                                           TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, INCLINED_TORUS_SECTION) else None))
+                                                           TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, INCLINED_TORUS_SECTION, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else None))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:
@@ -1162,16 +1197,17 @@ class SketchSurfaceProjectionSession:
     def reset_selection(self):
         self.cancel_model_direction_pick()
         self.pair_cache.reset()
-        self.source = self.face = None
+        self.source, self.face = self.locked_section_index, None
         self.vector_arrow.clear(render=False)
         self.sources.clear()
         self.selecting_sources = self.multiple_sources
-        self._face_pick_stage(False)
+        self._face_pick_stage(self.locked_section_source is not None)
         self.faces.clear()
         self._publish_targets()
         self.clear_preview()
-        self.status('Select a curve from the first sketch (blue).' if self.sketch_pair
-                                     else self.source_hint)
+        self.status('Original spherical section face retained. Pick the replacement second face.'
+                    if self.locked_section_source is not None
+                    else 'Select a curve from the first sketch (blue).' if self.sketch_pair else self.source_hint)
 
     def confirm(self):
         if self.direction_picker is not None:

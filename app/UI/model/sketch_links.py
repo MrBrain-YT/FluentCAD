@@ -135,8 +135,9 @@ def validate_sketch_links(links):
         operation, kind = link.get('operation'), link.get('kind')
         if (not isinstance(identifier, str) or not identifier or len(identifier) > 128 or identifier in identifiers
                 or not isinstance(source, str) or not source or operation not in ('project', 'intersect', 'include', 'project_surface')
-                or kind not in ('edge', 'vertex', 'face', 'body', 'sketch_curve', 'component_origin')
-                or (kind == 'vertex' and operation != 'project')
+                or kind not in ('edge', 'vertex', 'face', 'body', 'sketch_curve', 'component_origin', 'sketch_point', 'datum_point')
+                or (kind in ('sketch_point', 'datum_point') and operation != 'project_surface')
+                or (kind == 'vertex' and operation not in ('project', 'project_surface'))
                 or (kind == 'sketch_curve' and operation == 'intersect')
                 or (operation == 'include' and kind not in ('edge', 'sketch_curve'))):
             raise ValueError('Invalid or duplicate sketch geometry link.')

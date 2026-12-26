@@ -15,6 +15,9 @@ DEGREE = 3
 MAX_SPANS = 8
 MIN_KNOT_GAP = 1.e-4
 FORM_PLANE_KIND = 'form_plane'
+SHIFTED_INTERIOR_FORM_ARCHIVE = 717
+INDEPENDENT_FORM_POINT_ARCHIVE = 718
+DIRECTIONAL_FORM_POINT_ARCHIVE = 719
 MAX_FORM_CREASES = 4
 CREASE_FIELDS = frozenset(('crease', 'creases'))
 FORM_EXTENSION_SIDES = ('u+', 'u-', 'v+', 'v-')
@@ -42,24 +45,98 @@ def _offset_pairs(values, count, limit):
     return tuple(_numbers(pair, 2, limit, 'U/V control offset') for pair in values)
 
 
-def _certify_projection(rows, u, v, origin, span):
+@dataclass(frozen=True)
+class FormProjectionEdge:
+    direction: str
+    poles: tuple[tuple[int, int], tuple[int, int]]
+    points: tuple[tuple[float, float, float], tuple[float, float, float]]
+    derivative: float
+
+
+@dataclass(frozen=True)
+class FormProjectionWitness:
+    coordinate: str
+    u: FormProjectionEdge
+    v: FormProjectionEdge
+
+    @property
+    def bound(self):
+        return abs(self.u.derivative) + abs(self.v.derivative)
+
+
+class FormPlaneProjectionError(ValueError):
+    def __init__(self, witnesses, *, inserted_refinement=False, directional=False):
+        super().__init__('This cage movement would risk folding the surface. Reduce the transform.')
+        self.witnesses = tuple(witnesses)
+        self.inserted_refinement = inserted_refinement
+        self.directional = directional
+
+
+def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False):
     # The normalized support projection equals (u,v)+d(u,v), where
     # Greville coordinates reproduce (u,v) exactly. Derivative coefficient
     # bounds for both coordinates prove a uniform contraction for d.
     # This proves global injectivity, not just absence of sampled folds.
     uu, vv = _greville(u), _greville(v)
-    bounds = []
+    bounds, rejected = [], []
+
+    def witness(direction, index, derivative):
+        j, i = index
+        next_index = (j, i + 1) if direction == 'U' else (j + 1, i)
+        k, l = next_index
+        return FormProjectionEdge(direction, (index, next_index), (rows[j][i], rows[k][l]), derivative)
+
     for axis, (x0, length, grev) in enumerate(zip(origin, span, (uu, vv))):
         disp = tuple(tuple((p[axis] - x0) / length - grev[(i, j)[axis]]
                            for i, p in enumerate(row)) for j, row in enumerate(rows))
-        du = max(abs(DEGREE * (row[i + 1] - row[i]) / (u[i + DEGREE + 1] - u[i + 1]))
-                 for row in disp for i in range(len(uu) - 1))
-        dv = max(abs(DEGREE * (disp[j + 1][i] - disp[j][i]) / (v[j + DEGREE + 1] - v[j + 1]))
-                 for j in range(len(vv) - 1) for i in range(len(uu)))
-        if du + dv > .85:
-            raise ValueError('This cage movement would risk folding the surface. Reduce the transform.')
+        u_max = max(((DEGREE * (row[i + 1] - row[i]) / (u[i + DEGREE + 1] - u[i + 1]), (j, i))
+                     for j, row in enumerate(disp) for i in range(len(uu) - 1)), key=lambda record: abs(record[0]))
+        v_max = max(((DEGREE * (disp[j + 1][i] - disp[j][i]) / (v[j + DEGREE + 1] - v[j + 1]), (j, i))
+                     for j in range(len(vv) - 1) for i in range(len(uu))), key=lambda record: abs(record[0]))
+        du, dv = abs(u_max[0]), abs(v_max[0])
         bounds.append((du, dv))
+        if du + dv > .85:
+            rejected.append(FormProjectionWitness('UV'[axis], witness('U', u_max[1], u_max[0]),
+                                                  witness('V', v_max[1], v_max[0])))
+    if rejected:
+        raise FormPlaneProjectionError(rejected, inserted_refinement=inserted_refinement)
     return tuple(bounds)
+
+
+def _certify_inserted_direction(rows, u, v, index, shift, span):
+    """Prove global injection along the displacement on the unit square.
+
+    The normalized map is (u,v)+w b(u,v), where b is the single
+    inserted pole's nonnegative tensor basis. Projection perpendicular
+    to w is unchanged. Along each parallel line the scalar derivative
+    is 1+w·grad(b); positivity over the convex square prevents any two
+    points on that line from mapping to the same point.
+    """
+    j, i = index
+    if not (0 < j < len(rows)-1 and 0 < i < len(rows[j])-1):
+        raise ValueError('Directional verification needs an interior refined point.')
+
+    def loss(direction, knots, k, shift_over_span):
+        # The derivative of the unit cubic basis has only these two
+        # nonzero degree-2 coefficients. Convex blending in both axes
+        # bounds a signed directional term by its worst coefficient or 0.
+        entering = DEGREE * shift_over_span / (knots[k+DEGREE]-knots[k])
+        leaving = -DEGREE * shift_over_span / (knots[k+DEGREE+1]-knots[k+1])
+        if entering < leaving:
+            lo, hi = ((j,i-1),(j,i)) if direction == 'U' else ((j-1,i),(j,i))
+            derivative = min(0., entering)
+        else:
+            lo, hi = ((j,i),(j,i+1)) if direction == 'U' else ((j,i),(j+1,i))
+            derivative = min(0., leaving)
+        return FormProjectionEdge(direction, (lo,hi), (rows[lo[0]][lo[1]],rows[hi[0]][hi[1]]), derivative)
+
+    witness = FormProjectionWitness(
+        'XY', loss('U',u,i,shift[0]/span[0]), loss('V',v,j,shift[1]/span[1]))
+    # Preserve the existing 0.15 minimum normalized margin, but prove
+    # the relevant signed directional quantity for this narrowly defined case.
+    if witness.bound > .85:
+        raise FormPlaneProjectionError((witness,), inserted_refinement=True, directional=True)
+    return witness.bound
 
 
 def _insert_row(knots, poles, at):
@@ -93,6 +170,7 @@ class FormChart:
     inserted_pole: tuple | None = None
     crease_v: float | None = None
     crease_stations: tuple = ()
+    projection_bound: float = 0.
 
 
 def form_crease_specs(args):
@@ -105,6 +183,25 @@ def form_crease_specs(args):
             or multiple and not 2 <= len(specs) <= MAX_FORM_CREASES):
         raise ValueError('Form Plane supports up to four crease lines.')
     return specs
+
+
+def shifted_interior_form_point(args):
+    return {'interior_point', 'offsets_uv'} <= args.keys()
+
+
+def moved_interior_form_point(args):
+    spec = args.get('interior_point')
+    return isinstance(spec, dict) and 'in_plane' in spec
+
+
+def directional_form_point(args):
+    spec = args.get('interior_point')
+    return isinstance(spec, dict) and 'verification' in spec
+
+
+def can_verify_form_point_directionally(args):
+    return ('interior_point' in args
+            and not ({'offsets_uv', 'local_row', 'global_knots', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS} & args.keys()))
 
 
 def form_chart(args):
@@ -169,16 +266,19 @@ def form_chart(args):
         native_u = (*u[:k], float(at), *u[k:])
     if any(not math.isfinite(p) or abs(p) > 100000. for row in native for pole in row for p in pole):
         raise ValueError('All control points must lie within ±100000 mm.')
-    if 'offsets_uv' in args or (local is not None and 'offsets_uv' in local):
-        _certify_projection(native, native_u, v, origin, (width, length))
+    projection_bound = 0.
+    shifted_interior = shifted_interior_form_point(args)
+    if not shifted_interior and ('offsets_uv' in args or (local is not None and 'offsets_uv' in local)):
+        projection_bound = max(map(sum, _certify_projection(native, native_u, v, origin, (width, length))))
     control_parameters = tuple(_greville(native_u if local is not None and j == local['row'] else u)
                                for j in range(len(controls)))
     inserted_pole = None
     if 'interior_point' in args:
-        if {'local_row', 'offsets_uv', *CREASE_FIELDS, 'extension'} & args.keys():
+        if {'local_row', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS} & args.keys():
             raise ValueError('Insert Point needs a regular unextended Form Plane cage.')
         spec = args['interior_point']
-        if not isinstance(spec, dict) or set(spec) != {'cell', 'uv', 'height'}:
+        if (not isinstance(spec, dict)
+                or not {'cell', 'uv', 'height'} <= spec.keys() <= {'cell', 'uv', 'height', 'in_plane', 'verification'}):
             raise ValueError('Enter an interior cage cell and U/V coordinates for Insert Point.')
         cell = spec['cell']
         if (not isinstance(cell, (list, tuple)) or len(cell) != 2 or any(type(i) is not int for i in cell)
@@ -186,6 +286,11 @@ def form_chart(args):
             raise ValueError('Choose an interior control cell.')
         at_u, at_v = _numbers(spec['uv'], 2, 1., 'Insert Point U/V')
         dz, = _numbers([spec['height']], 1, 10. * min(width, length), 'inserted point height')
+        dx, dy = _numbers(spec.get('in_plane', (0., 0.)), 2, 100000., 'inserted point X/Y offset')
+        directional = directional_form_point(args)
+        if directional and (spec['verification'] != 'directional' or not (dx or dy)
+                            or not can_verify_form_point_directionally(args)):
+            raise ValueError('Directional verification requires one shifted inserted point on an unshifted regular cage.')
         old_u, old_v = _greville(u), _greville(v)
         r, c = cell
 
@@ -207,12 +312,19 @@ def form_chart(args):
         columns = tuple(_insert_row(v, col, at_v) for col in zip(*first, strict=True))
         lifted = [list(row) for row in zip(*columns, strict=True)]
         px, py, pz = lifted[pj][pi]
-        inserted_pole = (px, py, pz + dz)
-        if not -100000. <= inserted_pole[2] <= 100000.:
+        inserted_pole = (px + dx, py + dy, pz + dz)
+        if any(abs(value) > 100000. for value in inserted_pole):
             raise ValueError('The inserted point would leave the supported coordinate range.')
         lifted[pj][pi] = inserted_pole
         native = tuple(tuple(row) for row in lifted)
         v = native_v
+        # The coarse controls stay editable, while exact knot insertion
+        # derives the final tensor net that is actually sent to OCC.
+        if directional:
+            projection_bound = _certify_inserted_direction(native, native_u, v, (pj,pi), (dx,dy), (width,length))
+        elif shifted_interior or dx or dy:
+            bounds = _certify_projection(native, native_u, v, origin, (width, length), inserted_refinement=True)
+            projection_bound = max(map(sum, bounds))
     crease_u = crease_v = None
     crease_stations = []
     for spec in form_crease_specs(args):
@@ -290,7 +402,7 @@ def form_chart(args):
         else:
             native, native_u = work, knots
     return FormChart(controls, control_parameters, native_u, v, native, support, crease_u, extension_rows,
-                     inserted_pole, crease_v, tuple(crease_stations))
+                     inserted_pole, crease_v, tuple(crease_stations), projection_bound)
 
 
 def insert_local_knot(args, row, at, *, mode='exact'):
@@ -699,6 +811,13 @@ def transform_cage(args, row, point, mode, *, translation, rotation_axis, degree
 
 
 def _transform_cage_poles(args, chart, selection, *, translation, rotation_axis, degrees, factor):
+    result = _form_pole_transform_draft(args, chart, selection, translation=translation,
+                                        rotation_axis=rotation_axis, degrees=degrees, factor=factor)
+    form_chart(result)
+    return result
+
+
+def _form_pole_transform_draft(args, chart, selection, *, translation, rotation_axis, degrees, factor, fraction=1.):
     from copy import deepcopy
 
     translations = _numbers(translation, 3, 100000., 'translation')
@@ -726,7 +845,7 @@ def _transform_cage_poles(args, chart, selection, *, translation, rotation_axis,
         shifts = [c + factor * d + translate - old
                   for c, d, translate, old in zip(center, delta, translations, pole, strict=True)]
         # Keep the no-XY representation when the edit does not affect XY.
-        shifts = [value if abs(value) > 1.e-12 else 0. for value in shifts]
+        shifts = [fraction * value if abs(value) > 1.e-12 else 0. for value in shifts]
         if local is not None and local['row'] == j:
             local['offsets'][i] += shifts[2]
             for axis in range(2):
@@ -741,7 +860,6 @@ def _transform_cage_poles(args, chart, selection, *, translation, rotation_axis,
             params['offsets_uv'] = values
         else:
             params.pop('offsets_uv', None)
-    form_chart(result)
     return result
 
 

@@ -12,6 +12,7 @@ PIPE_KIND = 'pipe'
 EMBEDDED_PIPE_ARCHIVE = 578
 EMBEDDED_PIPE_PATH = 'embedded_pipe_path'
 FIXED_SECTION_PIPE_ARCHIVE = 647
+STOCKED_FIXED_SECTION_PIPE_ARCHIVE = 708
 FIXED_SECTION_PIPE_AXIS = 'fixed_section_pipe_axis'
 NATIVE_BEZIER_PIPE_ARCHIVE = 652
 NATIVE_BEZIER_PIPE_PATH = 'native_bezier_pipe_path'
@@ -19,6 +20,26 @@ NATIVE_C1_PIPE_ARCHIVE = 653
 NATIVE_C1_PIPE_PATH = 'native_c1_spline_pipe_path'
 NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE = 693
 NATIVE_PERIODIC_TRIM_PIPE_PATH = 'native_periodic_trim_pipe_path'
+NATIVE_PARABOLA_PIPE_ARCHIVE = 710
+NATIVE_PARABOLA_PIPE_PATH = 'native_parabola_pipe_path'
+NATIVE_HYPERBOLA_PIPE_ARCHIVE = 711
+NATIVE_HYPERBOLA_PIPE_PATH = 'native_hyperbola_pipe_path'
+NATIVE_OPEN_CONIC_PIPE_KINDS = {
+    NATIVE_PARABOLA_PIPE_PATH: cad.GeomType.PARABOLA,
+    NATIVE_HYPERBOLA_PIPE_PATH: cad.GeomType.HYPERBOLA,
+}
+_OPEN_CONIC_PIPE_MESSAGE = {
+    NATIVE_PARABOLA_PIPE_PATH: 'A parabolic Pipe needs one complete live parabola, Circular and New Body.',
+    NATIVE_HYPERBOLA_PIPE_PATH: 'A hyperbolic Pipe needs one complete live hyperbola, Circular and New Body.',
+}
+_OPEN_CONIC_RESTORE_MESSAGE = {
+    NATIVE_PARABOLA_PIPE_PATH: 'Restore the original complete live parabolic intersection for this Pipe.',
+    NATIVE_HYPERBOLA_PIPE_PATH: 'Restore the original complete live hyperbolic intersection for this Pipe.',
+}
+_OPEN_CONIC_CLEARANCE_MESSAGE = {
+    NATIVE_PARABOLA_PIPE_PATH: 'Clearance is not certified for this diameter on the parabolic path.',
+    NATIVE_HYPERBOLA_PIPE_PATH: 'Clearance is not certified for this diameter on the hyperbolic path.',
+}
 NATIVE_SPLINE_PIPE_KINDS = {
     NATIVE_BEZIER_PIPE_PATH: cad.GeomType.BEZIER,
     NATIVE_C1_PIPE_PATH: cad.GeomType.BSPLINE,
@@ -27,8 +48,9 @@ NATIVE_SPLINE_PIPE_KINDS = {
 NATIVE_SPLINE_PIPE_OPTIONS = frozenset({
     'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', 'base_id', *NATIVE_SPLINE_PIPE_KINDS,
 })
+NATIVE_OPEN_CONIC_PIPE_OPTIONS = (NATIVE_SPLINE_PIPE_OPTIONS - NATIVE_SPLINE_PIPE_KINDS.keys()) | NATIVE_OPEN_CONIC_PIPE_KINDS.keys()
 FIXED_SECTION_PIPE_OPTIONS = frozenset({
-    'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', FIXED_SECTION_PIPE_AXIS,
+    'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', 'base_id', FIXED_SECTION_PIPE_AXIS,
 })
 PIPE_OPERATIONS = ('new_body', 'join', 'cut', 'intersect')
 PIPE_SECTIONS = ('circular', 'square', 'triangular')
@@ -95,6 +117,85 @@ def section_pipe_paths(sketch_id, sketch, eligible):
             paths.append(members)
     return tuple(paths)
 
+
+
+def native_open_conic_pipe_mode(args):
+    chosen = tuple(key for key in NATIVE_OPEN_CONIC_PIPE_KINDS if key in args)
+    if len(chosen) > 1:
+        raise ValueError('Choose only one exact open-conic Pipe path mode.')
+    return chosen[0] if chosen else None
+
+
+def _finite_open_conic_adaptor(edge, family, error):
+    from OCP.BRep import BRep_Tool
+
+    if (edge.geom_type != family or edge.is_closed or not edge.is_valid
+            or BRep_Tool.Tolerance_s(edge.wrapped) > 2.e-6):
+        raise ValueError(error)
+    adaptor = edge.geom_adaptor()
+    lo, hi = adaptor.FirstParameter(), adaptor.LastParameter()
+    if (not all(math.isfinite(value) and abs(value) <= 100_000. for value in (lo, hi))
+            or hi - lo <= _PATH_TOLERANCE):
+        raise ValueError(error)
+    return adaptor
+
+
+def native_parabolic_reach(edge):
+    """Lower bound on clearance of all normal disks of one analytic parabola."""
+    error = 'Choose a finite exact parabolic intersection branch.'
+    adaptor = _finite_open_conic_adaptor(edge, cad.GeomType.PARABOLA, error)
+    focal = adaptor.Parabola().Focal()
+    if not _PATH_TOLERANCE < focal <= 100_000.:
+        raise ValueError(error)
+    # For y=a*x² with a=1/(4f), minimum curvature radius is 2f.
+    # If two distinct normal planes meet, the sum of their in-plane
+    # ordinate offsets is 1/a+a*(s+t)². One offset is at least 2f,
+    # including intersections out of the plane of the parabola.
+    return 2. * focal
+
+
+def native_hyperbolic_reach(edge):
+    """Conservative clearance for normal disks of ONE exact hyperbola branch."""
+    error = 'Choose a finite exact hyperbolic intersection branch.'
+    adaptor = _finite_open_conic_adaptor(edge, cad.GeomType.HYPERBOLA, error)
+    curve = adaptor.Hyperbola()
+    a, b = curve.MajorRadius(), curve.MinorRadius()
+    if not all(_PATH_TOLERANCE < size <= 100_000. for size in (a, b)):
+        raise ValueError(error)
+    # X=g(Y)=±a*sqrt(1+(Y/b)²) has |g''|<=M=a/b² and radius
+    # of curvature at least 1/M. For distinct spine points P and Q,
+    # v in P's normal disk satisfies v_y=-g'(Y_P)*v_x.
+    # Taylor bounds |v·(Q-P)| by |v|*M*(Y_Q-Y_P)²/2. If |v|<1/M,
+    # P+v is strictly nearer P than Q. Normal disks cannot overlap.
+    return (b / a) * b
+
+
+def _native_open_conic_reach(mode, edge):
+    return native_parabolic_reach(edge) if mode == NATIVE_PARABOLA_PIPE_PATH else native_hyperbolic_reach(edge)
+
+
+def native_open_conic_section_candidates(sketch_id, sketch, mode):
+    family = NATIVE_OPEN_CONIC_PIPE_KINDS[mode]
+    names = getattr(sketch, 'reference_section_curves', ())
+    unresolved = getattr(sketch, 'unresolved_section_curves', ())
+    eligible = {(sketch_id, 'derived:' + name): edge for name, edge in getattr(sketch, 'linked_edges', ())
+                if name in names and name not in unresolved and edge.geom_type == family}
+    result = {}
+    for branch in section_pipe_paths(sketch_id, sketch, eligible):
+        if len(branch) != 1:
+            continue
+        ref, = branch
+        edge = eligible[ref]
+        try:
+            _native_open_conic_reach(mode, edge)
+        except (ValueError, RuntimeError):
+            continue
+        result[ref] = edge
+    return result
+
+
+def native_parabola_section_candidates(sketch_id, sketch):
+    return native_open_conic_section_candidates(sketch_id, sketch, NATIVE_PARABOLA_PIPE_PATH)
 
 
 def native_spline_pipe_mode(args):
@@ -255,7 +356,20 @@ def _regular_bend_radius(edge):
 
 
 def build_pipe_on_edges(edges, *, section='circular', size=10., thickness=None, percent=100., section_axis=None,
-                        native_spline_kind=None):
+                        native_spline_kind=None, native_parabola=False, native_hyperbola=False):
+    if native_parabola and native_hyperbola:
+        raise ValueError('Choose only one exact open-conic Pipe path mode.')
+    conic_mode = (NATIVE_PARABOLA_PIPE_PATH if native_parabola else
+                  NATIVE_HYPERBOLA_PIPE_PATH if native_hyperbola else None)
+    if conic_mode is not None:
+        if native_spline_kind is not None or len(edges) != 1 or section != 'circular':
+            raise ValueError(_OPEN_CONIC_PIPE_MESSAGE[conic_mode])
+        reach = _native_open_conic_reach(conic_mode, edges[0])
+        radius = _positive_number(size, 'Section size') / 2.
+        if reach - radius <= max(_PATH_TOLERANCE, reach * 1.e-9):
+            raise ValueError(_OPEN_CONIC_CLEARANCE_MESSAGE[conic_mode])
+    elif any(edge.geom_type in NATIVE_OPEN_CONIC_PIPE_KINDS.values() for edge in edges):
+        raise ValueError('Use the native parabolic or hyperbolic intersection mode for this Pipe.')
     chosen = pipe_prefix(edges, percent)
     path_wire = cad.Wire(chosen, sequenced=True)
     start, tangent = chosen[0].position_at(0), chosen[0].tangent_at(0).normalized()
@@ -354,6 +468,15 @@ def is_embedded_pipe_path(path):
 
 def pipe_input_id(args):
     has_sketch, has_edge = 'path' in args, 'solid_path' in args
+    if (conic_mode := native_open_conic_pipe_mode(args)) is not None:
+        if (args[conic_mode] is not True or args.keys() - NATIVE_OPEN_CONIC_PIPE_OPTIONS
+                or not has_sketch or args.get('section', 'circular') != 'circular'
+                or args.get('operation', 'new_body') != 'new_body'):
+            raise ValueError(_OPEN_CONIC_PIPE_MESSAGE[conic_mode])
+        sketch_id = pipe_path_source(args['path'])
+        if len(args['path']) != 1:
+            raise ValueError(_OPEN_CONIC_PIPE_MESSAGE[conic_mode])
+        return sketch_id
     if (mode := native_spline_pipe_mode(args)) is not None:
         if (args[mode] is not True or args.keys() - NATIVE_SPLINE_PIPE_OPTIONS
                 or not has_sketch or args.get('section', 'circular') != 'circular'
@@ -382,10 +505,16 @@ def pipe_input_id(args):
 def pipe_input_edges(args, results, body_names):
     from UI.model.plane_along_path import resolve_path_frame
 
-    pipe_input_id(args)
+    input_id = pipe_input_id(args)
     reverse = args.get('reverse', False)
     if type(reverse) is not bool:
         raise ValueError('Choose a valid pipe direction.')
+    if (conic_mode := native_open_conic_pipe_mode(args)) is not None:
+        ref, = args['path']
+        edge = native_open_conic_section_candidates(input_id, results.get(input_id), conic_mode).get(tuple(ref))
+        if edge is None:
+            raise ValueError(_OPEN_CONIC_RESTORE_MESSAGE[conic_mode])
+        return [edge.reversed() if reverse else edge]
     if (mode := native_spline_pipe_mode(args)) is not None:
         return _native_spline_edges(args, results, reverse, mode)
     if 'path' in args:
@@ -403,7 +532,9 @@ def pipe_input_edges(args, results, body_names):
 def _fixed_section_axis(args, edges, results):
     """Only a live complete native round branch may carry a world section axis."""
     axis = args[FIXED_SECTION_PIPE_AXIS]
-    if (args.keys() - FIXED_SECTION_PIPE_OPTIONS or args.get('operation', 'new_body') != 'new_body'
+    base_id = args.get('base_id')
+    if (('base_id' in args and (not isinstance(base_id, str) or not base_id))
+            or args.keys() - FIXED_SECTION_PIPE_OPTIONS or args.get('operation', 'new_body') != 'new_body'
             or args.get('section', 'circular') != 'circular'
             or not isinstance(axis, list) or len(axis) != 3
             or any(type(value) not in (int, float) or not -1. <= value <= 1. for value in axis)
@@ -422,6 +553,12 @@ def _fixed_section_axis(args, edges, results):
 
 
 def pipe_section_axis(args, edges, results, all_body_names):
+    if (mode := native_open_conic_pipe_mode(args)) is not None:
+        # Keep the seam normal to the conic's own plane, not
+        # to an independently replaceable receiving sketch plane.
+        adaptor = edges[0].geom_adaptor()
+        conic = adaptor.Parabola() if mode == NATIVE_PARABOLA_PIPE_PATH else adaptor.Hyperbola()
+        return cad.Vector(conic.Axis().Direction().Coord())
     if native_spline_pipe_mode(args) is not None:
         # A circular sweep's seam uses stable world axes, not a frame
         # on the independently movable sketch that receives the curve.
@@ -448,6 +585,8 @@ def pipe_tool(args,results,number,all_body_names):
     return build_pipe_on_edges(
         edges, section_axis=pipe_section_axis(args, edges, results, all_body_names),
         native_spline_kind=NATIVE_SPLINE_PIPE_KINDS.get(native_spline_pipe_mode(args)),
+        native_parabola=NATIVE_PARABOLA_PIPE_PATH in args,
+        native_hyperbola=NATIVE_HYPERBOLA_PIPE_PATH in args,
         section=args.get('section', 'circular'),
         size=number(args.get('size', 10.)),
         thickness=number(args['thickness']) if 'thickness' in args else None,

@@ -82,13 +82,42 @@ def group_thread_sizes(standard):
     return groups
 
 
+def unified_thread_class_options(designation, *, internal):
+    if internal is None:
+        return ()
+    if internal:
+        from UI.model.unified_internal_classes import available_unified_internal_classes
+
+        return available_unified_internal_classes(designation)
+    from UI.model.unified_external_classes import available_unified_external_classes
+
+    return available_unified_external_classes(designation)
+
+
+def unified_cosmetic_blank_range(designation, internal, tolerance):
+    if internal:
+        from UI.model.unified_internal_classes import unified_internal_class
+
+        limits = unified_internal_class(designation, tolerance)
+        return limits.minor_minimum, limits.minor_maximum
+    from UI.model.unified_external_classes import unified_external_class
+
+    limits = unified_external_class(designation, tolerance)
+    return limits.major_minimum, limits.major_maximum
+
+
 def match_library_thread(standard, diameter, internal, *, tolerance=None):
     if standard == 'iso_metric' and tolerance is None:
         return matching_thread(diameter, internal)
     groups = THREAD_LIBRARIES[standard]
     candidates = []
     for entry in groups.values():
-        low, high = entry.blank_range(internal, tolerance)
+        if standard == 'unified_inch' and tolerance is not None:
+            if tolerance not in unified_thread_class_options(entry.designation, internal=internal):
+                continue
+            low, high = unified_cosmetic_blank_range(entry.designation, internal, tolerance)
+        else:
+            low, high = entry.blank_range(internal, tolerance)
         if low - 1e-6 <= diameter <= high + 1e-6:
             ideal = low if internal else high
             candidates.append((round(abs(diameter - ideal), 9), entry.pitch, entry.designation, entry))

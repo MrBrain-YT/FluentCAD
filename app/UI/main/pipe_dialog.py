@@ -15,8 +15,10 @@ from UI.model.component_extrude_scope import active_extrude_targets
 from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
-    EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, PIPE_CURVE_TYPES, PIPE_KIND,
-    is_embedded_pipe_path, native_spline_pipe_mode, native_spline_pipe_marker, native_spline_section_candidates, pipe_input_edges,
+    EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, NATIVE_HYPERBOLA_PIPE_PATH, NATIVE_OPEN_CONIC_PIPE_KINDS,
+    NATIVE_PARABOLA_PIPE_PATH, PIPE_CURVE_TYPES, PIPE_KIND, is_embedded_pipe_path, native_open_conic_pipe_mode,
+    native_open_conic_section_candidates, native_spline_pipe_mode, native_spline_pipe_marker,
+    native_spline_section_candidates, pipe_input_edges,
     pipe_input_id, pipe_tangent_expansion, section_pipe_paths,
 )
 from UI.model.plane_along_path import path_plane_references
@@ -63,6 +65,7 @@ class PipeDialog(QtWidgets.QDialog):
         self.curves = {}
         self.section_paths = {}
         self.native_splines = {}
+        self.open_conics = {}
         for sketch_id, result in self.source.results.items():
             if not isinstance(result, ParametricSketch):
                 continue
@@ -75,6 +78,10 @@ class PipeDialog(QtWidgets.QDialog):
                 native = native_spline_section_candidates(sketch_id, result)
                 curves.update(native)
                 self.native_splines.update({ref: native_spline_pipe_marker(edge) for ref, edge in native.items()})
+                for mode in NATIVE_OPEN_CONIC_PIPE_KINDS:
+                    conics = native_open_conic_section_candidates(sketch_id, result, mode)
+                    curves.update(conics)
+                    self.open_conics.update(dict.fromkeys(conics, mode))
             if curves:
                 self.curves[sketch_id] = curves
                 self.section_paths[sketch_id] = section_pipe_paths(sketch_id, result, curves)
@@ -296,10 +303,13 @@ class PipeDialog(QtWidgets.QDialog):
             for ref, edge in self.curves.get(sketch_id, {}).items():
                 actor = self.manager.draw_sketch_edge(edge, '#ffb03b' if ref in self.path else '#258399', 3)
                 self.actors[actor] = ref
-            self.use_chain.setEnabled(any(ref not in self.native_splines for ref in self.curves.get(sketch_id, ())))
-            self.expand_tangent.setEnabled(bool(self.path) and not any(ref in self.native_splines for ref in self.path))
+            self.use_chain.setEnabled(any(not self._single_curve_only(ref) for ref in self.curves.get(sketch_id, ())))
+            self.expand_tangent.setEnabled(bool(self.path) and not any(self._single_curve_only(ref) for ref in self.path))
         self.clear_path.setEnabled(bool(self.solid_path if using_solid else self.path))
         self.manager.plotter.reset_camera_clipping_range()
+
+    def _single_curve_only(self, ref):
+        return ref in self.native_splines or ref in self.open_conics
 
     def _update_section_paths(self):
         sketch_id = self.sketch.currentData()
@@ -309,7 +319,10 @@ class PipeDialog(QtWidgets.QDialog):
             for i, path in enumerate(self.section_paths.get(sketch_id, ()), 1):
                 edges = [self.curves[sketch_id][ref] for ref in path]
                 closed = (edges[-1].position_at(1.) - edges[0].position_at(0.)).length <= 2.e-6
-                if len(path) == 1 and path[0] in self.native_splines:
+                if len(path) == 1 and path[0] in self.open_conics:
+                    label = self.translate('Open hyperbolic branch' if self.open_conics[path[0]] == NATIVE_HYPERBOLA_PIPE_PATH
+                                           else 'Open parabolic branch')
+                elif len(path) == 1 and path[0] in self.native_splines:
                     label = self.translate('Open Bézier branch' if edges[0].geom_type == cad.GeomType.BEZIER
                                            else 'Open B-spline branch')
                 else:
@@ -330,7 +343,7 @@ class PipeDialog(QtWidgets.QDialog):
 
     def _whole_sketch(self):
         sketch_id = self.sketch.currentData()
-        self.path = [ref for ref in self.curves.get(sketch_id, ()) if ref not in self.native_splines]
+        self.path = [ref for ref in self.curves.get(sketch_id, ()) if not self._single_curve_only(ref)]
         self._redraw_path()
         self._schedule()
 
@@ -422,6 +435,14 @@ class PipeDialog(QtWidgets.QDialog):
             params['path'] = [list(ref) for ref in self.path]
             if is_embedded_pipe_path(self.path):
                 params[EMBEDDED_PIPE_PATH] = True
+            conics = [self.open_conics[ref] for ref in self.path if ref in self.open_conics]
+            if conics:
+                mode = conics[0]
+                if len(self.path) != 1 or self.operation.currentData() != 'new_body' or params['section'] != 'circular':
+                    raise ValueError('A hyperbolic Pipe needs one complete live hyperbola, Circular and New Body.'
+                                     if mode == NATIVE_HYPERBOLA_PIPE_PATH else
+                                     'A parabolic Pipe needs one complete live parabola, Circular and New Body.')
+                params[mode] = True
             if any(ref in self.native_splines for ref in self.path):
                 if len(self.path) != 1:
                     raise ValueError('Choose a single complete spline intersection branch.')
@@ -458,7 +479,11 @@ class PipeDialog(QtWidgets.QDialog):
                 return source.plane
         edge = edges[0]
         tangent = edge.tangent_at(0).normalized()
-        if native_spline_pipe_mode(params) is not None:
+        if (mode := native_open_conic_pipe_mode(params)) is not None:
+            adaptor = edge.geom_adaptor()
+            conic = adaptor.Parabola() if mode == NATIVE_PARABOLA_PIPE_PATH else adaptor.Hyperbola()
+            normal = cad.Vector(conic.Axis().Direction().Coord())
+        elif native_spline_pipe_mode(params) is not None:
             from OCP.BRepBuilderAPI import BRepBuilderAPI_FindPlane
 
             finder = BRepBuilderAPI_FindPlane(edge.wrapped, 1.e-7)
@@ -535,7 +560,15 @@ class PipeDialog(QtWidgets.QDialog):
                 self.ok.setEnabled(True)
                 self.message.setText(self.translate('{count} path segment(s). Click OK to apply the pipe.').format(count=len(edges)))
             except (ValueError, RuntimeError) as exc:
-                self.message.setText(self.translate(str(exc)))
+                report = str(exc)
+                name = self.editing.name if self.editing else 'Pipe'
+                prefix = name + ': '
+                if report.startswith(prefix):
+                    label = self.translate('Pipe') if name == 'Pipe' else name
+                    report = label + ': ' + self.translate(report[len(prefix):])
+                else:
+                    report = self.translate(report)
+                self.message.setText(report)
         self.manager.plotter.reset_camera_clipping_range()
         self.manager.plotter.render()
 

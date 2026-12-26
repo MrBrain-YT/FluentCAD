@@ -399,11 +399,18 @@ def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, thro
         from UI.model.thread_library import thread_definition
 
         preset = thread_definition(tap_standard, designation)
-        bore_minimum, _ = preset.blank_range(True, tolerance)
-        # Keep the existing common metric drill diameter where it fits.
-        # Inch basic geometry uses the internal minor limit of its profile.
-        diameter = (max(preset.diameter - preset.pitch, bore_minimum)
-                    if tap_standard == 'iso_metric' else bore_minimum)
+        if tap_standard == 'unified_inch' and tolerance is not None:
+            from UI.model.unified_internal_classes import unified_internal_class
+
+            if modeled:
+                raise ValueError('A Unified internal class is available for cosmetic Hole only.')
+            # The reference class constrains pitch diameter; this path
+            # represents the cylindrical minor bore, not a tolerance solid.
+            diameter = unified_internal_class(designation, tolerance).minor_minimum
+        else:
+            bore_minimum, _ = preset.blank_range(True, tolerance)
+            diameter = (max(preset.diameter - preset.pitch, bore_minimum)
+                        if tap_standard == 'iso_metric' else bore_minimum)
     elif tap_standard != 'iso_metric':
         raise ValueError('A thread standard needs a tapped hole designation.')
     _positive(diameter, 'Diameter')

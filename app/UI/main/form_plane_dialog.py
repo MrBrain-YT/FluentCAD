@@ -17,17 +17,25 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.form_plane_repair import (
+    ReducedFormMovement, move_inserted_form_point, reduce_form_cage_movement,
+    reduce_inserted_form_movement, supports_reduced_form_movement,
+)
 from UI.model.form_plane import (
     CREASE_FIELDS, DEGREE, FORM_EXTENSION_FIELDS, FORM_EXTENSION_SIDES, FORM_PLANE_KIND, MAX_SPANS, MIN_KNOT_GAP,
-    _greville, build_form_plane, cage_selection, form_chart, form_crease_specs, form_extension_side,
+    FormPlaneProjectionError, _greville, build_form_plane, cage_selection, form_chart, form_crease_specs, form_extension_side,
     adjacent_face_strip, form_pick_sites, insert_global_form_edge, insert_local_knot, slide_local_knot,
     bake_form_refinement, refine_form_cell,
     can_symmetrize_cage, slide_regular_form_edge, slide_regular_form_single_edge, insert_form_local_edge,
     regular_form_single_edge_slide_target, symmetrize_cage, transform_cage,
+    can_verify_form_point_directionally, directional_form_point,
 )
 
 _TITLE = 'Form Plane…'
 _ACTIVE_EDGE = 'form-plane-active-edge'
+_PROJECTION_WITNESS = 'form-plane-projection-witness'
+_REDUCED_PREVIEW = 'form-plane-reduced-preview'
+_REDUCED_POINT = 'form-plane-reduced-inserted-point'
 _LOCAL_INSERTION_PREVIEW = 'form-plane-insertion-preview'
 _SURFACE, _CAGE, _POINT, _CREASE, _SITES, _EXTENSION = (
     'form-plane-preview', 'form-plane-cage', 'form-plane-active-point',
@@ -52,10 +60,43 @@ def _cage_geometry(chart, plane, selected):
     return PolyData(np.asarray(vertices, dtype=float), lines=cells), [vertices[row_offsets[j] + i] for j, i in selected]
 
 
-def _edit_selection(owner, parent, tr, unit, scale, transform):
+def _projection_diagnostic(error, plane, tr):
+    # The two maximizing derivative edges are certificate witnesses, not
+    # a claim of self-intersection. For a locally refined row the indices
+    # refer to the common native tensor chart, not editable handles.
+    points, cells, seen, descriptions = [], [], set(), []
+    for witness in error.witnesses:
+        names = []
+        for edge in (witness.u, witness.v):
+            if not edge.derivative:
+                continue
+            first, second = edge.poles
+            names.append(f'{edge.direction} ({first[0]+1},{first[1]+1})–({second[0]+1},{second[1]+1})')
+            if edge.poles in seen:
+                continue
+            seen.add(edge.poles)
+            start = len(points)
+            points.extend(edge.points if plane is None else
+                          (tuple(plane.from_local_coords(point)) for point in edge.points))
+            cells.extend((2, start, start + 1))
+        descriptions.append(tr('Projection {coordinate}: bound {bound:.3f}. Native cage edges: {edges}.').format(
+            coordinate=witness.coordinate, bound=witness.bound, edges=', '.join(names)))
+    reason = tr('The draft did not pass the no-fold check. These edges show where to reduce the shift.')
+    if error.inserted_refinement:
+        reason += '\n' + tr('Highlighted edges belong to the exact refined net, not the editable cage.')
+    if error.directional:
+        reason += '\n' + tr('The directional lower bound is below the required margin.')
+    markers = np.asarray([(1, index) for index in range(len(points))], dtype=np.int64).ravel()
+    mesh = PolyData(np.asarray(points, dtype=float), lines=np.asarray(cells, dtype=np.int64), verts=markers)
+    return '\n'.join((reason, *descriptions)), mesh
+
+
+def _edit_selection(owner, parent, tr, unit, scale, transform, on_diagnostic, reduce, on_reduced, *,
+                    point_preview=None, directional_initial=None):
     editor = QtWidgets.QDialog(parent)
-    editor.setObjectName('formControlTransform')
-    editor.setWindowTitle(tr('Edit Form Selection…'))
+    inserted_only = point_preview is not None
+    editor.setObjectName('formInsertedPointTransform' if inserted_only else 'formControlTransform')
+    editor.setWindowTitle(tr('Move inserted point in the support plane' if inserted_only else 'Edit Form Selection…'))
     form = QtWidgets.QFormLayout(editor)
 
     def field(name, minimum, maximum, value, suffix=''):
@@ -68,44 +109,130 @@ def _edit_selection(owner, parent, tr, unit, scale, transform):
         form.addRow(tr(name), item)
         return item
 
-    changes = [field(label, -100000. / scale, 100000. / scale, 0., f' {unit}')
-               for label in ('X Offset', 'Y Offset', 'Z Offset')]
-    axis = QtWidgets.QComboBox()
-    for key in 'XYZ':
-        axis.addItem(key, key.lower())
-    axis.setCurrentIndex(2)
-    form.addRow(tr('Rotation axis'), axis)
-    angle = field('Rotation angle', -360., 360., 0., '°')
-    factor = field('Scale factor', .1, 4., 1.)
+    axes = 'XY' if inserted_only else 'XYZ'
+    labels = ('Local X displacement', 'Local Y displacement') if inserted_only else ('X Offset', 'Y Offset', 'Z Offset')
+    changes = [field(label, -100000. / scale, 100000. / scale, 0., f' {unit}') for label in labels]
+    for key, control in zip(axes, changes, strict=True):
+        control.setObjectName('formInsertedOffset' + key if inserted_only else 'formTransformOffset' + key)
+    fields = tuple(changes)
+    axis = angle = factor = None
+    if not inserted_only:
+        axis = QtWidgets.QComboBox()
+        for key in 'XYZ':
+            axis.addItem(key, key.lower())
+        axis.setCurrentIndex(2)
+        form.addRow(tr('Rotation axis'), axis)
+        angle = field('Rotation angle', -360., 360., 0., '°')
+        factor = field('Scale factor', .1, 4., 1.)
+        fields += angle, factor
+    verifier = None
+    if inserted_only and directional_initial is not None:
+        verifier = QtWidgets.QCheckBox(tr('Prove movement along the selected direction'))
+        verifier.setObjectName('formInsertedDirectionalProof')
+        verifier.setToolTip(tr('Available only for a single inserted point on an unshifted base cage.'))
+        verifier.setChecked(directional_initial)
+        form.addRow(verifier)
     message = QtWidgets.QLabel()
+    message.setObjectName('formControlTransformStatus')
     message.setWordWrap(True)
     form.addRow(message)
+    repair = QtWidgets.QPushButton(tr('Reduce rejected movement'))
+    repair.setObjectName('formControlReduceMovement')
+    repair.setEnabled(False)
+    repair.setVisible(reduce is not None)
+    form.addRow(repair)
     buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
     buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+    confirm = buttons.button(QtWidgets.QDialogButtonBox.Ok)
+    if inserted_only:
+        confirm.setText(tr('Preview Point Move'))
+    original_caption = confirm.text()
     form.addRow(buttons)
-    candidate = None
+    candidate = rejected_options = reduced = None
+
+    def verification_status(proposal):
+        if not directional_form_point(proposal):
+            return ''
+        lower = 1. - form_chart(proposal).projection_bound
+        return '\n' + tr('Directional derivative is at least {lower:.3f}.').format(lower=lower)
 
     def apply():
-        nonlocal candidate
-        fields = (*changes, angle, factor)
+        nonlocal candidate, rejected_options, reduced
         if not all(item.hasAcceptableInput() for item in fields):
             message.setText(tr('Enter valid control coordinates.'))
             return
         for item in fields:
             item.interpretText()
-        try:
-            candidate = transform(translation=[w.value() * scale for w in changes], rotation_axis=axis.currentData(),
-                                  degrees=angle.value(), factor=factor.value())
+        if reduced is not None:
+            candidate = reduced.proposal
             editor.accept()
+            return
+        shifts = [w.value() * scale for w in changes]
+        options = (dict(delta=shifts) if inserted_only else
+                   dict(translation=shifts, rotation_axis=axis.currentData(), degrees=angle.value(), factor=factor.value()))
+        if verifier is not None:
+            options['directional'] = verifier.isChecked()
+        try:
+            candidate = transform(**options)
+            if inserted_only:
+                trial = point_preview(candidate)
+                on_diagnostic(None)
+                on_reduced(trial)
+                reduced = trial
+                confirm.setText(tr('Use Point Move'))
+                message.setText(tr('Preview: only the inserted point moves. Confirm to use it.')
+                                + verification_status(candidate))
+            else:
+                editor.accept()
+        except FormPlaneProjectionError as error:
+            rejected_options = options
+            repair.setEnabled(reduce is not None)
+            message.setText(on_diagnostic(error))
         except (ValueError, RuntimeError) as error:
+            clear_rejection()
             message.setText(tr(str(error)))
 
+    def propose_reduction():
+        nonlocal reduced
+        if reduce is None or rejected_options is None:
+            return
+        try:
+            trial = reduce(**rejected_options)
+        except (ValueError, RuntimeError) as error:
+            message.setText(f'{message.text()}\n{tr(str(error))}')
+            repair.setEnabled(False)
+            return
+        on_diagnostic(None)
+        on_reduced(trial)
+        reduced = trial
+        repair.setEnabled(False)
+        confirm.setText(tr('Use Reduced Move'))
+        message.setText(tr('Preview: {percent:.2f}% of the requested pole displacement. Confirm to use it.').format(
+            percent=100. * trial.fraction) + verification_status(trial.proposal))
+
+    def clear_rejection(*_):
+        nonlocal rejected_options, reduced
+        rejected_options = reduced = None
+        repair.setEnabled(False)
+        confirm.setText(original_caption)
+        on_reduced(None)
+        on_diagnostic(None)
+        message.clear()
+
+    for item in fields:
+        item.valueChanged.connect(clear_rejection)
+    if axis is not None:
+        axis.currentIndexChanged.connect(clear_rejection)
+    if verifier is not None:
+        verifier.toggled.connect(clear_rejection)
+    repair.clicked.connect(propose_reduction)
     buttons.accepted.connect(apply)
     buttons.rejected.connect(editor.reject)
     try:
         if run_viewport_tool(owner, editor) == QtWidgets.QDialog.Accepted:
             return candidate
     finally:
+        on_reduced(None)
         editor.deleteLater()
     return None
 
@@ -316,6 +443,10 @@ def open_form_plane(owner, *, edit_id=None):
     point_in_cell = QtWidgets.QPushButton(tr('Insert Point in Selected Cell'))
     point_in_cell.setObjectName('formPlaneInsertPoint')
     form.addRow(point_in_cell)
+    point_offset = QtWidgets.QPushButton(tr('Move Inserted Point in Plane…'))
+    point_offset.setObjectName('formPlaneMoveInsertedInPlane')
+    point_offset.setToolTip(tr('Move only the inserted point along the Form Plane local X and Y axes.'))
+    form.addRow(point_offset)
     bake_refinement = QtWidgets.QPushButton(tr('Make refined cage fully editable'))
     bake_refinement.setObjectName('formPlaneBakeRefinement')
     bake_refinement.setToolTip(tr('Keep the exact native surface and expose all refined control points.'))
@@ -325,6 +456,7 @@ def open_form_plane(owner, *, edit_id=None):
     refine_cell.setToolTip(tr('Insert full U/V stations and select a new editable vertex. This can be repeated.'))
     form.addRow(refine_cell)
     message = QtWidgets.QLabel()
+    message.setObjectName('formPlaneStatus')
     message.setWordWrap(True)
     form.addRow(message)
     buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -373,6 +505,7 @@ def open_form_plane(owner, *, edit_id=None):
     pick_keys = ()
     pick_normal = (0., 0., 1.)
     prior_face = latest_face = None
+    preview_support = None
 
     def current(*, after_dialog=False):
         stable = (owner.action_manager is manager and manager.parametric_graph is original
@@ -411,17 +544,56 @@ def open_form_plane(owner, *, edit_id=None):
         reference = support.currentData()
         return None if reference is None else prefix.results[reference]
 
-    def clear():
-        for key in (_SURFACE, _CAGE, _POINT, _CREASE, _SITES, _EXTENSION, _ACTIVE_EDGE, _LOCAL_INSERTION_PREVIEW):
+    def clear(*, keep_surface=False):
+        for key in (_CAGE, _POINT, _CREASE, _SITES, _EXTENSION, _ACTIVE_EDGE, _LOCAL_INSERTION_PREVIEW,
+                    _PROJECTION_WITNESS, _REDUCED_PREVIEW, _REDUCED_POINT):
             plotter.remove_actor(key, render=False)
+        if not keep_surface:
+            plotter.remove_actor(_SURFACE, render=False)
+
+    def show_projection_witness(error):
+        removed = plotter.remove_actor(_PROJECTION_WITNESS, render=False)
+        if error is None:
+            if removed:
+                plotter.render()
+            return ''
+        finish.setEnabled(False)
+        diagnostic, mesh = _projection_diagnostic(error, plane(), tr)
+        actor = plotter.add_mesh(mesh, name=_PROJECTION_WITNESS, color='#ff4978', line_width=5., point_size=8.,
+                                 lighting=False, pickable=False, reset_camera=False, render=False)
+        actor.UseBoundsOff()
+        if _SURFACE in plotter.actors:
+            diagnostic += '\n' + tr('The surface shown is the last certified preview.')
+        plotter.render()
+        return diagnostic
+
+    def show_reduced_surface(trial):
+        removed = plotter.remove_actor(_REDUCED_PREVIEW, render=False)
+        marker_removed = plotter.remove_actor(_REDUCED_POINT, render=False)
+        if trial is not None:
+            actor = plotter.add_mesh(b123d_to_pro_mesh(trial.surface.face), name=_REDUCED_PREVIEW, color='#77ead5',
+                                     opacity=.78, pickable=False, reset_camera=False, render=False)
+            actor.UseBoundsOff()
+            inserted = form_chart(trial.proposal).inserted_pole
+            if inserted is not None:
+                frame = plane()
+                world = inserted if frame is None else tuple(frame.from_local_coords(inserted))
+                marker = plotter.add_mesh(PolyData(np.asarray([world], dtype=float)), name=_REDUCED_POINT,
+                                          color='#77ead5', point_size=17., lighting=False, pickable=False,
+                                          reset_camera=False, render=False)
+                marker.UseBoundsOff()
+        if trial is not None or removed or marker_removed:
+            plotter.render()
 
     def refresh():
-        nonlocal pick_points, pick_keys, pick_normal
-        clear()
+        nonlocal pick_points, pick_keys, pick_normal, preview_support
+        keep_preview = (preview_support == support.currentData() and display.currentData() != 'cage')
+        clear(keep_surface=keep_preview)
         pick_points = pick_keys = ()
         point_in_cell.setEnabled(interior_point is None and extension is None
                                  and selection_mode.currentData() == 'face')
         new_height.setEnabled(interior_point is not None)
+        point_offset.setEnabled(False)
         finish.setEnabled(False)
         transform_button.setEnabled(False)
         mode = selection_mode.currentData()
@@ -452,6 +624,7 @@ def open_form_plane(owner, *, edit_id=None):
             args = arguments()
             anchor = row.currentIndex(), point.currentIndex()
             chart = form_chart(args)
+            point_offset.setEnabled(chart.inserted_pole is not None)
             selection_help = None
             edge_valid = False
             try:
@@ -502,6 +675,7 @@ def open_form_plane(owner, *, edit_id=None):
             symmetrize.setEnabled(can_symmetrize_cage(args, symmetry_axis.currentData()))
             view = display.currentData()
             if view != 'cage':
+                preview_support = support.currentData()
                 plotter.add_mesh(b123d_to_pro_mesh(result.face), name=_SURFACE, color='#f4a62a',
                                  opacity=.68, pickable=False, reset_camera=False, render=False)
             if view != 'smooth':
@@ -552,6 +726,8 @@ def open_form_plane(owner, *, edit_id=None):
                                  pickable=False, reset_camera=False, render=False)
             finish.setEnabled(True)
             message.setText(selection_help or tr('Exact surface; changes stay in this preview until Finish Form.'))
+        except FormPlaneProjectionError as error:
+            message.setText(show_projection_witness(error))
         except (ValueError, RuntimeError) as error:
             clear()
             message.setText(tr(str(error)))
@@ -613,14 +789,34 @@ def open_form_plane(owner, *, edit_id=None):
         if not current():
             return
 
-        def transform(**options):
-            if not current():
-                raise ValueError('The model changed while editing the surface.')
-            return transform_cage(arguments(), row.currentIndex(), point.currentIndex(),
-                                  selection_mode.currentData(), **options)
+        starting = arguments()
+        selection = row.currentIndex(), point.currentIndex(), selection_mode.currentData()
+        reference = support.currentData()
 
-        result = _edit_selection(owner, dialog, tr, unit, scale, transform)
-        if result is None or not current():
+        def same_draft():
+            return (current() and arguments() == starting and support.currentData() == reference
+                    and selection == (row.currentIndex(), point.currentIndex(), selection_mode.currentData()))
+
+        def transform(**options):
+            if not same_draft():
+                raise ValueError('The model changed while editing the surface.')
+            return transform_cage(starting, *selection, **options)
+
+        def reduce(**options):
+            if not same_draft():
+                raise ValueError('The model changed while editing the surface.')
+            return reduce_form_cage_movement(starting, *selection, plane=plane(), **options)
+
+        recovery = reduce if supports_reduced_form_movement(starting) else None
+        result = _edit_selection(owner, dialog, tr, unit, scale, transform, show_projection_witness,
+                                 recovery, show_reduced_surface)
+        if not same_draft():
+            clear()
+            if current():
+                refresh()
+            return
+        if result is None:
+            refresh()
             return
         heights, base_uv, local = result['heights'], result.get('offsets_uv'), result.get('local_row')
         for field in dimensions:
@@ -920,6 +1116,41 @@ def open_form_plane(owner, *, edit_id=None):
         interior_point.update(proposed)
         refresh()
 
+    def edit_inserted_in_plane():
+        nonlocal interior_point
+        if interior_point is None or not current():
+            return
+        starting, reference = arguments(), support.currentData()
+
+        def same_draft():
+            return current() and arguments() == starting and support.currentData() == reference
+
+        def transform(*, delta, directional=None):
+            if not same_draft():
+                raise ValueError('The model changed while editing the surface.')
+            return move_inserted_form_point(starting, delta, directional=directional)
+
+        def reduce(*, delta, directional=None):
+            if not same_draft():
+                raise ValueError('The model changed while editing the surface.')
+            return reduce_inserted_form_movement(starting, delta, plane=plane(), directional=directional)
+
+        def safe_preview(proposal):
+            return ReducedFormMovement(proposal, 1., build_form_plane(proposal, plane()))
+
+        initial_check = (directional_form_point(starting) if can_verify_form_point_directionally(starting) else None)
+        result = _edit_selection(owner, dialog, tr, unit, scale, transform, show_projection_witness,
+                                 reduce, show_reduced_surface, point_preview=safe_preview,
+                                 directional_initial=initial_check)
+        if not same_draft():
+            clear()
+            if current():
+                refresh()
+            return
+        if result is not None:
+            interior_point = result['interior_point']
+        refresh()
+
     def check_form():
         refresh()
         if finish.isEnabled():
@@ -1023,7 +1254,7 @@ def open_form_plane(owner, *, edit_id=None):
 
     def accept():
         nonlocal published
-        if pointer is not None and pointer.drag is not None:
+        if not finish.isEnabled() or (pointer is not None and pointer.drag is not None):
             return
         if not current():
             message.setText(tr('The model changed while editing the surface.'))
@@ -1074,6 +1305,7 @@ def open_form_plane(owner, *, edit_id=None):
     uncrease.clicked.connect(remove_crease)
     check.clicked.connect(check_form)
     point_in_cell.clicked.connect(add_interior_point)
+    point_offset.clicked.connect(edit_inserted_in_plane)
     bake_refinement.clicked.connect(expose_refinement)
     refine_cell.clicked.connect(refine_selected_cell)
     new_height.valueChanged.connect(move_inserted_pole)

@@ -17,7 +17,9 @@ from UI.model.exact_face_offset import EXACT_OFFSET_FLAG
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
 from UI.model.geometry_references import make_reference
-from UI.model.thread_library import THREAD_LIBRARIES, group_thread_sizes, match_library_thread, thread_definition
+from UI.model.thread_library import (
+    THREAD_LIBRARIES, group_thread_sizes, match_library_thread, thread_definition, unified_thread_class_options,
+)
 from UI.model.operation_geometry import resolve_operation_geometry
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.solid_details import rebuild_detail, thread_cylinder
@@ -160,6 +162,16 @@ class SolidDetailDialog(ExtrudeDialog):
             self.thread_tolerance.setCurrentIndex(max(0, self.thread_tolerance.findData(preset.get('tolerance'))))
             self.thread_tolerance.currentIndexChanged.connect(self.request_preview)
             self.form.addRow('Tolerance class', self.thread_tolerance)
+            self.unified_external_tolerance = QtWidgets.QComboBox()
+            self.unified_external_tolerance.setObjectName('threadUnifiedExternalClass')
+            self._unified_class_translate = str
+            self.refresh_unified_thread_class(designation if standard == 'unified_inch' else None,
+                                               selected=preset.get('tolerance'))
+            self.unified_external_tolerance.currentIndexChanged.connect(self.request_preview)
+            self.form.addRow('Tolerance class', self.unified_external_tolerance)
+            self.external_class_summary = QtWidgets.QLabel()
+            self.external_class_summary.setWordWrap(True)
+            self.form.addRow(self.external_class_summary)
             self.match_thread = QtWidgets.QPushButton('Match selected cylinder')
             self.match_thread.clicked.connect(self.match_thread_designation)
             self.form.addRow(self.match_thread)
@@ -305,6 +317,58 @@ class SolidDetailDialog(ExtrudeDialog):
         self._refresh_thread_designations(groups)
         self.request_preview()
 
+    def _unified_thread_class_options(self, designation):
+        try:
+            _, internal = self.selected_thread_cylinder()
+        except ValueError:
+            internal = None
+        return unified_thread_class_options(designation, internal=internal)
+
+    def refresh_unified_thread_class(self, designation, *, selected=None, translate=None):
+        from UI.main.unified_hole_class_controls import refresh_unified_thread_choices
+
+        if translate is not None:
+            self._unified_class_translate = translate
+        field = self.unified_external_tolerance
+        classes = self._unified_thread_class_options(designation)
+        previous = field.currentData() if selected is None else selected
+        if designation is not None and previous is not None and previous not in classes:
+            # Keep an explicitly selected class visible and fail preview,
+            # rather than silently switching to Basic on a new face or pitch.
+            classes = (*classes, previous)
+        return refresh_unified_thread_choices(
+            field, classes, selected=previous, translate=self._unified_class_translate)
+
+    def update_unified_class_summary(self, designation, tolerance):
+        from UI.model.unified_external_classes import unified_external_class
+        from UI.model.unified_internal_classes import UNIFIED_INTERNAL_CLASSES, unified_internal_class
+
+        if tolerance is None:
+            self.external_class_summary.clear()
+            return
+        tr = self._unified_class_translate
+        if tolerance not in self._unified_thread_class_options(designation):
+            self.external_class_summary.setText(tr('This class does not match the selected face and designation.'))
+        elif tolerance in UNIFIED_INTERNAL_CLASSES:
+            limits = unified_internal_class(designation, tolerance)
+            self.external_class_summary.setText(tr(
+                'NBS 479 reference · bore {minor_low:.3f}–{minor_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.'
+            ).format(minor_low=limits.minor_minimum, minor_high=limits.minor_maximum,
+                     low=limits.pitch_minimum, high=limits.pitch_maximum))
+        else:
+            limits = unified_external_class(designation, tolerance)
+            self.external_class_summary.setText(tr(
+                'NBS 479 reference · shaft {major_low:.3f}–{major_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.'
+            ).format(major_low=limits.major_minimum, major_high=limits.major_maximum,
+                     low=limits.pitch_minimum, high=limits.pitch_maximum))
+
+    def selected_thread_class(self, standard):
+        if standard == 'iso_metric':
+            return self.thread_tolerance.currentData()
+        if standard == 'unified_inch':
+            return self.unified_external_tolerance.currentData()
+        return None
+
     def save_thread_preferences(self):
         if self.thread_settings is None or self.editing is not None:
             return
@@ -312,7 +376,7 @@ class SolidDetailDialog(ExtrudeDialog):
             standard = self.thread_type.currentData()
             self.thread_settings.setValue('thread/rememberedPreset', {
                 'thread_standard': standard, 'designation': designation,
-                'tolerance': self.thread_tolerance.currentData() if standard == 'iso_metric' else None,
+                'tolerance': self.selected_thread_class(standard),
             })
         else:
             self.thread_settings.remove('thread/rememberedPreset')
@@ -323,7 +387,7 @@ class SolidDetailDialog(ExtrudeDialog):
             standard = self.thread_type.currentData()
             if standard == 'custom':
                 standard = 'iso_metric'
-            tolerance = self.thread_tolerance.currentData() if standard == 'iso_metric' else None
+            tolerance = self.selected_thread_class(standard)
             preset = match_library_thread(standard, diameter, internal, tolerance=tolerance)
             if preset is None:
                 raise ValueError(f'No preset in this standard matches a {diameter:.3f} mm cylinder.')
@@ -342,6 +406,11 @@ class SolidDetailDialog(ExtrudeDialog):
         self.form.setRowVisible(self.thread_size, standardized)
         self.form.setRowVisible(self.thread_designation, standardized)
         self.form.setRowVisible(self.thread_tolerance, standard == 'iso_metric')
+        inch = standard == 'unified_inch'
+        unified_class = self.refresh_unified_thread_class(designation if inch else None)
+        self.update_unified_class_summary(designation, unified_class)
+        self.form.setRowVisible(self.unified_external_tolerance, inch)
+        self.form.setRowVisible(self.external_class_summary, inch and unified_class is not None)
         for key in ('pitch', 'depth'):
             self.form.setRowVisible(self.controls[key], designation is None)
             self.controls[key].setEnabled(designation is None)
@@ -368,15 +437,18 @@ class SolidDetailDialog(ExtrudeDialog):
             if designation is not None:
                 preset = thread_definition(standard, designation)
                 if standard == 'unified_inch':
-                    summary += f' · {preset.tpi} TPI · Basic profile'
+                    summary += f' · {preset.tpi} TPI'
                 else:
                     summary += f' · Pitch {preset.pitch:g} mm'
-                tolerance = self.thread_tolerance.currentData() if standard == 'iso_metric' else None
-                try:
-                    minimum, maximum = preset.blank_range(internal, tolerance)
-                    summary += f' · Crest diameter {minimum:.3f}–{maximum:.3f} mm'
-                except ValueError:
-                    summary += ' · Select a matching tolerance class'
+                tolerance = self.selected_thread_class(standard)
+                if inch and tolerance is not None:
+                    summary += f' · {tolerance}'
+                else:
+                    try:
+                        minimum, maximum = preset.blank_range(internal, tolerance)
+                        summary += f' · Crest diameter {minimum:.3f}–{maximum:.3f} mm'
+                    except ValueError:
+                        summary += ' · Select a matching tolerance class'
         self.thread_summary.setText(summary)
         self.form.setRowVisible(self.thread_summary, bool(summary))
 
@@ -554,7 +626,7 @@ class SolidDetailDialog(ExtrudeDialog):
                 standard = self.thread_type.currentData()
                 if standard != 'iso_metric':
                     params['thread_standard'] = standard
-                elif tolerance := self.thread_tolerance.currentData():
+                if tolerance := self.selected_thread_class(standard):
                     params['tolerance'] = tolerance
                 params.pop('pitch')
                 params.pop('depth')

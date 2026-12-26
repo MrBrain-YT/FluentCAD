@@ -101,7 +101,7 @@ def thread_cylinder(face):
 
 
 def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None, reverse=False,
-                standard='iso_metric', station_start=None, station_end=None):
+                standard='iso_metric', station_start=None, station_end=None, cosmetic=False):
     axis, radius, internal = thread_cylinder(face)
     if reverse:
         axis = cad.Axis(axis.position, -axis.direction)
@@ -109,11 +109,33 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
     if designation is not None:
         preset = thread_definition(standard, designation)
         pitch = preset.pitch
-        if tolerance is not None and not internal:
-            _, maximum = preset.blank_range(False, tolerance)
-            if maximum < 2 * radius <= preset.diameter + 1.e-6:
-                radius = maximum / 2
-        depth = preset.cutting_depth(2 * radius, internal, tolerance)
+        if standard == 'unified_inch' and tolerance is not None:
+            from UI.model.unified_internal_classes import UNIFIED_INTERNAL_CLASSES, unified_internal_class
+
+            if tolerance in UNIFIED_INTERNAL_CLASSES:
+                from UI.model.thread_face_sets import complete_thread_cylinder
+
+                if not cosmetic or not internal or not complete_thread_cylinder(face):
+                    raise ValueError('Unified internal classes require a complete cylindrical bore and cosmetic Thread.')
+                limits = unified_internal_class(designation, tolerance)
+                if not limits.accepts_bore(2 * radius):
+                    raise ValueError('The bore diameter is outside the selected Unified class minor diameter limits.')
+            else:
+                from UI.model.unified_external_classes import unified_external_class
+
+                if internal or not cosmetic:
+                    raise ValueError('Unified external classes are only available for cosmetic threads on shafts.')
+                limits = unified_external_class(designation, tolerance)
+                if not limits.accepts(2 * radius):
+                    raise ValueError(f'The shaft diameter is outside the {tolerance} reference major diameter limits.')
+            # The trace sits on existing stock. Its span has no class-specific cutting profile.
+            depth = min(radius / 4., pitch / 2.)
+        else:
+            if tolerance is not None and not internal:
+                _, maximum = preset.blank_range(False, tolerance)
+                if maximum < 2 * radius <= preset.diameter + 1.e-6:
+                    radius = maximum / 2
+            depth = preset.cutting_depth(2 * radius, internal, tolerance)
     elif standard != 'iso_metric':
         raise ValueError('A thread standard needs a designation.')
     _positive(pitch, 'Pitch')
@@ -137,7 +159,7 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
                 station_start=None, station_end=None):
     axis, start, radius, original_radius, internal, pitch, depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
-        standard=standard, station_start=station_start, station_end=station_end)
+        standard=standard, station_start=station_start, station_end=station_end, cosmetic=not modeled)
     if not modeled:
         return shape
     if radius < original_radius:
@@ -300,7 +322,10 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
         from UI.model.thread_face_sets import apply_thread_face_set, thread_face_set_used
         from UI.model.thread_stations import resolve_thread_stations
         from UI.model.transforms import apply_to_body
+        from UI.model.unified_internal_classes import uses_unified_bore_thread_class
 
+        if uses_unified_bore_thread_class(args) and args.get('modeled') is not False:
+            raise ValueError('Unified internal classes require a complete cylindrical bore and cosmetic Thread.')
         designation = args.get('designation')
         values = (number(args['pitch']) if designation is None else None,
                   number(args['depth']) if designation is None else None, number(args.get('offset', 0)),

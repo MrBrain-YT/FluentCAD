@@ -4,10 +4,12 @@ from hashlib import sha256
 import math
 from pathlib import Path
 
+import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import EXTERNAL_KIND, component_projection
+from UI.model.construction_geometry import ANGLE_PLANE, OFFSET_TO_OBJECT
 from UI.model.external_component import (
     edit_external_position, external_member_ids, prepare_chosen_external_revision, prepare_external_break_link,
     prepare_external_insert, prepare_external_replacement, prepare_external_update,
@@ -312,7 +314,8 @@ class _RevisionPreviewDialog(QtWidgets.QDialog):
 class ExternalRevisionDialog(_RevisionPreviewDialog):
     def __init__(self, basename, old_revision, new_revision, count, old_volume, new_volume,
                  units, parent=None, *, translate=None, replacing=False, old_count=None, source_path=None,
-                 preserved_count=None, retained_steps=0):
+                 preserved_count=None, retained_steps=0, retained_offsets=(), retained_midplanes=(),
+                 retained_three_point_planes=(), retained_edge_angle_planes=(), retained_path_planes=()):
         super().__init__(parent)
         self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
@@ -340,6 +343,27 @@ class ExternalRevisionDialog(_RevisionPreviewDialog):
             timeline.setTextFormat(QtCore.Qt.PlainText)
             timeline.setWordWrap(True)
             layout.addWidget(timeline)
+        if replacing and (retained_offsets or retained_midplanes or retained_three_point_planes or retained_edge_angle_planes or retained_path_planes):
+            labels = []
+            for name, to_object in retained_offsets:
+                template = ('Retained offset plane to a reference point: {name}' if to_object
+                            else 'Retained offset plane from a model face: {name}')
+                labels.append(tr(template).format(name=name))
+            labels.extend(tr('Retained midplane between model faces: {name}').format(name=name)
+                          for name in retained_midplanes)
+            labels.extend(tr('Retained plane through three model vertices: {name}').format(name=name)
+                          for name in retained_three_point_planes)
+            for name, with_face in retained_edge_angle_planes:
+                template = ('Retained angled plane from a model edge and face: {name}' if with_face
+                            else 'Retained angled plane from a model edge: {name}')
+                labels.append(tr(template).format(name=name))
+            labels.extend(tr('Retained plane along a model edge: {name}').format(name=name)
+                          for name in retained_path_planes)
+            datum_summary = QtWidgets.QLabel('\n'.join(labels))
+            datum_summary.setObjectName('externalReplacementRetainedOffsets')
+            datum_summary.setTextFormat(QtCore.Qt.PlainText)
+            datum_summary.setWordWrap(True)
+            layout.addWidget(datum_summary)
         if source_path is not None:
             location = QtWidgets.QLabel(tr('Remembered local source: {path}').format(path=str(source_path)))
             location.setTextFormat(QtCore.Qt.PlainText)
@@ -653,15 +677,41 @@ def external_command(owner, occurrence, command):
                 return True
             occurrence_indices = manager.project_selection.component_index()[1].get(occurrence, ())
             volume = sum(manager.current_part.solids()[index].volume for index in occurrence_indices)
-            retained_steps = (len(graph.features) - 1 - next(
-                index for index, step in enumerate(graph.features) if step.id == saved.id)) if replacing else 0
+            suffix = ()
+            if replacing:
+                after = 1 + next(index for index, step in enumerate(graph.features) if step.id == saved.id)
+                suffix = graph.features[after:]
+            retained_offsets, retained_midplanes, retained_three_point_planes = [], [], []
+            retained_edge_angle_planes, retained_path_planes = [], []
+            for step in suffix:
+                method = step.parameters.get('method')
+                refs = step.parameters.get('references')
+                if (step.kind != 'datum_plane' or step.suppressed or candidate.feature_step(step.id) != step
+                        or not isinstance(candidate.results.get(step.id), cad.Plane)
+                        or not isinstance(refs, list) or not refs
+                        or not all(isinstance(ref, dict) for ref in refs)):
+                    continue
+                if method in ('offset', OFFSET_TO_OBJECT) and refs[0].get('kind') == 'face':
+                    retained_offsets.append((step.name, method == OFFSET_TO_OBJECT))
+                if method == 'midplane' and len(refs) == 2 and all(r.get('kind') == 'face' for r in refs):
+                    retained_midplanes.append(step.name)
+                if method == 'three_points' and len(refs) == 3 and all(r.get('kind') == 'vertex' for r in refs):
+                    retained_three_point_planes.append(step.name)
+                if method == ANGLE_PLANE and refs[0].get('kind') == 'edge':
+                    retained_edge_angle_planes.append((step.name, len(refs) == 2))
+                if method == 'plane_along_path' and [r.get('kind') for r in refs] == ['edge','vertex']:
+                    retained_path_planes.append(step.name)
             dialog = ExternalRevisionDialog(revision.basename, args['revision'], revision.revision,
                                             len(revision.members), volume, revision.volume, manager.document_units,
                                             owner.window, translate=tr, replacing=replacing,
                                             old_count=len(args['members']), source_path=chosen if remembered else None,
                                             preserved_count=(len(set(external_member_ids(saved)).intersection(
                                                 external_member_ids(candidate.feature_step(saved.id))))
-                                                if replacing else None), retained_steps=retained_steps)
+                                                if replacing else None), retained_steps=len(suffix),
+                                            retained_offsets=retained_offsets, retained_midplanes=retained_midplanes,
+                                            retained_three_point_planes=retained_three_point_planes,
+                                            retained_edge_angle_planes=retained_edge_angle_planes,
+                                            retained_path_planes=retained_path_planes)
             reviewed = _review_external_revision(owner, dialog, saved, context, prior, lambda: candidate)
             if reviewed is None:
                 return False

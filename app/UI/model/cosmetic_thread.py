@@ -9,7 +9,7 @@ def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designa
                           reverse=False, left=False, standard='iso_metric', station_start=None, station_end=None):
     axis, start, _radius, radius, internal, pitch, _depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
-        standard=standard, station_start=station_start, station_end=station_end)
+        standard=standard, station_start=station_start, station_end=station_end, cosmetic=True)
     plane = cad.Plane(start, z_dir=axis.direction)
     axis_dir, u, v = plane.z_dir, plane.x_dir, plane.y_dir
     handedness = -1. if left else 1.

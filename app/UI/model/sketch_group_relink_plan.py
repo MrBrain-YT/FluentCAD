@@ -8,6 +8,13 @@ from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
 from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
 from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
+from UI.model.exact_torus_meridian_section import TORUS_MERIDIAN_ARCS_SECTION, TORUS_MERIDIAN_SECTION
+from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
+from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
+from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
+from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
+from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
+from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
 from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
 from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_MODES
 from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
@@ -60,7 +67,7 @@ class GroupSurfaceRepairPlan:
         mode = self.mode
         if mode in SPLINE_SPLINE_SECTION_MODES:
             fixed = 'intersection_exact_spline_spline'
-        elif mode in (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, INCLINED_TORUS_SECTION):
+        elif mode in (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, INCLINED_TORUS_SECTION, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION):
             fixed = mode
         elif mode in EXACT_STATION_EXTRUDED_MODES:
             fixed = 'intersection_exact_extruded_pair'

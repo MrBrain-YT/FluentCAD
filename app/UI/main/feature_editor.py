@@ -62,6 +62,7 @@ class FeatureEditor(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         layout.addLayout(form)
         self.custom_tap_span = None
+        self.unified_class_reference = None
         self.corner_transition = None
         if ((feature.kind == 'chamfer' and 'edge_groups' in feature.parameters)
                 or (feature.kind == 'fillet' and {'edges','edge_groups'} & feature.parameters.keys())):
@@ -80,7 +81,17 @@ class FeatureEditor(QtWidgets.QDialog):
             self.add_field(form, ('designation',), 'Thread', saved['designation'],
                            choices=tuple(THREAD_LIBRARIES[standard]), literal=True)
             if standard == 'unified_inch':
-                form.addRow('Class', QtWidgets.QLabel('Basic profile; no tolerance class'))
+                from UI.main.unified_hole_class_controls import refresh_unified_hole_classes
+
+                field = QtWidgets.QComboBox()
+                field.setObjectName('timelineHoleUnifiedClass')
+                refresh_unified_hole_classes(field, saved['designation'], selected=saved.get('tolerance'))
+                self.fields[('tolerance',)] = field, saved.get('tolerance')
+                form.addRow('Thread class', field)
+                self.unified_class_reference = QtWidgets.QLabel()
+                self.unified_class_reference.setWordWrap(True)
+                form.addRow(self.unified_class_reference)
+                field.currentIndexChanged.connect(self.schedule)
             elif saved.get('tolerance') in ('6H', '6G'):
                 self.add_field(form, ('tolerance',), 'Thread class', saved['tolerance'], choices=('6H', '6G'), literal=True)
             if not saved.get('through_all') and saved.get('depth_target') is None:
@@ -299,6 +310,12 @@ class FeatureEditor(QtWidgets.QDialog):
         return available, available and self.fields[('drill_point',)][0].currentData() == 'angle'
 
     def update_drill_point_rows(self):
+        if self.unified_class_reference is not None:
+            from UI.main.unified_hole_class_controls import describe_unified_hole_class, refresh_unified_hole_classes
+
+            designation = self.fields[('designation',)][0].currentData()
+            tolerance = refresh_unified_hole_classes(self.fields[('tolerance',)][0], designation)
+            self.unified_class_reference.setText(describe_unified_hole_class(designation, tolerance))
         if self.custom_tap_span is not None:
             checked = self.custom_tap_span.isChecked()
             through = self.fields.get(('through_all',))

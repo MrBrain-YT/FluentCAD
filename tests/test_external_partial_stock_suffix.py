@@ -160,7 +160,7 @@ class ExternalPartialStockSuffixTest(TestCase):
         self.assertEqual(len(applied.results[step.id].linked_edges),1)
         self.assertFalse(applied.link_issues)
 
-    def _check_russian_replacement_review(self, old, retained_steps, *, key=None, revision=None):
+    def _check_russian_replacement_review(self, old, retained_steps, *, key=None, revision=None, offset_caption=None, preserved_count=1):
         case = self.parts
         revision = changed_source(case) if revision is None else revision
         file = Path(case.directory,revision.basename)
@@ -188,7 +188,12 @@ class ExternalPartialStockSuffixTest(TestCase):
                     self.assertIsNotNone(kept)
                     self.assertEqual(kept.text(), f'Сохранено последующих операций в истории: {retained_steps}')
                     label=dialog.findChild(QtWidgets.QLabel,'externalReplacementPreservedIdentities')
-                    self.assertEqual(label.text(),'Сохранено точных идентификаторов тел: 1')
+                    self.assertEqual(label.text(),f'Сохранено точных идентификаторов тел: {preserved_count}')
+                    if offset_caption is not None:
+                        offsets=dialog.findChild(QtWidgets.QLabel,'externalReplacementRetainedOffsets')
+                        self.assertIsNotNone(offsets)
+                        self.assertEqual(offsets.text(),offset_caption)
+                        self.assertEqual(offsets.textFormat(),QtCore.Qt.PlainText)
                     self.assertIs(manager.parametric_graph,old)
                     dialog.preview_button.click()
                     self.assertIsNotNone(dialog.candidate)

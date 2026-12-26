@@ -868,6 +868,14 @@ class ActionManager():
         self._adjusting_clipping = True
         try:
             bounds = renderer.ComputeVisiblePropBounds()
+            include = getattr(getattr(self, 'sketch_modifier', None), 'clipping_bounds', None)
+            extra = include() if include is not None else None
+            if extra is not None:
+                if all(np.isfinite(bounds)) and all(bounds[i] <= bounds[i+1] for i in (0, 2, 4)):
+                    bounds = tuple(min(a, b) if i % 2 == 0 else max(a, b)
+                                   for i, (a, b) in enumerate(zip(bounds, extra, strict=True)))
+                else:
+                    bounds = extra
             if not all(np.isfinite(bounds)) or any(bounds[i] > bounds[i+1] for i in (0,2,4)):
                 return
             camera = self.plotter.camera
@@ -889,7 +897,7 @@ class ActionManager():
                     far = max(far, reflection_far)
                 camera.SetClippingRange(depth - radius - padding, far + padding)
                 return
-            renderer.ResetCameraClippingRange()
+            renderer.ResetCameraClippingRange(bounds)
             near, far = camera.GetClippingRange()
             if np.isfinite(near) and np.isfinite(far) and far > 0:
                 # A tiny near plane for *every* perspective view wastes most

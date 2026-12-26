@@ -3489,9 +3489,13 @@ class SolidFeatureDialog(ExtrudeDialog):
             choice('tap_standard', 'Thread Standard', [('ISO Metric', 'iso_metric'), ('Unified Inch (UNC / UNF)', 'unified_inch')])
             choice('designation', 'Thread', [(preset.label, name) for name, preset in METRIC_THREADS.items()])
             choice('inch_designation', 'Thread', [(preset.label, name) for name, preset in UNIFIED_THREADS.items()])
-            self.tap_profile = QtWidgets.QLabel('Basic profile; no tolerance class')
+            choice('inch_tolerance', 'Thread class', [('Basic profile', None)])
+            self.controls['inch_tolerance'].setObjectName('holeUnifiedClass')
+            self._unified_class_translate = str
+            self.tap_profile = QtWidgets.QLabel()
+            self.tap_profile.setObjectName('holeUnifiedClassReference')
             self.tap_profile.setWordWrap(True)
-            form.addRow('Class', self.tap_profile)
+            form.addRow(self.tap_profile)
             choice('taper_size', 'NPT Size', [(f'{key} – {tap.per_inch}', key) for key, tap in NPT_THREADS.items()])
             self.taper_description = QtWidgets.QLabel()
             self.taper_description.setWordWrap(True)
@@ -4411,6 +4415,17 @@ class SolidFeatureDialog(ExtrudeDialog):
         key = 'inch_designation' if c['tap_standard'].currentData() == 'unified_inch' else 'designation'
         return c[key].currentData() if c['hole_tap_type'].currentData() == 'tapped' else None
 
+    def _refresh_inch_tolerance(self, designation, translate=None):
+        from UI.main.unified_hole_class_controls import describe_unified_hole_class, refresh_unified_hole_classes
+
+        if translate is not None:
+            self._unified_class_translate = translate
+        translate = self._unified_class_translate
+        field = self.controls['inch_tolerance']
+        tolerance = refresh_unified_hole_classes(field, designation, translate=translate)
+        self.tap_profile.setText(describe_unified_hole_class(designation, tolerance, translate))
+        return tolerance
+
     def hole_clearance(self):
         c = self.controls
         if c['hole_tap_type'].currentData() != 'clearance':
@@ -4503,7 +4518,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             params['clearance'] = clearance
         if designation := self.hole_thread_designation():
             standard = c['tap_standard'].currentData()
-            params.update(designation=designation, tolerance=c['tolerance'].currentData() if standard == 'iso_metric' else None,
+            tolerance = (c['tolerance'].currentData() if standard == 'iso_metric'
+                         else self._refresh_inch_tolerance(designation))
+            params.update(designation=designation, tolerance=tolerance,
                           modeled=c['modeled'].isChecked(), left=c['left'].isChecked())
             if standard != 'iso_metric':
                 params['tap_standard'] = standard
@@ -4809,7 +4826,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             for key in ('designation', 'tolerance'):
                 self.form.setRowVisible(self.controls[key], threaded and not inch)
             self.form.setRowVisible(self.controls['inch_designation'], inch)
+            self.form.setRowVisible(self.controls['inch_tolerance'], inch)
             self.form.setRowVisible(self.tap_profile, inch)
+            self._refresh_inch_tolerance(self.hole_thread_designation() if inch else None)
             self.form.setRowVisible(self.controls['left'], threaded or tapered)
             can_limit = threaded and extent == 'distance'
             self.form.setRowVisible(self.controls['custom_tap_span'], can_limit)

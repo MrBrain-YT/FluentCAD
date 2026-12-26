@@ -73,7 +73,8 @@ def apply_thread_face_set(shape, indices, pitch, depth, offset, length, left, mo
     # Resolve every span before any Boolean. This also keeps one invalid
     # blank, one too-short face or excessive total turns from committing
     # a subset of the reviewed operation.
-    spans = [thread_span(face, pitch, depth, offset, length, **params) for _, face, *_ in targets]
+    spans = [thread_span(face, pitch, depth, offset, length, cosmetic=not modeled, **params)
+             for _, face, *_ in targets]
     if sum(span[-1] / span[-3] for span in spans) > MAX_THREAD_SET_TURNS + 1.e-8:
         raise ValueError('A thread set supports up to 200 turns in total.')
     if not modeled:

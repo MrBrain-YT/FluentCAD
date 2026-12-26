@@ -53,8 +53,22 @@ EQUATORIAL_SECTOR_ROLES = ('clamped-start', 'clamped-end', 'clamped-both')
 TOROIDAL_EQUATORIAL_ROLES = (*EQUATORIAL_SECTOR_ROLES, 'unclamped-azimuth')
 TOROIDAL_EQUATORIAL_RINGS = tuple(
     ring + suffix for ring in ('inner', 'outer') for suffix in ('', '-minor-start', '-minor-end'))
+TORUS_MERIDIAN_CLAMP = 'closest_spline_meridian_rims_torus'
+TORUS_MERIDIAN_CLAMP_ARCHIVE = 694
+TORUS_MERIDIAN_CLAMP_ROLES = tuple('minor-' + role for role in EQUATORIAL_SECTOR_ROLES)
+SPHERE_MERIDIAN_CLAMP = 'closest_spline_meridian_latitudes_sphere'
+SPHERE_MERIDIAN_CLAMP_ARCHIVE = 695
+SPHERE_MERIDIAN_CLAMP_ROLES = tuple('latitude-' + role for role in EQUATORIAL_SECTOR_ROLES)
+MERIDIAN_RIM_SPLINE_MODES_BY_KIND = {
+    cad.GeomType.TORUS: TORUS_MERIDIAN_CLAMP,
+    cad.GeomType.SPHERE: SPHERE_MERIDIAN_CLAMP,
+}
+MERIDIAN_RIM_SPLINE_ROLES = {
+    TORUS_MERIDIAN_CLAMP: TORUS_MERIDIAN_CLAMP_ROLES,
+    SPHERE_MERIDIAN_CLAMP: SPHERE_MERIDIAN_CLAMP_ROLES,
+}
 ROUND_SPLINE_MODES = (*MERIDIAN_SPLINE_MODES, *PARALLEL_SPLINE_MODES, *SECTOR_SPLINE_MODES,
-                      *EQUATORIAL_SECTOR_MODES)
+                      *EQUATORIAL_SECTOR_MODES, *MERIDIAN_RIM_SPLINE_ROLES)
 _MIN = 1.e-7
 
 
@@ -253,19 +267,23 @@ def equatorial_sector_spline_mode(source, face):
 
 
 def _bounded_equatorial_azimuth(start, sweep, low, high):
+    return _bounded_angular_clamp(start, sweep, low, high, 'equatorial spline', 'sector')
+
+
+def _bounded_angular_clamp(start, sweep, low, high, source_label, trim_label):
     tolerance = 2.e-9
     width = high - low
     if width >= math.tau - tolerance:
-        raise ValueError('The equatorial spline no longer needs a sector boundary clamp.')
+        raise ValueError(f'The {source_label} no longer needs a {trim_label} boundary clamp.')
     cut = low - (math.tau - width) / 2.
     first = cut + (start - cut) % math.tau
     last = first + sweep
     lower, upper = sorted((first, last))
     if lower <= cut + tolerance or upper >= cut + math.tau - tolerance:
-        raise ValueError('The equatorial spline reaches the ambiguous middle of the sector gap.')
+        raise ValueError(f'The {source_label} reaches the ambiguous middle of the {trim_label} gap.')
     before, after = lower < low - tolerance, upper > high + tolerance
     if not before and not after:
-        raise ValueError('The equatorial spline no longer needs a sector boundary clamp.')
+        raise ValueError(f'The {source_label} no longer needs a {trim_label} boundary clamp.')
     max_delta = max(0., low - lower, upper - high)
     a, b = (min(high, max(low, value)) for value in (first, last))
     role = 'clamped-both' if before and after else 'clamped-start' if before else 'clamped-end'
@@ -340,7 +358,7 @@ def closest_equatorial_spline_on_sector(source, face, *, expected_mode, expected
     if expected_ring is not None and ring != expected_ring:
         raise ValueError('The equatorial spline now uses a different toroidal ring or rim.')
     if role == 'unclamped-azimuth' and '-minor-' not in ring:
-        raise ValueError('The equatorial spline no longer needs a sector boundary clamp.')
+        raise ValueError(f'The {source_label} no longer needs a {trim_label} boundary clamp.')
     axes = support.axes
     center = axes.center + axes.normal * (support.radius * math.sin(latitude))
     radius = support.core + support.radius * math.cos(latitude)
@@ -451,6 +469,71 @@ def closest_spline_on_round_meridian(source, face, *, expected_mode=None):
     result = (_circular_result(source, support, azimuth, ray, spans) if support.generator is None
               else _generator_result(source, support, azimuth, ray, spans))
     return _verify_round_curve_on_face(result, face, support, azimuth)
+
+
+def _rim_meridian_trace(source, face):
+    support = _support(face)
+    azimuth, ray, spans = _meridian(source, support)
+    if not _interval_contains(azimuth, 0., *support.limits[:2]):
+        if face.geom_type == cad.GeomType.TORUS:
+            raise ValueError('The spline meridian does not lie within the selected torus azimuth bounds.')
+        raise ValueError('The spline meridian does not lie within the selected sphere azimuth bounds.')
+    if support.core:
+        spans = tuple(RadialSplineSpan(span.xy - (support.core, 0.), span.weights, 0.) for span in spans)
+    start, sweep = _circular_trace(source, spans, support.tolerance,
+                                  ambiguous='Closest Point is ambiguous on the center of the selected meridian.')
+    return support, azimuth, ray, start, sweep
+
+
+def meridian_rim_clamp_mode(source, face):
+    mode = MERIDIAN_RIM_SPLINE_MODES_BY_KIND.get(face.geom_type)
+    if mode is None:
+        return None
+    if mode == SPHERE_MERIDIAN_CLAMP:
+        lo, hi = _support(face).limits[2:]
+        if lo <= -math.pi / 2. + _MIN or hi >= math.pi / 2. - _MIN:
+            # Leave full spheres and polar caps to the existing modes.
+            return None
+    support, _, _, start, sweep = _rim_meridian_trace(source, face)
+    return None if _interval_contains(start, sweep, *support.limits[2:]) else mode
+
+
+def _rim_meridian_arc(source, face, expected_role, *, sphere):
+    support, azimuth, ray, start, sweep = _rim_meridian_trace(source, face)
+    lower, upper = support.limits[2:]
+    if sphere and (lower <= -math.pi / 2. + _MIN or upper >= math.pi / 2. - _MIN):
+        raise ValueError('Choose a spherical band or sector bounded away from both poles.')
+    # The radial coordinate of a ring torus, or of this nonpolar spherical
+    # band, is positive. Its in-range azimuth optimizes the distance at
+    # every other fixed parameter. What remains is an exact closest arc;
+    # outside plateaus collapse to physical rim points with no extra edge.
+    source_name, trim_name = ('spherical meridian spline', 'latitude rim') if sphere else (
+        'torus meridian spline', 'minor rim')
+    first, bounded, _, role = _bounded_angular_clamp(start, sweep, lower, upper, source_name, trim_name)
+    role = ('latitude-' if sphere else 'minor-') + role
+    if abs(bounded) <= _MIN:
+        if sphere:
+            raise ValueError('The closest spherical meridian spline collapses to a latitude rim point.')
+        raise ValueError('The closest torus meridian spline collapses to a minor rim point.')
+    if expected_role is not None and role != expected_role:
+        if sphere:
+            raise ValueError('The closest spherical meridian spline now reaches different latitude rims.')
+        raise ValueError('The closest torus meridian spline now reaches different minor rims.')
+    center = support.axes.center + ray * support.core
+    arc = _curve_arc(center, ray, support.axes.normal, support.radius, first, bounded, support.tolerance)
+    return _verify_round_curve_on_face(arc, face, support, azimuth), role
+
+
+def closest_spline_on_torus_minor_rims(source, face, *, expected_role=None):
+    if face.geom_type != cad.GeomType.TORUS:
+        raise ValueError('Choose a regular ring torus for a minor-rim spline projection.')
+    return _rim_meridian_arc(source, face, expected_role, sphere=False)
+
+
+def closest_spline_on_sphere_latitude_rims(source, face, *, expected_role=None):
+    if face.geom_type != cad.GeomType.SPHERE:
+        raise ValueError('Choose a regular sphere for a latitude-rim spline projection.')
+    return _rim_meridian_arc(source, face, expected_role, sphere=True)
 
 
 def _sector_status(azimuth, low, high, *, ambiguity='The spline is equally close to both sector side boundaries.'):
