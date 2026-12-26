@@ -283,6 +283,7 @@ class ViewControls:
                                              after_activate=self.refresh_viewport_layout,
                                              after_mirror_sync=self._sync_mirror_surface,
                                              extra_geometry=owner.action_manager.shared_selection_geometry,
+                                             datum_labels=owner.action_manager.shared_datum_labels,
                                              after_camera_sync=self._sync_secondary_grid,
                                              excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS],
                                              show_chrome=True, modeling_orientation=getattr(

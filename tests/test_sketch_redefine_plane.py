@@ -105,7 +105,7 @@ class SketchRedefinePlaneTest(unittest.TestCase):
         self.assertEqual(extra.to_data(), before)
         linked_sketch = FeatureGraph.from_data(graph.to_data())
         params = {**sketch.parameters, 'detached_links': [
-            {'id': 'detached', 'geometry': {'space': 'model', 'points': [[5, 5, 7]], 'edges': []}},
+            {'id': 'detached', 'geometry': {'space': 'model', 'points': [[5, 5, 7], [8, 2, 6]], 'edges': []}},
         ]}
         linked_sketch.edit(sketch.id, parameters=params)
         before = linked_sketch.to_data()

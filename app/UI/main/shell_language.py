@@ -3233,6 +3233,11 @@ _RU = {
     'Whole-body silhouettes remain linked to the source solid.': 'Силуэт тела остаётся связанным с исходным телом.',
     'Uncheck to keep an exact independent copy that will not update from the source.': 'Снимите флажок, чтобы создать независимую копию без обновления от источника.',
     'Adds linked boundaries from visible coplanar faces that do not touch or overlap.': 'Добавляет связанные границы видимых граней в плоскости эскиза, если они не соприкасаются и не перекрываются.',
+    'Reference face edges and visible coplanar curves projected into the new sketch.':
+        'В новый эскиз спроецированы рёбра опорной грани и видимые кривые в её плоскости.',
+    'Reference face edges projected into the new sketch.': 'В новый эскиз спроецированы рёбра опорной грани.',
+    'The model changed after automatic projection. Cancel and restart the sketch.':
+        'После автопроекции модель изменилась. Отмените этот эскиз и создайте его заново.',
     'Visible coplanar geometry projected into the new sketch.': 'В новый эскиз спроецирована видимая геометрия в его плоскости.',
     'Visible coplanar face edges projected into the new sketch.': 'Рёбра видимых граней в плоскости эскиза спроецированы в новый эскиз.',
     'Select one conical side of the solid.': 'Выберите одну коническую сторону тела.',
@@ -3839,6 +3844,7 @@ _RU = {
     'Component sketch redefinition does not move external links or downstream placements.':
         'Перенос эскиза компонента не меняет внешние связи и последующие размещения.',
     'Use an earlier independent planar surface': 'Использовать более раннюю независимую плоскую поверхность',
+    'Choose an earlier independent planar Patch for the included model edges.': 'Для включённых рёбер модели выберите созданную раньше независимую плоскую заплатку.',
     'The sketch remains linked to this named surface and follows later edits.':
         'Эскиз останется связанным с выбранной поверхностью и будет следовать за её изменениями.',
     'Choose an earlier planar surface…': 'Выберите более раннюю плоскую поверхность…',
@@ -4160,6 +4166,86 @@ _RU = {
         'Провести рабочую плоскость через точную середину видимого прямого ребра, не меняя её наклон.',
     'Pick the midpoint of a visible straight edge. Esc cancels the pick.':
         'Выберите середину видимого прямого ребра. Esc отменяет выбор.',
+    'Align Through Two Vertices': 'По двум вершинам',
+    'Set a temporary drawing axis from two visible model vertices without creating a construction axis.':
+        'Задать временную ось рисования по двум видимым вершинам без построения вспомогательной оси.',
+    'Axis through two model vertices': 'Ось через две вершины модели',
+    'A model vertex changed. Pick both vertices again to set the 3D drawing axis.':
+        'Вершина модели изменилась. Выберите обе вершины заново, чтобы задать ось 3D-эскиза.',
+    'Pick a different second vertex to set the 3D drawing axis.':
+        'Выберите другую вторую вершину, чтобы задать ось 3D-эскиза.',
+    'Unavailable vertex pair. Pick another orientation.': 'Пара вершин недоступна. Выберите другую ориентацию.',
+    'Start in a plane through the first vertex': 'Начать на плоскости через первую вершину',
+    'Use a plane through the first selected vertex. Typed XYZ is unchanged.':
+        'Плоскость пройдёт через первую выбранную вершину. Ввод XYZ не меняется.',
+    'Pick the first visible model vertex for the drawing axis. Esc cancels.':
+        'Выберите первую видимую вершину для оси рисования. Esc — отмена.',
+    'Pick a distinct second model vertex. Esc cancels.': 'Выберите другую вершину модели. Esc — отмена.',
+    'Vertex axis selected. Pick a point or enter XYZ.': 'Ось по вершинам выбрана. Укажите точку или введите XYZ.',
+    'Choose one complete native periodic B-spline for the projection.':
+        'Выберите один полный замкнутый периодический B-сплайн для проекции.',
+    'The periodic spline projects to a line, not a closed usable curve.':
+        'Проекция периодического сплайна вырождается в линию, а не в замкнутую кривую.',
+    'Clear this edge': 'Очистить',
+    'Select edge': 'Выбрать ребро',
+    'Edge {number}': 'Ребро {number}',
+    'Choose a different edge for this slot.': 'Для этого поля выберите другое ребро.',
+    'Edit Point Through Two Edges': 'Изменить точку пересечения двух рёбер',
+    'This point does not have two editable edges on one historical stock state.':
+        'У этой точки нет двух редактируемых рёбер на одном историческом состоянии тела.',
+    'The straight and curved edges meet at two points. Choose the exact intersection to keep.':
+        'Прямое и криволинейное рёбра пересекаются в двух местах. Выберите нужную точку.',
+    'The two angled conic edges meet at two points. Choose the exact intersection to keep.':
+        'Криволинейные рёбра в разных плоскостях пересекаются в двух местах. Выберите нужную точку.',
+    'Intersection to keep': 'Какую точку оставить',
+    'Choose one of the two intersections': 'Выберите одну из двух точек',
+    'Orange point': 'Оранжевая точка',
+    'Blue point': 'Голубая точка',
+    'These circular edges meet at two points. Choose the exact intersection to keep.':
+        'Эти круговые рёбра пересекаются в двух местах. Выберите нужную точку.',
+    'Choose two finite edges. Review the point before adding it.':
+        'Выберите два конечных ребра. Проверьте точку перед добавлением.',
+    'Select stock in the active model before placing a construction point.':
+        'Выберите тело в активной модели, прежде чем строить вспомогательную точку.',
+    'Pick a different second edge.': 'Выберите другое ребро.',
+    'Model edge {number}': 'Ребро модели {number}',
+    'Select the first edge.': 'Выберите первое ребро.',
+    'Select the remaining edge.': 'Выберите второе ребро.',
+    'One exact intersection. Press OK to add the point.': 'Найдено одно точное пересечение. Нажмите ОК, чтобы добавить точку.',
+    'The two native splines do not define a stable common plane.':
+        'Два сплайна не задают устойчивую общую плоскость.',
+    'Each selected native spline must lie on its own stable plane.':
+        'Каждый выбранный сплайн должен лежать в своей плоскости.',
+    'The selected splines occupy separate or nearly parallel planes.':
+        'Выбранные сплайны лежат в разных параллельных или почти параллельных плоскостях.',
+    'The selected finite splines do not intersect.': 'Выбранные конечные сплайны не пересекаются.',
+    'The selected finite spline edges intersect at more than one station.':
+        'Выбранные конечные сплайны пересекаются в нескольких местах.',
+    'Align to Arc Tangent': 'По касательной к дуге',
+    'Use the exact tangent at the halfway point of a visible open arc as a drawing axis.':
+        'Взять за ось рисования точную касательную в середине открытой дуги.',
+    'Pick the midpoint of one visible open circular or elliptical edge.':
+        'Выберите середину открытой круговой или эллиптической дуги.',
+    'Pick near the midpoint of a visible open arc. Esc cancels the tangent pick.':
+        'Щёлкните у середины видимой открытой дуги. Esc — отменить выбор касательной.',
+    'No visible flat model face has an open arc with a stable tangent.':
+        'На видимых плоских гранях нет открытой дуги с однозначной касательной.',
+    'The model arc changed. Pick its tangent again before drawing in the viewport.':
+        'Дуга модели изменилась. Выберите её касательную снова.',
+    'Arc tangent {index}: {source}': 'Касательная к дуге {index}: {source}',
+    'Start in a plane through the arc midpoint': 'Начать на плоскости через середину дуги',
+    'Use a plane through the tangent point. Typed XYZ is unchanged.':
+        'Плоскость пройдёт через точку касания. Ввод XYZ не меняется.',
+    'Arc tangent selected. Pick a point or enter XYZ.':
+        'Касательная выбрана. Укажите точку или введите XYZ.',
+    'Pick the midpoint of one visible open line, arc, or elliptical edge.':
+        'Выберите середину видимого открытого отрезка, круговой или эллиптической дуги.',
+    'No visible flat model face has an open edge with a stable midpoint.':
+        'На видимых плоских гранях нет открытого ребра с однозначной серединой.',
+    'Pass the next work plane through the halfway point of a visible open edge without changing its orientation.':
+        'Провести следующую рабочую плоскость через середину видимого открытого ребра, не меняя её ориентацию.',
+    'Pick the midpoint of a visible open line, arc, or elliptical edge. Esc cancels the pick.':
+        'Выберите середину видимого открытого отрезка, круговой или эллиптической дуги. Esc — отменить выбор.',
     'Pick the midpoint of one visible straight edge.': 'Укажите середину одного видимого прямого ребра.',
     'The model edge changed. Pick its midpoint again before setting the work plane.':
         'Ребро модели изменилось. Выберите его середину заново перед заданием плоскости.',
@@ -4191,9 +4277,19 @@ _RU = {
     'Unavailable construction point': 'Опорная точка недоступна',
     'The construction point is no longer available. Choose another point or reset the offset.':
         'Опорная точка недоступна. Выберите другую точку или сбросьте смещение.',
+    'Detached 3D points stay at their current world positions.':
+        'Независимые 3D-точки останутся в прежних координатах модели.',
+    'Live conical corner points stay fixed in model coordinates.':
+        'Связанные угловые точки конуса останутся в координатах модели.',
     'Live spatial reference curves stay fixed in model coordinates.':
         'Связанные пространственные кривые останутся на прежнем месте в модели.',
     'Pipes that stay fixed: {features}': 'Трубы останутся на прежнем месте: {features}',
+    'This included curve needs an earlier, independent native sketch source.':
+        'Для этой включённой кривой нужен более ранний независимый эскиз.',
+    'Restore the original named included sketch curve before changing planes.':
+        'Восстановите исходную включённую кривую, прежде чем менять плоскость.',
+    'Restore the original exact included model edge before changing the sketch plane.':
+        'Перед сменой плоскости эскиза восстановите исходное включённое ребро модели.',
     'Restore the live spatial reference before changing the sketch plane.':
         'Перед сменой плоскости восстановите связь с пространственной кривой.',
     'The live spatial reference recipe changed during sketch plane review.':
@@ -4564,6 +4660,10 @@ _RU = {
         'Выберите более раннюю опорную плоскость. До подтверждения модель не изменится.',
     'Allow rotated or tilted planes to see eligible supports.':
         'Разрешите повёрнутые и наклонные плоскости, чтобы увидеть доступные опоры.',
+    'Reproject planar links; keep spatial references fixed':
+        'Перепроецировать плоские ссылки, не перемещая пространственные кривые',
+    'Planar projections rebuild on the new plane. Spatial reference curves keep their model coordinates.':
+        'Плоские проекции пересчитываются на новой плоскости. Пространственные опорные кривые остаются в координатах модели.',
     'Reproject linked geometry onto the new plane': 'Перепроецировать связанную геометрию на новую плоскость',
     'Keep live links. Affected profiles and extrusions may change size; review the preview before applying.':
         'Сохранить связи. Размеры затронутых профилей и выдавливаний могут измениться. Проверьте предпросмотр.',
@@ -4782,6 +4882,20 @@ _RU = {
     'Pick the next 3D point or enter its coordinates.': 'Укажите следующую 3D-точку или введите её координаты.',
 
     'Finish sketch': 'Завершить эскиз', 'Finish Sketch': 'Завершить эскиз', 'Create Sketch': 'Создать эскиз',
+    'Finish the current sketch and find its profiles': 'Завершить эскиз и найти замкнутые профили',
+    'New sketch geometry is a reference and will not create profiles':
+        'Новая геометрия будет вспомогательной и не образует профили',
+    'Expand or collapse project browser': 'Развернуть или свернуть дерево проекта',
+    'Filter project tree': 'Фильтровать дерево проекта',
+    'Find in Browser…': 'Найти в дереве…',
+    'Browser options': 'Параметры дерева проекта',
+    'Drag to resize the project browser': 'Перетащите, чтобы изменить ширину дерева проекта',
+    'Dimensions': 'Размеры',
+    'Untitled model': 'Модель без имени',
+    'Untitled': 'Без имени',
+    'Horizontal distance': 'Горизонтальное расстояние',
+    'Vertical distance': 'Вертикальное расстояние',
+    'Reference dimension': 'Справочный размер',
     'Create sketch': 'Создать эскиз', 'Create Sketch on Face': 'Создать эскиз на грани',
     'Edit Sketch': 'Редактировать эскиз', 'New curve': 'Новая кривая', 'Line': 'Линия',
     'Circle': 'Окружность', 'Rectangle': 'Прямоугольник', 'Arc': 'Дуга',
@@ -5776,6 +5890,11 @@ _RU = {
     'Solid faces': 'Грани тел', 'Solid edges': 'Рёбра тел', 'Solid vertices': 'Вершины тел',
     'Sketch profiles': 'Профили эскизов', 'Curves and axes': 'Кривые и оси', 'Sketch text': 'Текст эскизов',
     'Sketch and construction points': 'Точки эскизов и вспомогательные точки',
+    'Sketch points': 'Точки эскизов',
+    'Work Geometry': 'Вспомогательная геометрия',
+    'Origin planes and coordinate frames': 'Базовые плоскости и системы координат',
+    'Your previous work geometry filters are kept until you change this setting.':
+        'Прежние фильтры вспомогательной геометрии сохраняются, пока вы не измените этот параметр.',
     'Sketch dimensions and constraints': 'Размеры и ограничения эскизов',
     'Planes': 'Плоскости', 'Whole bodies': 'Целые тела', 'Select all': 'Выбрать всё',
     'Freeform lasso': 'Лассо', 'Paint': 'Кисть выделения', 'Automatic': 'Автоматически',
@@ -5868,6 +5987,19 @@ _RU = {
     'Text scale (%)': 'Масштаб текста (%)', 'Toolbar icon size': 'Размер значков ленты',
     'Compact toolbar': 'Компактная лента', 'Show toolbar command names': 'Показывать названия команд на ленте',
     'Show tooltips': 'Показывать всплывающие подсказки', 'Show drawing hints': 'Показывать подсказки при построении',
+    'Navigation cube': 'Куб навигации',
+    'ViewCube face Left': 'Слева', 'ViewCube face Right': 'Справа',
+    'ViewCube face Front': 'Спереди', 'ViewCube face Back': 'Сзади',
+    'ViewCube face Bottom': 'Снизу', 'ViewCube face Top': 'Сверху',
+    'View adjacent face (left)': 'Соседняя грань слева',
+    'View adjacent face (right)': 'Соседняя грань справа',
+    'View adjacent face (up)': 'Соседняя грань сверху',
+    'View adjacent face (down)': 'Соседняя грань снизу',
+    'Rotate view counterclockwise 90°': 'Повернуть вид на 90° против часовой стрелки',
+    'Rotate view clockwise 90°': 'Повернуть вид на 90° по часовой стрелке',
+    'Home · Isometric view': 'Исходный вид · Изометрия',
+    'Home · {view}': 'Исходный вид · {view}',
+    'Isometric view': 'Изометрия', 'Fit to View': 'Вписать в окно', 'Fixed Distance': 'Фиксированное расстояние',
     'Navigation cube size': 'Размер куба навигации', 'Resize navigation cube with the canvas': 'Масштабировать куб вместе с холстом',
     'Moved one body to {destination}. Geometry stays in place.':
         'Одно тело перенесено в «{destination}». Геометрия осталась на месте.',
@@ -8109,6 +8241,35 @@ _RU = {
     'Component Pattern': 'Массив компонентов', 'Component Pattern…': 'Массив компонентов…',
     'Edit Component Pattern': 'Изменить массив компонентов', 'Edit Component Pattern…': 'Изменить массив компонентов…',
     'Path source': 'Источник траектории', 'World {axis}': 'Глобальная ось {axis}',
+    'Complete open 3D polyline: {count} spans': 'Открытая 3D-ломаная целиком, число звеньев: {count}',
+    'Open native 3D curve. Dot marks the start.': 'Открытая 3D-кривая. Точкой отмечено начало.',
+    'The selected exact 3D curve cannot be reversed.': 'Не удалось изменить направление выбранной исходной 3D-кривой.',
+    'Measure from the end of the 3D route': 'От конца 3D-траектории',
+    'The start marker moves, and positive offset follows the new direction.':
+        'Метка начала переместится. Положительное смещение откладывается в новом направлении.',
+    'The selected original end of the reversed route is unavailable.':
+        'Исходный конец обратной 3D-траектории больше недоступен.',
+    'Open 3D route: {count} spans, dot marks the start':
+        'Открытая 3D-траектория, число звеньев: {count}. Точкой отмечено начало.',
+    'Select every span of at least two open 3D lines, arcs or Fit Point splines.':
+        'Траектория выбрана не целиком: нужны открытые 3D-линии, дуги или сплайны по точкам.',
+    'The 3D route reverses its tangent too sharply to orient this plane.':
+        'Резкая смена направления касательной не позволяет ориентировать плоскость.',
+    'A smooth interior tangent is required throughout each 3D spline span.':
+        'Внутри каждого звена 3D-сплайна нужна непрерывная касательная.',
+    'The selected 3D curves must form one open route in their original directions.':
+        'Выбранные 3D-кривые должны образовать одну открытую траекторию в исходных направлениях.',
+    'The saved order, start or curve families of the 3D route have changed.':
+        'Изменилось начало, порядок или тип звеньев сохранённой 3D-траектории.',
+    'Select all spans of one 3D polyline without other curves.': 'Выберите все звенья одной 3D-ломаной без других кривых.',
+    'Select every distinct span of one finite 3D polyline.': 'Выберите все звенья 3D-ломаной по одному разу.',
+    'Select only native open 3D line spans.': 'Выберите только прямые звенья исходной открытой 3D-ломаной.',
+    'The selected 3D polyline is incomplete, unavailable, or now has different spans.':
+        '3D-ломаная выбрана не целиком, недоступна или её звенья изменились.',
+    'The original 3D path is no longer one directed open line chain.':
+        'Исходная траектория больше не образует одну направленную открытую 3D-ломаную.',
+    'There is no unique normal plane at this sharp path corner.':
+        'В углу траектории нет единственной плоскости, перпендикулярной касательной.',
     'Straight model edge {index}': 'Прямое ребро {index}', 'Round model edge {index}': 'Круговое ребро {index}',
     'Cylindrical model face {index}': 'Цилиндрическая грань {index}',
     'Saved model axis': 'Сохранённая ось модели', 'Saved sketch path': 'Сохранённая траектория эскиза',
@@ -9309,6 +9470,8 @@ _RU = {
     'The staged source does not round-trip as the reviewed graph.': 'Подготовленный файл не восстановил проверенную историю операций.',
     'The staged source revision no longer matches the reviewed assembly update.': 'Подготовленная редакция больше не совпадает с проверенным обновлением сборки.',
     'Review External Replacement': 'Проверка замены компонента',
+    'Retained exact body identities: {count}': 'Сохранено точных идентификаторов тел: {count}',
+    'Subsequent Timeline steps retained: {count}': 'Сохранено последующих операций в истории: {count}',
     'Choose a Replacement Source': 'Выбрать файл для замены',
     'Replace External Component…': 'Заменить внешний компонент…',
     '{count} unreadable or unrelated files were not included.': 'Не добавлено неподходящих или нечитаемых файлов: {count}.',
@@ -9566,7 +9729,13 @@ class ShellLanguage(QtCore.QObject):
         self.tooltips = tooltips
         if not tooltips:
             QtWidgets.QToolTip.hideText()
-        self.translate_tree(self.owner.window)
+        host = self.owner.window
+        self.translate_tree(host)
+        # Startup configures the locale before open_window installs the
+        # central widget. Its visible children aren't descendants of host yet.
+        central = getattr(self.owner, 'central_widget', None)
+        if isinstance(central, QtWidgets.QWidget) and central is not host and not host.isAncestorOf(central):
+            self.translate_tree(central)
         tabs = self.owner.tool_tabs
         titles = getattr(self.owner, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
         for key, title in titles.items():
@@ -9579,8 +9748,14 @@ class ShellLanguage(QtCore.QObject):
             if overflow := getattr(tab, 'ribbon_overflow', None):
                 overflow.set_language(self.text)
         if language_changed:
+            if refresh_caption := getattr(self.owner, 'refresh_document_caption', None):
+                refresh_caption()
             if refresh_browser := getattr(getattr(self.owner, 'model_browser', None), 'set_language', None):
                 refresh_browser(self.text)
+            if refresh_documents := getattr(getattr(self.owner, 'documents', None), 'set_language', None):
+                refresh_documents(self.text)
+            if refresh_cube := getattr(getattr(self.owner, 'navigation_cube', None), 'set_language', None):
+                refresh_cube(self.text)
             self.changed.emit()
 
     def text(self, original):
@@ -9619,21 +9794,32 @@ class ShellLanguage(QtCore.QObject):
             self.translate(control)
 
     def translate(self, control):
-        if isinstance(control, (QtWidgets.QAbstractButton, QtWidgets.QLabel, QtGui.QAction)):
+        literal_text = control.property('shellLiteralText') is True
+        if isinstance(control, (QtWidgets.QAbstractButton, QtWidgets.QLabel, QtGui.QAction)) and not literal_text:
             self.apply_text(control, 'text', 'setText')
         elif isinstance(control, QtWidgets.QDialog):
             self.apply_text(control, 'windowTitle', 'setWindowTitle')
         elif isinstance(control, QtWidgets.QLineEdit):
             self.apply_text(control, 'placeholderText', 'setPlaceholderText')
+        if isinstance(control, (QtWidgets.QWidget, QtGui.QAction)) and not literal_text:
+            self.apply_text(control, 'toolTip', 'setToolTip')
+        if isinstance(control, QtWidgets.QWidget):
+            self.apply_text(control, 'accessibleName', 'setAccessibleName')
 
     def apply_text(self, control, getter, setter):
+        # A visible title, its tooltip and its accessible name can have
+        # different source strings even on the same button.
         actual = getattr(control, getter)()
-        saved = control.property('shellOriginal')
-        original = saved if saved is not None and actual == control.property('shellDisplay') else actual
+        if not actual:
+            return
+        original_key = 'shellOriginal' if getter == 'text' else 'shellOriginal' + getter
+        display_key = 'shellDisplay' if getter == 'text' else 'shellDisplay' + getter
+        saved = control.property(original_key)
+        original = saved if saved is not None and actual == control.property(display_key) else actual
         translated = self.text(original)
         if translated != actual:
-            control.setProperty('shellOriginal', original)
-            control.setProperty('shellDisplay', translated)
+            control.setProperty(original_key, original)
+            control.setProperty(display_key, translated)
             getattr(control, setter)(translated)
 
     def eventFilter(self, watched, event):

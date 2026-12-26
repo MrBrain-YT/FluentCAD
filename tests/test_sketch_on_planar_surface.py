@@ -150,3 +150,106 @@ class NativeSketchOnSurfaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'support surface changed'):
             manager.new_sketch_candidate(allow_empty=True)
         self.assertFalse(any(step.parameters.get('method') == SURFACE_SKETCH_PLANE for step in graph.features))
+
+    def _expose_patch_source_for_auto_projection(self, *, extra=False):
+        self.rim = self.graph.feature_step(self.graph.feature_step(self.patch.id).input_id)
+        if extra:
+            upper = self.graph.feature_step(self.rim.input_id)
+            normal = np.asarray(upper.parameters['normal'])
+            origin = np.asarray(upper.parameters['origin'])
+            lifted = Feature.create('Another parallel plane', 'datum_plane',
+                                    {**upper.parameters, 'origin': (origin + 2. * normal).tolist()})
+            hidden = Feature.create('Hidden coplanar circle', 'planar_sketch',
+                                    {'points': {'p': [11., 2.]},
+                                     'entities': [{'type': 'circle', 'center': 'p', 'radius': 1.}]}, upper.id)
+            elevated = Feature.create('Visible off-plane circle', 'planar_sketch',
+                                      {'points': {'p': [14., 2.]},
+                                       'entities': [{'type': 'circle', 'center': 'p', 'radius': 1.}]}, lifted.id)
+            self.graph = self.graph.inserting(len(self.graph.features), [lifted, hidden, elevated])
+            self.manager.install_parametric_graph(self.graph, allow_empty=True, reset_history=True)
+            self.manager.show_browser_sketch(hidden.id)
+            self.manager.show_browser_sketch(elevated.id)
+            for actor, (source_id, _) in tuple(self.manager.sketch_curve_sources.items()):
+                if source_id == hidden.id:
+                    self.manager.object_visibility.set(actor, 'sketch', False)
+        self.manager.show_browser_sketch(self.rim.id)
+        self.assertIn(self.rim.id, {key for key, _ in self.manager._visible_sketch_projection_sources()})
+        self.scene.render()
+
+    def _assert_surface_auto_projection(self):
+        manager = self.manager
+        self.assertTrue(manager.sketch_editing)
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertFalse(manager.graph_undo)
+        draft = manager.history_edit_graph
+        feature = draft.feature_step(manager.history_edit_id)
+        support = draft.feature_step(feature.input_id)
+        self.assertEqual(support.parameters['method'], SURFACE_SKETCH_PLANE)
+        self.assertEqual(support.input_id, self.patch.id)
+        self.assertEqual(feature_dependencies(support), {self.patch.id})
+        self.assertEqual(feature_dependencies(feature), {support.id, self.rim.id})
+        refs = feature.parameters['links']
+        self.assertEqual([(link['kind'], link['source_id']) for link in refs], [('sketch_curve', self.rim.id)] * 4)
+        self.assertEqual(len(draft.results[feature.id].linked_edges), 4)
+        return draft, feature, support
+
+    def test_viewport_auto_projects_only_visible_coplanar_curves_on_independent_patch(self):
+        self._expose_patch_source_for_auto_projection(extra=True)
+        graph, manager = self.graph, self.manager
+        manager.auto_project_coplanar_geometry = True
+        manager.auto_project_reference_edges = False
+        self.view.open_sketch_command()
+        self.aim(self.face.center())
+        target, _ = manager._pick_sketch_support()
+        self.assertEqual(target, ('surface_plane', self.patch.id))
+        before_camera = self.scene.camera_position
+        manager._on_click()
+        _, feature, support = self._assert_surface_auto_projection()
+        self.assertEqual(self.scene.camera_position, before_camera)
+        manager.finish_history_sketch()
+        applied = manager.parametric_graph
+        self.assertEqual(len(manager.graph_undo), 1)
+        with TemporaryDirectory() as work:
+            snapshot = Path(work, 'Coplanar projection on independent patch.fcad')
+            save_snapshot(snapshot, None, [], [], feature_graph=applied)
+            reopened = load_snapshot(snapshot, include_feature_graph=True)[-1]
+        self.assertEqual(reopened.to_data(), applied.to_data())
+        self.assertEqual(reopened.feature_step(support.id).input_id, self.patch.id)
+        self.assertEqual([link['source_id'] for link in reopened.feature_step(feature.id).parameters['links']],
+                         [self.rim.id] * 4)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_browser_surface_auto_projection_rejects_live_source_change_then_cancel_preserves_it(self):
+        self._expose_patch_source_for_auto_projection()
+        manager = self.manager
+        manager.auto_project_coplanar_geometry = manager.auto_project_reference_edges = True
+        self.assertTrue(manager.project_selection.select((('surface_body', self.patch.id),)))
+        self.view.open_sketch_command()
+        _, feature, _ = self._assert_surface_auto_projection()
+        rim = self.graph.feature_step(self.rim.id)
+        parameters = {**rim.parameters, 'points': {**rim.parameters['points'], 'a': [-6., -4.]}}
+        self.graph.edit(rim.id, parameters=parameters)
+        newer = self.graph.to_data()
+        self.assertNotEqual(manager.history_edit_graph.feature_step(rim.id).parameters, parameters)
+        with self.assertRaisesRegex(ValueError, 'model changed after automatic projection'):
+            manager.finish_history_sketch()
+        self.assertEqual(manager.history_edit_id, feature.id)
+        self.assertTrue(manager.cancel_history_sketch())
+        self.assertIsNone(manager._auto_projected_source)
+        self.assertEqual(manager.parametric_graph.to_data(), newer)
+        self.assertFalse(manager.graph_undo)
+
+    def test_face_reference_preference_by_itself_does_not_project_a_surface_boundary(self):
+        self._expose_patch_source_for_auto_projection()
+        manager = self.manager
+        manager.auto_project_coplanar_geometry = False
+        manager.auto_project_reference_edges = True
+        self.assertTrue(manager.project_selection.select((('surface_body', self.patch.id),)))
+        self.view.open_sketch_command()
+        self.assertTrue(manager.pending_sketch)
+        self.assertIsNone(manager.history_edit_id)
+        draft, identity = manager.new_sketch_candidate(allow_empty=True)
+        self.assertFalse(draft.feature_step(identity).parameters.get('links'))
+        self.assertTrue(manager.cancel_history_sketch())
+        self.assertFalse(manager.graph_undo)

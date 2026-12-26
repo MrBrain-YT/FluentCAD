@@ -126,7 +126,12 @@ class NativeSketchCoplanarModelTest(unittest.TestCase):
         self.assertEqual(after[:-1], before)
         self.assertEqual(after[-1]['source_id'], source.id)
         self.assertEqual(len(extended.results[target.id].linked_edges), 5)
-        self.assertIs(project_coplanar_sketch_edges(linked, target.id, [(duplicate.id, 0), (source.id, 0)]), False)
+        self.assertIs(project_coplanar_sketch_edges(linked, target.id, [(duplicate.id, 0)]), False)
+        pruned = project_coplanar_sketch_edges(linked, target.id, [(duplicate.id, 0), (source.id, 0)])
+        self.assertIsNot(pruned, False)
+        self.assertEqual(pruned.feature_step(target.id).parameters['links'][:-1], before)
+        self.assertEqual(pruned.feature_step(target.id).parameters['links'][-1]['source_id'], source.id)
+        self.assertEqual(len(pruned.results[target.id].linked_edges), 5)
         self.assertEqual(linked.feature_step(target.id).parameters['links'], before)
 
     def test_component_scope_does_not_create_cross_occurrence_dependency(self):

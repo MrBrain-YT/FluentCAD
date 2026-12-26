@@ -99,7 +99,14 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
 
             self.allow_reproject.setVisible(can_reproject_component_origins(graph, sketch_id))
         else:
-            self.allow_reproject.setVisible(can_reproject_live_links(features[sketch_id].parameters))
+            params = features[sketch_id].parameters
+            offers_reprojection = can_reproject_live_links(params)
+            self.allow_reproject.setVisible(offers_reprojection)
+            if offers_reprojection and any(link.get('operation') in ('include','project_surface')
+                                           for link in params.get('links', ())):
+                self.allow_reproject.setText(translate('Reproject planar links; keep spatial references fixed'))
+                self.allow_reproject.setToolTip(translate(
+                    'Planar projections rebuild on the new plane. Spatial reference curves keep their model coordinates.'))
         self.allow_reproject.toggled.connect(self.review)
         form.addRow(self.allow_reproject)
         self.allow_placements = QtWidgets.QCheckBox(translate('Review downstream Move, Scale and Mirror'))
@@ -232,6 +239,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                               if self.plan.fixed_curves else '')
                 if self.plan.fixed_live_curves:
                     stationary += '\n' + self.translate('Live spatial reference curves stay fixed in model coordinates.')
+                if self.plan.fixed_live_points:
+                    stationary += '\n' + self.translate('Live conical corner points stay fixed in model coordinates.')
+                if self.plan.fixed_detached_points:
+                    stationary += '\n' + self.translate('Detached 3D points stay at their current world positions.')
                 if self.plan.fixed_pipes:
                     stationary += '\n' + self.translate('Pipes that stay fixed: {features}').format(
                         features=', '.join(self.plan.fixed_pipes))

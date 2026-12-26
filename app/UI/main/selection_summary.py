@@ -80,3 +80,14 @@ class SelectionSummary(QtWidgets.QFrame):
             edge = manager.current_part.edges()[next(iter(manager.selected_edge_indices))]
             return f'{edge.length / scale:.{self.decimals}f} {units}'
         return ''
+
+
+class WorkGeometryFilterCheckBox(QtWidgets.QCheckBox):
+    """Show migrated partial settings without adding a third user choice."""
+
+    def nextCheckState(self):
+        if self.checkState() == QtCore.Qt.PartiallyChecked:
+            self.setTristate(False)
+            self.setChecked(True)
+        else:
+            super().nextCheckState()

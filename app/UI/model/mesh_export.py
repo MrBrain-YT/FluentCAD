@@ -134,6 +134,23 @@ def _stl_geometry(meshes, dtype):
     return _geometry(points, facets, dtype=dtype)
 
 
+def _native_quality_fallback(solid, format_name, max_edge, max_aspect, budget, deviation, angle):
+    from UI.model.mesh_prism_quality import convex_prism_quality_grid
+    from UI.model.mesh_turned_quality import turned_quality_grid
+
+    for method in (rectangular_quality_grid, orthogonal_quality_grid):
+        try:
+            return method(solid, format_name, max_edge, max_aspect, budget)
+        except UnsupportedRectangularMesh:
+            continue
+    for method in (turned_quality_grid, convex_prism_quality_grid):
+        try:
+            return method(solid, format_name, max_edge, max_aspect, budget, deviation, angle)
+        except UnsupportedRectangularMesh:
+            continue
+    raise UnsupportedRectangularMesh('No reviewed native grid fits this solid and its quality limits.')
+
+
 def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False,
                  deviation=0.1, normal_angle=15.0, include_preview=False, max_edge_length=None, max_aspect_ratio=None):
     """Return reusable export data. An opt-in preview adds no IO or CAD edits."""
@@ -168,21 +185,11 @@ def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False
                     if max_aspect_ratio is None or not str(original).startswith('Aspect ratio limit exceeded'):
                         raise
                     try:
-                        points, triangles = rectangular_quality_grid(
+                        points, triangles = _native_quality_fallback(
                             copy, format_name, max_edge_length, max_aspect_ratio,
-                            MAX_CONSTRAINED_TRIANGLES - count)
+                            MAX_CONSTRAINED_TRIANGLES - count, deviation, angle)
                     except UnsupportedRectangularMesh:
-                        try:
-                            points, triangles = orthogonal_quality_grid(
-                                copy, format_name, max_edge_length, max_aspect_ratio,
-                                MAX_CONSTRAINED_TRIANGLES - count)
-                        except UnsupportedRectangularMesh:
-                            from UI.model.mesh_turned_quality import turned_quality_grid
-                            try:
-                                points,triangles=turned_quality_grid(copy,format_name,max_edge_length,max_aspect_ratio,
-                                    MAX_CONSTRAINED_TRIANGLES-count,deviation,angle)
-                            except UnsupportedRectangularMesh:
-                                raise original from None
+                        raise original from None
                 dtype = points.dtype
             count += len(triangles)
             if include_preview and count > MAX_PREVIEW_TRIANGLES:

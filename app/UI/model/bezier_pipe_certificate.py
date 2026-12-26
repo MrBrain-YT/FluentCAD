@@ -113,15 +113,35 @@ def certified_bezier_pipe_radius(edge):
     return _safe_radius(*_derivative_hulls(points, weights, chord.normalized()))
 
 
+def _open_periodic_copy(curve, first, last):
+    period = curve.Period()
+    width = last - first
+    if not math.isfinite(period) or period <= 0. or not 1.e-9 < width < period - 1.e-9:
+        raise ValueError('A periodic Pipe path needs a strictly open finite trim shorter than one period.')
+    # Segment a private native copy for homogeneous Bernstein analysis.
+    # The original edge (its topology, poles, period, and direction) is
+    # still used for actual path construction and the saved sketch link.
+    finite = curve.Copy()
+    tolerance = min(1.e-10, width * 1.e-8)
+    finite.Segment(first, last, tolerance)
+    if (finite.IsPeriodic() or finite.Degree() != curve.Degree() or finite.NbKnots() > 64
+            or abs(finite.FirstParameter() - first) > tolerance
+            or abs(finite.LastParameter() - last) > tolerance):
+        raise ValueError('Could not retain the exact bounded periodic Pipe interval.')
+    return finite
+
+
 def _finite_bspline_arcs(edge):
     if edge.geom_type != cad.GeomType.BSPLINE or edge.is_closed:
         raise ValueError('The Pipe requires one open native C1 B-spline branch.')
     try:
         curve, first, last = native_curve(edge)
         width = last - first
-        if (not isinstance(curve, Geom_BSplineCurve) or curve.IsPeriodic() or not 1 <= curve.Degree() <= 16
+        if (not isinstance(curve, Geom_BSplineCurve) or not 1 <= curve.Degree() <= 16
                 or not math.isfinite(width) or width <= 1.e-9 or curve.NbKnots() > 64):
             raise ValueError('The Pipe requires one open native C1 B-spline branch.')
+        if curve.IsPeriodic():
+            curve = _open_periodic_copy(curve, first, last)
         if any(first < curve.Knot(i) < last and curve.Multiplicity(i) >= curve.Degree()
                for i in range(1, curve.NbKnots() + 1)):
             raise ValueError('The B-spline pipe needs C1 continuity at every interior knot.')

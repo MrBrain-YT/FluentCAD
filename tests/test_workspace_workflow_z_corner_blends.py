@@ -3,6 +3,7 @@
 from dataclasses import replace
 import io
 import json
+import math
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import zipfile
 
 import build123d as cad
 import pyvista as pv
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.chamfer_dialog import ChamferDialog
@@ -47,6 +49,30 @@ def build_reference_groups(graph, indices, *, bevel, values):
         return [{'picks': [{'edge': ref}], 'mode': 'equal', 'distance': value}
                 for ref, value in zip(refs, values, strict=True)]
     return [{'edges': [ref], 'radius': value} for ref, value in zip(refs, values, strict=True)]
+
+
+def assert_rolling_corner(case, shape, center, radius):
+    spheres = [f for f in shape.faces() if f.geom_type == cad.GeomType.SPHERE]
+    matches = []
+    for face in spheres:
+        sphere = BRepAdaptor_Surface(face.wrapped).Sphere()
+        if (cad.Vector(*sphere.Location().Coord()) - center).length < 1.e-8:
+            matches.append((face, sphere))
+    case.assertEqual(len(matches), 1)
+    face, sphere = matches[0]
+    case.assertAlmostEqual(sphere.Radius(), radius, places=8)
+    case.assertAlmostEqual(face.area, math.pi * radius ** 2 / 2., places=8)
+    strips = [f for f in shape.faces() if f.geom_type == cad.GeomType.CYLINDER]
+    case.assertEqual(len(face.edges()), 3)
+    for edge in face.edges():
+        case.assertEqual(edge.geom_type, cad.GeomType.CIRCLE)
+        case.assertAlmostEqual(edge.length, math.pi * radius / 2., places=8)
+        strip, = [f for f in strips if any(other.is_same(edge) for other in f.edges())]
+        case.assertAlmostEqual(BRepAdaptor_Surface(strip.wrapped).Cylinder().Radius(), radius, places=8)
+        for t in (.15, .41, .83):
+            sample = edge.position_at(t)
+            case.assertAlmostEqual((sample - center).length, radius, places=8)
+            case.assertGreater(face.normal_at(sample).dot(strip.normal_at(sample)), 1. - 1.e-8)
 
 
 class TrihedralCornerGeometryTests(unittest.TestCase):
@@ -236,6 +262,37 @@ class TrihedralCornerHistoryTests(unittest.TestCase):
                 self.assertAlmostEqual(reopened.latest_solid.volume, edited, delta=.01)
                 self.assertEqual(reopened.features[-1].parameters[CORNER_SPAN], 'station')
 
+    def test_default_rolling_ball_has_two_analytic_opposed_corners_and_reopens(self):
+        shape = self.prefix.latest_solid
+        lower, upper = shape.bounding_box().min, shape.bounding_box().max
+        groups = []
+        for point, expression in ((lower, 'r'), (upper, 'r / 2')):
+            indices = edges_at(shape, point)
+            self.assertEqual(len(indices), 3)
+            refs = [make_reference(self.stock.id, shape, 'edge', i, self.prefix.body_names[self.stock.id],
+                                   body_frame=True) for i in indices]
+            groups.append({'edges': refs, 'radius': expression})
+        feature = Feature.create('Opposite rolling-ball corners', 'fillet', {'edge_groups': groups}, self.stock.id)
+        graph = self.prefix.inserting(1, [feature])
+        original = self.prefix.to_data()
+        self.assertEqual(len(graph.latest_solid.solids()), 1)
+        self.assertTrue(graph.latest_solid.is_valid)
+        self.assertEqual(graph.body_names[feature.id], self.prefix.body_names[self.stock.id])
+        graph.set_parameters({'r': 2.4})
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder, 'rolling-ball-corners.fcad')
+            save_snapshot(target, graph.latest_solid, [], [], feature_graph=graph)
+            replay = load_snapshot(target, include_feature_graph=True)[-1]
+        for model in (graph, replay):
+            current = model.latest_solid
+            self.assertEqual(sum(f.geom_type == cad.GeomType.SPHERE for f in current.faces()), 2)
+            self.assertEqual(sum(f.geom_type == cad.GeomType.CYLINDER for f in current.faces()), 6)
+            assert_rolling_corner(self, current, lower + cad.Vector(2.4, 2.4, 2.4), 2.4)
+            assert_rolling_corner(self, current, upper - cad.Vector(1.2, 1.2, 1.2), 1.2)
+            self.assertEqual(model.feature_step(feature.id), graph.feature_step(feature.id))
+            self.assertEqual(model.body_names[feature.id], graph.body_names[feature.id])
+        self.assertEqual(self.prefix.to_data(), original)
+
     def test_v233_in_active_or_redo_and_reject_forged_old_header(self):
         graph = self.prefix.inserting(1, [self.feature(True)])
         for active in (True, False):
@@ -322,6 +379,42 @@ class TrihedralCornerDialogTests(unittest.TestCase):
             dialog.controls['value'].setValue(2.)
             dialog.picking_geometry = False
             self._assert_preview_cancel_or_apply(dialog, SETBACK_FILLET, do_apply)
+
+    def test_rolling_ball_preview_commits_same_sphere_and_timeline_switch_can_be_cancelled(self):
+        lower = self.graph.latest_solid.bounding_box().min
+        for apply in (False, True):
+            dialog = SolidFeatureDialog(self.manager, 'fillet_selected', self.window, edge_indices=self.indices)
+            dialog.controls['value'].setValue(1.75)
+            dialog.picking_geometry = False
+            control = dialog.corner_transition
+            self.assertEqual(control.mode.currentText(), 'Rolling Ball')
+            self.assertEqual(control.parameters(), {})
+            dialog.update_preview()
+            self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+            assert_rolling_corner(self, dialog.result_shape, lower + cad.Vector(1.75, 1.75, 1.75), 1.75)
+            self.assertIs(self.manager.parametric_graph, self.graph)
+            if not apply:
+                dialog.reject()
+                self.assertFalse(self.manager.graph_undo)
+                continue
+            commit_parametric_operation(self.manager, dialog)
+            dialog.accept()
+        actual = self.manager.parametric_graph.features[-1]
+        self.assertNotIn('corner_type', actual.parameters)
+        assert_rolling_corner(self, self.manager.current_part, lower + cad.Vector(1.75, 1.75, 1.75), 1.75)
+        owner = SimpleNamespace(action_manager=self.manager, window=self.window, report_status=Mock())
+        editor = FeatureEditor(owner, actual)
+        control = editor.corner_transition
+        self.assertEqual(control.mode.currentText(), 'Rolling Ball')
+        control.mode.setCurrentIndex(control.mode.findData(SETBACK_FILLET))
+        editor.refresh()
+        self.assertIsNotNone(editor.edited, editor.message.text())
+        self.assertEqual(editor.edited.parameters['corner_type'], SETBACK_FILLET)
+        editor.reject()
+        self.assertEqual(self.manager.parametric_graph.features[-1], actual)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertAlmostEqual(self.manager.current_part.volume, self.graph.latest_solid.volume, places=8)
 
     def test_chamfer_blend_and_timeline_style_switch(self):
         self.manager.selected_edge_indices = set(self.indices)

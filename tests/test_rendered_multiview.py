@@ -62,6 +62,7 @@ class RenderedMultiViewTest(unittest.TestCase):
             after_activate=self.controls.refresh_viewport_layout,
             after_mirror_sync=self.controls._sync_mirror_surface,
             extra_geometry=self.manager.shared_selection_geometry,
+            datum_labels=self.manager.shared_datum_labels,
             after_camera_sync=self.controls._sync_secondary_grid,
             excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS])
         self.addCleanup(self.close_viewports)
@@ -83,6 +84,103 @@ class RenderedMultiViewTest(unittest.TestCase):
         renderer.SetWorldPoint(*point, 1.)
         renderer.WorldToDisplay()
         return renderer.GetDisplayPoint()[:2]
+
+    def test_named_datums_rename_and_hide_labels_in_each_pane_without_removing_planes(self):
+        manager, scene = self.manager, self.scene
+        manager.set_datum_plane_visible(self.datum, True)
+        renderer, primary, source = manager.datum_plane_labels.entries[self.datum]
+        key = manager.datum_actor_name(self.datum)
+        self.controls.set_viewport_layout('quad')
+        self.plotter.show(auto_close=False)
+        self.plotter.render()
+        copies = {}
+        for name, pane in scene.secondary.items():
+            entry = pane.datum_names.entries[key]
+            copies[name] = entry.actor
+            self.assertIs(entry.source, primary)
+            self.assertIsNot(entry.actor, primary)
+            self.assertTrue(pane.renderer.HasViewProp(entry.actor))
+            self.assertFalse(entry.actor.GetPickable() or entry.actor.GetUseBounds())
+            self.assertTrue(pane.mirror.actor(key).GetPickable())
+            self.assertEqual(entry.actor.GetPosition(), primary.GetPosition())
+            self.assertEqual(entry.actor.GetInput(), 'Offset')
+        self.assertEqual(len(set(copies.values())), 3)
+        manager.rename_parametric_feature(self.datum, 'Общая плоскость')
+        self.plotter.render()
+        self.assertEqual(primary.GetInput(), 'Общая плоскость')
+        self.assertTrue(all(actor.GetInput() == 'Общая плоскость' for actor in copies.values()))
+        graph = manager.parametric_graph
+        before = graph.to_data()
+        self.assertTrue(self.controls.set_plane_labels_visible(False))
+        self.assertTrue(source.GetVisibility())
+        self.assertFalse(primary.GetVisibility())
+        self.assertTrue(all(not actor.GetVisibility() for actor in copies.values()))
+        self.assertTrue(all(pane.mirror.actor(key).GetVisibility() for pane in scene.secondary.values()))
+        self.assertTrue(self.controls.set_plane_labels_visible(True))
+        self.assertTrue(all(actor.GetVisibility() for actor in copies.values()))
+        former = scene.secondary['right']
+        self.assertTrue(scene.activate('right'))
+        self.assertFalse(former.renderer.HasViewProp(copies['right']))
+        self.assertTrue(renderer.HasViewProp(primary))
+        new_panes = tuple(scene.secondary.values())
+        new_copies = [pane.datum_names.entries[key].actor for pane in new_panes]
+        manager.set_datum_plane_visible(self.datum, False)
+        self.plotter.render()
+        self.assertFalse(renderer.HasViewProp(primary))
+        for pane, actor in zip(new_panes, new_copies, strict=True):
+            self.assertFalse(pane.renderer.HasViewProp(actor))
+            self.assertIsNone(pane.mirror.actor(key))
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertEqual(graph.to_data(), before)
+
+    def test_extended_named_datum_anchor_tracks_each_own_camera_clipping_bounds(self):
+        from dataclasses import replace
+        from UI.main.content import LayoutManager
+        from UI.model.construction_display import extended_datum_frame, extended_datum_label_anchor, extended_datum_points
+        from UI.model.datum_plane_labels import _label_margins
+
+        manager, scene = self.manager, self.scene
+        manager.set_datum_plane_visible(self.datum, True)
+        step = manager.parametric_graph.feature_step(self.datum)
+        shifted = replace(step, parameters={'origin': [0., 0., 1.5]})
+        manager.install_parametric_graph(manager.parametric_graph.replacing(shifted),
+                                         allow_empty=True, preserve_camera=True)
+        layout = LayoutManager.__new__(LayoutManager)
+        layout.action_manager = manager
+        self.assertTrue(layout.change_datum_display(self.datum, 'extended'))
+        self.controls.set_viewport_layout('quad')
+        self.plotter.show(auto_close=False)
+        self.plotter.render()
+        key = manager.datum_actor_name(self.datum)
+        pane = scene.secondary['top']
+        label = pane.datum_names.entries[key].actor
+        camera = pane.renderer.GetActiveCamera()
+        primary_camera = scene.primary_camera
+        primary_state = primary_camera.GetPosition(), primary_camera.GetFocalPoint(), primary_camera.GetParallelScale()
+        frame = extended_datum_frame(pane.mirror.actor(key))
+        self.assertIsNotNone(frame)
+        def assert_anchor():
+            points = extended_datum_points(pane.renderer, frame)
+            center = np.mean(points, axis=0)
+            expected = extended_datum_label_anchor(pane.renderer, frame, center + .65 * (points[-1] - center),
+                                                   _label_margins(label, self.plotter.ren_win.GetDPI()))
+            self.assertIsNotNone(expected)
+            np.testing.assert_allclose(label.GetPosition(), expected, atol=1e-8)
+        assert_anchor()
+        old = label.GetPosition()
+        graph_before_zoom = manager.parametric_graph.to_data()
+        camera.SetParallelScale(camera.GetParallelScale() * .62)
+        self.plotter.render()
+        self.assertFalse(np.allclose(old, label.GetPosition()))
+        self.assertIs(pane.datum_names.entries[key].actor, label)
+        assert_anchor()
+        self.assertEqual((primary_camera.GetPosition(), primary_camera.GetFocalPoint(),
+                          primary_camera.GetParallelScale()), primary_state)
+        self.assertEqual(manager.parametric_graph.to_data(), graph_before_zoom)
+        old_labels = [(side.renderer, side.datum_names.entries[key].actor) for side in scene.secondary.values()]
+        self.assertTrue(scene.set_layout('single'))
+        for renderer, actor in old_labels:
+            self.assertFalse(renderer.HasViewProp(actor))
 
     def test_pane_chrome_keeps_scene_pixels_and_follows_focus_and_resize(self):
         source = self.scene

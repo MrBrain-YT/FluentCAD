@@ -99,7 +99,7 @@ def exact_spline_line_sketch_intersection(first, first_normal, second, second_no
     return pieces
 
 
-def _native_transverse_hits(spline, plane):
+def _native_transverse_hits(spline, plane, *, periodic_seam=False):
     spans = _convert_edge(spline)
     if len(spans) > _MAX_RAIL_SPANS or any(len(span.poles) > _MAX_RAIL_DEGREE + 1 for span in spans):
         raise ValueError('The spline section exceeds its native span or degree limit.')
@@ -123,11 +123,16 @@ def _native_transverse_hits(spline, plane):
                 raise ValueError('The spline must cross the straight curtain without tangency.')
             if abs((point - plane.origin).dot(plane.z_dir)) > 2. * tol:
                 raise ValueError('Could not verify an exact spline crossing on the straight curtain.')
+            shared = None
             if hits and t == 0. and hits[-1][:2] == (index - 1, 1.):
-                _, _, prior, prior_speed = hits[-1]
+                shared = hits[-1]
+            elif (periodic_seam and hits and (index, t) == (len(spans)-1, 1.) and hits[0][:2] == (0, 0.)):
+                shared = hits[0]
+            if shared is not None:
+                _, _, prior, prior_speed = shared
                 if (prior - point).length > 2. * tol or prior_speed * speed <= 0.:
                     raise ValueError('The spline must cross the straight curtain without tangency.')
-                continue  # One shared knot, with the same crossing direction on both spans.
+                continue  # Two exact span endpoints at one directed crossing.
             if any((earlier - point).length <= _MAX_TOLERANCE for _, _, earlier, _ in hits):
                 raise ValueError('The exact spline section rails cannot be distinguished.')
             hits.append((index, t, point, speed))
@@ -140,7 +145,11 @@ def _native_transverse_hits(spline, plane):
 
 def exact_spline_line_sketch_rails(first, first_normal, second, second_normal):
     """Finite directed rails from transverse rational spline/plane hits."""
-    spline, line, source, target, along, plane_normal = _pair_frames(first, first_normal, second, second_normal)
+    frames = _pair_frames(first, first_normal, second, second_normal)
+    return _finite_spline_section_rails(*frames)
+
+
+def _finite_spline_section_rails(spline, line, source, target, along, plane_normal, *, periodic_seam=False):
     n, m = source.z_dir, target.z_dir
     if abs(plane_normal.dot(n)) > _SPLINE_RAIL_PARALLEL:
         raise ValueError('The sketch curves no longer define parallel spline section rails.')
@@ -148,7 +157,10 @@ def exact_spline_line_sketch_rails(first, first_normal, second, second_normal):
     if abs(stretch) < .01:
         raise ValueError('The straight line cannot bound both endpoints of the spline section rails.')
     start, end = line.position_at(0.), line.position_at(1.)
-    crossings = _native_transverse_hits(spline, cad.Plane(origin=start, z_dir=plane_normal))
+    crossings = _native_transverse_hits(spline, cad.Plane(origin=start, z_dir=plane_normal),
+                                        periodic_seam=periodic_seam)
+    if periodic_seam and len(crossings) % 2:
+        raise ValueError('A periodic spline rail section must retain an even number of transverse crossings.')
     rails = []
     for point in crossings:
         if cad.Vertex(*tuple(point)).distance_to(spline) > _MAX_TOLERANCE:

@@ -130,6 +130,36 @@ class NativeSketchDimensionTest(TestCase):
     def current(self):
         return self.manager.history_edit_graph.feature_step(self.sketch.id).parameters['constraints']
 
+    def test_native_exact_value_hit_beats_overlapping_badges_but_nearby_fallback_does_not(self):
+        manager = self.manager
+        caption = self.label_pixel(0)
+        exact = self.view.scene_selection._display_point(QtCore.QPointF(caption))
+        self.assertEqual(manager._history_dimension_at(exact, exact=True), 0)
+        nearby = None
+        for distance in range(3, 35):
+            point = QtCore.QPointF(caption.x()+distance, caption.y())
+            cursor = self.view.scene_selection._display_point(point)
+            if manager._history_dimension_at(cursor) == 0 and manager._history_dimension_at(cursor, exact=True) is None:
+                nearby = point
+                break
+        self.assertIsNotNone(nearby)
+        with patch.object(manager, 'history_constraint_at', return_value=91), \
+                patch.object(manager, 'history_offset_at', return_value='offset'), \
+                patch.object(manager, 'history_pattern_at', return_value='pattern'), \
+                patch.object(self.view, 'inspect_sketch_constraint', return_value=True) as inspect:
+            self.assertTrue(self.view.edit_dimension_at(nearby))
+            inspect.assert_called_once_with(91)
+            self.assertFalse(self.editor.active)
+            drag = manager.begin_placed_dimension_drag(exact)
+            self.assertIsNotNone(drag)
+            drag.cancel(render=False)
+            self.open_value(0)
+            self.assertTrue(self.editor.active)
+            self.assertEqual(inspect.call_count, 1)
+            QtTest.QTest.keyClick(self.editor.field, QtCore.Qt.Key_Escape)
+        self.assertFalse(self.editor.active)
+        self.assertEqual(manager.history_edit_graph.to_data(), self.before)
+
     def test_native_invalid_value_keeps_overlay_steady_then_apply_and_one_undo(self):
         self.open_value()
         watch = HostEvents(self.editor)

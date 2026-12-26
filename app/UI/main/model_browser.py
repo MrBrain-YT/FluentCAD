@@ -428,7 +428,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.setItemDelegate(VisibilityDelegate(self))
         self.document = QtWidgets.QTreeWidgetItem(self)
         self.document.setIcon(0, tool_icon('document'))
-        self.set_document_name('Untitled model', 'Untitled model')
+        self.set_document_name('Untitled model', 'Untitled model', unnamed=True)
         font = self.document.font(0)
         font.setBold(True)
         self.document.setFont(0, font)
@@ -526,6 +526,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.setAccessibleName(translate('Project model tree'))
         with QtCore.QSignalBlocker(self):
             self._sync_design_type_row()
+            self._sync_document_name()
+            self._sync_annotation_labels()
             for name, group in self.groups.items():
                 group.setText(0, translate(name))
                 group.setToolTip(0, translate(name))
@@ -1587,9 +1589,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     continue
         return resolved
 
-    def set_document_name(self, name, tooltip):
-        self.document.setText(0, name)
-        self.document.setToolTip(0, tooltip)
+    def set_document_name(self, name, tooltip, *, unnamed=False):
+        self._document_display = name, tooltip, unnamed
+        self._sync_document_name()
+
+    def _sync_document_name(self):
+        name, tooltip, unnamed = self._document_display
+        self.document.setText(0, self._translate(name) if unnamed else name)
+        self.document.setToolTip(0, self._translate(tooltip) if unnamed else tooltip)
 
     @staticmethod
     def _add_item(parent, name, icon):
@@ -1892,7 +1899,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         sketches.setExpanded(True)
         parent.setExpanded(True)
         for group_name in ('Constraints', 'Dimensions'):
-            group = self._add_item(parent, group_name, 'folder')
+            group = self._add_item(parent, self._translate(group_name), 'folder')
             group.setFlags(group.flags() & ~QtCore.Qt.ItemIsSelectable)
             group.setExpanded(self._annotation_expanded.get(group_name, True))
             self._annotation_groups[group_name] = group
@@ -1901,13 +1908,38 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row = self._add_item(self._annotation_groups[group_name], title, icon)
             row.setIcon(0, chrome_icon(icon, self.palette()))
             row.setData(0, self.SKETCH_ANNOTATION_ROLE, index)
-            details = [title]
-            if entry.get('parameter_name'):
-                details.append(str(entry['parameter_name']))
-            if entry.get('driven'):
-                details.append('Reference dimension')
-            row.setToolTip(0, ' · '.join(details))
+            self._label_sketch_annotation(row, entry, title)
             self.sketch_annotation_rows[index] = row
+
+    def _label_sketch_annotation(self, row, entry, title):
+        from UI.model.sketch_dimensions import DIMENSION_NAMES
+
+        translated = self._translate(title)
+        if (canonical := DIMENSION_NAMES.get(entry.get('kind'))) is not None:
+            candidate = self._translate(canonical)
+            if candidate != canonical:
+                translated = candidate
+        row.setText(0, translated)
+        details = [translated]
+        if entry.get('parameter_name'):
+            details.append(str(entry['parameter_name']))
+        if entry.get('driven'):
+            details.append(self._translate('Reference dimension'))
+        row.setToolTip(0, ' · '.join(details))
+
+    def _sync_annotation_labels(self):
+        for name, group in self._annotation_groups.items():
+            label = self._translate(name)
+            group.setText(0, label)
+            group.setToolTip(0, label)
+        if self._annotation_feature is None:
+            return
+        constraints = self._annotation_feature.parameters.get('constraints', ())
+        for index, row in self.sketch_annotation_rows.items():
+            if index < len(constraints):
+                entry = constraints[index]
+                _, title, _ = self._sketch_annotation_row(entry.get('kind', 'constraint'))
+                self._label_sketch_annotation(row, entry, title)
 
     def changeEvent(self, event):
         super().changeEvent(event)

@@ -23,8 +23,13 @@ from UI.model.sketch_exact_orthographic import (
 )
 from UI.model.sketch_spline_orthographic import (
     EXACT_ORTHOGRAPHIC_SPLINE, exact_orthographic_spline, qualifies_exact_spline,
+    EXACT_ORTHOGRAPHIC_PERIODIC, exact_orthographic_periodic, qualifies_exact_periodic,
+    EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, exact_orthographic_periodic_span, qualifies_exact_periodic_span,
 )
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.sketch_brep_blend_endpoints import (
+    BREP_BLEND_ENDS, make_brep_blend_ends, permits_brep_blend_ends, validate_brep_blend_ends, with_brep_blend_ends,
+)
 from UI.model.sketch_silhouette import project_body_silhouette
 from UI.model.transforms import body_index_for_face
 
@@ -144,10 +149,12 @@ def validate_sketch_links(links):
         if 'round_face_relink' in link or 'round_face_support' in link:
             from UI.model.sketch_face_relink import validate_round_face_relink
             validate_round_face_relink(link)
-        modes = {EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, ORTHOGRAPHIC_CONIC_SHADOW} & link.keys()
+        modes = {EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, EXACT_ORTHOGRAPHIC_PERIODIC, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, ORTHOGRAPHIC_CONIC_SHADOW} & link.keys()
         if modes and (len(modes) != 1 or any(link[mode] is not True for mode in modes)
                       or operation != 'project' or kind not in ('edge', 'sketch_curve')):
             raise ValueError('Invalid exact orthographic projection recipe.')
+        if BREP_BLEND_ENDS in link:
+            validate_brep_blend_ends(link)
         anchors = link.get('anchors', [])
         if not isinstance(anchors, list) or len(anchors) > 1000:
             raise ValueError('Invalid linked geometry anchors.')
@@ -208,6 +215,10 @@ def _project_link_edge(link, edge, plane):
         return exact_orthographic_conic(edge, plane)
     if link.get(EXACT_ORTHOGRAPHIC_SPLINE):
         return exact_orthographic_spline(edge, plane)
+    if link.get(EXACT_ORTHOGRAPHIC_PERIODIC):
+        return exact_orthographic_periodic(edge, plane)
+    if link.get(EXACT_ORTHOGRAPHIC_PERIODIC_SPAN):
+        return exact_orthographic_periodic_span(edge, plane)
     return _project_edge(edge, plane)
 
 
@@ -309,13 +320,15 @@ def _resolve_project_vertex(reference, shape, source_id, body_names):
     return resolve_reference(reference, shape, source_id, tolerance=1.e-6, body_names=body_names)
 
 
-def _add_orthographic_mode(link, edge, plane, *, exact_conic, exact_spline, conic_shadow):
+def _add_orthographic_mode(link, edge, plane, *, exact_conic, exact_spline, conic_shadow, exact_periodic, periodic_span):
     if link['operation'] != 'project':
         return
-    pinned = any(option is True for option in (exact_conic, exact_spline, conic_shadow))
+    pinned = any(option is True for option in (exact_conic, exact_spline, conic_shadow, exact_periodic, periodic_span))
     for mode, requested, qualify in (
         (EXACT_ORTHOGRAPHIC_CONIC, exact_conic, qualifies_exact_orthographic),
         (EXACT_ORTHOGRAPHIC_SPLINE, exact_spline, qualifies_exact_spline),
+        (EXACT_ORTHOGRAPHIC_PERIODIC, exact_periodic, qualifies_exact_periodic),
+        (EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, periodic_span, qualifies_exact_periodic_span),
         (ORTHOGRAPHIC_CONIC_SHADOW, conic_shadow, qualifies_orthographic_shadow),
     ):
         if requested is True or not pinned and requested is None and qualify(edge, plane):
@@ -324,7 +337,8 @@ def _add_orthographic_mode(link, edge, plane, *, exact_conic, exact_spline, coni
 
 
 def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane, link_id=None, *,
-                     exact_conic=None, exact_spline=None, conic_shadow=None):
+                     exact_conic=None, exact_spline=None, conic_shadow=None, exact_periodic=None, periodic_span=None,
+                     end_witness=None):
     link = {'id': link_id or uuid4().hex, 'operation': operation, 'kind': kind, 'source_id': source_id}
     validate_sketch_links([link])
     if kind == 'sketch_curve':
@@ -333,7 +347,7 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
             raise ValueError('Select a curve in the source sketch.')
         key, selected = curves[index]
         _add_orthographic_mode(link, selected, plane, exact_conic=exact_conic, exact_spline=exact_spline,
-                               conic_shadow=conic_shadow)
+                               conic_shadow=conic_shadow, exact_periodic=exact_periodic, periodic_span=periodic_span)
         link['curve'] = key
         matches = [edge for name, edge in curves if name == key]
         if len(matches) > 1:
@@ -359,7 +373,7 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
                                            index, body_names)
     if operation == 'project' and kind == 'edge':
         _add_orthographic_mode(link, shape.edges()[index], plane, exact_conic=exact_conic, exact_spline=exact_spline,
-                               conic_shadow=conic_shadow)
+                               conic_shadow=conic_shadow, exact_periodic=exact_periodic, periodic_span=periodic_span)
     raw_edges, points = _geometry(link, shape, body_names, plane)
     anchors = {}
     anchor_kind = _ancestors(link)
@@ -371,7 +385,24 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
                 continue
             anchors[index] = len(anchors)
             link.setdefault('anchors', []).append(reference)
-    return link, _named_geometry(link, raw_edges, points, anchors)
+    geometry = _named_geometry(link, raw_edges, points, anchors)
+    if end_witness is True or end_witness == 'auto' and permits_brep_blend_ends(link):
+        if not permits_brep_blend_ends(link):
+            raise ValueError('This projection does not preserve two exact model endpoints.')
+        try:
+            reference = make_reference(source_id, shape, 'edge', index, body_names, body_frame=True)
+            reference['track_survivors'] = False
+            if resolve_reference(reference, shape, source_id, tolerance=1.e-6, body_names=body_names) != index:
+                raise ValueError('The projected B-rep Blend edge cannot keep its original identity.')
+            candidate = {**link, 'reference': reference}
+            candidate[BREP_BLEND_ENDS] = make_brep_blend_ends(candidate, shape, index, body_names)
+            geometry = with_brep_blend_ends(geometry, candidate, shape, body_names, plane, edge_index=index)
+        except ValueError:
+            if end_witness is True:
+                raise
+        else:
+            link = candidate
+    return link, geometry
 
 
 def rebuild_sketch_link(link, shape, body_names, plane):
@@ -407,12 +438,14 @@ def rebuild_sketch_link(link, shape, body_names, plane):
         if old_names != new_names or len(previous.get('points', [])) != len(points):
             raise ValueError('The linked geometry changed topology. Choose a replacement source.')
         if geometry.edges and any(link.get(mode) for mode in (
-                EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, ORTHOGRAPHIC_CONIC_SHADOW)):
+                EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, EXACT_ORTHOGRAPHIC_PERIODIC, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, ORTHOGRAPHIC_CONIC_SHADOW)):
             original = restore_sketch_geometry(previous, plane, link['id'])
             shape_signature = lambda items: sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in items)
             if shape_signature(original.edges) != shape_signature(geometry.edges):
                 raise ValueError('The exact projection changed curve family or closure. Choose a replacement source.')
     from UI.model.sketch_projected_endpoints import with_projected_endpoints
+    if BREP_BLEND_ENDS in link:
+        return with_brep_blend_ends(geometry, link, shape, body_names, plane)
     return with_projected_endpoints(geometry, link, shape, plane)
 
 

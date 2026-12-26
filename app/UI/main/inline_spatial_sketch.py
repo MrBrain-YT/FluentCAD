@@ -104,11 +104,25 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             'Pass the next work plane through a visible vertex without changing its orientation or adding a point.')
         self.pick_offset_vertex.toggled.connect(lambda checked: self.toggle_orientation_pick('vertex', checked))
         form.addRow(self.pick_offset_vertex)
+        self.pick_arc_tangent = QtWidgets.QPushButton('Align to Arc Tangent')
+        self.pick_arc_tangent.setObjectName('pickSpatialArcTangent')
+        self.pick_arc_tangent.setCheckable(True)
+        self.pick_arc_tangent.setToolTip(
+            'Use the exact tangent at the halfway point of a visible open arc as a drawing axis.')
+        self.pick_arc_tangent.toggled.connect(lambda checked: self.toggle_orientation_pick('edge_tangent', checked))
+        form.addRow(self.pick_arc_tangent)
+        self.pick_vertex_axis = QtWidgets.QPushButton('Align Through Two Vertices')
+        self.pick_vertex_axis.setObjectName('pickSpatialVertexAxis')
+        self.pick_vertex_axis.setCheckable(True)
+        self.pick_vertex_axis.setToolTip(
+            'Set a temporary drawing axis from two visible model vertices without creating a construction axis.')
+        self.pick_vertex_axis.toggled.connect(lambda checked: self.toggle_orientation_pick('two_vertices', checked))
+        form.addRow(self.pick_vertex_axis)
         self.pick_offset_midpoint = QtWidgets.QPushButton('Work Plane Through Edge Midpoint')
         self.pick_offset_midpoint.setObjectName('pickSpatialWorkPlaneEdgeMidpoint')
         self.pick_offset_midpoint.setCheckable(True)
         self.pick_offset_midpoint.setToolTip(
-            'Pass the next work plane through the exact midpoint of a visible straight edge without changing its orientation.')
+            'Pass the next work plane through the halfway point of a visible open edge without changing its orientation.')
         self.pick_offset_midpoint.toggled.connect(lambda checked: self.toggle_orientation_pick('edge_midpoint', checked))
         form.addRow(self.pick_offset_midpoint)
         self.work_plane_point_controls = QtWidgets.QWidget()
@@ -344,17 +358,23 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         rows = [(None, self._translate('Sketch axes'), None), *self._orientation_options()]
         stale_reference = False
         if (reference := self._model_reference) is not None:
-            graph = self.manager.history_edit_graph
-            name = graph.feature_name(reference.source_id) if isinstance(graph, FeatureGraph) else None
-            on_edge = reference.kind == 'edge'
-            label = 'Edge {index}: {source}' if on_edge else 'Face {index}: {source}'
-            index = reference.edge_index if on_edge else reference.face_index
-            caption = self._translate(label).format(index=index + 1, source=name or self._translate('Unavailable reference'))
+            on_edge = reference.kind in ('edge', 'edge_tangent')
+            vertex_pair = reference.kind == 'two_vertices'
+            if vertex_pair:
+                caption = self._translate('Axis through two model vertices')
+            else:
+                graph = self.manager.history_edit_graph
+                name = graph.feature_name(reference.source_id) if isinstance(graph, FeatureGraph) else None
+                label = ('Arc tangent {index}: {source}' if reference.kind == 'edge_tangent'
+                         else 'Edge {index}: {source}' if on_edge else 'Face {index}: {source}')
+                index = reference.edge_index if on_edge else reference.face_index
+                caption = self._translate(label).format(index=index + 1, source=name or self._translate('Unavailable reference'))
             try:
                 reference.resolve(self.owner)
             except ValueError:
                 stale_reference = self.orientation.currentData() == reference.key
-                caption = self._translate('Unavailable edge. Pick another orientation.' if on_edge
+                caption = self._translate('Unavailable vertex pair. Pick another orientation.' if vertex_pair
+                                          else 'Unavailable edge. Pick another orientation.' if on_edge
                                           else 'Unavailable face. Pick another orientation.')
             rows.append((reference.key, caption, reference.kind))
         chosen = self.orientation.currentData()
@@ -399,10 +419,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         if identity is None:
             return None
         kind = self.orientation.currentData(ORIENTATION_KIND)
-        if kind in ('face', 'edge'):
+        if kind in ('face', 'edge', 'edge_tangent', 'two_vertices'):
             if self._model_reference is None or self._model_reference.key != identity:
                 raise ValueError('The reference edge changed. Pick it again before drawing in the viewport.'
-                                 if kind == 'edge'
+                                 if kind in ('edge', 'edge_tangent')
                                  else 'The reference face changed. Pick it again before drawing in the viewport.')
             return self._model_reference.resolve(self.owner)
         graph = self.manager.history_edit_graph
@@ -450,6 +470,10 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                          'Put the first canvas point in a plane through the axis origin. Typed XYZ is unchanged.'),
                 'edge': ('Start in a plane through the edge midpoint',
                          'Use a plane through the middle of the selected edge. Typed XYZ is unchanged.'),
+                'edge_tangent': ('Start in a plane through the arc midpoint',
+                                 'Use a plane through the tangent point. Typed XYZ is unchanged.'),
+                'two_vertices': ('Start in a plane through the first vertex',
+                                 'Use a plane through the first selected vertex. Typed XYZ is unchanged.'),
             }
             name, hint = labels.get(kind, ('Start on reference plane',
                 'Put the first canvas point on the selected plane. Typed XYZ still uses the sketch origin.'))
@@ -544,6 +568,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.pick_edge.setEnabled(pickable)
         self.pick_offset_vertex.setEnabled(pickable)
         self.pick_offset_midpoint.setEnabled(pickable)
+        self.pick_arc_tangent.setEnabled(pickable)
+        self.pick_vertex_axis.setEnabled(pickable)
         self.draw.setEnabled(not self.active and len(records) < MAX_SPATIAL_CURVES)
         self.add.setEnabled(self.active)
         self.next_plane_offset.setEnabled(self.active)
@@ -981,7 +1007,8 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self.cancel_orientation_pick()
             return
         for button, option in ((self.pick_face, 'face'), (self.pick_edge, 'edge'),
-                               (self.pick_offset_vertex, 'vertex'), (self.pick_offset_midpoint, 'edge_midpoint')):
+                               (self.pick_offset_vertex, 'vertex'), (self.pick_offset_midpoint, 'edge_midpoint'),
+                               (self.pick_arc_tangent, 'edge_tangent'), (self.pick_vertex_axis, 'two_vertices')):
             with QtCore.QSignalBlocker(button):
                 button.setChecked(mode == option)
         try:
@@ -995,14 +1022,16 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             'edge': 'Pick near the middle of a visible straight edge. Esc cancels the edge pick.',
             'face': 'Pick a visible flat model face. Esc cancels the face pick.',
             'vertex': 'Pick a visible model vertex to set the next work plane. Esc cancels the pick.',
-            'edge_midpoint': 'Pick the midpoint of a visible straight edge. Esc cancels the pick.',
+            'edge_midpoint': 'Pick the midpoint of a visible open line, arc, or elliptical edge. Esc cancels the pick.',
+            'edge_tangent': 'Pick near the midpoint of a visible open arc. Esc cancels the tangent pick.',
+            'two_vertices': 'Pick the first visible model vertex for the drawing axis. Esc cancels.',
         }[mode]
         self.manager.status_callback(self._translate(prompt))
         self.owner.plotter.setFocus()
 
     def cancel_orientation_pick(self):
         closed = self.reference_picker.close()
-        for button in (self.pick_face, self.pick_edge, self.pick_offset_vertex, self.pick_offset_midpoint):
+        for button in (self.pick_face, self.pick_edge, self.pick_offset_vertex, self.pick_offset_midpoint, self.pick_arc_tangent, self.pick_vertex_axis):
             with QtCore.QSignalBlocker(button):
                 button.setChecked(False)
         return closed
@@ -1036,6 +1065,9 @@ class InlineSpatialSketch(QtWidgets.QWidget):
     def _select_model_reference(self):
         mode = self.reference_picker.mode
         reference = self.reference_picker.choose()
+        if reference is None:
+            self.manager.status_callback(self._translate('Pick a distinct second model vertex. Esc cancels.'))
+            return True
         if mode in ('vertex', 'edge_midpoint'):
             return self._pin_work_plane_witness(reference)
         self.cancel_orientation_pick()
@@ -1050,7 +1082,9 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             self.orientation.setCurrentIndex(row)
         if not self.points:
             self.start_on_reference.setChecked(True)
-        done = ('Model edge selected. Pick a point or enter XYZ.' if reference.kind == 'edge'
+        done = ('Vertex axis selected. Pick a point or enter XYZ.' if reference.kind == 'two_vertices'
+                else 'Arc tangent selected. Pick a point or enter XYZ.' if reference.kind == 'edge_tangent'
+                else 'Model edge selected. Pick a point or enter XYZ.' if reference.kind == 'edge'
                 else 'Model face selected. Pick a point or enter XYZ.')
         self.manager.status_callback(self._translate(done))
         return True
@@ -1096,7 +1130,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             return self.add_point(self._point_at_cursor())
         except (ValueError, RuntimeError) as exc:
             if not self.reference_picker.active and any(button.isChecked() for button in
-                    (self.pick_face, self.pick_edge, self.pick_offset_vertex, self.pick_offset_midpoint)):
+                    (self.pick_face, self.pick_edge, self.pick_offset_vertex, self.pick_offset_midpoint, self.pick_arc_tangent, self.pick_vertex_axis)):
                 self.cancel_orientation_pick()
             message = str(exc)
             if message == 'View is parallel to the sketch plane.':

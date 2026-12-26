@@ -1,5 +1,6 @@
 """Reviewed local .fcad source revisions; graph replay never reads a source file."""
 
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from io import BytesIO
@@ -390,6 +391,44 @@ def _compatible_placement(saved,revision):
     return correspondence
 
 
+def _terminal_replacement_placement(saved, revision):
+    """Reuse only bijectively identical members, even when other bodies are replaced."""
+    old = _placement_members(saved)
+    prior_shapes, new_shapes = defaultdict(list), defaultdict(list)
+    for placement, member in old:
+        prior_shapes[member['brep']].append(placement)
+    for member in revision.members:
+        new_shapes[member['brep']].append(member['id'])
+    reserved = {member_name(saved.id, placement) for placement, _ in old}
+    assigned, used, retained = [], set(), set()
+    for placement, member in old:
+        prior_matches = prior_shapes[member['brep']]
+        next_matches = new_shapes[member['brep']]
+        if len(prior_matches) == len(next_matches) == 1:
+            source, = next_matches
+            assigned.append({'source': source, 'placement': placement})
+            used.add(source)
+            retained.add(member_name(saved.id, placement))
+    for index, member in enumerate(revision.members):
+        source = member['id']
+        if source in used:
+            continue
+        placement = source
+        for counter in range(2 * _MAX_BODIES + 1):
+            identity = member_name(saved.id, placement)
+            if identity not in reserved:
+                break
+            placement = f"replacement-{revision.revision}-{index}-{counter}"
+        else:
+            raise ValueError('The replacement could not allocate a distinct body identity.')
+        reserved.add(identity)
+        assigned.append({'source': source, 'placement': placement})
+    if all(row['source'] == row['placement'] for row in assigned) and [
+            row['source'] for row in assigned] == [member['id'] for member in revision.members]:
+        return None, retained
+    return assigned, retained
+
+
 def prepare_external_replacement(graph,key,revision):
     """Replace a pinned file, preserving exact assembly slots if needed."""
     saved=_active_external(graph,key)
@@ -398,18 +437,37 @@ def prepare_external_replacement(graph,key,revision):
     terminal=graph.features[-1].id==key and graph.latest_solid_id==key
     args={**saved.parameters,**revision.parameters()}
     args.pop(PRESERVED_EXTERNAL_MEMBERS,None)
-    if not terminal:
-        aliases=_compatible_placement(saved,revision)
+    reviewed_suffix = None
+    if terminal:
+        aliases, retained = _terminal_replacement_placement(saved, revision)
+    else:
+        aliases = _compatible_placement(saved, revision)
         if aliases is None:
-            raise ValueError('A changed replacement requires a terminal external component with no dependents; '
-                             'keep the exact native solid members to preserve later steps.')
-        args[PRESERVED_EXTERNAL_MEMBERS]=aliases
+            from UI.model.external_replacement_stock_suffix import independent_suffix, verify_suffix
+
+            aliases, retained = _terminal_replacement_placement(saved, revision)
+            reviewed_suffix = independent_suffix(graph, saved, retained) if retained else None
+            if reviewed_suffix is None:
+                raise ValueError('A changed replacement requires a terminal external component with no dependents; '
+                                 'keep the exact native solid members to preserve later steps.')
+    if aliases is not None:
+        args[PRESERVED_EXTERNAL_MEMBERS] = aliases
     candidate=_replace_active(graph,saved,args)
     if saved.input_id is not None and candidate.results.get(saved.input_id) is not graph.results.get(saved.input_id):
         raise ValueError('Replace could not preserve the unrelated solid result.')
     if terminal:
         if candidate.latest_solid_id!=key:
             raise ValueError('Replace could not preserve the unrelated solid result.')
+        repaired = candidate.feature_step(key)
+        new_slots = external_member_ids(repaired)
+        old_slots = external_member_ids(saved)
+        if (len(set(new_slots)) != len(new_slots) or set(new_slots).intersection(old_slots) != retained
+                or tuple(name for name in new_slots if name in retained) !=
+                tuple(name for name in old_slots if name in retained)):
+            raise ValueError('The replacement changed a reviewed body identity or dependent link.')
+    elif reviewed_suffix is not None:
+        if not verify_suffix(graph, candidate, saved, reviewed_suffix, retained):
+            raise ValueError('The replacement changed a reviewed body identity or dependent link.')
     else:
         suffix=[step.id for step in graph.features[next(i for i,s in enumerate(graph.features) if s.id==key):]]
         if (candidate.latest_solid_id!=graph.latest_solid_id or candidate.blocked!=graph.blocked

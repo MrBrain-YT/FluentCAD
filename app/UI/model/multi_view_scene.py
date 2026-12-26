@@ -5,6 +5,7 @@ import weakref
 
 import vtk
 
+from UI.model.datum_plane_labels import DatumLabelMirror
 from UI.model.viewport_actor_mirror import ViewportActorMirror, capture_scene_props
 from UI.model.viewport_chrome import ViewportChrome
 from UI.model.view_projection import project_camera
@@ -17,6 +18,7 @@ from UI.model.viewport_layout import (validate_viewport_settings, viewport_at_pi
 class _Secondary:
     renderer: object
     mirror: ViewportActorMirror
+    datum_names: DatumLabelMirror
     camera_stamp: int = -1
     light_stamp: tuple | None = None
     lights: tuple = ()
@@ -58,6 +60,7 @@ class MultiViewScene:
 
     def __init__(self, plotter, *, before_activate=None, after_activate=None, after_mirror_sync=None,
                  extra_geometry=None, after_camera_sync=None, excluded_geometry=(), show_chrome=False,
+                 datum_labels=None,
                  modeling_orientation=DEFAULT_MODELING_ORIENTATION):
         self.plotter = plotter
         self.window = plotter.ren_win
@@ -67,6 +70,7 @@ class MultiViewScene:
         self.after_activate = after_activate or (lambda: None)
         self.after_mirror_sync = after_mirror_sync or (lambda _renderer, _mirror: None)
         self.extra_geometry = extra_geometry or dict
+        self.datum_labels = datum_labels or dict
         self.after_camera_sync = after_camera_sync or (lambda _renderer: None)
         self.excluded_geometry = frozenset(excluded_geometry)
         self.layout = 'single'
@@ -144,6 +148,7 @@ class MultiViewScene:
         pane = self.secondary.pop(key)
         if (chrome := self.chrome.pop(pane.renderer, None)) is not None:
             chrome.close()
+        pane.datum_names.close()
         pane.mirror.clear()
         self.window.RemoveRenderer(pane.renderer)
 
@@ -161,7 +166,8 @@ class MultiViewScene:
                 renderer = vtk.vtkRenderer()
                 renderer.SetInteractive(False)
                 entry = self.secondary[key] = _Secondary(
-                    renderer, ViewportActorMirror(renderer, independent_mappers={'main_part'}))
+                    renderer, ViewportActorMirror(renderer, independent_mappers={'main_part'}),
+                    DatumLabelMirror(renderer))
                 self.window.AddRenderer(renderer)
             entry.renderer.SetViewport(*pane.bounds)
             entry.renderer.SetActiveCamera(self.cameras[key])
@@ -284,6 +290,7 @@ class MultiViewScene:
         actors.update(self.extra_geometry())
         # All panes read one source state; only the per-pane copies differ.
         props = capture_scene_props(actors)
+        datum_labels = self.datum_labels()
         lights = tuple(self.primary.GetLights())
         light_stamp = (bool(self.primary.GetAutomaticLightCreation()),
                        tuple((light.GetAddressAsString(''), light.GetMTime()) for light in lights))
@@ -296,6 +303,7 @@ class MultiViewScene:
             if changed or camera.GetMTime() != pane.camera_stamp:
                 pane.renderer.ResetCameraClippingRange()
                 pane.camera_stamp = camera.GetMTime()
+            pane.datum_names.sync(datum_labels, pane.mirror)
             self.after_camera_sync(pane.renderer)
 
     def reset_from_current(self):

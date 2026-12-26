@@ -15,8 +15,8 @@ from UI.model.component_extrude_scope import active_extrude_targets
 from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
-    EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, NATIVE_SPLINE_PIPE_KINDS, PIPE_CURVE_TYPES, PIPE_KIND,
-    is_embedded_pipe_path, native_spline_pipe_mode, native_spline_section_candidates, pipe_input_edges,
+    EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, PIPE_CURVE_TYPES, PIPE_KIND,
+    is_embedded_pipe_path, native_spline_pipe_mode, native_spline_pipe_marker, native_spline_section_candidates, pipe_input_edges,
     pipe_input_id, pipe_tangent_expansion, section_pipe_paths,
 )
 from UI.model.plane_along_path import path_plane_references
@@ -63,7 +63,6 @@ class PipeDialog(QtWidgets.QDialog):
         self.curves = {}
         self.section_paths = {}
         self.native_splines = {}
-        spline_kinds = {kind: key for key, kind in NATIVE_SPLINE_PIPE_KINDS.items()}
         for sketch_id, result in self.source.results.items():
             if not isinstance(result, ParametricSketch):
                 continue
@@ -75,7 +74,7 @@ class PipeDialog(QtWidgets.QDialog):
             if self.component_occurrence is None:
                 native = native_spline_section_candidates(sketch_id, result)
                 curves.update(native)
-                self.native_splines.update({ref: spline_kinds[edge.geom_type] for ref, edge in native.items()})
+                self.native_splines.update({ref: native_spline_pipe_marker(edge) for ref, edge in native.items()})
             if curves:
                 self.curves[sketch_id] = curves
                 self.section_paths[sketch_id] = section_pipe_paths(sketch_id, result, curves)

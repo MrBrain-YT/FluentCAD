@@ -42,6 +42,14 @@ def _regions():
 
 REGIONS = tuple(_regions())
 CUBE_SIZES = {'Tiny': 96, 'Small': 118, 'Normal': 142, 'Large': 180}
+FACE_WORDS = tuple(name for pair in AXIS_NAMES for name in pair)
+
+
+def _translated_cube_word(translate, word):
+    key = f'ViewCube face {word}'
+    result = translate(key)
+    return word if result == key else result
+
 SIDES = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
 
 
@@ -78,6 +86,7 @@ class AdjacentFaceButton(CubeButton):
         super().__init__(parent)
         self.setFixedSize(22, 22)
         title = f'View adjacent face ({side})'
+        self.source_label = title
         self.setAccessibleName(title)
         self.setToolTip(title)
         self.angle = {'right': 0, 'down': 90, 'left': 180, 'up': 270}[side]
@@ -116,6 +125,7 @@ class RollButton(CubeButton):
         super().__init__(parent)
         self.setFixedSize(24, 22)
         title = 'Rotate view counterclockwise 90°' if direction > 0 else 'Rotate view clockwise 90°'
+        self.source_label = title
         self.setAccessibleName(title)
         self.setToolTip(title)
         path = QtGui.QPainterPath(QtCore.QPointF(2, 10))
@@ -193,18 +203,18 @@ class CubeScene:
             return (134, 151, 170) if dark else (234, 234, 234)
         return (105, 120, 138) if dark else (207, 207, 207)
 
-    def render(self, size, direction, up, dark, hovered):
-        state = size, direction, up, dark, hovered
+    def render(self, size, direction, up, dark, hovered, face_words=FACE_WORDS):
+        state = size, direction, up, dark, hovered, face_words
         if state != self.state:
             self.window.SetSize(*size)
             self.camera.SetPosition(*(-6 * np.asarray(direction)))
             self.camera.SetViewUp(*up)
             self.camera.OrthogonalizeViewUp()
-            self.image = self._paint_projected_cube(size, direction, self.camera.GetViewUp(), dark, hovered)
+            self.image = self._paint_projected_cube(size, direction, self.camera.GetViewUp(), dark, hovered, face_words)
             self.state = state
         return self.image
 
-    def _paint_projected_cube(self, size, direction, screen_up, dark, hovered):
+    def _paint_projected_cube(self, size, direction, screen_up, dark, hovered, face_words=FACE_WORDS):
         """Paint the same 26 regions that the picker uses."""
         width, height = size
         image = QtGui.QImage(width, height, QtGui.QImage.Format_ARGB32_Premultiplied)
@@ -233,6 +243,7 @@ class CubeScene:
                 painter.setBrush(color)
                 painter.setPen(QtGui.QPen(outline, max(1., height / 145)))
                 painter.drawPolygon(polygon)
+            labels = dict(zip(FACE_WORDS, face_words, strict=True))
             for _, normal, name, _ in visible:
                 if normal.count(0) != 2:
                     continue
@@ -250,9 +261,14 @@ class CubeScene:
                 font = painter.font()
                 font.setPixelSize(15)
                 font.setBold(True)
+                label = labels[name].upper()
+                usable_width = 56.
+                width_at_default_size = QtGui.QFontMetricsF(font).horizontalAdvance(label)
+                if width_at_default_size > usable_width:
+                    font.setPixelSize(max(8, int(15 * usable_width / width_at_default_size)))
                 painter.setFont(font)
                 painter.setPen(QtGui.QColor('#121c28' if dark else '#555555'))
-                painter.drawText(QtCore.QRectF(-34, -10, 68, 20), QtCore.Qt.AlignCenter, name.upper())
+                painter.drawText(QtCore.QRectF(-34, -10, 68, 20), QtCore.Qt.AlignCenter, label)
                 painter.restore()
         return image
 
@@ -296,6 +312,10 @@ class NavigationCube(QtWidgets.QFrame):
         self.face_buttons = {side: AdjacentFaceButton(self, side) for side in SIDES}
         for side, button in self.face_buttons.items():
             button.clicked.connect(lambda _checked=False, side=side: self.faceStepRequested.emit(side))
+        self._translate = str
+        self._face_words = FACE_WORDS
+        self._hover_name = ''
+        self._home_mode = None
         self.hovered = self.pressed = None
         self.press_point = self.previous_point = None
         self.dragging = False
@@ -309,6 +329,21 @@ class NavigationCube(QtWidgets.QFrame):
         self._watch_camera()
         parent.installEventFilter(self)
         self.reposition()
+
+    def _translated_hit_name(self, name):
+        return ' / '.join(_translated_cube_word(self._translate, word) for word in name.split(' / ')) if name else ''
+
+    def set_language(self, translate):
+        self._translate = translate
+        self._face_words = tuple(_translated_cube_word(translate, name) for name in FACE_WORDS)
+        self.setAccessibleName(translate('Navigation cube'))
+        for button in self.face_controls:
+            label = translate(button.source_label)
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+        self.set_home_label(self._home_mode)
+        self.setToolTip(self._translated_hit_name(self._hover_name))
+        self.update()
 
     def set_modeling_orientation(self, orientation):
         if orientation != self.modeling_orientation:
@@ -404,7 +439,7 @@ class NavigationCube(QtWidgets.QFrame):
         direction = from_world(np.round(self._camera.GetDirectionOfProjection(), 12), mode, front)
         up = from_world(np.round(self._camera.GetViewUp(), 12), mode, front)
         hovered = from_world(self.hovered, mode, front) if self.hovered is not None else None
-        return self.scene.render(size, direction, up, dark, hovered)
+        return self.scene.render(size, direction, up, dark, hovered, self._face_words)
 
     def _target_at(self, point):
         if not QtCore.QRectF(self.canvas).contains(point):
@@ -448,7 +483,9 @@ class NavigationCube(QtWidgets.QFrame):
         event.accept()
 
     def set_home_label(self, mode=None):
-        label = 'Home · Isometric view' if mode is None else f'Home · {mode}'
+        self._home_mode = mode
+        label = (self._translate('Home · Isometric view') if mode is None
+                 else self._translate('Home · {view}').format(view=self._translate(mode)))
         self.home.setToolTip(label)
         self.home.setAccessibleName(label)
 
@@ -473,7 +510,8 @@ class NavigationCube(QtWidgets.QFrame):
 
     def _hover(self, hit, name):
         self.hovered = hit
-        self.setToolTip(name)
+        self._hover_name = name
+        self.setToolTip(self._translated_hit_name(name))
         if hit is None:
             self.unsetCursor()
         else:

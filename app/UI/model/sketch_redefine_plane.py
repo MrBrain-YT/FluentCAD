@@ -1,5 +1,6 @@
 """Move a native sketch to an earlier datum while preserving local coordinates."""
 from dataclasses import dataclass, replace
+import json
 import math
 
 import build123d as cad
@@ -99,6 +100,8 @@ class SketchRedefinition:
     owned_consumer_bodies: tuple[tuple[str, int], ...] = ()
     fixed_live_curves: tuple = ()
     fixed_pipes: tuple = ()
+    fixed_live_points: tuple = ()
+    fixed_detached_points: tuple = ()
 
 
 class SketchFrameChange:
@@ -122,15 +125,118 @@ class SketchFrameChange:
         return shape.translate(self.shift) if self.parallel else shape.moved(self.location)
 
 
+def _live_stationary_point(link):
+    from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
+
+    return (link.get('operation') == 'project_surface'
+            and link.get('direction_mode') in TILTED_CONE_CORNER_POINT_MODES
+            and {'id', 'curve', 'target_face'} <= link.keys())
+
+
+def _live_stationary_single_curve(mode):
+    from UI.model.sketch_tilted_ellipse_cone import (
+        TILTED_ELLIPSE_CONE_INTERIOR_MODES, TILTED_ELLIPSE_CONE_SECTOR_CLOSEST,
+        TILTED_ELLIPSE_CONE_RIM_MODES, TILTED_ELLIPSE_CONE_SECTOR_START_RIM,
+        TILTED_ELLIPSE_CONE_SECTOR_END_RIM, TILTED_ELLIPSE_CONE_SINGLE_SIDE_MODES,
+        TILTED_CLOSED_ELLIPSE_CONE_CLOSEST, TILTED_CLOSED_ELLIPSE_CONE_START_RIM, TILTED_CLOSED_ELLIPSE_CONE_END_RIM,
+    )
+    from UI.model.sketch_tilted_ellipse_cylinder import (
+        TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, TILTED_ELLIPSE_SINGLE_RIM_MODES,
+    )
+
+    if mode in (*TILTED_ELLIPSE_CONE_INTERIOR_MODES, TILTED_ELLIPSE_CONE_SECTOR_CLOSEST):
+        return cad.GeomType.BSPLINE, 'curve', mode == TILTED_CLOSED_ELLIPSE_CONE_CLOSEST
+    if mode in (*TILTED_ELLIPSE_CONE_RIM_MODES, TILTED_ELLIPSE_CONE_SECTOR_START_RIM,
+                TILTED_ELLIPSE_CONE_SECTOR_END_RIM):
+        return cad.GeomType.CIRCLE, 'curve', mode in (TILTED_CLOSED_ELLIPSE_CONE_START_RIM, TILTED_CLOSED_ELLIPSE_CONE_END_RIM)
+    if mode in TILTED_ELLIPSE_CONE_SINGLE_SIDE_MODES:
+        return cad.GeomType.LINE, 'curve', False
+    if mode == TILTED_ELLIPSE_CYLINDER_CLOSEST:
+        return cad.GeomType.ELLIPSE, 'line', None
+    if mode == TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST:
+        return cad.GeomType.ELLIPSE, 'line', False
+    if mode in TILTED_ELLIPSE_SINGLE_RIM_MODES:
+        return cad.GeomType.CIRCLE, 'arc', None
+    return None
+
+
+def _live_stationary_brep_include(link):
+    """Only one exact B-rep edge rebound by its own stable source recipe."""
+    reference = link.get('reference')
+    fallback = link.get('fallback')
+    return (link.get('operation') == 'include' and link.get('kind') == 'edge'
+            and isinstance(reference, dict) and reference.get('version') == 3
+            and reference.get('kind') == 'edge' and reference.get('feature_id') == link.get('source_id')
+            and isinstance(reference.get('body_id'), str) and bool(reference['body_id'])
+            and isinstance(fallback, dict) and fallback.get('space') == 'model'
+            and isinstance(fallback.get('edges'), list) and len(fallback['edges']) == 1
+            and fallback.get('points') == [])
+
+
+def _live_stationary_named_include(link):
+    """Only an unambiguous native sketch entity, not a derived or anonymous source."""
+    if (link.get('operation') != 'include' or link.get('kind') != 'sketch_curve'
+            or 'curve_reference' in link or not isinstance(link.get('curve'), str)):
+        return False
+    try:
+        recipe = json.loads(link['curve'])
+    except (TypeError, ValueError):
+        return False
+    if (not isinstance(recipe, list) or not 2 <= len(recipe) <= 3
+            or not isinstance(recipe[0], str) or recipe[0] not in _NATIVE_TYPES
+            or not isinstance(recipe[1], list) or not 1 <= len(recipe[1]) <= 128
+            or any(not isinstance(name, str) or not name for name in recipe[1])):
+        return False
+    if recipe[0] != 'line' and (len(recipe) != 3 or type(recipe[2]) is not int or recipe[2] < 0):
+        return False
+    if recipe[0] == 'line' and (len(recipe) != 2 or len(recipe[1]) != 2):
+        return False
+    fallback = link.get('fallback')
+    return (isinstance(fallback, dict) and fallback.get('space') == 'model'
+            and isinstance(fallback.get('edges'), list) and len(fallback['edges']) == 1
+            and fallback.get('points') == [])
+
+
+def _qualify_live_named_include_sources(graph, receiver):
+    from UI.model.component_sketch_scope import read_sketch_scope
+
+    for link in receiver.parameters.get('links', ()):
+        if not _live_stationary_named_include(link):
+            continue
+        if link['id'] in graph.link_issues.get(receiver.id, {}):
+            raise ValueError('Resolve the lost projections before redefining the sketch plane.')
+        source = graph.feature_step(link.get('source_id'))
+        if (source is None or source.kind != 'planar_sketch' or read_sketch_scope(source.parameters) is not None
+                or not graph.feature_precedes(source.id, receiver.id)):
+            raise ValueError('This included curve needs an earlier, independent native sketch source.')
+        result = graph.results.get(source.id)
+        curves = getattr(result, 'projectable_curves', ())
+        if sum(name == link['curve'] for name, _ in curves) != 1:
+            raise ValueError('Restore the original named included sketch curve before changing planes.')
+
+
 def _live_stationary_reference(link, *, allow_direct_native=False):
     from UI.model.exact_closed_conic_sketch_section import EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_CLOSED_CONIC_SKETCH_SECTION
+    from UI.model.exact_periodic_spline_line_section import (
+        EXACT_PERIODIC_SPLINE_LINE_SECTION, EXACT_PERIODIC_SPLINE_RAIL_SECTION,
+    )
     from UI.model.exact_spline_line_sketch_section import EXACT_SPLINE_LINE_RAIL_SECTION, EXACT_SPLINE_LINE_SKETCH_SECTION
     from UI.model.sketch_central_spline_sphere import CENTRAL_SPLINE_SPHERE_MODES, CENTRAL_SPLINE_SPHERE_SECTION_MODES
 
+    if link.get('operation') == 'include':
+        return allow_direct_native and (_live_stationary_brep_include(link) or _live_stationary_named_include(link))
     if link.get('operation') != 'project_surface':
         return False
     mode = link.get('direction_mode')
+    if mode in (EXACT_PERIODIC_SPLINE_LINE_SECTION, EXACT_PERIODIC_SPLINE_RAIL_SECTION):
+        # The two earlier sketches determine the curve and finite topology,
+        # independently of the receiving sketch plane.
+        return {'id', 'curve', 'target_sketch', 'section_topology'} <= link.keys()
     if allow_direct_native:
+        if _live_stationary_point(link):
+            return True
+        if _live_stationary_single_curve(mode) is not None:
+            return {'id', 'curve', 'target_face'} <= link.keys()
         from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES
         from UI.model.exact_spline_plane_section import EXACT_SPLINE_FACE_PAIR_MODES
         from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
@@ -169,12 +275,29 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
     )
 
 
+def _stationary_reprojection_names(link):
+    """Recognize only genuine finite model-space curves already supported by Redefine."""
+    if (link.get('operation') not in ('include','project_surface') or _live_stationary_point(link)
+            or not _live_stationary_reference(link,allow_direct_native=True)):
+        return frozenset()
+    fallback = link.get('fallback')
+    if (not isinstance(fallback,dict) or fallback.get('space')!='model' or fallback.get('points')!=[]
+            or not isinstance(edges := fallback.get('edges'),list) or not 1 <= len(edges) <= 16):
+        return frozenset()
+    prefix = f"{link['id']}:"
+    names = {row[0] for row in edges if isinstance(row,list) and len(row)==2 and isinstance(row[0],str)
+             and row[0].startswith(prefix)}
+    return frozenset(names) if len(names)==len(edges) else frozenset()
+
+
 def _requires_direct_datum(graph, sketch_id):
     step = graph.feature_step(sketch_id)
-    return step is not None and any(
-        _live_stationary_reference(link, allow_direct_native=True)
-        and not _live_stationary_reference(link) for link in step.parameters.get('links', ())
-    )
+    if step is None:
+        return False
+    return (any(_live_stationary_reference(link, allow_direct_native=True)
+                and not _live_stationary_reference(link) for link in step.parameters.get('links', ()))
+            or any(item['geometry'].get('space') == 'model' and item['geometry'].get('points')
+                   for item in step.parameters.get('detached_links', ())))
 
 
 def _stationary_live_section(link, sketch):
@@ -182,10 +305,41 @@ def _stationary_live_section(link, sketch):
     from UI.model.sketch_intersection_groups import verify_cached_section
     from UI.model.sketch_links import LinkedSketchGeometry
 
+    if _live_stationary_brep_include(link) or _live_stationary_named_include(link):
+        from UI.model.sketch_curve_identity import same_native_planar_curve
+        from UI.model.sketch_links import restore_sketch_geometry, validate_sketch_links
+
+        validate_sketch_links([link])
+        prefix = f"{link['id']}:"
+        actual = tuple((name, edge) for name, edge in sketch.spatial_edges if name.startswith(prefix))
+        original = restore_sketch_geometry(link['fallback'], sketch.plane, link['id'])
+        if (len(actual) != 1 or len(original.edges) != 1 or not original.spatial or original.points
+                or actual[0][0] != original.edges[0][0] or actual[0][0] not in sketch.off_plane_edge_names
+                or actual[0][1].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE,
+                                                  cad.GeomType.BEZIER, cad.GeomType.BSPLINE)
+                or not same_native_planar_curve(actual[0][1], original.edges[0][1], cad.Plane.XY)):
+            raise ValueError('Restore the original exact included model edge before changing the sketch plane.')
+        return dict(actual)
     validate_surface_projection(link)
     prefix = f"{link['id']}:"
     edges = tuple((name, edge) for name, edge in sketch.linked_edges if name.startswith(prefix))
     names = {name for name, _ in edges}
+    if (descriptor := _live_stationary_single_curve(link['direction_mode'])) is not None:
+        from UI.model.sketch_curve_identity import same_native_planar_curve
+        from UI.model.sketch_links import restore_sketch_geometry
+
+        kind, suffix, closed = descriptor
+        exact_name = prefix + suffix
+        if len(edges) != 1 or names != {exact_name} or exact_name not in sketch.off_plane_edge_names:
+            raise ValueError('The retained exact curve must stay outside the planar sketch profile.')
+        edge = edges[0][1]
+        saved = restore_sketch_geometry(link.get('fallback', {}), sketch.plane, link['id'])
+        if (edge.geom_type != kind or closed is not None and edge.is_closed != closed
+                or not saved.spatial or saved.points or len(saved.edges) != 1 or saved.edges[0][0] != exact_name
+                or edge.is_closed != saved.edges[0][1].is_closed
+                or not same_native_planar_curve(edge, saved.edges[0][1], cad.Plane.XY)):
+            raise ValueError('Restore the original exact reference curve before changing the sketch plane.')
+        return {exact_name: edge}
     if not names or not names <= sketch.reference_section_curves or names & sketch.unresolved_section_curves:
         raise ValueError('Restore the live spatial reference before changing the sketch plane.')
     # This verifies names, order, native types and seam closure on the
@@ -212,13 +366,16 @@ def _stationary_spatial_curves(params, sketch, *, allow_live=False, allow_direct
                 raise ValueError('A detached spatial curve does not have a unique identity.')
             expected.add(name)
         if saved['points'] or not saved['edges']:
+            if allow_direct_native and len(saved['points']) == 1 and not saved['edges']:
+                continue  # Separately proved by its independent model-space point record.
             raise ValueError('Redefine does not move spatial, included, or intersection reference points.')
     supported = {cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE,
                  cad.GeomType.BEZIER, cad.GeomType.BSPLINE}
     curves = {name: edge for name, edge in sketch.detached_edges if name in expected}
     live = {}
     for link in params.get('links', ()):
-        if not allow_live or not _live_stationary_reference(link, allow_direct_native=allow_direct_native):
+        if (not allow_live or _live_stationary_point(link)
+                or not _live_stationary_reference(link, allow_direct_native=allow_direct_native)):
             continue
         additions = _stationary_live_section(link, sketch)
         if additions.keys() & (expected | live.keys()):
@@ -229,6 +386,57 @@ def _stationary_spatial_curves(params, sketch, *, allow_live=False, allow_direct
             or any(curve.geom_type not in supported for curve in curves.values())):
         raise ValueError('Redefine does not move spatial, included, or intersection geometry with live links or planar profiles.')
     return curves, live
+
+
+def _stationary_corner_points(graph, step, sketch):
+    """Match saved model-space point records to rebuilt linked points in recipe order."""
+    from UI.model.project_to_surface import validate_surface_projection
+    from UI.model.sketch_links import restore_sketch_geometry
+
+    links = step.parameters.get('links', ())
+    if not any(map(_live_stationary_point, links)):
+        return {}
+    issues = graph.link_issues.get(step.id, {})
+    points, index = {}, 0
+    for link in links:
+        fallback = link.get('fallback', {})
+        count = len(fallback.get('points', ()))
+        if _live_stationary_point(link):
+            if (link['id'] in issues or count != 1 or index >= len(sketch.linked_points)
+                    or fallback.get('space') != 'model' or fallback.get('edges')):
+                raise ValueError('Restore the live conical corner point before changing the sketch plane.')
+            validate_surface_projection(link)
+            witness = restore_sketch_geometry(fallback, sketch.plane, link['id'])
+            if (witness.points[0]-sketch.linked_points[index]).length > _TOLERANCE:
+                raise ValueError('The linked conical corner point no longer matches its saved world position.')
+            points[index] = link['id']
+        index += count
+    if index != len(sketch.linked_points):
+        raise ValueError('Could not match each linked point to its original projection.')
+    return points
+
+
+def _stationary_detached_point_records(step, sketch):
+    """Distinguish model-space reference points from sketch-local copies of points."""
+    from UI.model.sketch_links import restore_sketch_geometry
+
+    records = step.parameters.get('detached_links', ())
+    frozen = {}
+    index = 0
+    for item in records:
+        saved = item['geometry']
+        count = len(saved['points'])
+        if saved.get('space') == 'model' and count:
+            if count != 1 or saved['edges'] or index >= len(sketch.detached_points):
+                raise ValueError('Redefine requires one exact detached world point per model-space record.')
+            point, = restore_sketch_geometry(saved, sketch.plane, item['id']).points
+            if (point-sketch.detached_points[index]).length > _TOLERANCE:
+                raise ValueError('The detached 3D reference point does not match its saved model coordinates.')
+            frozen[index] = item['id']
+        index += count
+    if frozen and index != len(sketch.detached_points):
+        raise ValueError('Could not match every detached point to its saved coordinate space.')
+    return frozen
 
 
 def _review_inline_spatial_curves(params, sketch):
@@ -272,6 +480,10 @@ def _named_sketch(graph, sketch_id, *, allow_direct_native=False):
             link, allow_direct_native=allow_direct_native) for link in linked):
         raise ValueError('Redefine does not move spatial, included, or intersection sketch geometry.')
     _stationary_spatial_curves(params, result, allow_live=True, allow_direct_native=allow_direct_native)
+    if allow_direct_native:
+        _qualify_live_named_include_sources(graph, step)
+        _stationary_corner_points(graph, step, result)
+        _stationary_detached_point_records(step, result)
     spatial = _review_inline_spatial_curves(params,result)
     if linked and graph.link_issues.get(sketch_id):
         raise ValueError('Resolve the lost projections before redefining the sketch plane.')
@@ -373,14 +585,112 @@ def _surface_support_frame(graph, identity):
     return resolve_planar_surface(ref, graph.results), ref
 
 
+def _root_patch_can_review_named_round_projection(graph, receiver, link):
+    """Match one independently authored closed conic, not an anonymous face or derived guide."""
+    from UI.model.component_sketch_scope import read_sketch_scope
+
+    if (link.get('kind') != 'sketch_curve' or link.get('operation') != 'project'
+            or set(link) != {'id', 'source_id', 'operation', 'kind', 'curve', 'fallback'}):
+        return False
+    source = graph.feature_step(link.get('source_id'))
+    if (source is None or source.kind != 'planar_sketch' or read_sketch_scope(source.parameters) is not None
+            or not graph.feature_precedes(source.id, receiver.id) or graph.link_issues.get(source.id)):
+        return False
+    key = link.get('curve')
+    if not isinstance(key, str):
+        return False
+    try:
+        recipe = json.loads(key)
+    except ValueError:
+        return False
+    if (not isinstance(recipe, list) or len(recipe) != 3 or recipe[0] not in ('circle', 'ellipse')
+            or not isinstance(recipe[1], list) or len(recipe[1]) != 1
+            or not isinstance(recipe[1][0], str) or type(recipe[2]) is not int or recipe[2] != 0):
+        return False
+    prior = graph.results.get(source.id)
+    curves = [edge for name, edge in getattr(prior, 'projectable_curves', ()) if name == key]
+    if len(curves) != 1 or not curves[0].is_closed or not curves[0].is_valid:
+        return False
+    kind = cad.GeomType.CIRCLE if recipe[0] == 'circle' else cad.GeomType.ELLIPSE
+    if curves[0].geom_type != kind:
+        return False
+    saved = link.get('fallback')
+    if (not isinstance(saved, dict) or saved.get('space', 'sketch') != 'sketch'
+            or saved.get('points') != [] or saved.get('endpoint_anchors')
+            or not isinstance(edges := saved.get('edges'), list) or len(edges) != 1):
+        return False
+    expected = f"{link['id']}:link"
+    receiving = graph.results.get(receiver.id)
+    built = [edge for name, edge in getattr(receiving, 'linked_edges', ()) if name == expected]
+    return (len(edges[0]) == 2 and edges[0][0] == expected
+            and len(built) == 1 and built[0].is_closed and built[0].is_valid
+            and built[0].geom_type in (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE))
+
+
+def _permits_earlier_patch_with_model_edges(graph, sketch_id):
+    """Retain bounded exact Include edges, optionally reviewing up to three exact planar shadows."""
+    from UI.model.component_sketch_scope import read_sketch_scope
+
+    step = graph.feature_step(sketch_id)
+    if step is None or step.kind != 'planar_sketch' or read_sketch_scope(step.parameters) is not None:
+        return False
+    links = step.parameters.get('links', ())
+    if (not 1 <= len(links) <= 16
+            or any(item['geometry'].get('space') == 'model' and item['geometry'].get('points')
+                   for item in step.parameters.get('detached_links', ()))):
+        return False
+    includes = [link for link in links if (_live_stationary_brep_include(link)
+                                          or _live_stationary_named_include(link))]
+    if not includes:
+        return False
+    if len(includes) == len(links):
+        return True
+    projections = [link for link in links if link.get('operation') == 'project']
+    return (1 <= len(projections) <= 3 and len(includes) + len(projections) == len(links)
+            and all(_root_patch_can_review_named_round_projection(graph, step, link) for link in projections)
+            and len({(link['source_id'], link['curve']) for link in projections}) == len(projections))
+
+
+def _independent_root_patch(graph, steps, surface):
+    from UI.model.component_datum_scope import read_datum_scope
+    from UI.model.component_sketch_scope import read_sketch_scope
+    from UI.model.surface_body import PATCH_KIND
+
+    if (surface.kind != PATCH_KIND or surface.suppressed or set(surface.parameters) != {'profile_key'}
+            or not isinstance(surface.parameters['profile_key'], str) or surface.input_id is None):
+        return False
+    earlier = {step.id: step for step in steps}
+    outline = earlier.get(surface.input_id)
+    if (outline is None or outline.kind != 'planar_sketch'
+            or feature_dependencies(surface) != {outline.id}):
+        return False
+    pending, reviewed = [outline.id], set()
+    while pending:
+        identity = pending.pop()
+        if identity in reviewed:
+            continue
+        step = earlier.get(identity)
+        if (step is None or step.suppressed or identity not in graph.results or graph.link_issues.get(identity)
+                or step.kind.startswith(('component_', 'joint_'))
+                or step.kind == 'planar_sketch' and read_sketch_scope(step.parameters) is not None
+                or step.kind in ('datum_plane', 'datum_axis', 'datum_point')
+                and read_datum_scope(step.parameters) is not None):
+            return False
+        reviewed.add(identity)
+        pending.extend(feature_dependencies(step) - reviewed)
+    return True
+
+
 def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow_reorient=False, allow_coplanar=False):
-    if _requires_direct_datum(graph, sketch_id):
+    include_edges = _permits_earlier_patch_with_model_edges(graph, sketch_id)
+    if _requires_direct_datum(graph, sketch_id) and not include_edges:
         return ()
-    steps, position, _, old = _named_sketch(graph, sketch_id)
+    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=include_edges)
     visible = set(visible_ids)
     choices = []
     for order, source in enumerate(steps[:position], 1):
-        if source.id not in visible:
+        if source.id not in visible or include_edges and not _independent_root_patch(
+                graph, steps[:order-1], source):
             continue
         frame, _ = _surface_support_frame(graph, source.id)
         if frame is not None and (change := _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)):
@@ -393,10 +703,13 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
                                       support_name='Sketch surface support'):
     from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
 
-    steps, position, _, old = _named_sketch(graph, sketch_id)
+    include_edges = _permits_earlier_patch_with_model_edges(graph, sketch_id)
+    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=include_edges)
     source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
     if source is None:
         raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
+    if include_edges and not _independent_root_patch(graph, steps[:source[0]-1], source[1]):
+        raise ValueError('Choose an earlier independent planar Patch for the included model edges.')
     frame, reference = _surface_support_frame(graph, surface_id)
     if frame is None:
         raise ValueError('The selected sketch support must be a nondegenerate planar surface.')
@@ -407,7 +720,7 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
     staged = _stage_support(graph, position, datum, frame)
     plan = redefine_sketch_plane(staged, sketch_id, datum.id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
-                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=False)
+                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=include_edges)
     order, step = source
     direct_extrusions = tuple(item.id for item in steps if item.kind == 'extrude' and item.input_id == sketch_id
                               and item.name in plan.extrusions and item.id in graph.results
@@ -843,7 +1156,7 @@ def _require_local_pipe(graph, sketch_id, step):
 def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live):
     from UI.model.sketch_pipe import (
         FIXED_SECTION_PIPE_AXIS, FIXED_SECTION_PIPE_OPTIONS, NATIVE_SPLINE_PIPE_KINDS, NATIVE_SPLINE_PIPE_OPTIONS,
-        native_spline_pipe_mode, section_pipe_paths,
+        native_spline_pipe_marker, native_spline_pipe_mode, section_pipe_paths,
     )
 
     if not fixed_live or step.input_id != sketch_id or step.id not in graph.results:
@@ -863,7 +1176,8 @@ def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live):
         if params.get('path') != [list(ref) for ref in branch]:
             continue
         kinds = {eligible[ref].geom_type for ref in branch}
-        if spline_mode and len(branch) == 1 and kinds == {NATIVE_SPLINE_PIPE_KINDS[spline_mode]}:
+        if (spline_mode and len(branch) == 1 and kinds == {NATIVE_SPLINE_PIPE_KINDS[spline_mode]}
+                and native_spline_pipe_marker(eligible[branch[0]]) == spline_mode):
             # Certified native spline sweeps already use a world frame.
             return step
         if not spline_mode and kinds == {cad.GeomType.LINE} and FIXED_SECTION_PIPE_AXIS not in params:
@@ -1063,13 +1377,16 @@ def _match_profiles(before, after):
     return ((face, profiles[key]) for key, face in zip(old_keys, before.profiles))
 
 
-def _same_local_sketch(old, new, transform, fixed, *, fixed_live=(), reprojecting=False,
-                       moved_points=frozenset(), moved_guides=frozenset()):
+def _same_local_sketch(old, new, transform, fixed, *, fixed_live=(), fixed_live_points=(),
+                       fixed_detached_points=(), reprojecting=False, moved_points=frozenset(), moved_guides=frozenset()):
     from UI.model.sketch_curve_identity import same_native_planar_curve
 
     stationary = {name: edge for name, edge in new.spatial_edges}
     live_names = frozenset(fixed_live)
-    if (stationary.keys() != fixed.keys() or not live_names <= new.reference_section_curves
+    grouped = live_names & old.reference_section_curves
+    single = live_names - grouped
+    if (stationary.keys() != fixed.keys() or not grouped <= new.reference_section_curves
+            or not single <= old.off_plane_edge_names or not single <= new.off_plane_edge_names
             or live_names & new.unresolved_section_curves or any(
                 not same_native_planar_curve(edge, stationary[name], cad.Plane.XY) for name, edge in fixed.items())):
         return False
@@ -1096,12 +1413,18 @@ def _same_local_sketch(old, new, transform, fixed, *, fixed_live=(), reprojectin
         if not _same_curves(original, moved, transform):
             return False
     for group in ('linked_points', 'detached_points'):
-        if reprojecting and group == 'linked_points':
+        if reprojecting and group == 'linked_points' and not fixed_live_points:
             continue
         before, after = getattr(old, group), getattr(new, group)
-        if len(before) != len(after) or any((transform.point(point) - moved).length > _TOLERANCE
-                                            for point, moved in zip(before, after)):
+        if len(before) != len(after):
             return False
+        for index, (point, changed) in enumerate(zip(before, after, strict=True)):
+            stationary = index in (fixed_live_points if group == 'linked_points' else fixed_detached_points)
+            if reprojecting and group == 'linked_points' and not stationary:
+                continue
+            expected = point if stationary else transform.point(point)
+            if (expected-changed).length > _TOLERANCE:
+                return False
     before, after = old.inline_spatial_points, new.inline_spatial_points
     if len(before) != len(after) or any((transform.point(cad.Vector(a))-cad.Vector(b)).length > _TOLERANCE
                                        for a,b in zip(before,after,strict=True)):
@@ -1124,7 +1447,8 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                           allow_placements=False, allow_coplanar=False, component_occurrence=None,
                           _direct_earlier_datum=True):
     from UI.model.sketch_plane_reprojection import (
-        review_live_reprojection, review_projected_origin_guides, review_resized_extrusion,
+        prepared_exact_conic_transition_parameters, review_live_reprojection, review_projected_origin_guides,
+        review_resized_extrusion,
     )
     from UI.model.sketch_reprojected_moves import review_placement
     from UI.model.sketch_local_boolean import review_local_boolean
@@ -1150,9 +1474,14 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
     original = graph.results[sketch_id]
     fixed, fixed_live = _stationary_spatial_curves(sketch.parameters, original, allow_live=scope is None,
                                                   allow_direct_native=_direct_earlier_datum)
+    fixed_points = (_stationary_corner_points(graph, sketch, original)
+                    if scope is None and _direct_earlier_datum else {})
+    detached_points = (_stationary_detached_point_records(sketch, original)
+                       if scope is None and _direct_earlier_datum else {})
     spatial = _review_inline_spatial_curves(sketch.parameters,original)
     target = graph.results[plane_id]
-    for edge in fixed.values():
+    single_native = {name: edge for name, edge in fixed_live.items() if name not in original.reference_section_curves}
+    for edge in (*fixed.values(), *single_native.values()):
         bounds = target.to_local_coords(edge).bounding_box()
         if max(abs(bounds.min.Z), abs(bounds.max.Z)) <= 1.e-6:
             raise ValueError('The new plane would turn a fixed 3D curve into a planar profile boundary.')
@@ -1165,14 +1494,22 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
     else:
         extrusions, rigid, booleans, fixed_pipes = _dependent_bodies(steps, graph, sketch_id,
             allow_moves=allow_placements or allow_reproject and bool(sketch.parameters.get('links')),
-            allow_rigid_moves=allow_placements, fixed_live=fixed_live if _direct_earlier_datum else ())
+            allow_rigid_moves=allow_placements,
+            fixed_live={name: edge for name, edge in fixed_live.items() if name in original.reference_section_curves}
+            if _direct_earlier_datum else ())
+    prepared, conic_transition_review = sketch.parameters, False
+    if allow_reproject and _direct_earlier_datum and scope is None and not (fixed_points or detached_points):
+        prepared, conic_transition_review = prepared_exact_conic_transition_parameters(sketch.parameters, original)
     if any(step != reviewed for step, reviewed in fixed_pipes):
         replacements = {step.id: reviewed for step, reviewed in fixed_pipes if step != reviewed}
-        replacements[sketch_id] = replace(sketch, input_id=plane_id)
+        replacements[sketch_id] = replace(sketch, input_id=plane_id, parameters=prepared)
         candidate = graph.replacing_many(replacements)
     else:
         candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
-        candidate.edit(sketch_id, input_id=plane_id)
+        if conic_transition_review:
+            candidate.edit(sketch_id, input_id=plane_id, parameters=prepared)
+        else:
+            candidate.edit(sketch_id, input_id=plane_id)
     if (graph.latest_solid_id != candidate.latest_solid_id or candidate.blocked.keys() - graph.blocked.keys()
             or candidate.link_issues != graph.link_issues):
         raise ValueError('Changing the sketch plane would break another model dependency.')
@@ -1185,15 +1522,38 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                 or component_projection(candidate) != component_projection(graph)
                 or read_sketch_scope(candidate.feature_step(sketch_id).parameters) != scope):
             raise ValueError('Changing this sketch plane would alter component ownership or unrelated solids.')
-    if fixed_live and candidate.feature_step(sketch_id).parameters.get('links') != sketch.parameters.get('links'):
-        raise ValueError('The live spatial reference recipe changed during sketch plane review.')
+    original_links = sketch.parameters.get('links', ())
+    candidate_step = candidate.feature_step(sketch_id)
+    candidate_links = candidate_step.parameters.get('links', ())
+    # If and only if every fixed live curve is a previously certified
+    # model-space curve, the explicit reprojection review may change the
+    # fallback of the separate planar Project records.
+    certified_spatial_links = {link['id']: names for link in original_links
+                               if (names := _stationary_reprojection_names(link)) and names <= fixed_live.keys()}
+    certified_names = frozenset(name for names in certified_spatial_links.values() for name in names)
+    mixed_ids = (frozenset(certified_spatial_links) if allow_reproject and not fixed_points and not detached_points
+                 and certified_spatial_links and certified_names == frozenset(fixed_live) else frozenset())
+    if (fixed_live or fixed_points) and candidate_links != original_links:
+        if not mixed_ids or len(original_links) != len(candidate_links):
+            raise ValueError('The live spatial reference recipe changed during sketch plane review.')
+        for previous, current in zip(original_links, candidate_links, strict=True):
+            if previous['id'] in mixed_ids or previous.get('operation') != 'project':
+                identical = current == previous
+            else:
+                identical = ({k:v for k,v in current.items() if k != 'fallback'}
+                             == {k:v for k,v in previous.items() if k != 'fallback'})
+            if not identical:
+                raise ValueError('The live spatial reference recipe changed during sketch plane review.')
     changed = candidate.results[sketch_id]
     transform = SketchFrameChange(source, changed.plane)
     review = None
     moved_guides = frozenset()
     stationary = {**fixed, **fixed_live}
-    strict = _same_local_sketch(original, changed, transform, stationary, fixed_live=fixed_live)
-    if not strict and allow_reproject and (original.linked_edges or original.linked_points):
+    if detached_points and candidate.feature_step(sketch_id).parameters.get('detached_links') != sketch.parameters.get('detached_links'):
+        raise ValueError('The detached model point record changed during sketch plane review.')
+    strict = _same_local_sketch(original, changed, transform, stationary, fixed_live=fixed_live,
+                                fixed_live_points=fixed_points, fixed_detached_points=detached_points)
+    if not strict and allow_reproject and not (fixed_points or detached_points) and (original.linked_edges or original.linked_points):
         if scope is not None:
             from UI.model.component_origin_redefine import review_component_origin_redefinition
 
@@ -1203,8 +1563,14 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
             if not _same_local_sketch(original, changed, transform, stationary, fixed_live=fixed_live, reprojecting=True,
                                       moved_points=moved_points, moved_guides=moved_guides):
                 raise ValueError('Reprojecting would change native sketch geometry, constraints, or profile identities.')
-            review = review_live_reprojection(original, changed, sketch, candidate.feature_step(sketch_id),
-                                              transform, _same_curves, _same_moved_geometry)
+            review = review_live_reprojection(original, changed, sketch, candidate_step,
+                                              transform, _same_curves, _same_moved_geometry,
+                                              fixed_spatial_ids=mixed_ids)
+    if conic_transition_review and strict:
+        # Even if the projected shape happens not to resize, an eligible
+        # bypass must still pass the independent projection identity review.
+        review_live_reprojection(original, changed, sketch, candidate_step, transform, _same_curves,
+                                 _same_moved_geometry, fixed_spatial_ids=mixed_ids)
     if (not strict and review is None) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
         if original.linked_edges or original.linked_points:
             raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
@@ -1287,5 +1653,6 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                               in_plane_shift=transform.in_plane_shift, reprojected_origin_guides=len(moved_guides),
                               local_booleans=tuple(boolean_reviews),
                               owned_consumer_bodies=tuple((witness.step.id, index) for index in witness.moving_slots) if witness else (),
-                              fixed_live_curves=tuple(fixed_live),
+                              fixed_live_curves=tuple(fixed_live), fixed_live_points=tuple(fixed_points.values()),
+                              fixed_detached_points=tuple(detached_points.values()),
                               fixed_pipes=tuple(step.name for step, _ in fixed_pipes))

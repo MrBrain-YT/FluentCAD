@@ -213,11 +213,17 @@ def _review_replacement(row, original, replacement, geometry, sketch):
         raise ValueError('The replacement must match the original projection type and identity.')
     from UI.model.sketch_exact_orthographic import EXACT_ORTHOGRAPHIC_CONIC, ORTHOGRAPHIC_CONIC_SHADOW
 
-    from UI.model.sketch_spline_orthographic import EXACT_ORTHOGRAPHIC_SPLINE
+    from UI.model.sketch_spline_orthographic import (
+        EXACT_ORTHOGRAPHIC_PERIODIC, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, EXACT_ORTHOGRAPHIC_SPLINE,
+    )
 
     if any(replacement.get(mode) != original.get(mode)
-           for mode in (EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE, ORTHOGRAPHIC_CONIC_SHADOW)):
+           for mode in (EXACT_ORTHOGRAPHIC_CONIC, EXACT_ORTHOGRAPHIC_SPLINE,
+                        EXACT_ORTHOGRAPHIC_PERIODIC, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, ORTHOGRAPHIC_CONIC_SHADOW)):
         raise ValueError('Relink must keep the original orthographic projection mode.')
+    from UI.model.sketch_brep_blend_endpoints import BREP_BLEND_ENDS
+    if (BREP_BLEND_ENDS in replacement) != (BREP_BLEND_ENDS in original):
+        raise ValueError('Relink must keep the original identifiable model endpoints.')
     last = restore_sketch_geometry(original['fallback'], sketch.plane, row.identifier)
     if (len(last.points) != len(geometry.points) or last.spatial != geometry.spatial
             or sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in last.edges) !=

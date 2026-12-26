@@ -13,6 +13,7 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 import pyvista as pv
 
 from UI.main.content import LayoutManager
+from UI.main.document_tabs import Document, Documents
 from UI.main.model_browser import ModelBrowser
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
@@ -68,6 +69,108 @@ class ShellLanguageControlsTest(unittest.TestCase):
             dialog = PreferencesDialog(ui)
         self.addCleanup(dialog.close)
         return dialog
+
+    def test_pre_attachment_startup_translates_sketch_and_browser_chrome(self):
+        ui = self.owner()
+        central = ui.central_widget = QtWidgets.QWidget()
+        self.addCleanup(central.close)
+        layout = QtWidgets.QVBoxLayout(central)
+        ui.action_manager = ActionManager(None)
+        ui.tool_tabs.setParent(central)
+        layout.addWidget(ui.tool_tabs)
+        finish = ui.create_finish_sketch_button()
+        ui.tool_tabs.setCornerWidget(finish, QtCore.Qt.TopRightCorner)
+        construction = QtWidgets.QCheckBox('Construction', ui.tool_tabs_widgets['sketch'])
+        construction.setToolTip('New sketch geometry is a reference and will not create profiles')
+        from UI.main.model_browser import ModelBrowserPanel
+        panel = ModelBrowserPanel(central)
+        ui.model_browser = panel.tree
+        layout.addWidget(panel)
+        view = 'Fixture named Finish Sketch'
+        ui.model_browser.set_document_name(view, '/fixtures/not-a-user-file.fcad')
+
+        self.assertFalse(ui.window.isAncestorOf(central))
+        ui.shell_language.configure('Russian', True)
+        self.assertEqual(finish.text(), 'Завершить эскиз')
+        self.assertEqual(finish.accessibleName(), 'Завершить эскиз')
+        self.assertIn('замкнутые профили', finish.toolTip())
+        self.assertEqual(construction.text(), 'Вспомогательная геометрия')
+        self.assertIn('не образует профили', construction.toolTip())
+        self.assertEqual(panel.title.text(), 'Дерево проекта')
+        self.assertEqual(panel.search.placeholderText(), 'Поиск в проекте')
+        self.assertEqual(ui.model_browser.document.text(0), view)
+        self.assertEqual(ui.model_browser.document.toolTip(0), '/fixtures/not-a-user-file.fcad')
+
+        ui.window.setCentralWidget(central)
+        ui.shell_language.configure('English', True)
+        self.assertEqual(finish.text(), 'Finish Sketch')
+        self.assertEqual(finish.accessibleName(), 'Finish Sketch')
+        self.assertEqual(finish.toolTip(), 'Finish the current sketch and find its profiles')
+        self.assertEqual(construction.text(), 'Construction')
+        self.assertEqual(panel.title.text(), 'Browser')
+        self.assertEqual(panel.search.placeholderText(), 'Find in project')
+        ui.shell_language.configure('Russian', True)
+        self.assertEqual(finish.property('shellOriginal'), 'Finish Sketch')
+        self.assertEqual(finish.text(), 'Завершить эскиз')
+
+    def test_document_tabs_translate_only_generated_names_without_switching_or_rewriting(self):
+        ui = self.owner()
+        outer = QtWidgets.QTabBar(ui.window)
+        documents = Documents.__new__(Documents)
+        documents.owner, documents.tabs = ui, outer
+        ui.documents = documents
+        blank = Document()
+        edited = Document(dirty=True, state={'unique': 'draft'})
+        saved = Document(path='/fixtures/Untitled.fcad', title='Untitled')
+        restored = Document(title='Untitled', dirty=True, default_title=False, state={'recovery': ('backup', None)})
+        documents.documents = [blank, edited, saved, restored]
+        documents.index = 2
+        for doc in documents.documents:
+            index = outer.addTab(doc.title)
+            outer.setTabData(index, doc)
+        outer.setCurrentIndex(2)
+        original = [(doc.path, doc.title, doc.state, doc.dirty) for doc in documents.documents]
+        switched = []
+        outer.currentChanged.connect(switched.append)
+
+        ui.shell_language.configure('Russian', True)
+        self.assertEqual([outer.tabText(i) for i in range(4)],
+                         ['Без имени', 'Без имени *', 'Untitled', 'Untitled *'])
+        self.assertEqual(outer.tabToolTip(0), 'Без имени')
+        self.assertEqual(outer.tabToolTip(2), '/fixtures/Untitled.fcad')
+        self.assertEqual([outer.tabData(i) for i in range(4)], documents.documents)
+        self.assertEqual(outer.currentIndex(), 2)
+        self.assertEqual(switched, [])
+        self.assertEqual([(doc.path, doc.title, doc.state, doc.dirty) for doc in documents.documents], original)
+
+        ui.shell_language.configure('English', True)
+        self.assertEqual([outer.tabText(i) for i in range(4)],
+                         ['Untitled', 'Untitled *', 'Untitled', 'Untitled *'])
+        self.assertEqual(switched, [])
+        self.assertEqual(documents.current.path, '/fixtures/Untitled.fcad')
+
+    def test_project_header_keeps_literal_saved_filename_that_matches_localization_key(self):
+        ui = self.owner()
+        ui.document_label = QtWidgets.QLabel(ui.window)
+        ui.document_label.setMaximumWidth(360)
+        ui.document_label.setProperty('shellLiteralText', True)
+        ui.set_document_path('/fixtures/Construction.fcad')
+        self.assertEqual(ui.document_label.text(), 'Construction')
+        ui.shell_language.configure('Russian', True)
+        self.assertEqual(ui.document_path, '/fixtures/Construction.fcad')
+        self.assertEqual(ui.document_label.text(), 'Construction')
+        self.assertEqual(ui.document_label.toolTip(), '/fixtures/Construction.fcad')
+        self.assertEqual(ui.model_browser.document.text(0), 'Construction')
+        ui.set_document_path(None)
+        self.assertEqual(ui.document_label.text(), 'Модель без имени')
+        self.assertEqual(ui.document_label.toolTip(), 'Модель без имени')
+        ui.shell_language.configure('English', True)
+        self.assertEqual(ui.document_label.text(), 'Untitled model')
+        ui.set_document_path('/fixtures/Untitled model.fcad')
+        ui.shell_language.configure('Russian', True)
+        self.assertEqual(ui.document_label.text(), 'Untitled model')
+        self.assertEqual(ui.model_browser.document.text(0), 'Untitled model')
+        self.assertEqual(ui.document_label.toolTip(), '/fixtures/Untitled model.fcad')
 
     def test_shortcut_preferences_focus_exact_command_and_keep_conflict_guard(self):
         ui = self.owner()

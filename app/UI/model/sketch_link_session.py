@@ -169,19 +169,28 @@ class SketchLinkSession:
             else:
                 from UI.model.sketch_exact_orthographic import EXACT_ORTHOGRAPHIC_CONIC, ORTHOGRAPHIC_CONIC_SHADOW
 
-                from UI.model.sketch_spline_orthographic import EXACT_ORTHOGRAPHIC_SPLINE
+                from UI.model.sketch_spline_orthographic import (
+                    EXACT_ORTHOGRAPHIC_PERIODIC, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN, EXACT_ORTHOGRAPHIC_SPLINE,
+                )
 
-                exact_conic = exact_spline = conic_shadow = None
+                from UI.model.sketch_brep_blend_endpoints import BREP_BLEND_ENDS
+
+                exact_conic = exact_spline = conic_shadow = exact_periodic = periodic_span = None
+                end_witness = 'auto'
                 if self.repair_lost:
                     feature = graph.feature_step(manager.history_edit_id)
                     original = next(link for link in feature.parameters['links'] if link['id'] == self.replace_id)
                     exact_conic = original.get(EXACT_ORTHOGRAPHIC_CONIC) is True
                     exact_spline = original.get(EXACT_ORTHOGRAPHIC_SPLINE) is True
                     conic_shadow = original.get(ORTHOGRAPHIC_CONIC_SHADOW) is True
+                    exact_periodic = original.get(EXACT_ORTHOGRAPHIC_PERIODIC) is True
+                    periodic_span = original.get(EXACT_ORTHOGRAPHIC_PERIODIC_SPAN) is True
+                    end_witness = BREP_BLEND_ENDS in original
                 results = [make_sketch_link(self.command, self.kind, self.source_id, self.shape, index,
                                             graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id,
                                             exact_conic=exact_conic, exact_spline=exact_spline,
-                                            conic_shadow=conic_shadow)
+                                            conic_shadow=conic_shadow, exact_periodic=exact_periodic, periodic_span=periodic_span,
+                                            end_witness=end_witness)
                            for index in indices]
             self.links = [link for link, _ in results]
             self.projected_geometry = tuple(geometry for _, geometry in results)

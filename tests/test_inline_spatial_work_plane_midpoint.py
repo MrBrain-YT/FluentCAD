@@ -1,13 +1,16 @@
 """A native edge midpoint can pin the next plane without setting orientation."""
 from dataclasses import replace
+from math import cos, hypot, sin
 from unittest import TestCase
 
 import build123d as cad
 import numpy as np
+from scipy.integrate import quad
+from scipy.optimize import brentq
 
 import test_inline_spatial_work_grid as fixture
 from UI.main.spatial_face_orientation import (
-    SpatialEdgeMidpointReference, stock_before_sketch, unique_reference_edge,
+    SpatialEdgeMidpointReference, exact_work_edge_midpoint, stock_before_sketch, unique_reference_edge,
 )
 
 
@@ -46,6 +49,58 @@ class ScreenMidpointChoiceTest(TestCase):
         self.assertIsNone(unique_reference_edge(circle, (0., 17.8), lambda p: (*p[:2], .5), midpoint=True))
 
 
+def native_arc(*, circle=False, at=(5., 2., 4.)):
+    plane = cad.Plane(origin=at)
+    if circle:
+        return cad.Edge.make_circle(7., plane=plane, start_angle=12., end_angle=113.)
+    return cad.Edge.make_ellipse(11., 4., plane=plane, start_angle=12., end_angle=113.)
+
+
+def work_face(edge):
+    closing = cad.Edge.make_line(edge.position_at(1.), edge.position_at(0.))
+    return cad.Face(cad.Wire((edge, closing)))
+
+
+class CurvedMidpointTest(TestCase):
+    def test_native_ellipse_midpoint_is_half_arc_length_not_mid_angle_or_chord(self):
+        arc = native_arc()
+        curve = arc.geom_adaptor()
+        begin, end = curve.FirstParameter(), curve.LastParameter()
+        speed = lambda t: hypot(11.*sin(t), 4.*cos(t))
+        total = quad(speed, begin, end, epsabs=1.e-11)[0]
+        closest = brentq(lambda t: quad(speed, begin, t, epsabs=1.e-11)[0]-total/2., begin, end)
+        expected = cad.Vector(curve.Value(closest).Coord())
+        midpoint = exact_work_edge_midpoint(arc)
+        self.assertLess((midpoint-expected).length, 2.e-8)
+        self.assertGreater((midpoint-cad.Vector(curve.Value((begin+end)/2.).Coord())).length, .25)
+        self.assertGreater((midpoint-(arc.position_at(0.)+arc.position_at(1.))*.5).length, .25)
+        pose = cad.Pos(-8., 7., -18.) * cad.Rot(23., -12., 32.)
+        carried = cad.Vertex(*expected).moved(pose).center()
+        self.assertLess((exact_work_edge_midpoint(arc.reversed().moved(pose))-carried).length, 2.e-8)
+
+    def test_projected_arc_center_is_pickable_but_arc_ends_and_curve_as_axis_are_not(self):
+        for circular in (True, False):
+            with self.subTest(circle=circular):
+                arc = native_arc(circle=circular)
+                face = work_face(arc)
+                arc = next(edge for edge in face.edges() if edge.geom_type != cad.GeomType.LINE)
+                for ratio in (1., 1.5, 2.):
+                    def project(world):
+                        x, y = world[:2]
+                        factor = 12.*ratio/(1.+x*.013)
+                        return x*factor, y*factor, .6
+
+                    wanted = project(tuple(exact_work_edge_midpoint(arc)))[:2]
+                    hit = unique_reference_edge(face, wanted, project, ratio=ratio, midpoint=True)
+                    self.assertIsNotNone(hit)
+                    self.assertTrue(hit.is_same(arc))
+                    self.assertIsNone(unique_reference_edge(face, wanted, project, ratio=ratio))
+                    end = project(tuple(arc.position_at(1.)))[:2]
+                    self.assertIsNone(unique_reference_edge(face, end, project, ratio=ratio, midpoint=True))
+        with self.assertRaisesRegex(ValueError, 'visible open'):
+            exact_work_edge_midpoint(cad.Edge.make_circle(7.))
+
+
 class WorkPlaneMidpointTest(TestCase):
     setUp = fixture.WorkGridTest.setUp
     grid_points = fixture.WorkGridTest.grid_points
@@ -81,6 +136,46 @@ class WorkPlaneMidpointTest(TestCase):
         self.assertTrue(ref.edge.is_same(edge))
         np.testing.assert_allclose(ref.resolve(self.session.owner), tuple(midpoint), atol=1.e-9)
         return ref, np.asarray(tuple(midpoint))
+
+    def test_real_arc_marker_pins_next_plane_without_adding_a_point_or_rotating_camera(self):
+        from test_round_face_modifications import _frozen
+        from UI.model.feature_graph import FeatureGraph
+
+        arc = native_arc()
+        stock = _frozen(cad.Solid.extrude(work_face(arc), (0., 0., 4.)))
+        old = self.manager.history_edit_graph
+        sketch = old.feature_step(self.manager.history_edit_id)
+        datum = old.feature_step(sketch.input_id)
+        graph = FeatureGraph([stock, datum, sketch])
+        self.manager.history_edit_graph = graph
+        self.manager.parametric_graph = graph
+        self.session.refresh()
+        self.session.plane.setCurrentText('XZ')
+        self.scene.camera_position = [(11., 6., 38.), (11., 6., 5.), (0., 1., 0.)]
+        self.scene.camera.parallel_scale = 16.
+        camera = tuple(self.scene.camera.position), tuple(self.scene.camera.focal_point)
+        original, u, v = self.verify_grid_coordinates()
+        top = next(face for face in graph.results[stock.id].faces() if face.normal_at().Z > .99999)
+        native = next(edge for edge in top.edges() if edge.geom_type == cad.GeomType.ELLIPSE)
+        witness = exact_work_edge_midpoint(native)
+        inward = (top.center()-witness).normalized()
+        self.session.pick_offset_midpoint.click()
+        self.fixture.point_event(witness + .12*inward)
+        self.session.hover()
+        marker = self.session.reference_picker.highlight
+        self.assertIsNotNone(marker)
+        np.testing.assert_allclose(marker.mapper.dataset.points[0], tuple(witness), atol=1.e-8)
+        self.assertTrue(self.session.click())
+        selected = self.session.work_plane_witness
+        self.assertTrue(selected.edge.is_same(native))
+        center, after_u, after_v = self.verify_grid_coordinates()
+        normal = np.cross(u, v)
+        self.assertGreater(abs(np.dot(np.array(tuple(witness))-original, normal)), 1.e-4)
+        self.assertAlmostEqual(float(np.dot(np.array(tuple(witness))-center, normal)), 0., places=9)
+        np.testing.assert_allclose((after_u, after_v), (u, v))
+        self.assertFalse(self.session.points)
+        self.assertEqual(self.manager.history_edit_graph.to_data(), graph.to_data())
+        self.assertEqual((tuple(self.scene.camera.position), tuple(self.scene.camera.focal_point)), camera)
 
     def test_midpoint_repositions_grid_without_replacing_reference_orientation(self):
         self.fixture.select_stock_top()

@@ -19,6 +19,10 @@ from UI.model.spline_construction_normal import AXIS_NORMAL_SPLINE, SPLINE_NORMA
 from UI.model.spline_edge_plane_point import POINT_SPLINE_PLANE, SPLINE_POINT_EDGES, point_at_native_spline_and_plane
 from UI.model.spline_line_point import POINT_LINE_SPLINE, point_through_line_and_native_spline
 from UI.model.conic_spline_point import POINT_CONIC_SPLINE, point_through_conic_and_native_spline
+from UI.model.spline_pair_point import POINT_TWO_NATIVE_SPLINES, point_through_two_native_splines
+from UI.model.reviewed_circle_point import POINT_REVIEWED_CIRCLE_PAIR, build_reviewed_circle_point
+from UI.model.reviewed_line_conic import POINT_REVIEWED_LINE_CONIC, build_reviewed_line_conic
+from UI.model.reviewed_nonparallel_conics import POINT_REVIEWED_NONPARALLEL_CONICS, build_reviewed_nonparallel_conics
 
 
 def _spatial_points(sketch):
@@ -702,17 +706,20 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(edge_ref, shape, source, body_names=names.get(source))
         return perpendicular_plane_through_edge(plane_from_selection(support_ref, results, names),
                                                 list(shape.edges())[index])
-    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS, POINT_LINE_SPLINE, POINT_CONIC_SPLINE):
+    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS, POINT_LINE_SPLINE,
+                  POINT_CONIC_SPLINE, POINT_TWO_NATIVE_SPLINES):
         from UI.model.joint_edge_intersection import finite_edge_intersection
 
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs)):
             raise ValueError('Select two model edges with one intersection.')
-        if method in (POINT_TWO_CONICS, POINT_LINE_SPLINE, POINT_CONIC_SPLINE) and any(ref.get('version') != 3 or ref.get('body_frame') is not True
+        if method in (POINT_TWO_CONICS, POINT_LINE_SPLINE, POINT_CONIC_SPLINE, POINT_TWO_NATIVE_SPLINES) and any(ref.get('version') != 3 or ref.get('body_frame') is not True
                                                for ref in refs):
             raise ValueError('Each edge needs a unique stable body identity.')
         if method == POINT_CONIC_SPLINE and any(ref.get('track_survivors') is not False for ref in refs):
             raise ValueError('A conic and spline intersection needs two pinned finite edges.')
+        if method == POINT_TWO_NATIVE_SPLINES and any(ref.get('track_survivors') is not False for ref in refs):
+            raise ValueError('A two-spline intersection needs two pinned finite edges.')
         edges = []
         for ref in refs:
             source = ref.get('feature_id')
@@ -723,8 +730,15 @@ def build_construction(kind, args, results, names, number):
             edges.append(list(shape.edges())[index])
         intersect = {POINT_LINE_CONIC: point_through_line_and_conic, POINT_TWO_CIRCLES: point_through_circular_edges,
                      POINT_TWO_CONICS: point_through_conic_edges, POINT_LINE_SPLINE: point_through_line_and_native_spline,
-                     POINT_CONIC_SPLINE: point_through_conic_and_native_spline}
+                     POINT_CONIC_SPLINE: point_through_conic_and_native_spline,
+                     POINT_TWO_NATIVE_SPLINES: point_through_two_native_splines}
         return intersect.get(method, finite_edge_intersection)(*edges)
+    if method == POINT_REVIEWED_NONPARALLEL_CONICS:
+        return build_reviewed_nonparallel_conics(kind,args,results,names)
+    if method == POINT_REVIEWED_LINE_CONIC:
+        return build_reviewed_line_conic(kind,args,results,names)
+    if method == POINT_REVIEWED_CIRCLE_PAIR:
+        return build_reviewed_circle_point(kind,args,results,names)
     if method == 'point_extended_straight_edges':
         from UI.model.extended_line_point import build_extended_line_point
 
@@ -881,21 +895,22 @@ def build_construction(kind, args, results, names, number):
             if mode == 'object_offset':
                 if len(refs) < 4 or not isinstance(refs[-1], dict) or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS:
                     raise ValueError('Select an associative point on the path.')
-                edges, frame = resolve_path_chain(refs[:-1], results, names)
+                edges, frame = resolve_path_chain(refs[:-1], results, names, allow_inline=True)
                 target = point_from_selection(refs[-1], results, names)
                 value = chain_object_station(edges, target) + number(args[mode])
                 mode = 'distance'
                 if abs(value) <= 1.e-8:
                     value = 0.
             else:
-                edges, frame = resolve_path_chain(refs, results, names)
+                edges, frame = resolve_path_chain(refs, results, names, allow_inline=True)
                 value = number(args[mode])
             return path_chain_station(edges, frame, mode, value, plane=expected_kind == 'datum_plane')
         if mode == 'object_offset':
             if (not version2 or len(refs) != 3 or not isinstance(refs[-1], dict)
                     or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS):
                 raise ValueError('Select an associative point on the path.')
-            edge, start, frame = resolve_path_frame(refs[:2], results, names, extended=True)
+            edge, start, frame = resolve_path_frame(refs[:2], results, names,
+                                                    extended=True, allow_inline_reverse=True)
             target = point_from_selection(refs[-1], results, names)
             distance = object_station(edge, start, target)
             value = distance + number(args[mode])
@@ -903,7 +918,8 @@ def build_construction(kind, args, results, names, number):
                 value = 0.
             mode = 'distance'
         else:
-            edge, start, frame = resolve_path_frame(refs, results, names, extended=version2)
+            edge, start, frame = resolve_path_frame(refs, results, names,
+                                                    extended=version2, allow_inline_reverse=True)
             value = number(args[mode])
         if expected_kind == 'datum_point':
             return point_along_edge(edge, start, mode, value, extended=version2)

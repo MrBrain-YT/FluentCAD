@@ -31,6 +31,7 @@ class Document:
     shared_source: str | None = None
     shared_output: str | None = None
     file_revision: tuple | None = None
+    default_title: bool = True
 
 
 class StartPanel(QtWidgets.QFrame):
@@ -216,7 +217,7 @@ class Documents:
         self.home_open = False
         self.home_dismissed = False
         self.start = StartPanel(owner, self)
-        self.tabs.addTab('Untitled')
+        self.tabs.addTab(self._visible_project_title(self.current))
         self.tabs.setTabData(0, self.current)
         self.tabs.setMovable(True)
         self.tabs.currentChanged.connect(self.switch)
@@ -309,8 +310,7 @@ class Documents:
                 document.file_revision = observed
             index = self.index_of(document)
             if index >= 0:
-                self.tabs.setTabText(index, document.title + (' *' if document.dirty else ''))
-                self.tabs.setTabToolTip(index, target)
+                Documents._label_project_tab(self, index, document)
             if document is self.current:
                 self.owner.set_document_path(target)
         self.refresh_project_lists()
@@ -321,6 +321,25 @@ class Documents:
         if (panel := getattr(self.owner, 'data_panel', None)) is not None and not panel.isHidden():
             panel.refresh()
 
+    def _visible_project_title(self, document, translate=None):
+        if translate is None:
+            translate = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        # A filename or restored title can literally be "Untitled". Only
+        # the default caption is vocabulary, not a document identifier.
+        if document.default_title and document.path is None and document.title == 'Untitled':
+            return translate('Untitled')
+        return document.title
+
+    def _label_project_tab(self, index, document, translate=None):
+        title = Documents._visible_project_title(self, document, translate)
+        self.tabs.setTabText(index, title + (' *' if document.dirty else ''))
+        self.tabs.setTabToolTip(index, document.path or title)
+
+    def set_language(self, translate):
+        # Do not switch, reopen or recompute dirty state on a locale change.
+        for index, document in enumerate(self.documents):
+            Documents._label_project_tab(self, index, document, translate)
+
     def refresh(self):
         if self.switching:
             return
@@ -330,8 +349,7 @@ class Documents:
         fingerprint = owner.document_fingerprint()
         if fingerprint is not None or not manager.interaction_locked and not manager.sketch_editing:
             document.dirty = fingerprint != document.baseline
-        self.tabs.setTabText(self.index, document.title + (' *' if document.dirty else ''))
-        self.tabs.setTabToolTip(self.index, document.path or document.title)
+        Documents._label_project_tab(self, self.index, document)
         available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
         empty = (manager.current_part is None and manager.parametric_graph is None
                  and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes())
@@ -489,7 +507,7 @@ class Documents:
             self.refresh()
             return True
         self.documents.append(document)
-        index = self.tabs.addTab(document.title)
+        index = self.tabs.addTab(self._visible_project_title(document))
         self.tabs.setTabData(index, document)
         self.tabs.setCurrentIndex(index)
         if self.index != index:
@@ -534,7 +552,7 @@ class Documents:
         owner = self.owner
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         title = tr('Close Project')
-        prompt = tr('Save changes to {project}?').format(project=document.title)
+        prompt = tr('Save changes to {project}?').format(project=self._visible_project_title(document, tr))
         options = QtWidgets.QMessageBox
         if not isinstance(getattr(owner, 'panel_inputs', None), PanelInputs):
             return options.question(owner.window, title, prompt, options.Save | options.Discard | options.Cancel,
@@ -670,7 +688,7 @@ class Documents:
         source = Path(path)
         state = owner.document_state_from_snapshot(data)
         document = Document(title=tr('Shared copy — {name}').format(name=source.stem),
-                            state=state, dirty=True, shared_source=str(source))
+                            state=state, dirty=True, shared_source=str(source), default_title=False)
         if not self.add(document, reuse_blank=False):
             return False
         owner.recovery.last = owner.document_fingerprint()
@@ -725,7 +743,7 @@ class Documents:
             state = owner.document_state_from_snapshot(data)
             restored = recover or state['draft'] is not None
             document = Document(None if restored else path, Path(path).stem, state, dirty=restored,
-                                file_revision=None if restored else observed)
+                                file_revision=None if restored else observed, default_title=False)
             if not self.add(document):
                 return False
             if not restored:

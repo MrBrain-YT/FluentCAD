@@ -411,6 +411,64 @@ class NativeExternalEditTest(TestCase):
         self.assertEqual((self.source.read_bytes(), self.version.read_bytes()), before)
         self.assertNotIn('external-component-revision-preview', scene.actors)
 
+    def test_exact_terminal_replacement_reports_retained_body_in_the_russian_review(self):
+        from UI.main.shell_language import ShellLanguage
+
+        install_viewport_review_host(self.owner)
+        self.owner.shell_language = ShellLanguage(self.owner)
+        self.owner.shell_language.locale = 'Russian'
+        save(self.replacement, FeatureGraph([box('Different definition with identical geometry', (2,4,6))]))
+        source_bytes, replacement_bytes = self.source.read_bytes(), self.replacement.read_bytes()
+        original_ids = self.graph.body_names[self.key]
+        self.assertNotEqual(read_external_revision(self.source).source,
+                            read_external_revision(self.replacement).source)
+        seen = []
+
+        def run(approve):
+            errors = []
+
+            def drive():
+                dialog = self.owner.panel_inputs.active_dialog
+                try:
+                    self.assertIsInstance(dialog, ExternalRevisionDialog)
+                    label = dialog.findChild(QtWidgets.QLabel, 'externalReplacementPreservedIdentities')
+                    self.assertIsNotNone(label)
+                    self.assertEqual(label.text(), 'Сохранено точных идентификаторов тел: 1')
+                    dialog.preview_button.click()
+                    staged = dialog.candidate
+                    self.assertIsNotNone(staged)
+                    self.assertEqual(staged.body_names[self.key], original_ids)
+                    actor = self.manager.plotter.actors['external-component-revision-preview']
+                    self.assertFalse(actor.GetPickable())
+                    self.assertIs(self.manager.parametric_graph, self.graph)
+                    seen.append(staged)
+                    if approve:
+                        dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+                    else:
+                        dialog.reject()
+                except Exception as exc:
+                    errors.append(exc)
+                    if dialog is not None:
+                        dialog.reject()
+
+            QtCore.QTimer.singleShot(0, drive)
+            with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.replacement), '')):
+                applied = self.owner.run_browser_command(f'external_component:replace:{self.occurrence}')
+            if errors:
+                raise errors[0]
+            return applied
+
+        self.assertFalse(run(False))
+        self.assertFalse(self.manager.graph_undo)
+        self.assertTrue(run(True))
+        self.assertIs(self.manager.parametric_graph, seen[1])
+        self.assertEqual(self.manager.parametric_graph.body_names[self.key], original_ids)
+        self.assertEqual((self.source.read_bytes(), self.replacement.read_bytes()), (source_bytes, replacement_bytes))
+        self.assertNotIn('external-component-revision-preview', self.manager.plotter.actors)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertEqual(self.manager.parametric_graph.to_data(), self.graph.to_data())
+
     def test_select_saved_file_then_replace_then_break_and_undo(self):
         names = self.action_names()
         self.assertIn('Choose Saved Revision…', names)

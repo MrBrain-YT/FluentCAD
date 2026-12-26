@@ -51,6 +51,48 @@ class ExternalExactReplacementTest(TestCase):
         save(path, graph)
         return read_external_revision(path)
 
+    def test_terminal_changed_replacement_keeps_only_the_identical_body_and_reopens(self):
+        variant = self.part_graph('a', 'd')
+        first = variant.features[0]
+        changed = variant.replacing(replace(first, parameters={**first.parameters,'dimensions':[2.,4.,8.]}))
+        revision = self.pin('Partial replacement.fcad', changed)
+        self.assertIn(self.old.members[0]['id'], {member['id'] for member in revision.members})
+        baseline = self.linked.to_data()
+        result = prepare_external_replacement(self.linked, self.key, revision)
+        member_ids = external_member_ids(result.feature_step(self.key))
+        self.assertEqual(len(member_ids), 2)
+        self.assertEqual(member_ids[0], self.ids[2])
+        self.assertNotIn(member_ids[1], self.ids)
+        self.assertEqual(result.body_names[self.key], (self.ids[0], *member_ids))
+        self.assertEqual(result.body_material(1)['name'], 'Copper')
+        self.assertEqual(result.body_material(2)['name'], 'Steel')
+        self.assertAlmostEqual(result.latest_solid.solids()[1].volume, 96.)
+        self.assertAlmostEqual(result.latest_solid.solids()[2].volume, 64.)
+        self.assertEqual(self.linked.to_data(), baseline)
+        self.assertIs(result.results[self.neighbor.id], self.linked.results[self.neighbor.id])
+        path = self.directory / 'Partial assembly.fcad'
+        save(path, result, {'undo':[baseline],'redo':[]})
+        (self.directory / revision.basename).unlink()
+        reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(reopened.to_data(), result.to_data())
+        self.assertEqual(reopened.body_names[self.key], (self.ids[0], *member_ids))
+        self.assertAlmostEqual(reopened.latest_solid.solids()[2].volume, 64.)
+
+    def test_terminal_exact_reversed_order_keeps_slots_and_new_materials_are_live(self):
+        updated = prepare_external_replacement(self.linked, self.key, self.new)
+        step = updated.feature_step(self.key)
+        self.assertEqual(updated.body_names[self.key], self.ids)
+        self.assertEqual(step.parameters[PRESERVED_EXTERNAL_MEMBERS][0]['source'], self.new.members[1]['id'])
+        altered = self.revision_graph.edit_body_material([1], {'name':'Brass','density_kg_m3':8500})
+        latest = self.pin(self.new.basename, altered)
+        revised = prepare_external_update(updated, self.key, latest)
+        self.assertEqual(revised.body_names[self.key], self.ids)
+        self.assertEqual(revised.body_material(2)['name'], 'Brass')
+        self.assertEqual(revised.body_material(1)['name'], 'Steel')
+        detached = prepare_external_break_link(revised, self.key)
+        self.assertEqual(detached.body_names[self.key], self.ids)
+        self.assertEqual(detached.body_material(2)['name'], 'Brass')
+
     def test_strict_native_bijection_survives_reversed_source_order_and_replays_suffix(self):
         before = self.original_assembly
         updated = prepare_external_replacement(before, self.key, self.new)
@@ -116,8 +158,11 @@ class ExternalExactReplacementTest(TestCase):
             replace(first, parameters={**first.parameters, 'position': [0.25, 0, 0]})
         )
         altered = self.pin('Changed.fcad', changed)
+        blocked_suffix = self.original_assembly.with_suppression([self.plane.id],True)
+        blocked_before = blocked_suffix.to_data()
         with self.assertRaisesRegex(ValueError, 'exact native solid members'):
-            prepare_external_replacement(self.original_assembly, self.key, altered)
+            prepare_external_replacement(blocked_suffix, self.key, altered)
+        self.assertEqual(blocked_suffix.to_data(),blocked_before)
         duplicate = replace(self.new, members=(self.new.members[0],
                                               dict(self.new.members[1], brep=self.new.members[0]['brep'])))
         with self.assertRaisesRegex(ValueError, 'exact native solid members'):

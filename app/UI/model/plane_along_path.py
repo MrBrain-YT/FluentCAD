@@ -9,6 +9,7 @@ from OCP.gp import gp_Pnt, gp_Vec
 
 from UI.model.curve_spans import native_curve
 from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.inline_spatial_path import INLINE_PATH_END, inline_path_references, resolve_inline_path
 
 from UI.model.geometry_references import make_reference, resolve_reference
 
@@ -52,7 +53,51 @@ def _named_path_edge(sketch, token):
     return edge
 
 
+def _is_explicit_clamped_open_nurbs(entity, points):
+    degree, knots = entity.get('degree'), entity.get('knots')
+    if (type(degree) is not int or degree < 1 or len(points) <= degree
+            or not isinstance(knots, (list, tuple)) or len(knots) != len(points) + degree + 1
+            or not all(type(knot) in (float, int) and math.isfinite(knot) for knot in knots)):
+        return False
+    return (knots[0] == knots[degree] < knots[degree + 1]
+            and knots[-degree - 2] < knots[-degree - 1] == knots[-1]
+            and all(a <= b for a, b in zip(knots, knots[1:])))
+
+
+def _authored_start_at_coincident_point(sketch, token, coincident_names):
+    """Distinguish source topology from unrelated points at the same coordinates."""
+    from UI.model.sketch_projection_curves import sketch_curve_name
+
+    entities, tools = getattr(sketch, 'entities', ()), getattr(sketch, 'tools', ())
+    if len(entities) != len(tools):
+        return None
+    matches = []
+    for entity, tool in zip(entities, tools, strict=True):
+        kind = entity.get('type')
+        points = entity.get('points', ())
+        if (entity.get('curve_spans') or getattr(tool, 'corner_limits', {})
+                or not all(isinstance(point, str) for point in points)):
+            continue
+        if kind in ('line', 'arc'):
+            expected = 2 if kind == 'line' else 3
+            if len(points) == expected and sketch_curve_name(entity, 0) == token:
+                matches.append(points[:2])
+        elif kind == 'fit_spline' and not entity.get('fit_closed'):
+            for segment in range(len(points) - 1):
+                if sketch_curve_name(entity, segment) == token:
+                    matches.append(points[segment:segment + 2])
+        elif kind == 'nurbs' and _is_explicit_clamped_open_nurbs(entity, points):
+            if sketch_curve_name(entity, 0) == token:
+                matches.append((points[0], points[-1]))
+    if len(matches) != 1:
+        return None
+    authored = [name for name in matches[0] if name in coincident_names]
+    return authored[0] if len(authored) == 1 else None
+
+
 def sketch_path_references(sketch, feature_id, token):
+    if isinstance(token, str) and token.startswith('inline3d:'):
+        return inline_path_references(sketch, feature_id, token)
     edge = _named_path_edge(sketch, token)
     state = getattr(sketch, 'constraint_status', None)
     if state is None:
@@ -60,18 +105,29 @@ def sketch_path_references(sketch, feature_id, token):
     start = edge.position_at(0)
     names = [name for name, point in state.points.items()
              if (sketch.plane.from_local_coords((*point, 0.)) - start).length <= 1e-7]
-    if len(names) != 1:
+    name = names[0] if len(names) == 1 else None
+    if len(names) > 1:
+        name = _authored_start_at_coincident_point(sketch, token, names)
+    if name is None:
         raise ValueError('The sketch path needs a unique named start point.')
     return [{'kind': 'sketch_curve', 'feature_id': feature_id, 'curve': token},
-            {'kind': 'sketch_point', 'feature_id': feature_id, 'name': names[0]}]
+            {'kind': 'sketch_point', 'feature_id': feature_id, 'name': name}]
 
 
-def resolve_path_frame(references, results, names, *, extended=False, tolerance=0.05):
+def resolve_path_frame(references, results, names, *, extended=False, tolerance=0.05, allow_inline_reverse=False):
     if (not isinstance(references, (list, tuple)) or len(references) != 2
             or any(not isinstance(ref, dict) for ref in references)
             or references[0].get('feature_id') != references[1].get('feature_id')):
         raise ValueError('The path requires a stable curve and start point from the same source.')
+    from UI.model.reverse_spatial_path import REVERSE_SINGLE_END, resolve_reversed_inline_path
+
     source, endpoint = references
+    if endpoint.get('kind') == REVERSE_SINGLE_END:
+        if not (extended and allow_inline_reverse and source.get('kind') == 'sketch_curve'):
+            raise ValueError('The reversed 3D route is only supported for path points and planes.')
+        return resolve_reversed_inline_path(references, results)
+    if extended and source.get('kind') == 'sketch_curve' and endpoint.get('kind') == INLINE_PATH_END:
+        return resolve_inline_path(source, endpoint, results)
     if extended and source.get('kind') == 'sketch_curve' and endpoint.get('kind') == 'sketch_point':
         sketch = results.get(source.get('feature_id'))
         if sketch is None or not isinstance(getattr(sketch, 'plane', None), cad.Plane):
@@ -299,10 +355,16 @@ def sketch_chain_references(sketch, feature_id, tokens):
     points = state.points if state is not None else {}
     matching = [name for name, point in points.items()
                 if (sketch.plane.from_local_coords((*point, 0.)) - start).length <= 1.e-7]
-    if len(matching) != 1:
+    start_name = matching[0] if len(matching) == 1 else None
+    if len(matching) > 1:
+        # The chain may have reversed the first source edge. The set
+        # of coordinate matches above was measured at the directed
+        # chain endpoint, not the authored edge's arbitrary station zero.
+        start_name = _authored_start_at_coincident_point(sketch, ordered[0], matching)
+    if start_name is None:
         raise ValueError('The path chain needs one unique named start point.')
     saved = [{'kind': 'sketch_curve', 'feature_id': feature_id, 'curve': token} for token in ordered]
-    return [*saved, {'kind': 'sketch_point', 'feature_id': feature_id, 'name': matching[0]}]
+    return [*saved, {'kind': 'sketch_point', 'feature_id': feature_id, 'name': start_name}]
 
 
 def _resolve_sketch_path_chain(references, results):
@@ -427,10 +489,25 @@ def _resolve_solid_path_chain(references, results, names, *, tolerance=0.05):
     return edges, _solid_chain_frame(edges, location)
 
 
-def resolve_path_chain(references, results, names, *, tolerance=0.05):
+def resolve_path_chain(references, results, names, *, tolerance=0.05, allow_inline=False):
     if not (isinstance(references, (list, tuple)) and 3 <= len(references) <= 33
             and all(isinstance(ref, dict) for ref in references)):
         raise ValueError('Select one open path chain of 2–32 curves and its saved start point.')
+    from UI.model.inline_spatial_path import INLINE_CHAIN_END, resolve_inline_chain
+    from UI.model.mixed_spatial_path import MIXED_SPATIAL_PATH_END, SPLINE_SPATIAL_PATH_END, resolve_mixed_spatial_path
+
+    from UI.model.reverse_spatial_path import REVERSE_PATH_END, reversed_path
+
+    marker = references[-1].get('kind')
+    if marker == REVERSE_PATH_END:
+        if not allow_inline:
+            raise ValueError('The reversed 3D route is only supported for path points and planes.')
+        return reversed_path(references, results, names)
+    if marker in (INLINE_CHAIN_END, MIXED_SPATIAL_PATH_END, SPLINE_SPATIAL_PATH_END):
+        if not allow_inline:
+            raise ValueError('The 3D polyline witness is only supported for path points and planes.')
+        resolver = resolve_inline_chain if marker == INLINE_CHAIN_END else resolve_mixed_spatial_path
+        return resolver(references, results)
     if references[0].get('kind') == 'edge':
         return _resolve_solid_path_chain(references, results, names, tolerance=tolerance)
     return _resolve_sketch_path_chain(references, results)
@@ -463,6 +540,8 @@ def chain_object_station(edges, target):
 
 
 def path_chain_station(edges, frame, mode, value, *, plane):
+    from UI.model.transported_spatial_path import TransportedSpatialPathFrame, transported_route_axis
+
     length = path_chain_length(edges)
     if not math.isfinite(value) or mode not in ('relative', 'distance'):
         raise ValueError('Choose a finite relative position or distance for the path chain.')
@@ -489,5 +568,15 @@ def path_chain_station(edges, frame, mode, value, *, plane):
                 other = other if following.is_forward else -other
                 if tangent.dot(other) < 1. - 1.e-9:
                     raise ValueError('There is no unique normal plane at this sharp path corner.')
-            return cad.Plane(origin, x_dir=frame.z_dir, z_dir=tangent)
+            if isinstance(frame, TransportedSpatialPathFrame):
+                transverse = transported_route_axis(edges[:i + 1], frame, adaptor, parameter)
+            elif isinstance(frame, cad.Location):
+                local_zero = cad.Vertex(0., 0., 0.).moved(frame).center()
+                axes = [cad.Vertex(*local).moved(frame).center() - local_zero
+                        for local in ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))]
+                candidate = min(axes, key=lambda axis: round(abs(axis.dot(tangent)), 10))
+                transverse = (candidate - tangent * candidate.dot(tangent)).normalized()
+            else:
+                transverse = frame.z_dir
+            return cad.Plane(origin, x_dir=transverse, z_dir=tangent)
         value -= span

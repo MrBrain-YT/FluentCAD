@@ -20,6 +20,7 @@ _MAX_VISIBLE_SKETCH_CURVES = 512
 _MAX_NEW_SKETCH_LINKS = 64
 _PLANE_TOLERANCE = 2.e-7
 _CONTACT_TOLERANCE = 1.e-7
+_SAME_BOUNDARY_TOLERANCE = 1.e-8
 _SKETCH_KINDS = ('planar_sketch', 'spatial_sketch', 'rectangle_sketch')
 
 
@@ -119,10 +120,41 @@ def _endpoint_only_contact(left, right):
             and all(any((point - endpoint).length <= _CONTACT_TOLERANCE for point in points) for endpoint in shared))
 
 
+def _is_same_complete_projected_boundary(left, right):
+    if left.geom_type != right.geom_type:
+        return False
+    tolerance = _SAME_BOUNDARY_TOLERANCE
+    if left.geom_type == cad.GeomType.LINE:
+        a, b = left.position_at(0.), left.position_at(1.)
+        c, d = right.position_at(0.), right.position_at(1.)
+        return max((a - c).length, (b - d).length) <= tolerance or max((a - d).length, (b - c).length) <= tolerance
+    if (left.geom_type not in (cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE)
+            or not left.is_closed or not right.is_closed or not left.is_valid or not right.is_valid):
+        return False
+    if left.geom_type == cad.GeomType.CIRCLE:
+        a, b = left.geom_adaptor().Circle(), right.geom_adaptor().Circle()
+        radii_a, radii_b = (a.Radius(),), (b.Radius(),)
+    else:
+        a, b = left.geom_adaptor().Ellipse(), right.geom_adaptor().Ellipse()
+        radii_a, radii_b = (a.MajorRadius(), a.MinorRadius()), (b.MajorRadius(), b.MinorRadius())
+    if not all(isfinite(radius) and radius > tolerance for radius in (*radii_a, *radii_b)):
+        return False
+    span = max(*radii_a, *radii_b)
+    center_error = a.Location().Distance(b.Location())
+    radial_error = max(abs(first - second) for first, second in zip(radii_a, radii_b, strict=True))
+    def separation(axis_a, axis_b):
+        return span * cad.Vector(axis_a.Direction().Coord()).cross(cad.Vector(axis_b.Direction().Coord())).length
+
+    plane_error = separation(a.Axis(), b.Axis())
+    major_error = (separation(a.XAxis(), b.XAxis())
+                   if left.geom_type == cad.GeomType.ELLIPSE else 0.)
+    return center_error + radial_error + plane_error + major_error <= tolerance
+
+
 def _valid_curve_layout(witnesses, already_linked):
     for index, (source_id, edge) in enumerate(witnesses):
-        # Do not silently duplicate a B-rep boundary that was already
-        # projected by the existing face path.
+        # A non-identical contact with an already projected boundary is
+        # still ambiguous; only certified complete analytic duplicates were skipped.
         if any(edge.distance_to(old) <= _CONTACT_TOLERANCE for old in already_linked):
             return False
         for other_source, other in witnesses[:index]:
@@ -136,8 +168,9 @@ def project_coplanar_sketch_edges(graph, sketch_id, displayed_curves):
     """Project earlier, visible, fully coplanar named sketch curves.
 
     References are canonical (source step, curve index) taken before entering
-    sketch mode. Off-plane and foreign-occurrence curves are ignored; an
-    ambiguous compatible set does not partially seed the new sketch.
+    sketch mode. Off-plane and foreign-occurrence curves are ignored. An
+    exact full duplicate of an already linked straight or round boundary adds no
+    second dependency; other ambiguous contacts refuse new sketch links.
     """
     feature = graph.feature_step(sketch_id)
     sketch = graph.results.get(sketch_id)
@@ -186,6 +219,8 @@ def project_coplanar_sketch_edges(graph, sketch_id, displayed_curves):
                 if image.points or len(image.edges) != 1:
                     return False
                 key, projected = image.edges[0]
+                if any(_is_same_complete_projected_boundary(projected, existing) for existing in old_edges):
+                    continue
                 if key in keys:
                     return False
                 keys.add(key)

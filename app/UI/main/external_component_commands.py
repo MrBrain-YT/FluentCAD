@@ -311,7 +311,8 @@ class _RevisionPreviewDialog(QtWidgets.QDialog):
 
 class ExternalRevisionDialog(_RevisionPreviewDialog):
     def __init__(self, basename, old_revision, new_revision, count, old_volume, new_volume,
-                 units, parent=None, *, translate=None, replacing=False, old_count=None, source_path=None):
+                 units, parent=None, *, translate=None, replacing=False, old_count=None, source_path=None,
+                 preserved_count=None, retained_steps=0):
         super().__init__(parent)
         self.setProperty('anchorUnderCube', True)
         from UI.model.document_units import LENGTH_UNITS
@@ -327,6 +328,18 @@ class ExternalRevisionDialog(_RevisionPreviewDialog):
         details.setTextFormat(QtCore.Qt.PlainText)
         details.setWordWrap(True)
         layout.addWidget(details)
+        if replacing and preserved_count is not None:
+            preserved = QtWidgets.QLabel(tr('Retained exact body identities: {count}').format(count=preserved_count))
+            preserved.setObjectName('externalReplacementPreservedIdentities')
+            preserved.setTextFormat(QtCore.Qt.PlainText)
+            preserved.setWordWrap(True)
+            layout.addWidget(preserved)
+        if replacing and retained_steps:
+            timeline = QtWidgets.QLabel(tr('Subsequent Timeline steps retained: {count}').format(count=retained_steps))
+            timeline.setObjectName('externalReplacementRetainedSteps')
+            timeline.setTextFormat(QtCore.Qt.PlainText)
+            timeline.setWordWrap(True)
+            layout.addWidget(timeline)
         if source_path is not None:
             location = QtWidgets.QLabel(tr('Remembered local source: {path}').format(path=str(source_path)))
             location.setTextFormat(QtCore.Qt.PlainText)
@@ -640,10 +653,15 @@ def external_command(owner, occurrence, command):
                 return True
             occurrence_indices = manager.project_selection.component_index()[1].get(occurrence, ())
             volume = sum(manager.current_part.solids()[index].volume for index in occurrence_indices)
+            retained_steps = (len(graph.features) - 1 - next(
+                index for index, step in enumerate(graph.features) if step.id == saved.id)) if replacing else 0
             dialog = ExternalRevisionDialog(revision.basename, args['revision'], revision.revision,
                                             len(revision.members), volume, revision.volume, manager.document_units,
                                             owner.window, translate=tr, replacing=replacing,
-                                            old_count=len(args['members']), source_path=chosen if remembered else None)
+                                            old_count=len(args['members']), source_path=chosen if remembered else None,
+                                            preserved_count=(len(set(external_member_ids(saved)).intersection(
+                                                external_member_ids(candidate.feature_step(saved.id))))
+                                                if replacing else None), retained_steps=retained_steps)
             reviewed = _review_external_revision(owner, dialog, saved, context, prior, lambda: candidate)
             if reviewed is None:
                 return False

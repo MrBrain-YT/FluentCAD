@@ -37,6 +37,7 @@ from UI.model.sketch_origin_support import ORIGIN_NORMALS, origin_support_parame
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline, ScreenEdgeCache
 from UI.model.selection_window import LassoWindow, SelectionWindow
+from UI.model.scene_selection_filters import DEFAULT_SCENE_FILTERS, WORK_GEOMETRY_TYPES
 from UI.model.project_selection import ProjectSelection
 from UI.model.object_visibility import ObjectVisibility, project_object_category
 from UI.model.look_at import LookTarget
@@ -70,7 +71,8 @@ class ActionManager():
         self.auto_look_at_sketch = True
         self.auto_project_reference_edges = False
         self.auto_project_coplanar_geometry = False
-        self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint', 'text'}
+        self.scene_filters = set(DEFAULT_SCENE_FILTERS)
+        self.scene_work_geometry_types = WORK_GEOMETRY_TYPES
         self.selection_through = True
         self.selection_shape = 'window'
         self.scene_priority = 'auto'
@@ -141,6 +143,7 @@ class ActionManager():
         self.history_drag_start = None
         self.sketch_plane_support = None
         self.sketch_plane_surface_witness = None
+        self._auto_projected_source = None
         self._sketch_hidden_body = None
         self._insert_sketch_body = None
         self.graph_undo = []
@@ -595,7 +598,9 @@ class ActionManager():
         plane = resolve_planar_surface(selection, self.parametric_graph.results)
         self.sketch_plane_support = (identity, selection)
         self.sketch_plane_surface_witness = source.native
+        displayed = self._visible_sketch_projection_sources() if self.auto_project_coplanar_geometry else ()
         self._start_sketch(tuple(plane.z_dir), tuple(plane.origin), x_dir=tuple(plane.x_dir))
+        self._apply_supported_sketch_auto_projection(displayed)
 
     def start_sketch_on_face(self, face_id, point=None):
         occurrence = self.active_component_occurrence
@@ -611,12 +616,31 @@ class ActionManager():
             reference = make_reference(source_id, self.current_part, 'face', face_id,
                                        self.parametric_graph.body_names.get(source_id), anchor=point)
             self.sketch_plane_support = (source_id, reference)
+        displayed = (self._visible_sketch_projection_sources()
+                     if self.parametric_graph is not None and self.auto_project_coplanar_geometry else ())
         self._start_sketch(np.asarray(tuple(face.normal_at())), center)
-        if self.auto_project_reference_edges and self.parametric_graph is not None:
-            draft, identifier = self.new_sketch_candidate(allow_empty=True)
-            if projected := self._auto_project_face_sketch(draft, identifier):
-                self.promote_current_sketch(allow_empty=True, draft=(projected, identifier))
-                self.status_callback('Reference face edges projected into the new sketch.')
+        self._apply_supported_sketch_auto_projection(displayed, reference_face=self.auto_project_reference_edges)
+
+    def _apply_supported_sketch_auto_projection(self, displayed, *, reference_face=False):
+        if self.parametric_graph is None or not (reference_face or displayed):
+            return
+        from UI.model.sketch_automatic_projection import project_coplanar_sketch_edges
+
+        draft, identifier = self.new_sketch_candidate(allow_empty=True)
+        boundary = self._auto_project_face_sketch(draft, identifier) if reference_face else False
+        curves = project_coplanar_sketch_edges(boundary or draft, identifier, displayed) if displayed else False
+        if not (boundary or curves):
+            return
+        source = self.parametric_graph
+        before = source.to_data()
+        self.promote_current_sketch(allow_empty=True, draft=(curves or boundary, identifier))
+        self._auto_projected_source = (source, before)
+        if curves and boundary:
+            self.status_callback('Reference face edges and visible coplanar curves projected into the new sketch.')
+        elif curves:
+            self.status_callback('Visible coplanar geometry projected into the new sketch.')
+        else:
+            self.status_callback('Reference face edges projected into the new sketch.')
 
     def _select_profile(self, toggle=False, picked_actor=None, *, occlude_with_solid=False):
         actors = [self.plotter.actors.get(profile["name"]) for profile in self.profiles]
@@ -936,14 +960,31 @@ class ActionManager():
         actors = self.plotter.actors
         profiles = {actors[profile['name']]: index for index, profile in enumerate(self.profiles)
                     if profile['name'] in actors and 'profile' in self.scene_filters}
+        from UI.model.joint_origin import JointOrigin
+
         other = []
-        if 'plane' in self.scene_filters:
+        helper_planes = 'plane' in self.scene_filters
+        work_types = self.scene_work_geometry_types if 'work_geometry' in self.scene_filters else ()
+        if helper_planes:
             other.extend(actors.get(name) for name in self.start_helper_planes)
+        if 'plane' in work_types:
             other.extend(actors.get(plane['name']) for plane in self.construction_planes)
+        graph = self.parametric_graph
         for feature_id in self.visible_datum_planes:
-            geometry = self.parametric_graph.results.get(feature_id) if self.parametric_graph is not None else None
-            kind = 'point' if isinstance(geometry, cad_core.Vector) else 'curve' if isinstance(geometry, cad_core.Axis) else 'plane'
-            if kind in self.scene_filters:
+            geometry = graph.results.get(feature_id) if graph is not None else None
+            if isinstance(geometry, JointOrigin) or (
+                    isinstance(geometry, cad_core.Plane)
+                    and graph.construction_method(feature_id) == 'user_coordinate_system'):
+                enabled = helper_planes
+            elif isinstance(geometry, cad_core.Plane):
+                enabled = 'plane' in work_types
+            elif isinstance(geometry, cad_core.Axis):
+                enabled = 'axis' in work_types
+            elif isinstance(geometry, cad_core.Vector):
+                enabled = 'point' in work_types
+            else:
+                enabled = False
+            if enabled:
                 other.append(actors.get(self.datum_actor_name(feature_id)))
         other.extend(actor for actor in self.sketch_spatial_actors
                      if ('point' if actor in self.sketch_point_actors else 'curve') in self.scene_filters)
@@ -2843,20 +2884,23 @@ class ActionManager():
             style_dimension(self.plotter, actor, self.history_dimension_text.get(index),
                             color=color, highlight=selected or hover)
 
-    def _history_dimension_at(self, cursor=None):
+    def _history_dimension_at(self, cursor=None, *, exact=False):
         if 'constraint' in self.scene_filters and self.history_dimension_labels:
             from UI.model.sketch_dimension_session import dimension_label_at
-            return dimension_label_at(self, cursor=cursor)
+            return dimension_label_at(self, cursor=cursor, exact=exact)
         return None
 
     def begin_placed_dimension_drag(self, cursor):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked or self.history_dimension_projection is None
-                or self.history_dimension_drag is not None
-                or self.history_constraint_at(cursor, include_dimensions=False) is not None
-                or self.history_offset_at(cursor) is not None or self.history_pattern_at(cursor) is not None):
+                or self.history_dimension_drag is not None):
             return None
-        index = self._history_dimension_at(cursor)
+        index = self._history_dimension_at(cursor, exact=True)
+        if index is None:
+            if (self.history_constraint_at(cursor, include_dimensions=False) is not None
+                    or self.history_offset_at(cursor) is not None or self.history_pattern_at(cursor) is not None):
+                return None
+            index = self._history_dimension_at(cursor)
         if index is None or index not in self.history_dimension_projection.dimensions:
             return None
         from UI.model.sketch_dimension_session import PlacedDimensionDrag
@@ -3573,11 +3617,16 @@ class ActionManager():
             self._insert_sketch_body = None
 
     def finish_history_sketch(self, candidate=None):
+        if self._auto_projected_source is not None:
+            source, before = self._auto_projected_source
+            if self.parametric_graph is not source or source.to_data() != before:
+                raise ValueError('The model changed after automatic projection. Cancel and restart the sketch.')
         self.stop_sketch_modifier()
         feature_id = self.history_edit_id
         if candidate is None:
             candidate = self.merged_history_graph()
         self.install_parametric_graph(candidate, allow_empty=True, component_sketch=feature_id)
+        self._auto_projected_source = None
         self._remove_insert_sketch_reference()
         self._sketch_hidden_body = None
         self.sketch_link_preselection.clear()
@@ -3625,6 +3674,7 @@ class ActionManager():
         self.sketchs_data.pop(self.activated_sketch_id, None)
         self.activated_sketch_id = None
         self.sketch_plane_support = self.sketch_plane_surface_witness = None
+        self._auto_projected_source = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
         self.sketch_annotations_callback(None)
@@ -4021,6 +4071,9 @@ class ActionManager():
         return pv.Plane(center=center, direction=normal, i_size=ORIGIN_PLANE_SIZE,
                         j_size=ORIGIN_PLANE_SIZE, i_resolution=1, j_resolution=1)
 
+    def shared_datum_labels(self):
+        return self.datum_plane_labels.mirror_records(self.datum_actor_name)
+
     def set_datum_plane_visible(self, feature_id, visible):
         name = self.datum_actor_name(feature_id)
         actor = self.plotter.actors.get(name)
@@ -4057,10 +4110,10 @@ class ActionManager():
                     self.datum_plane_labels.add(self.plotter.renderer, feature_id, label, anchor, actor)
                 if not user_frame and isinstance(geometry, (cad_core.Plane, cad_core.Axis)):
                     if self.parametric_graph.datum_display_mode(feature_id) == 'extended':
+                        frame = ExtentFrame.from_datum(geometry)
                         def move_label(points):
-                            center = np.mean(points, axis=0)
-                            self.datum_plane_labels.anchor(feature_id, center + .65 * (points[-1] - center))
-                        extend_datum_actor(actor, self.plotter.renderer, ExtentFrame.from_datum(geometry),
+                            self.datum_plane_labels.anchor_extended(feature_id, frame, points)
+                        extend_datum_actor(actor, self.plotter.renderer, frame,
                                            move_label if isinstance(geometry, cad_core.Plane) else None)
 
     def show_origin_planes(self, *, visible=True, render=True):
@@ -4136,15 +4189,19 @@ class ActionManager():
                            (bounds.z_max + bounds.z_min) / 2])
         self._start_sketch(np.array(picked_mesh.cell_normals[0]), center)
 
+    def _visible_sketch_projection_sources(self):
+        return tuple(source for actor, source in self.sketch_curve_sources.items()
+                     if actor.GetVisibility() and actor.GetPickable())
+
     def _start_sketch(self, normal, center, *, x_dir=None):
+        self._auto_projected_source = None
         self.selecting_sketch_plane = False
         self.plotter.disable_picking()
         self._end_sketch_plane_visibility()
         auto_project = self.auto_project_coplanar_geometry and not self.sketch_plane_support
         # Starting a sketch removes the old display actors. Capture only
         # positively visible saved geometry before that display transition.
-        displayed_curves = tuple(source for actor, source in self.sketch_curve_sources.items()
-                                 if actor.GetVisibility() and actor.GetPickable()) if auto_project else ()
+        displayed_curves = self._visible_sketch_projection_sources() if auto_project else ()
         self._clear_sketch_spatial_actors()
         for profile in self.profiles:
             self.plotter.remove_actor(profile['name'], render=False)

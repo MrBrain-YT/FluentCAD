@@ -37,7 +37,7 @@ from UI.main.capture_image import capture_image_command
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.marking_menu import MarkingGesture
 from UI.main.scene_context_menu import build_scene_context_menu, show_select_other, sketch_level_available
-from UI.main.selection_summary import SelectionSummary
+from UI.main.selection_summary import SelectionSummary, WorkGeometryFilterCheckBox
 from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls, cube_navigation_allowed
@@ -153,6 +153,7 @@ from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_E
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
+from UI.model.scene_selection_filters import WORK_GEOMETRY_TYPES, load_scene_filter_state, save_scene_filter_state
 from UI.model.profiles import sketch_edges
 from UI.main.ActionManager import ActionManagerUI
 
@@ -177,13 +178,8 @@ class LayoutManager:
         self.plotter: Union[QtInteractor, pv.Plotter] = None 
         self.action_manager = ActionManager(self.plotter)
         self.action_manager.document_units = self.default_document_units
-        stored_filters = self.settings.value('selection/types', None)
-        if isinstance(stored_filters, (tuple, list)):
-            self.action_manager.scene_filters = set(stored_filters) & (self.action_manager.scene_filters | {'body'})
-            if not self.settings.contains('selection/constraint_filter'):
-                self.action_manager.scene_filters.add('constraint')
-            if not self.settings.contains('selection/text_filter') and 'curve' in self.action_manager.scene_filters:
-                self.action_manager.scene_filters.add('text')
+        manager = self.action_manager
+        manager.scene_filters, manager.scene_work_geometry_types = load_scene_filter_state(self.settings)
         priority = self.settings.value('selection/priority', 'auto', type=str)
         if priority in ('auto', 'component', 'body', 'face', 'edge', 'vertex'):
             self.action_manager.scene_priority = priority
@@ -2846,6 +2842,11 @@ class LayoutManager:
                 'point_extended_straight_edges', 'point_extended_line_finite_conic'):
             return self.open_extended_line_point(editing=feature)
         if feature.kind == 'datum_point':
+            from UI.main.finite_edge_point_dialog import FiniteEdgePointDialog
+            from UI.model.finite_edge_point import FINITE_EDGE_POINT_METHODS
+
+            if feature.parameters.get('method') in FINITE_EDGE_POINT_METHODS:
+                return self.run_construction_panel(FiniteEdgePointDialog, editing=feature)
             from UI.model.surface_center_point import SURFACE_CENTER_POINT
 
             if feature.parameters.get('method') == SURFACE_CENTER_POINT:
@@ -6586,14 +6587,22 @@ class LayoutManager:
         layout = QtWidgets.QVBoxLayout(dialog)
         controls = {}
         filters = [('face', 'Solid faces'), ('edge', 'Solid edges'), ('vertex', 'Solid vertices'),
-                   ('profile', 'Sketch profiles'), ('curve', 'Curves and axes'), ('text', 'Sketch text'),
-                   ('point', 'Sketch and construction points'), ('constraint', 'Sketch dimensions and constraints'),
-                   ('plane', 'Planes'), ('body', 'Whole bodies')]
+                   ('profile', 'Sketch profiles'), ('curve', 'Sketch curves'), ('text', 'Sketch text'),
+                   ('point', 'Sketch points'), ('constraint', 'Sketch dimensions and constraints'),
+                   ('work_geometry', 'Work Geometry'), ('plane', 'Origin planes and coordinate frames'),
+                   ('body', 'Whole bodies')]
         for kind, label in filters:
-            control = QtWidgets.QCheckBox(translate(label))
+            widget = WorkGeometryFilterCheckBox if kind == 'work_geometry' else QtWidgets.QCheckBox
+            control = widget(translate(label))
+            control.setObjectName(f'selectionFilter_{kind}')
             control.setChecked(kind in manager.scene_filters)
             layout.addWidget(control)
             controls[kind] = control
+        work = controls['work_geometry']
+        if 'work_geometry' in manager.scene_filters and manager.scene_work_geometry_types != WORK_GEOMETRY_TYPES:
+            work.setTristate(True)
+            work.setCheckState(QtCore.Qt.PartiallyChecked)
+            work.setToolTip(translate('Your previous work geometry filters are kept until you change this setting.'))
         through = QtWidgets.QCheckBox(translate('Select through the model'))
         through.setChecked(manager.selection_through)
         layout.addWidget(through)
@@ -6618,6 +6627,7 @@ class LayoutManager:
         layout.addWidget(selection_shape)
         defaults = QtWidgets.QPushButton(translate('Select all'))
         def all_filters():
+            work.setTristate(False)
             for control in controls.values():
                 control.setChecked(True)
         defaults.clicked.connect(all_filters)
@@ -6630,13 +6640,16 @@ class LayoutManager:
         layout.addWidget(buttons)
         if self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted:
             manager.scene_filters = {kind for kind, control in controls.items() if control.isChecked()}
-            self.settings.setValue('selection/constraint_filter', 'constraint' in manager.scene_filters)
-            self.settings.setValue('selection/text_filter', 'text' in manager.scene_filters)
+            work_state = work.checkState()
+            if work_state == QtCore.Qt.Checked:
+                manager.scene_work_geometry_types = WORK_GEOMETRY_TYPES
+            elif work_state == QtCore.Qt.Unchecked:
+                manager.scene_work_geometry_types = frozenset()
             manager.selection_through = through.isChecked()
             manager.scene_priority = priority.currentData()
             manager.selection_shape = selection_shape.currentData()
             if hasattr(self, 'settings'):
-                self.settings.setValue('selection/types', sorted(manager.scene_filters))
+                save_scene_filter_state(self.settings, manager.scene_filters, manager.scene_work_geometry_types)
                 self.settings.setValue('selection/priority', manager.scene_priority)
                 self.settings.setValue('selection/shape', manager.selection_shape)
                 self.settings.setValue('preferences/select_through', manager.selection_through)
@@ -7015,59 +7028,33 @@ class LayoutManager:
         return self.run_construction_panel(dialog_class, editing=editing)
 
     def create_point_through_two_edges(self, graph):
+        from UI.main.sketch_import_preview import vector_import_busy
+        from UI.model.finite_edge_point import NeedsReviewedEdgeBranch, finite_edge_point_parameters
+
         manager = self.action_manager
         if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
             return
+        if vector_import_busy(manager) or getattr(self, 'timeline_preview', None) is not None:
+            return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            from build123d import GeomType
-
-            from UI.model.construction_geometry import (
-                CONIC_POINT_EDGES, POINT_CONIC_SPLINE, POINT_LINE_CONIC, POINT_LINE_SPLINE, POINT_TWO_CIRCLES,
-                POINT_TWO_CONICS, SPLINE_POINT_EDGES, point_through_conic_and_native_spline,
-                point_through_circular_edges, point_through_conic_edges, point_through_line_and_conic,
-                point_through_line_and_native_spline,
-            )
-            from UI.model.geometry_references import make_reference
-            from UI.model.joint_edge_intersection import finite_edge_intersection
-
             source = graph.latest_solid_id
             shape = graph.results.get(source)
             indices = sorted(manager.selected_edge_indices)
-            if shape is None or shape is not manager.current_part or len(indices) != 2:
+            if shape is None or shape is not manager.current_part:
                 raise ValueError('Ctrl-click two model edges with one intersection.')
-            edges = list(shape.edges())
-            if any(not 0 <= index < len(edges) for index in indices):
+            if not indices:
+                from UI.main.finite_edge_point_dialog import FiniteEdgePointDialog
+
+                return self.run_construction_panel(FiniteEdgePointDialog)
+            if len(indices) != 2:
                 raise ValueError('Ctrl-click two model edges with one intersection.')
-            selected = [edges[index] for index in indices]
-            if all(edge.geom_type == GeomType.LINE for edge in selected):
-                finite_edge_intersection(*selected)
-                method = 'point_two_edges'
-            elif all(edge.geom_type == GeomType.CIRCLE for edge in selected):
-                point_through_circular_edges(*selected)
-                method = POINT_TWO_CIRCLES
-            elif all(edge.geom_type in CONIC_POINT_EDGES for edge in selected):
-                point_through_conic_edges(*selected)
-                method = POINT_TWO_CONICS
-            elif any(edge.geom_type in SPLINE_POINT_EDGES for edge in selected):
-                if any(edge.geom_type in CONIC_POINT_EDGES for edge in selected):
-                    point_through_conic_and_native_spline(*selected)
-                    method = POINT_CONIC_SPLINE
-                else:
-                    point_through_line_and_native_spline(*selected)
-                    method = POINT_LINE_SPLINE
-            else:
-                point_through_line_and_conic(*selected)
-                method = POINT_LINE_CONIC
-            refs = [make_reference(source, shape, 'edge', index, graph.body_names.get(source),
-                                   body_frame=True) for index in indices]
-            if any(not ref.get('body_frame') for ref in refs):
-                raise ValueError('Each edge needs a unique stable body identity.')
-            if method == POINT_CONIC_SPLINE:
-                for reference in refs:
-                    reference['track_survivors'] = False
-            params = {'method': method, 'references': refs}
+            params, _ = finite_edge_point_parameters(graph, source, shape, indices)
             self.add_construction_feature(Feature.create('Point Through Two Edges', 'datum_point', params))
+        except NeedsReviewedEdgeBranch:
+            from UI.main.finite_edge_point_dialog import FiniteEdgePointDialog
+
+            return self.run_construction_panel(FiniteEdgePointDialog)
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
@@ -7412,6 +7399,8 @@ class LayoutManager:
                 )
                 from UI.model.closed_fit_path import closed_fit_reference
                 from UI.model.closed_spline_path import is_closed_spline
+                from UI.model.inline_spatial_path import inline_chain_references
+                from UI.model.mixed_spatial_path import mixed_spatial_path_references
                 from UI.model.plane_along_path import (
                     OLD_PATH_TYPES, path_plane_references, sketch_chain_references, sketch_path_references, solid_chain_references,
                 )
@@ -7433,13 +7422,26 @@ class LayoutManager:
                 _, sketch_curves = manager.selected_sketch_operation_inputs()
                 solid_curves = manager.selected_edge_indices
                 fit_ref = None
-                if sketch_curves and not solid_curves:
+                inline_count = sum(isinstance(token, str) and token.startswith('inline3d:')
+                                   for _, token in sketch_curves)
+                inline_chain = inline_count and len(sketch_curves) + len(solid_curves) > 1
+                if sketch_curves and not solid_curves and not inline_chain:
                     source_ids = {source for source, _ in sketch_curves}
                     if len(source_ids) == 1:
                         source_id, = source_ids
                         fit_ref = closed_fit_reference(graph.results.get(source_id), source_id,
                                                        [token for _, token in sketch_curves])
-                if fit_ref is not None:
+                if inline_chain:
+                    source_ids = {source for source, _ in sketch_curves}
+                    if solid_curves or inline_count != len(sketch_curves) or len(source_ids) != 1:
+                        raise ValueError('Select all spans of one 3D polyline without other curves.')
+                    source_id, = source_ids
+                    selected = [token for _, token in sketch_curves]
+                    records = {token.rpartition(':')[0] for token in selected}
+                    resolve_selection = inline_chain_references if len(records) == 1 else mixed_spatial_path_references
+                    refs = resolve_selection(graph.results.get(source_id), source_id, selected)
+                    chain = True
+                elif fit_ref is not None:
                     fit_dialog = {PointAlongPathDialog: PointAlongClosedFitDialog,
                                   PlaneAlongPathDialog: PlaneAlongClosedFitDialog}
                     refs, dialog_class = [fit_ref], fit_dialog[dialog_class]
@@ -8646,6 +8648,7 @@ class LayoutManager:
         layout.addWidget(self.model_commands)
         self.document_label = QtWidgets.QLabel()
         self.document_label.setObjectName('documentLabel')
+        self.document_label.setProperty('shellLiteralText', True)
         self.document_label.setTextFormat(QtCore.Qt.PlainText)
         self.document_label.setMaximumWidth(360)
         self.set_document_path(None)
@@ -8671,12 +8674,21 @@ class LayoutManager:
 
     def set_document_path(self, path):
         self.document_path = path
-        name = Path(path).stem if path else 'Untitled model'
-        text = QtGui.QFontMetrics(self.document_label.font()).elidedText(name, QtCore.Qt.ElideMiddle, 334)
-        self.document_label.setText(text)
-        self.document_label.setToolTip(str(path) if path else name)
+        self.refresh_document_caption()
         if hasattr(self, 'model_browser'):
-            self.model_browser.set_document_name(name, str(path) if path else name)
+            name = Path(path).stem if path else 'Untitled model'
+            self.model_browser.set_document_name(name, str(path) if path else name, unnamed=path is None)
+
+    def refresh_document_caption(self):
+        if (label := getattr(self, 'document_label', None)) is None:
+            return
+        path = self.document_path
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        name = Path(path).stem if path else translate('Untitled model')
+        width = max(1, label.maximumWidth() - 26)
+        text = QtGui.QFontMetrics(label.font()).elidedText(name, QtCore.Qt.ElideMiddle, width)
+        label.setText(text)
+        label.setToolTip(str(path) if path else name)
 
     def _active_command_catalog(self):
         tab = self.tool_tabs_widgets['sketch'] if self.action_manager.sketch_editing else self.tool_tabs.currentWidget()
@@ -9495,6 +9507,10 @@ class LayoutManager:
             return False
         x, y = self.scene_selection._display_point(position)
         cursor = round(x), round(y)
+        # A visible value at this exact pixel is the explicit edit target.
+        # Only the generous nearby hit box yields to other annotation badges.
+        if (dimension := manager._history_dimension_at(cursor, exact=True)) is not None:
+            return self.edit_scene_dimension(index=dimension)
         constraint = manager.history_constraint_at(cursor, include_dimensions=False)
         if constraint is not None:
             return self.inspect_sketch_constraint(constraint)
@@ -10817,7 +10833,8 @@ class LayoutManager:
         if selected_points and len(selected_points) == len(manager.history_selection_items):
             graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
             if any(manager.history_point_coincidences(name) for name in selected_points):
-                menu.addAction('Delete Coincident', lambda: manager.delete_history_point_coincidences(
+                translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+                menu.addAction(translate('Delete Coincident'), lambda: manager.delete_history_point_coincidences(
                     selected_points, expected_graph=graph, expected_sketch=sketch_id))
         if selection[0] == 'link' or len(manager.history_selection_items) > 1:
             return
@@ -12459,7 +12476,8 @@ class LayoutManager:
             manager.exit_sketch_mode()
         except Exception as exc:
             if not manager.history_edit_id or not self.offer_reference_repair(exc, finish_sketch=True):
-                QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
+                translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+                QtWidgets.QMessageBox.warning(self.window, translate('Sketch'), translate(str(exc)))
             return
         self.leave_sketch_workspace()
         if not manager.profiles and not manager.sketch_spatial_actors:

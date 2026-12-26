@@ -160,6 +160,10 @@ from UI.model.exact_closed_conic_sketch_section import (
     exact_closed_conic_sketch_intersection, exact_closed_conic_sketch_mode, exact_closed_conic_sketch_rails,
 )
 
+from UI.model.exact_periodic_spline_line_section import (
+    EXACT_PERIODIC_SPLINE_LINE_SECTION, EXACT_PERIODIC_SPLINE_RAIL_SECTION,
+    exact_periodic_spline_line_mode, exact_periodic_spline_line_section, exact_periodic_spline_rail_section,
+)
 from UI.model.exact_spline_line_sketch_section import (
     EXACT_SPLINE_LINE_RAIL_SECTION, EXACT_SPLINE_LINE_SKETCH_SECTION, exact_spline_line_sketch_intersection,
     exact_spline_line_sketch_rails, is_open_spline_line_pair, spline_line_sketch_defines_rails,
@@ -230,7 +234,8 @@ FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_ANALYTIC_FACE_PAIR_MODES, *EXACT_SPLI
                    *EXACT_STATION_EXTRUDED_MODES, *SPLINE_SPLINE_SECTION_MODES)
 EXACT_SKETCH_PAIR_MODES = (*EXACT_STATION_SKETCH_MODES, EXACT_CLOSED_CONIC_SKETCH_SECTION,
                           EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_SPLINE_LINE_SKETCH_SECTION,
-                          EXACT_SPLINE_LINE_RAIL_SECTION)
+                          EXACT_SPLINE_LINE_RAIL_SECTION, EXACT_PERIODIC_SPLINE_LINE_SECTION,
+                          EXACT_PERIODIC_SPLINE_RAIL_SECTION)
 SKETCH_PAIR_MODES = (SKETCH_PAIR, SKETCH_PAIR_GROUP, *EXACT_SKETCH_PAIR_MODES)
 _CURTAIN_GROUP_TARGET_MODES = {kind: mode + '_group' for kind, mode in _CURTAIN_TARGET_MODES.items()}
 CURTAIN_GROUP_MODES = tuple(_CURTAIN_GROUP_TARGET_MODES.values())
@@ -929,6 +934,14 @@ def validate_surface_projection(link):
             raise ValueError('The exact spline rail section needs separate native straight edges.')
         if mode == EXACT_CLOSED_CONIC_RAIL_SECTION and topology != [{'closed': False, 'types': ['LINE']}] * 2:
             raise ValueError('The exact conic rail section needs two separate native straight edges.')
+        if mode == EXACT_PERIODIC_SPLINE_RAIL_SECTION and (
+                len(topology) % 2 or any(branch != {'closed': False, 'types': ['LINE']} for branch in topology)):
+            raise ValueError('A periodic spline rail section needs separate pairs of straight native edges.')
+        if mode == EXACT_PERIODIC_SPLINE_LINE_SECTION and (
+                any(set(branch['types']) != {'BSPLINE'} for branch in topology)
+                or any(branch['closed'] and (len(topology) != 1 or len(branch['types']) != 1)
+                       for branch in topology)):
+            raise ValueError('A periodic spline section needs one whole period or trimmed B-spline branches.')
         if mode == EXACT_CLOSED_CONIC_SKETCH_SECTION:
             types = {kind for branch in topology for kind in branch['types']}
             if (not 1 <= len(topology) <= 2 or len(types) != 1 or not types <= {'CIRCLE', 'ELLIPSE'}
@@ -1396,6 +1409,10 @@ def _pair_group(link, sketch, other_sketch, *, creating=False):
                                                            other, other_sketch.plane.z_dir)
         elif link['direction_mode'] == EXACT_SPLINE_LINE_RAIL_SECTION:
             pieces = exact_spline_line_sketch_rails(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir)
+        elif link['direction_mode'] == EXACT_PERIODIC_SPLINE_RAIL_SECTION:
+            pieces = exact_periodic_spline_rail_section(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir)
+        elif link['direction_mode'] == EXACT_PERIODIC_SPLINE_LINE_SECTION:
+            pieces = exact_periodic_spline_line_section(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir)
         elif link['direction_mode'] in EXACT_STATION_SKETCH_MODES:
             pieces = exact_affine_sketch_intersection(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir,
                 allow_composed=link['direction_mode'] == EXACT_COMPOSED_SKETCH_SECTION,
@@ -1508,6 +1525,8 @@ def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sket
         if conic_mode := exact_closed_conic_sketch_mode(source, sketch.plane.z_dir,
                                                        other, other_sketch.plane.z_dir):
             mode = link['direction_mode'] = conic_mode
+        elif periodic_mode := exact_periodic_spline_line_mode(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir):
+            mode = link['direction_mode'] = periodic_mode
         elif spline_line_sketch_defines_rails(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir):
             mode = link['direction_mode'] = EXACT_SPLINE_LINE_RAIL_SECTION
     if mode in (SKETCH_PAIR_GROUP, *EXACT_SKETCH_PAIR_MODES):

@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 import pyvista as pv
-from vtkmodules.vtkRenderingCore import vtkTextActor
+from vtkmodules.vtkRenderingCore import vtkTextActor, vtkTextProperty, vtkTextRenderer
 
 from UI.model.sketch_dimensions import (
     ANGULAR_DIMENSIONS, ANGULAR_LABEL_ADJACENT, DimensionReferenceOffer, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS,
@@ -204,7 +204,26 @@ class DimensionActors:
         self.label = world, label
 
 
-def dimension_label_at(manager, *, cursor=None, labels=None):
+def _native_label_extents(actor, renderer):
+    """Unrotated glyph bounds in actual VTK display pixels, not guessed DPR text widths."""
+    window = renderer.GetRenderWindow()
+    if window is None or actor is None or not isinstance(actor, vtkTextActor):
+        return None
+    content = actor.GetInput()
+    if not content or not content.strip():
+        return None
+    unrotated = vtkTextProperty()
+    unrotated.ShallowCopy(actor.GetTextProperty())
+    unrotated.SetOrientation(0.)
+    extents = [0] * 4
+    metrics = vtkTextRenderer.GetInstance()
+    if metrics is None or not metrics.GetBoundingBox(unrotated, content, extents, window.GetDPI()):
+        return None
+    left, right, bottom, top = extents
+    return (left, right, bottom, top) if left < right and bottom < top else None
+
+
+def dimension_label_at(manager, *, cursor=None, labels=None, exact=False):
     """Pick a visible label without changing the interactor position."""
     x, y = manager.plotter.iren.get_event_position() if cursor is None else cursor
     renderer = manager.plotter.renderer
@@ -221,12 +240,22 @@ def dimension_label_at(manager, *, cursor=None, labels=None):
         renderer.SetWorldPoint(*world, 1.)
         renderer.WorldToDisplay()
         px, py, pz = renderer.GetDisplayPoint()
+        extents = _native_label_extents(actor, renderer) if exact else None
+        if exact:
+            if extents is None:
+                continue
+            px, py = actor.GetPositionCoordinate().GetComputedDisplayValue(renderer)
         dx, dy = x - px, y - py
         if actor is not None:
             theta = math.radians(actor.GetTextProperty().GetOrientation())
             c, s = math.cos(theta), math.sin(theta)
             dx, dy = c * dx + s * dy, -s * dx + c * dy
-        if 0 <= pz <= 1 and abs(dx) <= max(13., 5.5 * len(label) + 4.) * ratio and abs(dy) <= 14 * ratio:
+        if exact:
+            left, right, bottom, top = extents
+            inside = left - 1 <= dx <= right + 1 and bottom - 1 <= dy <= top + 1
+        else:
+            inside = abs(dx) <= max(13., 5.5 * len(label) + 4.) * ratio and abs(dy) <= 14 * ratio
+        if 0 <= pz <= 1 and inside:
             distance = dx * dx + dy * dy
             if distance < best:
                 nearest, best = index, distance

@@ -160,7 +160,7 @@ class MeshExportDialog(QtWidgets.QDialog):
         self.aspect_enabled, self.max_aspect = self._quality_row(
             form, 'Maximum aspect ratio', 1.155, MAX_ASPECT_RATIO, 10., '', 3,
             'Limit the longest edge divided by the shortest altitude. '
-            'May swap a diagonal between coplanar triangles without changing the surface.')
+            'May refine supported surfaces without changing the source model.')
         layout.addLayout(form)
 
         self.preview_button = QtWidgets.QPushButton('Preview triangulation')

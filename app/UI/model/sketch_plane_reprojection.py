@@ -41,10 +41,17 @@ class ReprojectedPrism:
     openings: int = 0
 
 
-def can_reproject_live_links(parameters):
+def can_reproject_live_links(parameters, *, fixed_spatial_ids=None):
     links = parameters.get('links', ())
-    return bool(links) and all(link.get('operation') == 'project' and link.get('kind') in _SUPPORTED_LINKS
-                               for link in links)
+    if fixed_spatial_ids is None:
+        # The panel may offer this review based on record types; applying
+        # it still requires the separate exact model-space curve certification.
+        from UI.model.sketch_redefine_plane import _stationary_reprojection_names
+
+        fixed_spatial_ids = {link['id'] for link in links if _stationary_reprojection_names(link)}
+    eligible = [link for link in links if link['id'] not in fixed_spatial_ids]
+    return (bool(eligible) and all(link.get('operation') == 'project'
+                                  and link.get('kind') in _SUPPORTED_LINKS for link in eligible))
 
 
 def _cached_names(link):
@@ -58,6 +65,76 @@ def _cached_names(link):
     return curves, len(saved['points']), anchors
 
 
+def _live_directed_conic_witness(link, sketch, name, edge):
+    from UI.model.sketch_projected_endpoints import oriented_edge_endpoints, restore_endpoint_anchors
+
+    from UI.model.sketch_brep_blend_endpoints import validate_brep_blend_ends
+
+    if edge.is_closed:
+        return False
+    try:
+        if link.get('kind') == 'edge':
+            # Only the existing ordered and non-survivor-tracking body-local
+            # vertex recipe can authorize an exact model-edge family change.
+            validate_brep_blend_ends(link)
+        elif link.get('kind') == 'sketch_curve' and 'curve_reference' not in link:
+            recipe = json.loads(link['curve'])
+            if not (isinstance(recipe, list) and len(recipe) == 3 and recipe[0] == 'arc'
+                    and type(recipe[2]) is int and recipe[2] == 0):
+                return False
+        else:
+            return False
+        if name not in sketch.live_blend_projections:
+            return False
+        live_edge, authored = sketch.blend_projected_edges[name]
+        if live_edge is not edge:
+            return False
+        saved = restore_endpoint_anchors(link['fallback'].get('endpoint_anchors'), sketch.plane,
+                                         ((name, edge),), False)
+        if len(saved) != 1 or saved[0][0] != name:
+            return False
+        stored = saved[0][1]
+        # Verify the same ordered ends in the independently rebuilt live
+        # geometry and the new archive recipe, not just an unordered pair.
+        direct = oriented_edge_endpoints(edge, authored)
+        restored = oriented_edge_endpoints(edge, stored)
+        return (all(map(math.isfinite, direct)) and direct == restored and direct[0] != direct[1]
+                and all(math.dist(a, b) <= _TOL for a, b in zip(authored, stored, strict=True)))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def prepared_exact_conic_transition_parameters(params, original):
+    """Temporarily re-evaluate eligible conics only on an explicit redefine candidate.
+
+    Normal source edits still enforce the saved circle/ellipse kind. The
+    candidate is never applied unless review_live_reprojection independently
+    confirms surviving names, projected planar cycles and downstream profiles.
+    """
+    from UI.model.sketch_exact_orthographic import EXACT_ORTHOGRAPHIC_CONIC
+
+    links = params.get('links', ())
+    if len({link['id'] for link in links}) != len(links):
+        return params, False
+    live = dict(original.linked_edges)
+    prepared = []
+    needs_review = False
+    for link in links:
+        clean = link
+        if (link.get('operation') == 'project' and link.get('kind') in ('sketch_curve', 'edge')
+                and link.get(EXACT_ORTHOGRAPHIC_CONIC) is True):
+            names, points, endpoints = _cached_names(link)
+            if (len(names) == 1 and not points
+                    and (edge := live.get(names[0])) is not None
+                    and edge.geom_type in _CONICS and _planar_result(edge, original.plane)
+                    and ((edge.is_closed and not endpoints)
+                         or (endpoints == names and _live_directed_conic_witness(link, original, names[0], edge)))):
+                clean = {key: value for key, value in link.items() if key != 'fallback'}
+                needs_review = True
+        prepared.append(clean)
+    return ({**params, 'links': prepared}, True) if needs_review else (params, False)
+
+
 def _planar_result(edge, plane):
     bounds = plane.to_local_coords(edge).bounding_box()
     return (edge.is_valid and edge.geom_type in _CURVE_TYPES and edge.length > _TOL
@@ -69,7 +146,9 @@ def _compatible_images(before, after):
             and (before.geom_type == after.geom_type or {before.geom_type, after.geom_type} <= _CONICS))
 
 
-def _linked_review(old, new, old_links, new_links, transform, same_curves):
+def _linked_review(old, new, old_links, new_links, transform, same_curves, *, fixed_spatial_ids):
+    from UI.model.sketch_exact_orthographic import EXACT_ORTHOGRAPHIC_CONIC
+
     if (len(old_links) != len(new_links) or len(old.linked_points) != len(new.linked_points)
             or len(old.linked_edges) != len(new.linked_edges)):
         raise ValueError(_LINKS)
@@ -82,6 +161,15 @@ def _linked_review(old, new, old_links, new_links, transform, same_curves):
         if ({key: value for key, value in previous.items() if key != 'fallback'}
                 != {key: value for key, value in candidate.items() if key != 'fallback'}):
             raise ValueError(_LINKS)
+        if previous['id'] in fixed_spatial_ids:
+            saved = previous['fallback']
+            from UI.model.sketch_redefine_plane import _stationary_reprojection_names
+
+            names = _stationary_reprojection_names(previous)
+            if (previous != candidate or not names or saved.get('space') != 'model' or saved.get('points')
+                    or not names <= before.keys() or not names <= after.keys()):
+                raise ValueError(_LINKS)
+            continue
         names, count, anchors = _cached_names(previous)
         if (names, count, anchors) != _cached_names(candidate):
             raise ValueError(_LINKS)
@@ -90,6 +178,12 @@ def _linked_review(old, new, old_links, new_links, transform, same_curves):
             if (name not in before or not _compatible_images(before[name], after[name])
                     or not _planar_result(after[name], new.plane)):
                 raise ValueError(_LINKS)
+            if (previous.get(EXACT_ORTHOGRAPHIC_CONIC) is True and not before[name].is_closed
+                    and before[name].geom_type != after[name].geom_type
+                    and (names != (name,) or anchors != names or count
+                         or not _live_directed_conic_witness(previous, old, name, before[name])
+                         or not _live_directed_conic_witness(candidate, new, name, after[name]))):
+                raise ValueError('The exact projected arc no longer retains its two directed source ends.')
             if not same_curves(((name, before[name]),), ((name, after[name]),), transform):
                 changed_curves.add(name)
                 changed = True
@@ -201,11 +295,12 @@ def _same_profile_topology(before, after):
             and _wire_signature(before) == _wire_signature(after))
 
 
-def review_live_reprojection(original, changed, old_step, new_step, transform, same_curves, same_moved_geometry):
-    if not can_reproject_live_links(old_step.parameters):
+def review_live_reprojection(original, changed, old_step, new_step, transform, same_curves, same_moved_geometry,
+                             *, fixed_spatial_ids=frozenset()):
+    if not can_reproject_live_links(old_step.parameters,fixed_spatial_ids=fixed_spatial_ids):
         raise ValueError('Reprojecting here requires stable planar edge, vertex, curve, or component origin links.')
     links, names = _linked_review(original, changed, old_step.parameters['links'], new_step.parameters['links'],
-                                  transform, same_curves)
+                                  transform, same_curves,fixed_spatial_ids=fixed_spatial_ids)
     profiles = _validate_profile_set(original, changed, names, transform, same_moved_geometry)
     return ReprojectedSketch(links, profiles)
 

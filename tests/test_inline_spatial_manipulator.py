@@ -75,6 +75,65 @@ class SpatialHandleGeometryTest(TestCase):
         self.assertEqual(pick_spatial_handle(patches, (5., 30.), tuple), PLANE_XY)
         self.assertEqual(pick_spatial_handle(patches, (55., 30.), tuple), PLANE_XZ)
 
+    def test_inset_axis_shortcut_chooses_exposed_workplane_instead_of_sliver(self):
+        bounds = (260., 140., 940., 760.)
+        patches = {
+            PLANE_XY: np.asarray([[938., 300., .2], [1028., 300., .2],
+                                  [1028., 350., .2], [938., 350., .2]]),
+            PLANE_XZ: np.asarray([[862., 300., .6], [922., 300., .6],
+                                  [922., 320., .6], [862., 320., .6]]),
+        }
+        options = {'ratio': 1.5, 'viewport': bounds}
+        self.assertIsNone(pick_spatial_handle(patches, (939., 325.), tuple, **options))
+        self.assertEqual(drawing_plane_for_axis(0, 'XY', patches, tuple, **options), 'XZ')
+        # More of XY is now visible (500 pixels), enough to retain it even
+        # though the exposed XZ patch still has the larger area (1200).
+        patches[PLANE_XY][:, 0] -= 8.
+        self.assertEqual(pick_spatial_handle(patches, (939., 325.), tuple, **options), PLANE_XY)
+        self.assertEqual(drawing_plane_for_axis(0, 'XY', patches, tuple, **options), 'XY')
+        self.assertIsNone(pick_spatial_handle(patches, (940., 325.), tuple, **options))
+
+    def test_outside_axis_endpoint_does_not_eclipse_a_visible_plane_patch(self):
+        bounds = (100., 100., 228., 220.)
+        handles = {
+            AXIS_X: np.asarray([(110., 190., .5), (232., 190., .5)]),
+            PLANE_XY: np.asarray([(210., 176., .4), (250., 176., .4),
+                                  (250., 206., .4), (210., 206., .4)]),
+        }
+        self.assertEqual(pick_spatial_handle(handles, (226., 190.), tuple, viewport=bounds), PLANE_XY)
+        self.assertIsNone(pick_spatial_handle(handles, (228., 190.), tuple, viewport=bounds))
+
+    def test_eye_depth_clip_keeps_near_and_far_crossings_without_reflecting_behind_eye(self):
+        from UI.main.spatial_sketch_manipulator import _clip_world_plane_depth
+
+        patch = np.asarray([[-2., -2., -1.], [6., -2., 7.], [6., 2., 7.], [-2., 2., -1.]])
+        clip = lambda plane: _clip_world_plane_depth(plane, (0., 0., 0.), (0., 0., 1.), (1., 5.))
+        visible = clip(patch)
+        np.testing.assert_allclose(visible[:, 0], [0., 4., 4., 0.])
+        np.testing.assert_allclose(visible[:, 2], [1., 5., 5., 1.])
+        self.assertEqual(len(clip(patch - (0., 0., 10.))), 0)
+        self.assertEqual(len(clip(patch + (0., 0., 10.))), 0)
+        self.assertEqual(len(_clip_world_plane_depth(patch, (0., 0., 0.), (0., 0., 1.), (0., 5.))), 0)
+
+    def test_axis_screen_length_uses_visible_segment_and_device_scaling(self):
+        bounds = (100., 100., 228., 220.)
+        check = lambda end, ratio: pick_spatial_handle(
+            {AXIS_X: np.asarray([(275., 190., .5), (end, 190., .5)])}, (end, 190.), tuple,
+            viewport=bounds, ratio=ratio)
+        self.assertIsNone(check(226., 1.))
+        self.assertEqual(check(202., 1.), AXIS_X)
+        self.assertIsNone(check(202., 1.5))
+        self.assertIsNone(check(228., 1.))
+
+    def test_eye_depth_clip_does_not_replace_the_original_axis_tip(self):
+        from UI.main.spatial_sketch_manipulator import _clip_world_axis_start
+
+        clip = lambda path: _clip_world_axis_start(path, (0., 0., 0.), (0., 0., 1.), (1., 5.))
+        np.testing.assert_allclose(clip([[-3., 0., -1.], [3., 0., 3.]]), [[0., 0., 1.], [3., 0., 3.]])
+        np.testing.assert_allclose(clip([[-3., 0., 7.], [3., 0., 3.]]), [[0., 0., 5.], [3., 0., 3.]])
+        self.assertIsNone(clip([[0., 0., 2.], [1., 0., .3]]))
+        self.assertIsNone(clip([[0., 0., 2.], [1., 0., 6.]]))
+
     def test_scaled_rotated_frame_translates_every_plane_and_axis(self):
         origin = np.asarray([7., -12., 3.])
         axes = np.asarray([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
@@ -222,6 +281,154 @@ class SpatialManipulatorSessionTest(TestCase):
 
 
 class SpatialManipulatorRendererTest(TestCase):
+    def test_partial_renderer_vtk_picks_only_visible_handle_endpoints(self):
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        renderer = plotter.renderer
+        renderer.SetViewport(.28, .17, .81, .90)
+        plotter.camera.position = (0., 0., 100.)
+        plotter.camera.focal_point = (0., 0., 0.)
+        plotter.camera.up = (0., 1., 0.)
+        plotter.camera.parallel_projection = True
+        plotter.camera.parallel_scale = 15.
+        overlay = SpatialSketchManipulator(plotter)
+        self.addCleanup(overlay.close)
+        lower_x, lower_y = renderer.GetOrigin()
+        width, height = renderer.GetSize()
+        right = lower_x + width
+        y = lower_y + height * .42
+        depth = overlay.project((0., 0., 0.))[2]
+        def anchor_at(x):
+            renderer.SetDisplayPoint(float(x), y, depth)
+            renderer.DisplayToWorld()
+            *world, w = renderer.GetWorldPoint()
+            return np.asarray(world) / w
+        overlay.configure(anchor_at(right - 63.), np.eye(3), 'XY', -1)
+        endpoint = overlay.project(overlay.vertices[AXIS_X][-1])
+        self.assertGreater(endpoint[0], right)
+        self.assertLess(endpoint[0] - right, 7.)
+        self.assertIsNone(overlay.hit((right - 1., y)))
+        self.assertIsNone(overlay.hit((right, y)))
+        overlay.configure(anchor_at(right - 78.), np.eye(3), 'XY', -1)
+        visible = overlay.project(overlay.vertices[AXIS_X][-1])
+        self.assertLess(visible[0], right)
+        self.assertEqual(overlay.hit(visible[:2]), AXIS_X)
+
+    def test_snap_keeps_outside_constrained_pointer_but_excludes_outside_candidates(self):
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        renderer = plotter.renderer
+        renderer.SetViewport(.28, .17, .81, .90)
+        plotter.camera.position = (0., 0., 100.)
+        plotter.camera.focal_point = (0., 0., 0.)
+        plotter.camera.up = (0., 1., 0.)
+        plotter.camera.parallel_projection = True
+        plotter.camera.parallel_scale = 15.
+        overlay = SpatialSketchManipulator(plotter)
+        self.addCleanup(overlay.close)
+        x, y, right, top = overlay._viewport_bounds()
+        depth = overlay.project((0., 0., 0.))[2]
+        def world_at(display_x):
+            renderer.SetDisplayPoint(float(display_x), (y + top) / 2., depth)
+            renderer.DisplayToWorld()
+            *world, w = renderer.GetWorldPoint()
+            return np.asarray(world) / w
+        pointer = world_at(right + 1.)
+        outside = world_at(right + 2.)
+        visible = world_at(right - 2.)
+        self.assertEqual(overlay.snap(pointer, [outside, visible]), 1)
+        self.assertIsNone(overlay.snap(pointer, [outside]))
+
+    def test_perspective_patch_stays_selectable_at_near_and_far_clip_without_moving_camera(self):
+        import math
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        camera = plotter.camera
+        camera.position = (0., 0., 0.)
+        camera.focal_point = (0., 0., 6.)
+        camera.up = (0., 1., 0.)
+        camera.parallel_projection = False
+        camera.SetViewAngle(60.)
+        camera.SetClippingRange(1., 7.)
+        overlay = SpatialSketchManipulator(plotter)
+        self.addCleanup(overlay.close)
+        angle = math.radians(42.)
+        a, b = math.cos(angle), math.sin(angle)
+        axes = np.asarray([[a, 0., -b], [0., 1., 0.], [b, 0., a]])
+        overlay.configure((0., 0., 3.), axes, 'XY', -1)
+        path = overlay.vertices[PLANE_XY].copy()
+        low, high = path[:, 2].min(), path[:, 2].max()
+        span = high - low
+        camera_pose = (camera.position, camera.focal_point, camera.up, camera.parallel_projection)
+        for name, interval in (('near', (low + .22 * span, 7.)), ('far', (1., high - .22 * span))):
+            with self.subTest(clip=name):
+                camera.SetClippingRange(*interval)
+                clipped = overlay._clip_plane_depth(path)
+                self.assertEqual(len(clipped), 4)
+                visible = np.asarray([overlay.project(point) for point in clipped])
+                self.assertTrue(np.all(visible[:, 2] >= -1.e-10) and np.all(visible[:, 2] <= 1. + 1.e-10))
+                center = visible[:, :2].mean(axis=0)
+                self.assertIsNone(pick_spatial_handle({PLANE_XY: path}, center, overlay.project))
+                hidden = [point for point in path if not interval[0] <= point[2] <= interval[1]]
+                self.assertEqual(len(hidden), 2)
+                hidden_display = overlay.project(np.mean(hidden, axis=0))
+                self.assertIsNone(pick_spatial_handle({PLANE_XY: path}, hidden_display[:2], overlay.project,
+                                                      viewport=overlay._viewport_bounds(),
+                                                      clip_depth=overlay._clip_plane_depth))
+                self.assertEqual(overlay.hit(center, allow_axes=False), PLANE_XY)
+                self.assertTrue(overlay.plane_visible('XY'))
+                self.assertEqual(overlay.axis_plane(0), 'XY')
+                self.assertEqual((camera.position, camera.focal_point, camera.up, camera.parallel_projection), camera_pose)
+                np.testing.assert_array_equal(overlay.vertices[PLANE_XY], path)
+        camera.SetClippingRange(high + .05, 7.)
+        self.assertFalse(overlay.plane_visible('XY'))
+        self.assertNotEqual(overlay.axis_plane(0), 'XY')
+
+    def test_perspective_axis_clips_only_shaft_keeps_visible_tip_and_rejects_midpoint(self):
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        camera = plotter.camera
+        camera.position = (0., 0., 0.)
+        camera.focal_point = (0., 0., 6.)
+        camera.up = (0., 1., 0.)
+        camera.parallel_projection = False
+        camera.SetViewAngle(60.)
+        camera.SetClippingRange(1., 7.)
+        overlay = SpatialSketchManipulator(plotter)
+        self.addCleanup(overlay.close)
+        bounds = overlay._viewport_bounds()
+        for start in ((-.7, 0., .5), (-1., 0., -.2), (-.8, 0., 8.)):
+            path = np.asarray([start, (.6, 0., 3.)])
+            clipped = overlay._clip_axis_depth(path)
+            screen = np.asarray([overlay.project(point) for point in clipped])
+            options = {'viewport': bounds, 'clip_axis': overlay._clip_axis_depth}
+            self.assertEqual(pick_spatial_handle({AXIS_X: path}, screen[1, :2], overlay.project,
+                                                 **options), AXIS_X)
+            self.assertIsNone(pick_spatial_handle({AXIS_X: path}, screen[:, :2].mean(axis=0),
+                                                  overlay.project, **options))
+        path = np.asarray([(-.7, 0., 3.), (.6, 0., .5)])
+        self.assertIsNone(pick_spatial_handle({AXIS_X: path}, overlay.project(path[-1])[:2], overlay.project,
+                                              viewport=bounds, clip_axis=overlay._clip_axis_depth))
+        camera.SetClippingRange(3.05, 7.)
+        axes = np.asarray([[np.sqrt(.75), 0., .5], [0., 1., 0.], [-.5, 0., np.sqrt(.75)]])
+        overlay.configure((0., 0., 3.), axes, 'XY', -1)
+        shaft = overlay.vertices[AXIS_X].copy()
+        self.assertLess(overlay.project(shaft[0])[2], 0.)
+        tip = overlay.project(shaft[1])
+        self.assertGreater(tip[2], 0.)
+        pose = (camera.position, camera.focal_point, camera.up, camera.parallel_projection)
+        self.assertEqual(overlay.hit(tip[:2]), AXIS_X)
+        self.assertEqual((camera.position, camera.focal_point, camera.up, camera.parallel_projection), pose)
+        np.testing.assert_array_equal(overlay.vertices[AXIS_X], shaft)
+
     def test_actor_geometry_and_picking_keep_the_same_sizes_on_viewport_resize(self):
         import pyvista as pv
         from UI.model.ActionManager import ActionManager

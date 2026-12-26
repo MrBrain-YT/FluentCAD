@@ -53,6 +53,8 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
         self.extended = params.get('path_v2') is True
         self.setWindowTitle(text(self.edit_title if editing else self.title))
         self.preview = self.result_shape = self.candidate = None
+        self.path_review_actor = self.path_review_start = None
+        self.reverse_open = None
         self.form = QtWidgets.QFormLayout()
         self.mode = QtWidgets.QComboBox()
         for key, value in (('relative', 'Relative position'), ('distance', 'Distance along path'),
@@ -156,11 +158,24 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             edge = resolve_closed_path(self.refs[0],self.graph.results,self.graph.body_names,spline=self.spline)
             self.length = native_path_length(edge)
         elif self.chain:
-            edges, _ = resolve_path_chain(self.refs, self.graph.results, self.graph.body_names)
+            from UI.model.reverse_spatial_path import FORWARD_MARKERS, REVERSE_PATH_END
+
+            edges, _ = resolve_path_chain(self.refs, self.graph.results, self.graph.body_names, allow_inline=True)
             self.length = path_chain_length(edges)
+            marker = self.refs[-1]['kind']
+            if marker == REVERSE_PATH_END or marker in FORWARD_MARKERS:
+                self._review_authored_open_path(edges, reverse=marker == REVERSE_PATH_END)
         else:
-            edge, _, _ = resolve_path_frame(self.refs, self.graph.results, self.graph.body_names, extended=self.extended)
+            from UI.model.inline_spatial_path import INLINE_PATH_END
+            from UI.model.reverse_spatial_path import REVERSE_SINGLE_END
+
+            edge, _, _ = resolve_path_frame(self.refs, self.graph.results, self.graph.body_names,
+                                             extended=self.extended, allow_inline_reverse=True)
             self.length = native_path_length(edge) if self.extended else edge.length
+            marker = self.refs[-1]['kind']
+            if marker in (INLINE_PATH_END, REVERSE_SINGLE_END):
+                reverse = marker == REVERSE_SINGLE_END
+                self._review_authored_open_path((edge.reversed() if reverse else edge,), reverse=reverse, single=True)
         self.length_field.setText(f"{self.distance.textFromValue(self.length)} {manager.document_units}")
         for field in self.fields.values():
             field.valueChanged.connect(self.update_preview)
@@ -173,6 +188,50 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             self.closed_roll.valueChanged.connect(self.update_preview)
             self.closed_roll.editingFinished.connect(self.update_preview)
         self.finished.connect(self.clear_preview)
+        self.update_preview()
+
+    def _review_authored_open_path(self, edges, *, reverse, single=False):
+        from UI.model.inline_spatial_path import INLINE_CHAIN_END
+        from UI.model.reverse_spatial_path import (
+            explicit_reversal, explicit_single_reversal, original_references, original_single_references,
+        )
+
+        self._reverse_open_refs = explicit_single_reversal if single else explicit_reversal
+        original = original_single_references if single else original_references
+        self.open_forward_refs = original(self.refs) if reverse else list(self.refs)
+        points = [tuple(edges[0].position_at(0.))]
+        for edge in edges:
+            samples = {'CIRCLE': 32, 'BSPLINE': 64}.get(edge.geom_type.name, 1)
+            points.extend(tuple(edge.position_at(index / samples)) for index in range(1, samples + 1))
+        self.open_route_ends = (points[-1], points[0]) if reverse else (points[0], points[-1])
+        source_key = ('Complete open 3D polyline: {count} spans'
+                      if self.open_forward_refs[-1]['kind'] == INLINE_CHAIN_END
+                      else 'Open 3D route: {count} spans, dot marks the start')
+        if single:
+            source_key = 'Open native 3D curve. Dot marks the start.'
+        self.form.insertRow(0, self.translate('Path source'),
+                            QtWidgets.QLabel(self.translate(source_key).format(count=len(edges)), self))
+        self.reverse_open = QtWidgets.QCheckBox(self.translate('Measure from the end of the 3D route'), self)
+        self.reverse_open.setObjectName('reverseAuthoredOpenPath')
+        self.reverse_open.setToolTip(self.translate('The start marker moves, and positive offset follows the new direction.'))
+        self.reverse_open.setChecked(reverse)
+        self.form.insertRow(1, self.reverse_open)
+        self.path_review_actor = self.manager._highlight_geometry(
+            pv.lines_from_points(np.asarray(points)), '#51b4de', opacity=.8, width=3)
+        self.path_review_start = self.manager._highlight_geometry(
+            pv.PolyData(np.asarray(points[:1])), '#fbb85c', size=12)
+        self.reverse_open.toggled.connect(self._switch_authored_open_start)
+        self.finished.connect(self.clear_path_review)
+
+    def _switch_authored_open_start(self, reverse):
+        if self.path_review_start is None:
+            return
+        if self.manager.parametric_graph is not self.graph:
+            self.clear_path_review()
+        else:
+            self.refs = self._reverse_open_refs(self.open_forward_refs) if reverse else list(self.open_forward_refs)
+            point = self.open_route_ends[int(reverse)]
+            self.path_review_start.GetMapper().SetInputData(pv.PolyData(np.asarray([point])))
         self.update_preview()
 
     def active_field(self):
@@ -241,7 +300,14 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             self.message.clear()
             self.result_shape, self.candidate = result, candidate
         except (ValueError, KeyError, RuntimeError) as exc:
-            self.message.setText(self.translate(str(exc)))
+            error = str(exc)
+            prefix = f'{self.feature.name}: '
+            if error.startswith(prefix):
+                detail = error.removeprefix(prefix)
+                localized = self.translate(detail)
+                if localized != detail:
+                    error = f'{self.translate(self.title)}: {localized}'
+            self.message.setText(self.translate(error))
         if self.pick_target.isChecked():
             self.message.setText(self.translate('Click a visible named point or model vertex.'))
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
@@ -266,10 +332,11 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             super().accept()
 
     def clear_path_review(self, *args):
-        actor = self.path_review_actor
-        if actor is not None:
-            self.manager.highlight_renderer.RemoveActor(actor)
-            self.path_review_actor = None
+        actors = tuple(actor for actor in (self.path_review_actor, self.path_review_start) if actor is not None)
+        if actors:
+            for actor in actors:
+                self.manager.highlight_renderer.RemoveActor(actor)
+            self.path_review_actor = self.path_review_start = None
             self.manager.plotter.render()
 
     def clear_preview(self, *args, render=True):

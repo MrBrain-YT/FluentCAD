@@ -2,6 +2,7 @@
 import math
 
 import build123d as cad
+from UI.model.curve_spans import native_curve
 from UI.model.finite_curve_path import finite_path_prefix
 from UI.model.plane_along_path import native_path_length
 from UI.model.sketch_offset import order_offset_chain
@@ -16,7 +17,13 @@ NATIVE_BEZIER_PIPE_ARCHIVE = 652
 NATIVE_BEZIER_PIPE_PATH = 'native_bezier_pipe_path'
 NATIVE_C1_PIPE_ARCHIVE = 653
 NATIVE_C1_PIPE_PATH = 'native_c1_spline_pipe_path'
-NATIVE_SPLINE_PIPE_KINDS = {NATIVE_BEZIER_PIPE_PATH: cad.GeomType.BEZIER, NATIVE_C1_PIPE_PATH: cad.GeomType.BSPLINE}
+NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE = 693
+NATIVE_PERIODIC_TRIM_PIPE_PATH = 'native_periodic_trim_pipe_path'
+NATIVE_SPLINE_PIPE_KINDS = {
+    NATIVE_BEZIER_PIPE_PATH: cad.GeomType.BEZIER,
+    NATIVE_C1_PIPE_PATH: cad.GeomType.BSPLINE,
+    NATIVE_PERIODIC_TRIM_PIPE_PATH: cad.GeomType.BSPLINE,
+}
 NATIVE_SPLINE_PIPE_OPTIONS = frozenset({
     'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', 'base_id', *NATIVE_SPLINE_PIPE_KINDS,
 })
@@ -97,6 +104,15 @@ def native_spline_pipe_mode(args):
     return chosen[0] if chosen else None
 
 
+def native_spline_pipe_marker(edge):
+    if edge.geom_type == cad.GeomType.BEZIER:
+        return NATIVE_BEZIER_PIPE_PATH
+    if edge.geom_type == cad.GeomType.BSPLINE:
+        curve, _, _ = native_curve(edge)
+        return NATIVE_PERIODIC_TRIM_PIPE_PATH if curve.IsPeriodic() else NATIVE_C1_PIPE_PATH
+    return None
+
+
 def _certified_radius(edge):
     from UI.model.bezier_pipe_certificate import certified_bezier_pipe_radius, certified_bspline_pipe_radius
 
@@ -139,7 +155,7 @@ def _native_spline_edges(args, results, reverse, mode):
     choices = native_spline_section_candidates(sketch_id, results.get(sketch_id),
                                                 family=NATIVE_SPLINE_PIPE_KINDS[mode])
     edge = choices.get(ref)
-    if edge is None:
+    if edge is None or native_spline_pipe_marker(edge) != mode:
         raise ValueError('Restore one complete live branch of the original spline kind for this Pipe.')
     return [edge.reversed() if reverse else edge]
 
