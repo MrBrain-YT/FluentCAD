@@ -11,12 +11,13 @@ from PySide6 import QtCore, QtTest
 from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM
 from UI.model.feature_graph import Feature
 from UI.model.legacy_conversion import encode_body
-from UI.model.project_to_surface import make_opened_rational_bspline_point_projection
+from UI.model.project_to_surface import make_opened_rational_bspline_point_projection, make_round_vertex_projection
 from UI.model.sketch_lost_projections import lost_projections
 from UI.model.sketch_rational_bspline_point_projection import (
     OPENED_RATIONAL_BSPLINE_DATUM_POINT_CLOSEST, OPENED_RATIONAL_BSPLINE_NAMED_POINT_CLOSEST,
     OPENED_RATIONAL_BSPLINE_POINT_ARCHIVE,
 )
+from UI.model.sketch_round_vertex_projection import OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST, ROUND_VERTEX_FAMILY
 from UI.model.snapshot import load_snapshot, save_snapshot
 import test_cylindrical_point_projection_panel as controls
 from test_opened_rational_bspline_point_projection import design as opened_design
@@ -101,19 +102,42 @@ class OpenedRationalBSplineLinksTest(TestCase):
         self.assertTrue(manager._restore_constraint_change())
         self.assertEqual(manager.history_edit_graph.to_data(), baseline)
 
-    def test_point_picker_offers_opening_while_vertex_picker_does_not(self):
+    def test_point_and_vertex_pickers_keep_the_opened_face_family(self):
         graph, _, datum, receiver, opened, _, whole, _, _, _ = design()
-        owner, _ = controls.CylindricalPointPanelTest.shell(self, graph, receiver)
+        surface, *_ = opened_design()
+        _, query = normal_query(surface, (4.3, .3), .29)
+        box = cad.Box(.25, .3, .4, align=(cad.Align.MIN,)*3).translate(query)
+        source = Feature.create('Вершина для проекции', 'frozen_body', {'brep': encode_body(box)})
+        graph = graph.inserting(len(graph.features)-1, [source])
+        vertex, = (i for i, item in enumerate(graph.results[source.id].vertices())
+                   if (item.center()-query).length < 1.e-8)
+        index = top(graph, opened)
+        family = 'rational-bspline-one-opening'
+        expected, witness = make_round_vertex_projection(
+            source.id, graph.results[source.id], graph.body_names[source.id], vertex,
+            opened.id, graph.results[opened.id], index, graph.body_names[opened.id], family=family)
+        owner, manager = controls.CylindricalPointPanelTest.shell(self, graph, receiver)
+        baseline = manager.history_edit_graph.to_data()
         self.assertTrue(owner.start_sketch_surface_projection())
         panel = owner.sketch_modifier_panel
-        controls.CylindricalPointPanelTest.choose(self, panel, datum.id, DATUM_PICK_ITEM, opened.id, top(graph, opened))
+        controls.CylindricalPointPanelTest.choose(self, panel, datum.id, DATUM_PICK_ITEM, opened.id, index)
         self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
         self.assertIn('на рациональной грани B-сплайна с отверстием', panel.message.text())
         owner.stop_sketch_modifier()
+
         self.assertTrue(owner.start_sketch_vertex_projection())
         panel = owner.sketch_modifier_panel
         self.assertGreaterEqual(panel.target.findData(whole.id), 0)
-        index = panel.target.findData(opened.id)
-        if index >= 0:
-            panel.target.setCurrentIndex(index)
-            self.assertEqual(panel.face.findData(top(graph, opened)), -1)
+        controls.CylindricalPointPanelTest.choose(self, panel, source.id, vertex, opened.id, index)
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        session = manager.sketch_modifier
+        self.assertLess((cad.Vector(session.review[3])-witness.points[0]).length, 2.e-8)
+        self.assertEqual(manager.history_edit_graph.to_data(), baseline)
+        QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)
+        saved, = manager.history_edit_graph.feature_step(receiver.id).parameters['links']
+        self.assertEqual(saved['direction_mode'], OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST)
+        self.assertEqual(saved[ROUND_VERTEX_FAMILY], family)
+        self.assertEqual(saved['source_vertex'], expected['source_vertex'])
+        self.assertEqual(saved['target_face']['feature_id'], opened.id)
+        self.assertTrue(manager._restore_constraint_change())
+        self.assertEqual(manager.history_edit_graph.to_data(), baseline)
