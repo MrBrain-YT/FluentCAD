@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from UI.main.shell_language import ShellLanguage
 from UI.model.feature_graph import Feature
@@ -138,6 +138,7 @@ class DirectionRepairDialogTest(TestCase):
         graph, sketch, _, _, _, replacement = lost_guides()
         manager, _ = viewport_fixture.SketchSceneConstraintsTest.viewport(self, sketch, graph)
         owner = owner_fixture.IndependentSketchProjectionTest.owner(self, manager)
+        self.addCleanup(viewport_fixture.dispose_viewport_test_widget, owner.window)
         owner.shell_language = ShellLanguage(owner)
         owner.shell_language.locale = 'Russian'
         owner.report_status = manager.status_callback = lambda *_: None
@@ -149,22 +150,49 @@ class DirectionRepairDialogTest(TestCase):
                 def activate():
                     dialog.table.selectAll()
                     observations.append(('menu', dialog.repair_direction.isEnabled()))
-                    QtTest.QTest.mouseClick(dialog.repair_direction, QtCore.Qt.LeftButton)
+                    self.assertTrue(dialog.repair_direction.isEnabled())
+                    dialog.repair_direction.click()
             else:
                 def activate():
                     observations.append(('unselected', dialog.apply_button.isEnabled(), len(dialog.initial)))
                     chooser = dialog.source.feature
-                    chooser.setCurrentIndex(chooser.findData(replacement.id))
+                    choice = chooser.findData(replacement.id)
+                    self.assertGreaterEqual(choice, 0)
+                    chooser.setCurrentIndex(choice)
                     observations.append(('ready', dialog.apply_button.isEnabled(), len(dialog.actors),
                                          all(not actor.GetPickable() for actor in dialog.actors),
                                          dialog.note.text(), manager.history_edit_graph.to_data()))
                     if accept:
-                        QtTest.QTest.mouseClick(dialog.apply_button, QtCore.Qt.LeftButton)
+                        self.assertTrue(dialog.apply_button.isEnabled())
+                        dialog.apply_button.click()
                     else:
                         dialog.reject()
-            QtCore.QTimer.singleShot(0, activate)
-            QtCore.QTimer.singleShot(900, dialog.reject)
-            return dialog.exec()
+            problems = []
+            watchdog = QtCore.QTimer(dialog)
+            watchdog.setSingleShot(True)
+
+            def stalled():
+                problems.append(AssertionError('Projection review did not close after activating its button.'))
+                dialog.reject()
+
+            def drive():
+                try:
+                    # Activation is the behavior under review; offscreen QPA has no physical mouse focus.
+                    activate()
+                except Exception as error:
+                    problems.append(error)
+                    dialog.reject()
+
+            watchdog.timeout.connect(stalled)
+            watchdog.start(8000)
+            QtCore.QTimer.singleShot(0, drive)
+            try:
+                result = dialog.exec()
+            finally:
+                watchdog.stop()
+            if problems:
+                raise problems[0]
+            return result
 
         owner.panel_inputs = SimpleNamespace(exec_dialog=lambda dialog: run(dialog, False))
         self.assertFalse(owner.manage_lost_projections())
