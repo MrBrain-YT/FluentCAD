@@ -15,6 +15,7 @@ from UI.model.component_extrude_scope import active_extrude_targets
 from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
+    CYLINDER_SPLINE_RIM_PIPE, cylinder_spline_rim_pipe_candidates,
     EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, NATIVE_HYPERBOLA_PIPE_PATH, NATIVE_OPEN_CONIC_PIPE_KINDS,
     NATIVE_PARABOLA_PIPE_PATH, PIPE_CURVE_TYPES, PIPE_KIND, is_embedded_pipe_path, native_open_conic_pipe_mode,
     native_open_conic_section_candidates, native_spline_pipe_mode, native_spline_pipe_marker,
@@ -66,6 +67,7 @@ class PipeDialog(QtWidgets.QDialog):
         self.section_paths = {}
         self.native_splines = {}
         self.open_conics = {}
+        self.cylinder_rims = {}
         for sketch_id, result in self.source.results.items():
             if not isinstance(result, ParametricSketch):
                 continue
@@ -78,13 +80,16 @@ class PipeDialog(QtWidgets.QDialog):
                 native = native_spline_section_candidates(sketch_id, result)
                 curves.update(native)
                 self.native_splines.update({ref: native_spline_pipe_marker(edge) for ref, edge in native.items()})
+                rims = cylinder_spline_rim_pipe_candidates(sketch_id, result)
+                curves.update({ref: edge for ref, (edge, _) in rims.items()})
+                self.cylinder_rims.update({ref: mode for ref, (_, mode) in rims.items()})
                 for mode in NATIVE_OPEN_CONIC_PIPE_KINDS:
                     conics = native_open_conic_section_candidates(sketch_id, result, mode)
                     curves.update(conics)
                     self.open_conics.update(dict.fromkeys(conics, mode))
             if curves:
                 self.curves[sketch_id] = curves
-                self.section_paths[sketch_id] = section_pipe_paths(sketch_id, result, curves)
+                self.section_paths[sketch_id] = section_pipe_paths(sketch_id, result, curves) + tuple((ref,) for ref in curves if ref in self.cylinder_rims)
         self.solid_path = settings.get('solid_path')
         edge_source = self.solid_path[0]['feature_id'] if self.solid_path else self.base_id
         self.edge_source = edge_source
@@ -309,17 +314,22 @@ class PipeDialog(QtWidgets.QDialog):
         self.manager.plotter.reset_camera_clipping_range()
 
     def _single_curve_only(self, ref):
-        return ref in self.native_splines or ref in self.open_conics
+        return ref in self.native_splines or ref in self.open_conics or ref in self.cylinder_rims
 
     def _update_section_paths(self):
         sketch_id = self.sketch.currentData()
         with QtCore.QSignalBlocker(self.section_path):
             self.section_path.clear()
-            self.section_path.addItem(self.translate('Select an intersection curve'), None)
-            for i, path in enumerate(self.section_paths.get(sketch_id, ()), 1):
+            paths = self.section_paths.get(sketch_id, ())
+            includes_rim = any(ref in self.cylinder_rims for path in paths for ref in path)
+            prompt = 'Select a linked path' if includes_rim else 'Select an intersection curve'
+            self.section_path.addItem(self.translate(prompt), None)
+            for i, path in enumerate(paths, 1):
                 edges = [self.curves[sketch_id][ref] for ref in path]
                 closed = (edges[-1].position_at(1.) - edges[0].position_at(0.)).length <= 2.e-6
-                if len(path) == 1 and path[0] in self.open_conics:
+                if len(path) == 1 and path[0] in self.cylinder_rims:
+                    label = self.translate('Open cylindrical rim')
+                elif len(path) == 1 and path[0] in self.open_conics:
                     label = self.translate('Open hyperbolic branch' if self.open_conics[path[0]] == NATIVE_HYPERBOLA_PIPE_PATH
                                            else 'Open parabolic branch')
                 elif len(path) == 1 and path[0] in self.native_splines:
@@ -435,6 +445,11 @@ class PipeDialog(QtWidgets.QDialog):
             params['path'] = [list(ref) for ref in self.path]
             if is_embedded_pipe_path(self.path):
                 params[EMBEDDED_PIPE_PATH] = True
+            rim_modes = [self.cylinder_rims[ref] for ref in self.path if ref in self.cylinder_rims]
+            if rim_modes:
+                if len(self.path) != 1 or self.operation.currentData() != 'new_body' or params['section'] != 'circular':
+                    raise ValueError('A cylindrical rim Pipe needs Circular and New Body with one live exact rim.')
+                params[CYLINDER_SPLINE_RIM_PIPE] = rim_modes[0]
             conics = [self.open_conics[ref] for ref in self.path if ref in self.open_conics]
             if conics:
                 mode = conics[0]
@@ -475,7 +490,8 @@ class PipeDialog(QtWidgets.QDialog):
         if 'path' in params:
             source = self.source.results[source_id]
             names = {'derived:' + name for name in source.reference_section_curves}
-            if not is_embedded_pipe_path(params['path']) and not any(token in names for _,token in params['path']):
+            if (CYLINDER_SPLINE_RIM_PIPE not in params and not is_embedded_pipe_path(params['path'])
+                    and not any(token in names for _, token in params['path'])):
                 return source.plane
         edge = edges[0]
         tangent = edge.tangent_at(0).normalized()

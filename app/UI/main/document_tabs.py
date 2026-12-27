@@ -1,6 +1,7 @@
 """Several documents in one viewport, each with its own model and history."""
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6 import QtCore, QtWidgets
 
@@ -8,7 +9,11 @@ from UI.main.workspace_controls import chrome_button
 from UI.main.icons import tool_icon
 from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 
+from UI.main.project_access_mode import project_access
 from UI.model.snapshot import load_snapshot
+
+if TYPE_CHECKING:
+    from UI.model.offline_project_copy import OfflineWorkspace
 
 
 def _tracked_revision(path):
@@ -32,6 +37,7 @@ class Document:
     shared_output: str | None = None
     file_revision: tuple | None = None
     default_title: bool = True
+    offline_copy_workspace: "OfflineWorkspace | None" = None
 
 
 class StartPanel(QtWidgets.QFrame):
@@ -98,11 +104,12 @@ class StartPanel(QtWidgets.QFrame):
     def refresh(self):
         self.recent.clear()
         owner = self.documents.owner
-        directory = owner.recovery.directory
+        directory = None if self.documents.project_offline() else owner.recovery.directory
         self.recovery_notice.setVisible(owner.preferences['recovery_on_start'] and directory is not None
                                         and directory.is_dir() and next(directory.glob('*.fcad'), None) is not None)
-        pinned = self.documents.read_paths('pinned')
-        paths = list(dict.fromkeys([*pinned, *self.documents.read_paths('recent')]))
+        offline = self.documents.project_offline()
+        pinned = () if offline else self.documents.read_paths('pinned')
+        paths = () if offline else dict.fromkeys([*pinned, *self.documents.read_paths('recent')])
         for path in paths:
             item = QtWidgets.QListWidgetItem(('★  ' if path in pinned else '') + Path(path).name)
             item.setData(QtCore.Qt.UserRole, path)
@@ -252,9 +259,12 @@ class Documents:
 
     def can_insert_projects(self):
         printing = getattr(self.owner, 'printing_workspace', None)
-        return self.can_edit_for_project_drop() and (printing is None or printing.isHidden())
+        return not self.project_offline() and self.can_edit_for_project_drop() and (printing is None or printing.isHidden())
 
     def insert_dropped_projects(self, paths):
+        if self.project_offline():
+            self._project_status('Project insertion is unavailable in Project Offline Mode.')
+            return False
         if not self.can_insert_projects():
             self.owner.report_status('Finish or cancel the open operation and return to the end of the Timeline first.')
             return False
@@ -665,6 +675,9 @@ class Documents:
         return True
 
     def open_recovery(self):
+        if self.project_offline():
+            self._project_status('Open a saved project from the offline folder.')
+            return False
         directory = self.owner.recovery.directory
         if directory is not None and directory.is_dir():
             paths = [item for item in directory.glob('*.fcad') if item.is_file()]
@@ -678,11 +691,24 @@ class Documents:
                 return
         self.open_file(recover=True)
 
+    def _project_route(self):
+        return project_access(self.owner)
+
+    def project_offline(self):
+        return self._project_route()[2] is not None
+
+    def _project_status(self, message):
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        self.owner.report_status(tr(message))
+
     def _shared_folder_path(self):
         value = getattr(getattr(self.owner, 'data_panel', None), 'shared_path', '')
         return Path(value) if value else None
 
     def add_shared_project_copy(self, data, path):
+        if self.project_offline():
+            self._project_status('Shared project actions are unavailable in Project Offline Mode.')
+            return False
         owner = self.owner
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         source = Path(path)
@@ -695,51 +721,80 @@ class Documents:
         owner.report_status(tr('Opened an unsaved shared copy. The folder original was not changed.'))
         return True
 
-    def open_file(self, *, path=None, recover=False):
+    def open_file(self, *, path=None, recover=False, offline_workspace=None):
         owner = self.owner
         if not self.can_switch():
             owner.report_status('Finish or cancel the open operation first.')
             return False
         active = self.current
+        route = self._project_route()
+        panel, _, offline = route
+        if offline:
+            try:
+                if recover:
+                    raise ValueError('Open a saved project from the offline folder.')
+                reviewed = panel.offline_folder()
+                if offline_workspace is not None and offline_workspace != reviewed:
+                    raise ValueError('The offline project folder changed. Open the project again.')
+                offline_workspace = reviewed
+            except (OSError, ValueError, RuntimeError) as exc:
+                self._project_status(str(exc))
+                return False
         if path is None:
             fingerprint = owner.document_fingerprint()
-            directory = str(owner.recovery.directory) if recover and owner.recovery.directory else ''
+            directory = (str(offline_workspace.path) if offline_workspace is not None else
+                         str(owner.recovery.directory) if recover and owner.recovery.directory else '')
             path, _ = QtWidgets.QFileDialog.getOpenFileName(owner.window, 'Recover Project' if recover else 'Open Project',
                                                             directory, 'FluentCAD model (*.fcad)')
             if not path:
                 return False
-            if (self.current is not active or not self.can_switch()
+            if (self.current is not active or not self.can_switch() or self._project_route() != route
                     or owner.document_fingerprint() != fingerprint):
-                owner.report_status('The project changed. Open the file chooser again.')
+                self._project_status('The project changed. Open the file chooser again.')
                 return False
         selected = Path(path).absolute()
-        shared = self._shared_folder_path()
+        shared = self._shared_folder_path() if offline_workspace is None else None
         try:
+            if offline_workspace is not None:
+                if recover:
+                    raise ValueError('Open a saved project from the offline folder.')
+                selected = offline_workspace.project_path(selected)
             if not recover and shared is not None and selected.parent.resolve() == shared:
                 from UI.model.shared_project_folder import SharedProjectFolder
 
                 folder = SharedProjectFolder.from_path(shared)
                 source = folder.path / selected.name
                 return self.add_shared_project_copy(folder.open_copy(source), source)
-            resolved = selected.resolve()
+            resolved = selected if offline_workspace is not None else selected.resolve()
             if not recover and shared is not None and resolved.parent == shared:
                 raise ValueError('Open shared projects directly from their folder, not through an alias.')
         except (OSError, ValueError, RuntimeError) as exc:
             owner.report_status(getattr(getattr(owner, 'shell_language', None), 'text', str)(str(exc)))
             return False
         path = str(resolved)
-        if not recover:
+        if not recover and offline_workspace is None:
             for index, document in enumerate(self.documents):
                 if document.path and Path(document.path) == resolved:
                     self.tabs.setCurrentIndex(index)
                     return True
         try:
-            observed = _tracked_revision(path)
-            data = load_snapshot(path, include_planes=True, include_timeline=True, include_feature_graph=True,
-                                 include_graph_history=True, include_visibility=True, include_units=True,
-                                 include_sketch_draft=True, include_view=True, include_meshes=True, include_canvas_image=True)
+            if offline_workspace is not None:
+                data, observed = offline_workspace.open_project(path)
+                offline_workspace.project_path(path)
+            else:
+                observed = _tracked_revision(path)
+                data = load_snapshot(path, include_planes=True, include_timeline=True, include_feature_graph=True,
+                                     include_graph_history=True, include_visibility=True, include_units=True,
+                                     include_sketch_draft=True, include_view=True, include_meshes=True, include_canvas_image=True)
+            if self._project_route() != route:
+                raise ValueError('The project changed. Open the file chooser again.')
             if observed is not None and _tracked_revision(path) != observed:
                 raise ValueError('The project file changed while opening. Open it again.')
+            if offline_workspace is not None:
+                for index, document in enumerate(self.documents):
+                    if document.path and Path(document.path) == resolved:
+                        self.tabs.setCurrentIndex(index)
+                        return True
             state = owner.document_state_from_snapshot(data)
             restored = recover or state['draft'] is not None
             document = Document(None if restored else path, Path(path).stem, state, dirty=restored,
@@ -752,7 +807,8 @@ class Documents:
             owner.report_status('Unfinished sketch recovered.' if state['draft'] is not None else f'Opened {Path(path).name}')
             return True
         except (OSError, ValueError, RuntimeError) as exc:
-            QtWidgets.QMessageBox.warning(owner.window, 'Open Project', str(exc))
+            tr = getattr(getattr(owner, 'shell_language', None), 'text', str) if offline_workspace else str
+            QtWidgets.QMessageBox.warning(owner.window, tr('Open Project'), tr(str(exc)))
             return False
 
     def save(self, *, save_as=False):
@@ -771,20 +827,41 @@ class Documents:
         original_path = path
         selecting_target = save_as or not path
         fingerprint = owner.document_fingerprint()
+        route = self._project_route()
+        panel, _, offline = route
+        copy_workspace = document.offline_copy_workspace
+        offline_workspace = None
+        try:
+            if offline:
+                offline_workspace = route.workspace(owner)
+            if copy_workspace is not None:
+                from UI.model.offline_project_copy import OfflineWorkspace
+
+                configured_share = getattr(panel, 'shared_path', '')
+                verified = OfflineWorkspace.from_path(copy_workspace.path, configured_share)
+                if (verified.folder != copy_workspace.folder
+                        or (offline_workspace is not None and offline_workspace.folder != verified.folder)):
+                    raise ValueError('The offline project folder changed. Open the project again.')
+                offline_workspace = verified
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._project_status(str(exc))
+            return False
 
         def current():
             return (self.current is document and owner.action_manager is manager
-                    and document.path == original_path and self.can_switch()
-                    and owner.document_fingerprint() == fingerprint)
+                    and document.path == original_path and document.offline_copy_workspace is copy_workspace
+                    and self.can_switch()
+                    and self._project_route() == route and owner.document_fingerprint() == fingerprint
+                    and (offline_workspace is None or offline_workspace.folder.unchanged()))
 
         if document.shared_output is not None and not save_as:
-            tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
-            owner.report_status(tr('Choose a new filename; existing shared project copies are not replaced.'))
+            self._project_status('Choose a new filename; existing shared project copies are not replaced.')
             return False
         if selecting_target:
             start = path or ''
-            panel = getattr(owner, 'data_panel', None)
-            if panel is not None and panel.isVisible() and (
+            if offline_workspace is not None:
+                start = str(offline_workspace.path / (Path(document.title).name + '.fcad'))
+            elif panel is not None and panel.isVisible() and (
                     panel.showing_examples() or getattr(panel, 'showing_local_folder', lambda: False)()):
                 try:
                     start = str(Path(panel.choose_directory()) / (self.current.title + '.fcad'))
@@ -805,13 +882,17 @@ class Documents:
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         try:
             chosen = Path(path).absolute()
-            if chosen.is_symlink():
-                raise ValueError('Choose the project file itself, not a symbolic link.')
-            shared = self._shared_folder_path()
-            shared_target = shared is not None and chosen.parent.resolve() == shared
-            # Keep the final name unresolved for shared targets; an existing
-            # alias is an occupied filename, not permission to replace it.
-            target = shared / chosen.name if shared_target else chosen.parent.resolve(strict=True) / chosen.name
+            if offline_workspace is not None:
+                shared, shared_target = None, False
+                target = offline_workspace.save_target(chosen, existing_bundle=not selecting_target)
+            else:
+                if chosen.is_symlink():
+                    raise ValueError('Choose the project file itself, not a symbolic link.')
+                shared = self._shared_folder_path()
+                shared_target = shared is not None and chosen.parent.resolve() == shared
+                # Keep the final name unresolved for shared targets; an existing
+                # alias is an occupied filename, not permission to replace it.
+                target = shared / chosen.name if shared_target else chosen.parent.resolve(strict=True) / chosen.name
             immutable = {Path(p) for p in (document.shared_source, document.shared_output) if p is not None}
             if target in immutable or (not shared_target and shared is not None and target.parent == shared):
                 raise ValueError('Choose a new filename; existing shared project copies are not replaced.')
@@ -837,6 +918,9 @@ class Documents:
                         and review.previous != document.file_revision):
                     owner.report_status(tr('This file changed on disk. Use Save As to save your edits to a different file.'))
                     return False
+                if copy_workspace is not None and review.previous is not None:
+                    self._project_status('Choose a new local filename for the offline source copy.')
+                    return False
                 if selecting_target and review.previous is not None:
                     from UI.main.model_change_review import review_hosted_model_change
 
@@ -860,6 +944,7 @@ class Documents:
         self.current.file_revision = _tracked_revision(path)
         self.current.shared_source = None
         self.current.shared_output = path if shared_target else None
+        self.current.offline_copy_workspace = None
         self.current.title = Path(path).stem
         owner.set_document_path(path)
         self.current.baseline = owner.document_fingerprint()

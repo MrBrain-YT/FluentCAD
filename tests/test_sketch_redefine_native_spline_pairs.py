@@ -14,6 +14,8 @@ from UI.model.exact_spline_spline_section import (
     EXACT_SPLINE_SPLINE_MIXED, EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_U_SEAM,
     EXACT_SPLINE_SPLINE_V_SEAM, EXACT_SPLINE_SPLINE_V_SECTION, EXACT_WEIGHTED_SPLINE_SPLINE_U,
     EXACT_WEIGHTED_SPLINE_SPLINE_V, SPLINE_SPLINE_SECTION_MODES,
+    DISTINCT_WEIGHT_SPLINE_MODES, EXACT_DISTINCT_WEIGHT_SPLINE_V, MIXED_WEIGHT_SPLINE_RECIPES,
+    WEIGHTED_SPLINE_AXIS_SWITCH, WEIGHTED_SPLINE_SEAM_MODES, WEIGHTED_SPLINE_V_SEAM,
 )
 from UI.model.feature_graph import Feature, feature_dependencies
 from UI.model.project_to_surface import make_face_pair_intersection, named_surface_projection_curves
@@ -25,6 +27,9 @@ from test_exact_spline_spline_native_seam import workflow as seam_fixture
 from test_exact_spline_spline_transverse_v import fixture as transverse_fixture
 from test_exact_spline_spline_workflow import fixture as split_fixture
 from test_exact_weighted_spline_spline import model_fixture as weighted_fixture
+from test_distinct_weight_spline_intersection import model_fixture as distinct_fixture
+from test_weighted_spline_axis_switch import model_fixture as weighted_switch_fixture
+from test_weighted_spline_native_seam import model_fixture as weighted_seam_fixture
 import test_sketch_redefine_exact_round_pairs as round_checks
 
 
@@ -38,6 +43,15 @@ def flat_fixture(factory):
 def case(mode):
     if mode in (EXACT_WEIGHTED_SPLINE_SPLINE_U, EXACT_WEIGHTED_SPLINE_SPLINE_V):
         graph, receiving, args = weighted_fixture(mode == EXACT_WEIGHTED_SPLINE_SPLINE_V)
+    elif mode in WEIGHTED_SPLINE_SEAM_MODES:
+        graph, receiving, _, args = weighted_seam_fixture(mode == WEIGHTED_SPLINE_V_SEAM)
+    elif mode == WEIGHTED_SPLINE_AXIS_SWITCH:
+        graph, receiving, _, args = weighted_switch_fixture()
+    elif mode in DISTINCT_WEIGHT_SPLINE_MODES:
+        graph, receiving, _, args = distinct_fixture(vertical=mode==EXACT_DISTINCT_WEIGHT_SPLINE_V)
+    elif mode in MIXED_WEIGHT_SPLINE_RECIPES:
+        axis,side=MIXED_WEIGHT_SPLINE_RECIPES[mode]
+        graph, receiving, _, args = distinct_fixture(vertical=axis=='v',polynomial=True,reverse=side=='target',align=True)
     elif mode in (EXACT_SPLINE_SPLINE_U_SEAM, EXACT_SPLINE_SPLINE_V_SEAM):
         graph, receiving, args = seam_fixture(mode == EXACT_SPLINE_SPLINE_V_SEAM)
     elif mode == EXACT_SPLINE_SPLINE_MIXED:

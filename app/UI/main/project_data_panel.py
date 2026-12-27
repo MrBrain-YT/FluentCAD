@@ -8,9 +8,12 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.icons import tool_icon
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.panel_inputs import PanelInputs, run_viewport_tool
+from UI.main.portable_project_dialog import _review as review_portable_package
 from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
 from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, project_filename, rename_project_file, trash_project_file
+from UI.model.offline_project_copy import OfflineWorkspace, review_offline_project, write_offline_project
+from UI.model.portable_project import PACKAGE_SUFFIX
 from UI.model.shared_project_folder import SharedProjectFolder, publish_shared_copy, review_shared_import
 
 
@@ -37,22 +40,25 @@ class ProjectFileList(QtWidgets.QListWidget):
         self._internal_drag_paths = ()
         self._internal_drag_accepted = None
         self.drag_card = None
+        self.preview_enabled = True
         self.thumbnails = ProjectThumbnails(self)
         self.thumbnails.ready.connect(self._set_preview)
         self.currentItemChanged.connect(self._warm_preview)
         QtWidgets.QApplication.instance().applicationStateChanged.connect(self._stop_inactive_drag)
 
     def _warm_preview(self, current, _previous):
-        if current is not None and (path := current.data(QtCore.Qt.UserRole)):
+        if self.preview_enabled and current is not None and (path := current.data(QtCore.Qt.UserRole)):
             self._set_preview(path, self.thumbnails.request(path, priority=True))
 
     def queue_preview(self, item):
-        if path := item.data(QtCore.Qt.UserRole):
+        if self.preview_enabled and (path := item.data(QtCore.Qt.UserRole)):
             image = self.thumbnails.request(path)
             if not image.isNull():
                 item.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(image)))
 
     def _set_preview(self, path, image):
+        if not self.preview_enabled:
+            return
         if self.drag_card is not None:
             self.drag_card.set_preview(path, image)
         if image.isNull():
@@ -201,6 +207,11 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.resize_origin = None
         self.workspace_parent = None
         self.startup_refresh = False
+        self.project_offline = self.settings is not None and self.settings.value(
+            'data_panel/project_offline', False, type=bool)
+        self.online_workspace = self.settings.value(
+            'data_panel/online_workspace', 'local', type=str) if self.settings is not None else 'local'
+        self.workspace_epoch = 0
         self.examples = None
         self.setObjectName('projectDataPanel')
         self.setAccessibleName('Data Panel')
@@ -224,12 +235,21 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.workspace.addItem('Example', 'example')
         self.workspace.addItem('Shared Folder', 'shared')
         self.workspace.addItem('Project Folder', 'folder')
+        self.workspace.addItem('Offline Projects', 'offline')
         workspace_row = QtWidgets.QHBoxLayout()
         workspace_label = QtWidgets.QLabel('Workspace')
         workspace_label.setBuddy(self.workspace)
         workspace_row.addWidget(workspace_label)
         workspace_row.addWidget(self.workspace, 1)
         layout.addLayout(workspace_row)
+        self.offline_mode_button = QtWidgets.QPushButton()
+        self.offline_mode_button.setObjectName('projectOfflineMode')
+        self.offline_mode_button.setCheckable(True)
+        self.offline_mode_button.clicked.connect(self.set_project_offline)
+        layout.addWidget(self.offline_mode_button)
+        self._reflect_project_mode()
+        if self.project_offline:
+            self.workspace.setCurrentIndex(self.workspace.findData('offline'))
         self.folder = QtWidgets.QLabel()
         self.folder.setObjectName('projectDataLocation')
         layout.addWidget(self.folder)
@@ -264,6 +284,17 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.local_folder_button.clicked.connect(self.choose_local_folder)
         layout.addWidget(self.local_folder_button)
         self.local_folder_button.hide()
+        self.offline_folder_button = QtWidgets.QPushButton('Choose Offline Folder…')
+        self.offline_folder_button.setObjectName('chooseOfflineProjectFolder')
+        self.offline_folder_button.clicked.connect(self.choose_offline_folder)
+        layout.addWidget(self.offline_folder_button)
+        self.offline_folder_button.hide()
+        self.offline_import = QtWidgets.QPushButton('Import Offline Package…')
+        self.offline_import.setObjectName('importOfflineProjectPackage')
+        self.offline_import.clicked.connect(self.import_offline_package)
+        layout.addWidget(self.offline_import)
+        self.offline_import.hide()
+        self.offline_path = self.settings.value('data_panel/offline_folder', '', type=str) if self.settings is not None else ''
         self.local_path = self.settings.value('data_panel/local_folder', '', type=str) if self.settings is not None else ''
         self.shared_path = self.settings.value('data_panel/shared_folder', '', type=str) if self.settings is not None else ''
         self.shared_watcher = QtCore.QFileSystemWatcher(self)
@@ -311,10 +342,12 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.projects.customContextMenuRequested.connect(self.project_menu)
         self.rename_shortcut = QtGui.QShortcut(QtGui.QKeySequence('F2'), self.projects)
         self.rename_shortcut.setContext(QtCore.Qt.WidgetShortcut)
-        self.rename_shortcut.activated.connect(lambda: self.for_current_project(self.rename_project))
+        self.rename_shortcut.activated.connect(
+            lambda: None if self.showing_offline_folder() else self.for_current_project(self.rename_project))
         self.trash_shortcut = QtGui.QShortcut(QtGui.QKeySequence('Delete'), self.projects)
         self.trash_shortcut.setContext(QtCore.Qt.WidgetShortcut)
-        self.trash_shortcut.activated.connect(lambda: self.for_current_project(self.delete_project))
+        self.trash_shortcut.activated.connect(
+            lambda: None if self.showing_offline_folder() else self.for_current_project(self.delete_project))
         layout.addWidget(self.projects, 1)
 
         self.empty = QtWidgets.QLabel('No recent projects')
@@ -322,7 +355,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.empty.setWordWrap(True)
         self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         layout.addWidget(self.empty, 1)
-        self.workspace.currentIndexChanged.connect(self.refresh)
+        self.workspace.currentIndexChanged.connect(self._workspace_changed)
         self.search_field.currentIndexChanged.connect(self.refresh)
         self.pinned_only.toggled.connect(self.refresh)
         self.resize_grip = QtWidgets.QFrame(self)
@@ -421,30 +454,90 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 return True
         return super().eventFilter(watched, event)
 
+    def offline_context(self):
+        if not self.project_offline:
+            return None
+        return self.workspace_epoch, self.offline_path, self.shared_path
+
+    def _reflect_project_mode(self):
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        with QtCore.QSignalBlocker(self.offline_mode_button):
+            self.offline_mode_button.setChecked(self.project_offline)
+        self.offline_mode_button.setText(tr('Go Online' if self.project_offline else 'Work Offline'))
+        self.offline_mode_button.setToolTip(tr('Keep project browsing and saves in the offline folder.'))
+        self.workspace.setEnabled(not self.project_offline)
+
+    def _workspace_changed(self):
+        if self.project_offline and self.workspace.currentData() != 'offline':
+            with QtCore.QSignalBlocker(self.workspace):
+                self.workspace.setCurrentIndex(self.workspace.findData('offline'))
+        self.refresh()
+
+    def set_project_offline(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.project_offline:
+            self._reflect_project_mode()
+            return True
+        if not self.can_manage():
+            self._reflect_project_mode()
+            return False
+        if enabled:
+            thumbnails = self.projects.thumbnails
+            thumbnails.pending.clear()
+            if thumbnails.running is not None:
+                self._reflect_project_mode()
+                tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                self.owner.report_status(tr('Wait for the current project preview, then try Work Offline again.'))
+                return False
+            self.online_workspace = self.workspace.currentData()
+        self.project_offline = enabled
+        self.workspace_epoch += 1
+        self.shared_refresh.stop()
+        with QtCore.QSignalBlocker(self.workspace):
+            index = self.workspace.findData('offline' if enabled else self.online_workspace)
+            self.workspace.setCurrentIndex(index if index >= 0 else self.workspace.findData('local'))
+        if self.settings is not None:
+            self.settings.setValue('data_panel/online_workspace', self.online_workspace)
+            self.settings.setValue('data_panel/project_offline', enabled)
+        self._reflect_project_mode()
+        self.refresh()
+        self.owner.documents.start.refresh()
+        return True
+
     def showing_examples(self):
-        return self.workspace.currentData() == 'example'
+        return not self.project_offline and self.workspace.currentData() == 'example'
 
     def showing_shared_folder(self):
-        return self.workspace.currentData() == 'shared'
+        return not self.project_offline and self.workspace.currentData() == 'shared'
 
     def shared_folder(self):
+        if self.project_offline:
+            raise ValueError('Shared project actions are unavailable in Project Offline Mode.')
         if not self.shared_path:
             raise ValueError('Choose a shared project folder. A sync app can manage that folder separately.')
         return SharedProjectFolder.from_path(self.shared_path)
 
     def showing_local_folder(self):
-        return self.workspace.currentData() == 'folder'
+        return not self.project_offline and self.workspace.currentData() == 'folder'
 
     def local_folder(self):
         if not self.local_path:
             raise ValueError('Choose a local project folder.')
         return SharedProjectFolder.from_path(self.local_path)
 
+    def showing_offline_folder(self):
+        return self.project_offline or self.workspace.currentData() == 'offline'
+
+    def offline_folder(self):
+        return OfflineWorkspace.from_path(self.offline_path, self.shared_path)
+
     def _watched_folder(self):
         if self.showing_shared_folder():
             return self.shared_path
         if self.showing_local_folder():
             return self.local_path
+        if self.showing_offline_folder():
+            return self.offline_path
         return ''
 
     def _shared_directory_changed(self, path):
@@ -456,23 +549,25 @@ class ProjectDataPanel(QtWidgets.QFrame):
         if path and self.isVisible() and path not in self.shared_watcher.directories():
             self.refresh()
 
-    def _choose_workspace_folder(self, mode, attribute, setting, title):
-        if self.workspace.currentData() != mode or not self.can_manage():
+    def _choose_workspace_folder(self, mode, attribute, setting, title, *, validate=None):
+        if (self.project_offline and mode != 'offline') or self.workspace.currentData() != mode or not self.can_manage():
             return False
         owner = self.owner
         documents, initial = owner.documents, getattr(self, attribute)
         active = documents.current
+        epoch = self.workspace_epoch
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         folder = QtWidgets.QFileDialog.getExistingDirectory(owner.window, tr(title), initial)
         if not folder:
             return False
-        if (self.workspace.currentData() != mode or owner.documents is not documents
+        if (epoch != self.workspace_epoch or self.workspace.currentData() != mode or owner.documents is not documents
                 or documents.current is not active or not documents.can_switch()
                 or getattr(self, attribute) != initial):
             owner.report_status(tr('The selected project changed. Select it again.'))
             return False
         try:
-            reviewed = SharedProjectFolder.from_path(Path(folder).resolve(strict=True))
+            chosen = Path(folder)
+            reviewed = validate(chosen) if validate else SharedProjectFolder.from_path(chosen.resolve(strict=True))
         except (ValueError, OSError, RuntimeError) as exc:
             self.warn(tr(title), tr(str(exc)))
             return False
@@ -490,8 +585,124 @@ class ProjectDataPanel(QtWidgets.QFrame):
         return self._choose_workspace_folder('folder', 'local_path', 'data_panel/local_folder',
                                              'Choose Local Project Folder')
 
+    def choose_offline_folder(self):
+        return self._choose_workspace_folder(
+            'offline', 'offline_path', 'data_panel/offline_folder', 'Choose an Offline Copy Folder',
+            validate=lambda path: OfflineWorkspace.from_path(path, self.shared_path))
+
+    def import_offline_package(self):
+        if not self.showing_offline_folder() or not self.can_manage():
+            return False
+        owner = self.owner
+        documents = owner.documents
+        document = documents.current
+        baseline = owner.document_fingerprint()
+        configuration = self.workspace_epoch, self.offline_path, self.shared_path
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        title = tr('Import Offline Package…')
+
+        def current():
+            return (self.showing_offline_folder() and (self.workspace_epoch, self.offline_path, self.shared_path) == configuration
+                    and owner.documents is documents and documents.current is document
+                    and documents.can_switch() and owner.document_fingerprint() == baseline)
+
+        try:
+            workspace = self.offline_folder()
+            filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+                owner.window, title, str(workspace.path), tr('FluentCAD package (*.fcadpack)'))
+            if not filename:
+                return False
+            if not current():
+                raise ValueError('The package, offline folder or active project changed. Review the import again.')
+            if self.project_offline and Path(filename).parent != workspace.path:
+                raise ValueError('Choose a package directly in the offline folder.')
+            review = workspace.review_package(filename)
+            rows = (
+                tr('Archive: {path}').format(path=review.package),
+                tr('Offline folder: {path}').format(path=workspace.path),
+                tr('Project: {name}').format(name=review.project),
+                *(f'{pin.name} · {pin.digest[:12]}' for pin in review.pins),
+            )
+            if not review_portable_package(
+                    owner, tr, title=title, identity='importOfflinePackageReview',
+                    prompt=tr('Extract this package into the selected offline folder?'),
+                    explanation=tr('A new local folder is created. Existing projects are not replaced.'),
+                    action=tr('Extract and Open Offline'), rows=rows):
+                return False
+            extracted = workspace.import_package(review, current)
+            result = current() and documents.open_file(path=str(extracted), offline_workspace=workspace)
+            self.refresh()
+            if result:
+                owner.report_status(tr('Opened offline package: {name}').format(name=extracted.name))
+            else:
+                owner.report_status(tr('Package extracted; the project could not be opened automatically.'))
+            return bool(result)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.warn(title, tr(str(exc)))
+            return False
+
+    def export_offline_package(self, path):
+        if not self.showing_offline_folder() or not self.can_manage():
+            return False
+        owner = self.owner
+        documents = owner.documents
+        documents.refresh()
+        document = documents.current
+        baseline = owner.document_fingerprint()
+        configuration = self.workspace_epoch, self.offline_path, self.shared_path
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        title = tr('Export Updated Offline Package…')
+        if path is None or document.path is None or Path(document.path) != Path(path) or document.dirty:
+            owner.report_status(tr('Open and save this offline project before exporting its package.'))
+            return False
+        source = Path(path)
+        allow_standalone = self.project_offline
+
+        def current():
+            return (self.showing_offline_folder() and (self.workspace_epoch, self.offline_path, self.shared_path) == configuration
+                    and owner.documents is documents and documents.current is document
+                    and document.path is not None and Path(document.path) == source and not document.dirty
+                    and documents.can_switch() and owner.document_fingerprint() == baseline)
+
+        try:
+            workspace = self.offline_folder()
+            review = workspace.review_package_export(source, require_bundle=not allow_standalone)
+            revision = review.revision
+            if document.file_revision != revision.stamp:
+                raise ValueError('This file changed on disk. Reopen it before exporting a package.')
+            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+                owner.window, title, str(workspace.path / (source.stem + '-updated' + PACKAGE_SUFFIX)),
+                tr('FluentCAD package (*.fcadpack)'),
+                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+            if not filename:
+                return False
+            if not current():
+                raise ValueError('The offline project or its pinned revisions changed. Review the export again.')
+            target = Path(filename)
+            if target.suffix.casefold() != PACKAGE_SUFFIX:
+                target = target.with_name(target.name + PACKAGE_SUFFIX)
+            target = workspace.package_export_target(target)
+            rows = (
+                tr('Saved project: {path}').format(path=source),
+                tr('New archive: {path}').format(path=target),
+                *(f'{pin.name} · {pin.digest[:12]}' for pin in revision.pins),
+            )
+            if not review_portable_package(
+                    owner, tr, title=title, identity='exportOfflinePackageReview',
+                    prompt=tr('Export this saved offline project with its local pinned revisions?' if revision.pins
+                              else 'Export this saved offline project?'),
+                    explanation=tr('This creates a new package without changing existing files.'),
+                    action=tr('Export Offline Package'), rows=rows):
+                return False
+            stored = workspace.export_reviewed_package(review, target, current)
+            owner.report_status(tr('Offline package saved: {path}').format(path=stored))
+            return True
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.warn(title, tr(str(exc)))
+            return False
+
     def is_shared_original(self, path):
-        if not self.shared_path:
+        if not self.shared_path or self.project_offline:
             return False
         candidate, folder = Path(path), Path(self.shared_path)
         return candidate.parent.resolve() == folder or candidate.resolve().parent == folder
@@ -545,7 +756,78 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self.warn(tr('Import Project Copy'), tr(str(exc)))
             return False
 
+    def keep_offline_copy(self, path):
+        if self.project_offline or not self.can_manage():
+            return False
+        owner = self.owner
+        documents, shared_path, local_path = owner.documents, self.shared_path, self.local_path
+        offline_path = self.offline_path
+        document, fingerprint = documents.current, owner.document_fingerprint()
+        workspace = self.workspace.currentData()
+        selected = self.projects.currentItem()
+        selection = selected.data(QtCore.Qt.UserRole) if selected is not None else None
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        title = 'Keep Local Copy for Offline Use'
+
+        def current():
+            item = self.projects.currentItem()
+            now = item.data(QtCore.Qt.UserRole) if item is not None else None
+            return (not self.project_offline and owner.documents is documents and documents.current is document
+                    and documents.can_switch() and owner.document_fingerprint() == fingerprint
+                    and self.workspace.currentData() == workspace
+                    and self.shared_path == shared_path and self.local_path == local_path
+                    and self.offline_path == offline_path and now == selection)
+
+        try:
+            origin = self.shared_folder()
+            source = Path(path)
+            if source.parent != origin.path:
+                raise ValueError('Choose a visible project directly in the shared folder.')
+            stamp = self._project_stamp(source)
+            if offline_path:
+                destination = self.offline_folder().folder
+            elif local_path:
+                destination = self.local_folder()
+            else:
+                folder = QtWidgets.QFileDialog.getExistingDirectory(owner.window, tr('Choose an Offline Copy Folder'))
+                if not folder:
+                    return False
+                destination = SharedProjectFolder.from_path(Path(folder).absolute())
+            if not current() or self._project_stamp(source) != stamp:
+                raise ValueError('The shared project or local folder changed. Review the offline copy again.')
+            review = review_offline_project(source, origin, destination)
+            name, ok = owner.panel_inputs.getText(
+                owner.window, tr(title), tr('Name the local copy:'), text=source.stem)
+            if not ok:
+                return False
+            target = project_filename(name)
+            if not current():
+                raise ValueError('The shared project or local folder changed. Review the offline copy again.')
+            approved = review_hosted_model_change(
+                owner, identity='keepOfflineProjectReview', title=title,
+                prompt='Keep this shared revision as a separate editable local project?',
+                explanation='The shared original stays unchanged. Local edits will not be synchronized.',
+                action='Keep Local Copy',
+                details=('Source and destination:', (str(source), str(destination.path / target))),
+                project_review=True)
+            if approved is not True:
+                return False
+            stored = write_offline_project(review, target, current)
+            owner.report_status(tr('Offline copy saved: {path}').format(path=stored))
+            return True
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.warn(tr(title), tr(str(exc)))
+            return False
+
     def open_listed_project(self, path):
+        if self.showing_offline_folder():
+            tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            try:
+                workspace = self.offline_folder()
+                return self.owner.documents.open_file(path=path, offline_workspace=workspace)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.warn(tr('Offline Projects'), tr(str(exc)))
+                return False
         if not self.showing_shared_folder():
             return self.owner.documents.open_file(path=path)
         if not self.can_manage():
@@ -571,38 +853,48 @@ class ProjectDataPanel(QtWidgets.QFrame):
             return
         selected = self.projects.currentItem()
         previous = selected.data(QtCore.Qt.UserRole) if selected else None
+        offline = self.showing_offline_folder()
+        self.projects.preview_enabled = not offline
+        self.projects.setDragEnabled(not offline)
+        if offline:
+            self.projects.thumbnails.pending.clear()
         self.projects.clear()
-        pinned = documents.read_paths('pinned')
+        pinned = () if offline else documents.read_paths('pinned')
         examples = self.showing_examples()
         shared = self.showing_shared_folder()
         local = self.showing_local_folder()
-        can_pin = not shared and not examples
+        can_pin = not shared and not examples and not offline
         self.pinned_only.setVisible(can_pin)
         restrict_pins = can_pin and self.pinned_only.isChecked()
         self.folder.setVisible(False)
         self.actions.setVisible(not shared)
         self.shared_actions.setVisible(shared)
         self.local_folder_button.setVisible(local)
+        self.offline_folder_button.setVisible(offline)
+        self.offline_import.setVisible(offline)
+        self.offline_import.setEnabled(False)
         self.shared_import.setEnabled(False)
-        self.subheading.setText('Shared Projects' if shared else 'Example Projects' if examples else
+        self.subheading.setText('Offline Projects' if offline else 'Shared Projects' if shared else 'Example Projects' if examples else
                                 'Project Folder' if local else 'Recent Projects')
         error = None
         old_watch = self.shared_watcher.directories()
         if old_watch and old_watch != [self._watched_folder()]:
             self.shared_watcher.removePaths(old_watch)
-        if shared or local:
+        if shared or local or offline:
             try:
-                workspace = self.shared_folder() if shared else self.local_folder()
+                workspace = self.offline_folder() if offline else self.shared_folder() if shared else self.local_folder()
                 paths = [str(path) for path in workspace.projects()]
                 folder = str(workspace.path)
                 self.folder.setToolTip(folder)
                 self.folder.setText(self.folder.fontMetrics().elidedText(folder, QtCore.Qt.ElideMiddle, self.width() - 23))
                 self.folder.show()
                 self.shared_import.setEnabled(shared)
+                self.offline_import.setEnabled(offline)
                 if folder not in self.shared_watcher.directories():
                     self.shared_watcher.addPath(folder)
             except (OSError, ValueError) as exc:
-                paths, error = (), str(exc)
+                paths, error = (), ('The offline project folder is no longer available.'
+                                     if offline and isinstance(exc, OSError) else str(exc))
         elif examples:
             try:
                 workspace = self.example_workspace()
@@ -626,9 +918,14 @@ class ProjectDataPanel(QtWidgets.QFrame):
             if query and not all(word in _project_search_text(candidate) for word in query):
                 continue
             title = ('★  ' if path in pinned else '') + project.stem
-            item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples or shared or local else f'{title}\n{project.parent}')
+            item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples or shared or local or offline else f'{title}\n{project.parent}')
             item.setData(QtCore.Qt.UserRole, path)
-            item.setToolTip(path)
+            if offline and project.parent != workspace.path:
+                tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                item.setText(f"{title} · {tr('Local package')}")
+                item.setToolTip(f"{path}\n{tr('Pinned revisions are checked when opening.')}")
+            else:
+                item.setToolTip(path)
             self.projects.addItem(item)
             self.projects.queue_preview(item)
             if path == previous:
@@ -640,6 +937,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
                                      'No projects in the shared folder' if shared else
                                      'No projects in Example' if examples else
                                      'No pinned projects' if restrict_pins else
+                                     'No resident projects in the offline folder' if offline else
                                      'No projects in this folder' if local else 'No recent projects'))
         if have_results and self.projects.currentRow() < 0:
             self.projects.setCurrentRow(0)
@@ -649,10 +947,14 @@ class ProjectDataPanel(QtWidgets.QFrame):
             language.translate(self.empty)
             language.translate(self.pinned_only)
             language.translate(self.local_folder_button)
+            self._reflect_project_mode()
+            language.translate(self.offline_folder_button)
+            language.translate(self.offline_import)
             language.translate(self.shared_select)
             language.translate(self.shared_import)
             for identity, label in (('local', 'Local Projects'), ('example', 'Example'),
-                                    ('shared', 'Shared Folder'), ('folder', 'Project Folder')):
+                                    ('shared', 'Shared Folder'), ('folder', 'Project Folder'),
+                                    ('offline', 'Offline Projects')):
                 self.workspace.setItemText(self.workspace.findData(identity), language.text(label))
             self.search_field.setAccessibleName(language.text('Project search field'))
             for index, (label, _) in enumerate(_PROJECT_SEARCH_FIELDS):
@@ -665,6 +967,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         return True
 
     def choose_directory(self):
+        if self.showing_offline_folder():
+            return str(self.offline_folder().path)
         if self.showing_examples():
             return str(self.example_workspace().ensure())
         if self.showing_local_folder():
@@ -678,22 +982,30 @@ class ProjectDataPanel(QtWidgets.QFrame):
         if not self.can_manage():
             return False
         try:
+            context = self.offline_context()
+            offline = self.offline_folder() if self.showing_offline_folder() else None
             path, _ = QtWidgets.QFileDialog.getSaveFileName(
                 self.owner.window, 'New Project', self.choose_directory(), 'FluentCAD model (*.fcad)',
                 options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
             if not path:
                 return False
-            if self.is_shared_original(path):
+            if self.offline_context() != context or not self.can_manage():
+                raise ValueError('The selected project changed. Select it again.')
+            if offline is not None:
+                destination = Path(path).absolute()
+                path = offline.save_target(destination.with_name(project_filename(destination.name)))
+            elif self.is_shared_original(path):
                 raise ValueError('Choose a new filename; existing shared project copies are not replaced.')
             units = getattr(self.owner, 'default_document_units', 'mm')
             project = new_project_file(path, units=units)
         except (OSError, ValueError, RuntimeError) as exc:
             self.warn('New Project', exc)
             return False
-        return self.owner.documents.open_file(path=str(project))
+        return (self.open_listed_project(str(project)) if self.showing_offline_folder()
+                else self.owner.documents.open_file(path=str(project)))
 
     def open_project(self):
-        if not (self.showing_examples() or self.showing_local_folder()):
+        if not (self.showing_examples() or self.showing_local_folder() or self.showing_offline_folder()):
             return self.owner.documents.open_file()
         if not self.can_manage():
             return False
@@ -703,7 +1015,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         except (OSError, ValueError) as exc:
             self.warn('Open Project…', exc)
             return False
-        return bool(path) and self.owner.documents.open_file(path=path)
+        return bool(path) and (self.open_listed_project(path) if self.showing_offline_folder()
+                               else self.owner.documents.open_file(path=path))
 
     def open_selected(self):
         if (item := self.projects.currentItem()) is not None:
@@ -726,6 +1039,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 item.st_size, item.st_mtime_ns, item.st_ctime_ns)
 
     def _project_still_selected(self, source, stamp, documents, opened):
+        if self.project_offline:
+            return False
         try:
             same_file = not self.is_shared_original(source) and self._project_stamp(source) == stamp
         except (OSError, ValueError, RuntimeError):
@@ -737,6 +1052,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         return True
 
     def rename_project(self, path):
+        if self.project_offline:
+            return False
         if not self.can_manage():
             return False
         try:
@@ -795,6 +1112,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         return True
 
     def delete_project(self, path):
+        if self.project_offline:
+            return False
         if not self.can_manage():
             return False
         try:
@@ -841,8 +1160,19 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
     def menu_for(self, path):
         documents = self.owner.documents
-        pinned = path in documents.read_paths('pinned')
         menu = QtWidgets.QMenu(self.projects)
+        if self.showing_offline_folder():
+            tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            menu.addAction(tr('Open Offline Project'), lambda: self.open_listed_project(path))
+            if self.project_offline:
+                menu.addAction(tr('Project File Details…'), lambda: self.show_file_details(path))
+            if self.project_offline or (self.offline_path and Path(path).parent.parent == Path(self.offline_path)):
+                action = menu.addAction(tr('Export Updated Offline Package…'),
+                                        lambda: self.export_offline_package(path))
+                active = documents.current
+                action.setEnabled(bool(active.path and Path(active.path) == Path(path) and not active.dirty))
+            return menu
+        pinned = path in documents.read_paths('pinned')
         try:
             published = self.is_shared_original(path)
         except (OSError, RuntimeError):
@@ -850,6 +1180,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         if self.showing_shared_folder() or published:
             tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
             menu.addAction(tr('Open Shared Project Copy'), lambda: self.open_listed_project(path))
+            menu.addAction(tr('Keep Local Copy for Offline Use'), lambda: self.keep_offline_copy(path))
             menu.addAction(tr('Project File Details…'), lambda: self.show_file_details(path, shared=True))
             return menu
         menu.addAction('Open Project…', lambda: documents.open_file(path=path))

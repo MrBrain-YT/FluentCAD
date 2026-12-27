@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from UI.model.form_shared_box import (
-    SHARED_VOLUME_CAGE,SharedCageFoldError,shared_box_chart,shared_box_review,build_shared_form_box,
+    SHARED_VOLUME_CAGE,SHARED_WEIGHTED_CAGE,SharedCageFoldError,shared_box_chart,shared_box_review,build_shared_form_box,
 )
 
 # Keep margin below the strict .85 certificate. Never accept a repaired
@@ -44,6 +44,8 @@ def repair_shared_movement(previous,rejected):
     changes caused by rescaling/extension cannot be treated as a movement.
     """
     shared_box_chart(previous)
+    if previous.get(SHARED_WEIGHTED_CAGE) != rejected.get(SHARED_WEIGHTED_CAGE):
+        raise ValueError('Repair requires the same fixed cage verification metric before and after the move.')
     if not _same_reference(previous,rejected):
         raise ValueError('This rejected change has a different cage. Use Relax Cage instead.')
     if shared_box_review(rejected).certified:

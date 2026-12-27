@@ -7,7 +7,10 @@ from PySide6.QtSvgWidgets import QSvgWidget
 
 from UI.main.document_tabs import Document
 from UI.main.drawing_from_design import save_reviewed_drawing_svg
-from UI.main.external_component_commands import _current_path, _document_context, _pick_source, _translate
+from UI.main.external_component_commands import (
+    _current_path, _document_context, _linked_source_allowed, _pick_source, _translate,
+)
+from UI.main.project_access_mode import project_access
 from UI.model.derive_solid import derive_graph_digest
 from UI.model.drawing_base_view import SCALES
 from UI.model.drawing_flat_pattern import (FLAT_DRAWING_KIND, flat_drawing_arguments, flat_drawing_svg,
@@ -105,13 +108,15 @@ class FlatDrawingDialog(QtWidgets.QDialog):
 def _pin(owner):
     manager = owner.action_manager
     context = _document_context(owner)
+    access = project_access(owner)
     graph = context[1]
     revision = graph.to_data() if graph is not None else None
     original_path = _current_path(owner)
     units = manager.document_units
 
     def check(*, in_panel=False):
-        if (owner.action_manager is not manager or (not in_panel and not owner._direct_model_allowed())
+        if (project_access(owner) != access or owner.action_manager is not manager
+                or (not in_panel and not owner._direct_model_allowed())
                 or manager.active_component_occurrence is not None or _current_path(owner) != original_path
                 or manager.document_units != units
                 or not all(a is b for a, b in zip(context, _document_context(owner), strict=True))
@@ -132,6 +137,8 @@ def _review(owner, source, check, *, previous=None):
 
 
 def new_flat_pattern_drawing(owner):
+    if not _linked_source_allowed(owner):
+        return False
     tr = _translate(owner)
     manager, graph, check = _pin(owner)
     path = _current_path(owner)

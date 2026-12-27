@@ -36,7 +36,7 @@ def form_bridge_arguments(start, end, *, axis='u', refine=False, union=False, wa
         from UI.model.form_warped_bridge import warped_form_bridge_arguments
 
         return warped_form_bridge_arguments(start,end,axis=axis,curvature=curvature)
-    unsupported = {'offsets_uv', *CREASE_FIELDS, 'local_row', 'extension', 'interior_point'}
+    unsupported = {'offsets_uv', *CREASE_FIELDS, 'local_row', 'local_column', 'extension', 'interior_point', 'interior_pair'}
     if not union:
         unsupported.add('global_knots')
     if any(unsupported & a.keys() for a in (start, end)):

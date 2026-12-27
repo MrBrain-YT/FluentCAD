@@ -7,6 +7,14 @@ import numpy as np
 from UI.model.weighted_spline_chart import _elevate, _net, _patches
 
 
+class SplineWeightLawMismatch(ValueError):
+    """The two exact weighted tiles do not share one denominator law."""
+
+
+class SplineDistinctWeightLawRequired(ValueError):
+    """The distinct-denominator recipe has no remaining distinct tile."""
+
+
 def _lift(net, u=(1., 1.), v=(1., 1.)):
     return _elevate(_elevate(net, u, 0), v, 1)
 
@@ -70,9 +78,51 @@ def common_weight_height_difference(a, b, normal):
     origin = cad.Vector(a.Value(0., 0.).Coord())
     wa, ha = _common_net(a, normal, origin, m, n)
     wb, hb = _common_net(b, normal, origin, m, n)
-    if not np.all(np.abs(wa-wb) <= 2.e-10*np.minimum(wa, wb)):
-        raise ValueError('The weighted native spline tiles do not share a proportional denominator.')
+    if not _proportional(wa,wb):
+        raise SplineWeightLawMismatch('The weighted native spline tiles do not share a proportional denominator.')
     difference = ha - hb
     if not np.isfinite(difference).all():
         raise ValueError('The weighted native spline height coefficients must be finite.')
     return difference
+
+def _proportional(a,b):
+    return bool(np.all(np.abs(a-b) <= 2.e-10*np.minimum(a,b)))
+
+
+def _tensor_product(first,second):
+    """Multiply 2D Bernstein coefficient nets without fitting or sampling."""
+    from UI.model.spline_polynomial_projection import _product
+
+    nu,nv = (a+b-1 for a,b in zip(first.shape,second.shape,strict=True))
+    if max(nu,nv)>11:
+        raise ValueError('The distinct weighted spline intersection exceeds its native degree budget.')
+    a_basis,b_basis = np.eye(first.shape[1]),np.eye(second.shape[1])
+    product = np.zeros((nu,nv),dtype=float)
+    for i, a in enumerate(first.T):
+        for j, b in enumerate(second.T):
+            product += np.outer(_product(a,b),_product(a_basis[i],b_basis[j]))
+    return product
+
+
+def distinct_weight_height_difference(a,b,normal):
+    """Return one exact cross numerator and whether this tile needs it."""
+    m,n=max(a.UDegree(),b.UDegree()),max(a.VDegree(),b.VDegree())
+    origin=cad.Vector(a.Value(0.,0.).Coord())
+    wa,ha=_common_net(a,normal,origin,m,n)
+    wb,hb=_common_net(b,normal,origin,m,n)
+    if _proportional(wa,wb):
+        return ha-hb,False
+
+    # Convolve the original degree nets, not the elevated comparison
+    # copies. The comparison only establishes which law this tile needs.
+    wa,ha=_common_net(a,normal,origin,a.UDegree(),a.VDegree())
+    wb,hb=_common_net(b,normal,origin,b.UDegree(),b.VDegree())
+    common=_tensor_product(wa,wb)
+    top=float(common.max())
+    if not np.all(np.isfinite(common)) or top<=0. or float(common.min())<top*1.e-10:
+        raise ValueError('The distinct weighted spline intersection has an unstable positive denominator.')
+    cross=_tensor_product(ha,wb)-_tensor_product(hb,wa)
+    cross/=top
+    if not np.all(np.isfinite(cross)):
+        raise ValueError('The weighted native spline height coefficients must be finite.')
+    return cross,True

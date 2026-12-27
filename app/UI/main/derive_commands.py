@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.external_component_commands import (
-    _current_path, _document_context, _pick_source, _translate, _unchanged,
+    _current_path, _linked_source_allowed, _pick_source, _source_review, _translate, _unchanged,
 )
 from UI.model.derive_solid import (
     active_derive, derive_graph_digest, prepare_derive_break, prepare_derive_insert, prepare_derive_update,
@@ -142,10 +142,13 @@ def derive_to_new_design(owner):
     """Source-side Derive: create an unsaved result tab, never write either project."""
     from UI.main.document_tabs import Document
 
+    if not _linked_source_allowed(owner):
+        return False
     tr = _translate(owner)
     documents = owner.documents
     manager = owner.action_manager
-    _, graph, part = context = _document_context(owner)
+    context = _source_review(owner)
+    _, graph, part = context.model
     path = _current_path(owner)
     if (not path or graph is None or part is None or not owner._direct_model_allowed()
             or manager.active_component_occurrence is not None or not documents.can_switch()):
@@ -184,7 +187,8 @@ def derive_to_new_design(owner):
 def insert_derive(owner):
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, part = context = _document_context(owner)
+    context = _source_review(owner)
+    _, graph, part = context.model
     if (not owner._direct_model_allowed() or manager.active_component_occurrence is not None
             or graph is None and part is not None):
         owner.report_status(tr('Activate Root in a parametric project before inserting derived bodies.'))
@@ -233,7 +237,8 @@ def _confirm_detach(owner, tr):
 def derive_command(owner, feature_id, operation, *, viewport_review=False):
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, _ = context = _document_context(owner)
+    context = _source_review(owner)
+    graph = context.graph
     if graph is None or not owner._direct_model_allowed() or manager.active_component_occurrence is not None:
         return False
     prior = graph.to_data()

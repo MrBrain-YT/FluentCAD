@@ -1,6 +1,7 @@
 """Common class picker and transparent limits for cosmetic Unified Hole."""
 from PySide6 import QtCore
 
+from UI.model.thread_library import thread_definition
 from UI.model.unified_internal_classes import available_unified_internal_classes, unified_internal_class
 
 
@@ -25,9 +26,22 @@ def refresh_unified_thread_choices(field, classes, *, selected=None, translate=s
     return field.currentData()
 
 
+def unified_reference_details(designation, reference, translate=str):
+    text = translate('{publication}, table {table}, p. {page}.').format(
+        publication=translate(reference.publication), table=reference.table, page=reference.printed_page)
+    if reference.nominal_engagement:
+        size = thread_definition('unified_inch', designation).diameter
+        text += ' ' + translate('Historical 1949 limits for nominal-diameter engagement ({length:.3f} mm).').format(
+            length=size)
+    if reference.provisional_minor_limits:
+        text += ' ' + translate('This edition notes a pending revision of the 1B and 2B minor diameter limits.')
+    return text
+
+
 def describe_unified_hole_class(designation, tolerance, translate=str):
     if tolerance is None:
         return translate('Basic profile; no tolerance class')
     limits = unified_internal_class(designation, tolerance)
-    return translate('NBS 479 reference · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only; not gauge-certified.').format(
+    profile = translate('Pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only; not gauge-certified.').format(
         low=limits.pitch_minimum, high=limits.pitch_maximum)
+    return profile + ' ' + unified_reference_details(designation, limits.reference, translate)

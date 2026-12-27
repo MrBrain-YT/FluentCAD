@@ -43,6 +43,7 @@ class ParametricSketch:
     unresolved_section_curves: frozenset = frozenset()
     reference_section_curves: frozenset = frozenset()
     origin_snap_points: tuple = ()
+    live_cylinder_spline_rims: tuple = ()
 
     @cached_property
     def whole_sketch_extrude_indices(self):
@@ -777,6 +778,9 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         bounds = plane.to_local_coords(edge).bounding_box()
         if max(abs(bounds.min.Z), abs(bounds.max.Z)) > 1e-6:
             off_plane.add(name)
+    rim_witnesses = tuple((name, result.cylinder_spline_rim)
+                          for result in linked_geometry if result.live and result.spatial and result.cylinder_spline_rim
+                          for name, _ in result.edges if name in off_plane)
     normal = np.asarray(tuple(plane.z_dir))
     corner_edges, corner_sources = (), {}
     if corners is not None:
@@ -840,4 +844,4 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                             blend_projected_edges=blend_projections,
                             live_blend_projections=frozenset(live_blend_projections),
                             unresolved_section_curves=stale_sections, reference_section_curves=sections,
-                            origin_snap_points=tuple(origin_targets))
+                            origin_snap_points=tuple(origin_targets), live_cylinder_spline_rims=rim_witnesses)

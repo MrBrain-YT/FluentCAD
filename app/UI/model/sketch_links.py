@@ -41,6 +41,7 @@ class LinkedSketchGeometry:
     spatial: bool = False
     endpoint_anchors: tuple = ()
     live: bool = True
+    cylinder_spline_rim: str | None = None
 
 
 MAX_SKETCH_LINK_BYTES = 4 * 1024 * 1024

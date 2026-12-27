@@ -2,11 +2,15 @@
 from dataclasses import dataclass
 import math
 
+from UI.model.unified_class_reference import (
+    CIRCULAR_479_REFERENCES, CIRCULAR_479_URL, H28_1957, H28_1957_PROVISIONAL_MINOR, HistoricalUnifiedReference,
+)
+
 
 UNIFIED_INTERNAL_CLASS_ARCHIVE = 706
 UNIFIED_BORE_THREAD_ARCHIVE = 709
 UNIFIED_INTERNAL_CLASSES = ('1B', '2B', '3B')
-UNIFIED_REFERENCE_SOURCE = 'https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular479.pdf'
+UNIFIED_REFERENCE_SOURCE = CIRCULAR_479_URL
 
 
 @dataclass(frozen=True)
@@ -17,6 +21,7 @@ class UnifiedInternalClass:
     minor_maximum: float
     pitch_minimum: float
     pitch_maximum: float
+    reference: HistoricalUnifiedReference
 
     def accepts_bore(self, diameter):
         return math.isfinite(diameter) and self.minor_minimum - 1.e-6 <= diameter <= self.minor_maximum + 1.e-6
@@ -26,26 +31,53 @@ class UnifiedInternalClass:
 # Values are historical internal limits at nominal-diameter engagement.
 # Key, minor diameter interval, pitch minimum and maxima for 1B/2B/3B, in inches.
 # This deliberately does not extrapolate to other sizes, classes or engagement.
+# Historical 1/2-12 UNC differs from the catalogue’s 1/2-13 UNC.
 _ROWS = {
     '1/4-20 UNC': (.1959, .2067, .2175, (.2248, .2223, .2211)),
     '5/16-18 UNC': (.2524, .2630, .2764, (.2843, .2817, .2803)),
     '3/8-16 UNC': (.3073, .3182, .3344, (.3429, .3401, .3387)),
+    '7/16-14 UNC': (.3602, .3717, .3911, (.4003, .3972, .3957)),
+    '9/16-12 UNC': (.4723, .4843, .5084, (.5186, .5152, .5135)),
+    '5/8-11 UNC': (.5266, .5391, .5660, (.5767, .5732, .5714)),
+    '3/4-10 UNC': (.6417, .6545, .6850, (.6965, .6927, .6907)),
+    '7/8-9 UNC': (.7547, .7681, .8028, (.8151, .8110, .8089)),
     '1/4-28 UNF': (.2113, .2190, .2268, (.2333, .2311, .2300)),
     '5/16-24 UNF': (.2674, .2754, .2854, (.2925, .2902, .2890)),
     '3/8-24 UNF': (.3299, .3372, .3479, (.3553, .3528, .3516)),
+    '7/16-20 UNF': (.3834, .3916, .4050, (.4131, .4104, .4091)),
+    '1/2-20 UNF': (.4459, .4537, .4675, (.4759, .4731, .4717)),
+    '9/16-18 UNF': (.5024, .5106, .5264, (.5353, .5323, .5308)),
+    '5/8-18 UNF': (.5649, .5730, .5889, (.5980, .5949, .5934)),
+    '3/4-16 UNF': (.6823, .6908, .7094, (.7192, .7159, .7143)),
+    '7/8-14 UNF': (.7977, .8068, .8286, (.8392, .8356, .8339)),
+}
+
+
+# H28 Part I Table III.10, inches. The 1B and 2B bore limits are
+# printed with three places and share the footnote about pending revision.
+_H28_ROWS = {
+    '1/2-13 UNC': ((.417, .434, .4500, .4597), (.417, .434, .4500, .4565), (.4170, .4284, .4500, .4548)),
 }
 
 
 def available_unified_internal_classes(designation):
-    return UNIFIED_INTERNAL_CLASSES if isinstance(designation, str) and designation in _ROWS else ()
+    if not isinstance(designation, str):
+        return ()
+    return UNIFIED_INTERNAL_CLASSES if designation in _ROWS or designation in _H28_ROWS else ()
 
 
 def unified_internal_class(designation, tolerance):
     if tolerance not in available_unified_internal_classes(designation):
         raise ValueError('Choose a supported Unified internal class for this thread size.')
-    low, high, pitch, maxima = _ROWS[designation]
-    return UnifiedInternalClass(low * 25.4, high * 25.4, pitch * 25.4,
-                                maxima[UNIFIED_INTERNAL_CLASSES.index(tolerance)] * 25.4)
+    index = UNIFIED_INTERNAL_CLASSES.index(tolerance)
+    if designation in _H28_ROWS:
+        values = _H28_ROWS[designation][index]
+        reference = H28_1957 if index == 2 else H28_1957_PROVISIONAL_MINOR
+    else:
+        low, high, pitch, maxima = _ROWS[designation]
+        values = low, high, pitch, maxima[index]
+        reference = CIRCULAR_479_REFERENCES[True, designation.rsplit(' ', 1)[1]]
+    return UnifiedInternalClass(*(inch * 25.4 for inch in values), reference)
 
 
 def uses_unified_internal_class(parameters):

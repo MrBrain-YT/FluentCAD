@@ -322,8 +322,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     if any(move.rotation):
                         angles = ', '.join(f'{value:+.6g}°' for value in move.rotation)
                         pivot = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in move.pivot)
-                        summary += ' ' + self.translate('Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.').format(
-                            angles=angles, pivot=pivot, unit=self.units)
+                        label = ('Rotation X, Y, Z: {angles}; fixed world pivot {pivot} {unit}.'
+                                 if move.identifier in self.plan.fixed_pipe_move_ids else
+                                 'Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.')
+                        summary += ' ' + self.translate(label).format(angles=angles, pivot=pivot, unit=self.units)
                 if (advanced := self.plan.advanced_datum) is not None:
                     summary += '\n' + self.translate(
                         'Timeline: move {name} from step {old} to step {new}, directly before the sketch.').format(
@@ -355,6 +357,19 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                         'Embedded 3D curves that move with the sketch: {count}.').format(
                             count=len(self.plan.moved_inline_curves))
                 next_placement = {item.input_id: item for item in self.plan.retained_moves}
+                fixed_ids=set(self.plan.fixed_pipe_move_ids)
+                for stage in self.plan.retained_moves:
+                    if stage.identifier not in fixed_ids or stage.input_id in fixed_ids:
+                        continue
+                    terminal=stage
+                    count=1
+                    while (following:=next_placement.get(terminal.identifier)) is not None and following.identifier in fixed_ids:
+                        terminal=following
+                        count+=1
+                    if count>1:
+                        summary+='\n'+self.translate(
+                            'The tube retains both world placements. Preview shows only the final position: {name}.'
+                        ).format(name=terminal.name)
                 bare_booleans = False
                 for item in self.plan.local_booleans:
                     volume_scale = LENGTH_UNITS[self.units] ** 3

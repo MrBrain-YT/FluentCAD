@@ -24,6 +24,11 @@ NATIVE_PARABOLA_PIPE_ARCHIVE = 710
 NATIVE_PARABOLA_PIPE_PATH = 'native_parabola_pipe_path'
 NATIVE_HYPERBOLA_PIPE_ARCHIVE = 711
 NATIVE_HYPERBOLA_PIPE_PATH = 'native_hyperbola_pipe_path'
+CYLINDER_SPLINE_RIM_PIPE_ARCHIVE = 726
+CYLINDER_SPLINE_RIM_PIPE = 'cylinder_spline_rim_pipe'
+CYLINDER_SPLINE_RIM_PIPE_OPTIONS = frozenset({
+    'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', 'base_id', CYLINDER_SPLINE_RIM_PIPE,
+})
 NATIVE_OPEN_CONIC_PIPE_KINDS = {
     NATIVE_PARABOLA_PIPE_PATH: cad.GeomType.PARABOLA,
     NATIVE_HYPERBOLA_PIPE_PATH: cad.GeomType.HYPERBOLA,
@@ -466,6 +471,28 @@ def is_embedded_pipe_path(path):
         and ref[1].startswith('inline3d:') for ref in path)
 
 
+def cylinder_spline_rim_pipe_candidates(sketch_id, sketch):
+    """Only live exact bounded cylindrical rims, never saved reference cache."""
+    from UI.model.sketch_spline_cylinder_rim import SPLINE_CYLINDER_RIM_MODES
+
+    rims = getattr(sketch, 'live_cylinder_spline_rims', ())
+    links = getattr(sketch, 'linked_edges', ())
+    candidates = {}
+    for name, mode in rims:
+        edges = [edge for key, edge in links if key == name]
+        if mode not in SPLINE_CYLINDER_RIM_MODES or not name.endswith(':arc') or len(edges) != 1:
+            continue
+        edge, = edges
+        if edge.is_closed or not edge.is_valid or edge.geom_type != cad.GeomType.CIRCLE:
+            continue
+        radius = edge.radius
+        length = edge.length
+        if (math.isfinite(radius) and math.isfinite(length) and _PATH_TOLERANCE < radius <= 100_000.
+                and _PATH_TOLERANCE < length <= math.pi * radius + _PATH_TOLERANCE):
+            candidates[sketch_id, f'derived:{name}'] = (edge, mode)
+    return candidates
+
+
 def pipe_input_id(args):
     has_sketch, has_edge = 'path' in args, 'solid_path' in args
     if (conic_mode := native_open_conic_pipe_mode(args)) is not None:
@@ -489,6 +516,17 @@ def pipe_input_id(args):
     if EMBEDDED_PIPE_PATH in args and (args[EMBEDDED_PIPE_PATH] is not True
             or not has_sketch or not is_embedded_pipe_path(args['path'])):
         raise ValueError('An embedded Pipe path requires a saved native 3D sketch segment.')
+    if CYLINDER_SPLINE_RIM_PIPE in args:
+        from UI.model.sketch_spline_cylinder_rim import SPLINE_CYLINDER_RIM_MODES
+
+        if (args.keys() - CYLINDER_SPLINE_RIM_PIPE_OPTIONS or not has_sketch
+                or args.get('operation', 'new_body') != 'new_body' or args.get('section', 'circular') != 'circular'
+                or args[CYLINDER_SPLINE_RIM_PIPE] not in SPLINE_CYLINDER_RIM_MODES):
+            raise ValueError('A cylindrical rim Pipe needs Circular and New Body with one live exact rim.')
+        sketch_id = pipe_path_source(args['path'])
+        if len(args['path']) != 1:
+            raise ValueError('Choose one complete linked cylindrical rim.')
+        return sketch_id
     if has_sketch == has_edge:
         raise ValueError('Choose a sketch chain or a solid edge for Pipe, not both.')
     if has_sketch:
@@ -509,6 +547,13 @@ def pipe_input_edges(args, results, body_names):
     reverse = args.get('reverse', False)
     if type(reverse) is not bool:
         raise ValueError('Choose a valid pipe direction.')
+    if CYLINDER_SPLINE_RIM_PIPE in args:
+        ref, = args['path']
+        candidate = cylinder_spline_rim_pipe_candidates(input_id, results.get(input_id)).get(tuple(ref))
+        if candidate is None or candidate[1] != args[CYLINDER_SPLINE_RIM_PIPE]:
+            raise ValueError('Restore the original live cylindrical rim recipe for this Pipe.')
+        edge = candidate[0]
+        return [edge.reversed() if reverse else edge]
     if (conic_mode := native_open_conic_pipe_mode(args)) is not None:
         ref, = args['path']
         edge = native_open_conic_section_candidates(input_id, results.get(input_id), conic_mode).get(tuple(ref))
@@ -553,6 +598,8 @@ def _fixed_section_axis(args, edges, results):
 
 
 def pipe_section_axis(args, edges, results, all_body_names):
+    if CYLINDER_SPLINE_RIM_PIPE in args:
+        return cad.Vector(edges[0].geom_adaptor().Circle().Axis().Direction().Coord())
     if (mode := native_open_conic_pipe_mode(args)) is not None:
         # Keep the seam normal to the conic's own plane, not
         # to an independently replaceable receiving sketch plane.
@@ -582,13 +629,18 @@ def pipe_section_axis(args, edges, results, all_body_names):
 
 def pipe_tool(args,results,number,all_body_names):
     edges = pipe_input_edges(args, results, all_body_names)
+    size = number(args.get('size', 10.))
+    if CYLINDER_SPLINE_RIM_PIPE in args:
+        size = _positive_number(size, 'Pipe diameter')
+        if size * .5 >= edges[0].radius - _PATH_TOLERANCE:
+            raise ValueError('The Pipe diameter must be smaller than twice the cylindrical rim radius.')
     return build_pipe_on_edges(
         edges, section_axis=pipe_section_axis(args, edges, results, all_body_names),
         native_spline_kind=NATIVE_SPLINE_PIPE_KINDS.get(native_spline_pipe_mode(args)),
         native_parabola=NATIVE_PARABOLA_PIPE_PATH in args,
         native_hyperbola=NATIVE_HYPERBOLA_PIPE_PATH in args,
         section=args.get('section', 'circular'),
-        size=number(args.get('size', 10.)),
+        size=size,
         thickness=number(args['thickness']) if 'thickness' in args else None,
         percent=number(args.get('percent', 100.)))
 

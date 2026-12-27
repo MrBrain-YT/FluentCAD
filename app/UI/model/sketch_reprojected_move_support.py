@@ -80,10 +80,11 @@ def construction_motion(graph, identifier, recipe):
         return SupportedMotion(label, distance, tuple(world), tuple(frame.origin), tuple(frame.z_dir),
                                basis=tuple(tuple(a) for a in axes))
     axis = recipe['axis']
-    basis = axis['kind']
-    if basis == 'world':
+    axis_kind = axis['kind']
+    support_axes = ()
+    if axis_kind == 'world':
         origin, direction, label = _ZERO, _WORLD[axis['axis']], axis['axis']
-    elif basis == 'datum':
+    elif axis_kind == 'datum':
         datum = graph.results.get(axis['source'])
         step = graph.feature_step(axis['source'])
         if step is None or step.kind != 'datum_axis' or not isinstance(datum, cad.Axis):
@@ -91,7 +92,9 @@ def construction_motion(graph, identifier, recipe):
         origin, direction, label = tuple(datum.position), tuple(datum.direction), step.name
     else:
         frame, label = _fixed_frame(graph, axis['source'])
-        directions = dict(zip(_WORLD, (frame.x_dir, frame.y_dir, frame.z_dir), strict=True))
-        origin, direction, label = tuple(frame.origin), tuple(directions[axis['axis']]), f"{label} / {axis['axis']}"
+        support_axes = tuple(tuple(item) for item in (frame.x_dir, frame.y_dir, frame.z_dir))
+        directions = dict(zip(_WORLD, support_axes, strict=True))
+        origin, direction, label = tuple(frame.origin), directions[axis['axis']], f"{label} / {axis['axis']}"
     angle = _measure(recipe['angle'], values, 'angle', 360.)
-    return SupportedMotion(label, _ZERO, _ZERO, origin, direction, -angle if recipe['reverse'] else angle)
+    return SupportedMotion(label, _ZERO, _ZERO, origin, direction, -angle if recipe['reverse'] else angle,
+                           basis=support_axes)

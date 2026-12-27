@@ -7,7 +7,10 @@ import numpy as np
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.exact_spline_plane_section import roles_can_pair, section_support_role, section_support_roles
-from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+from UI.model.exact_spline_spline_section import (
+    DISTINCT_WEIGHT_SPLINE_MODES, MIXED_WEIGHT_SPLINE_MODES, SPLINE_SPLINE_SECTION_MODES,
+    WEIGHTED_SPLINE_AXIS_SWITCH, WEIGHTED_SPLINE_SEAM_MODES,
+)
 from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
 from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
 from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
@@ -28,7 +31,9 @@ from UI.model.sketch_central_spline_sphere import (
     CENTRAL_SPLINE_SPHERE_MIXED, CENTRAL_SPLINE_SPHERE_SECTOR_MIXED, CENTRAL_SPLINE_SPHERE_MIXED_MODES,
 )
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
-from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
+from UI.model.exact_inclined_torus_section import (
+    INCLINED_TORUS_SECTION, INCLINED_TORUS_CROSSING, INCLINED_TORUS_ONE_CONTACT, INCLINED_TORUS_TWO_OPEN_CONTACTS, INCLINED_TORUS_MIXED_CONTACTS, INCLINED_TORUS_MODES,
+)
 from UI.model.exact_torus_meridian_section import TORUS_MERIDIAN_ARCS_SECTION, TORUS_MERIDIAN_SECTION
 from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
 from UI.model.project_to_surface import live_spherical_section_source
@@ -61,6 +66,22 @@ from UI.model.sketch_piecewise_torus_closest import PIECEWISE_TORUS_ARC_CLOSEST,
 from UI.model.sketch_spline_meridian_closest import EQUATORIAL_SECTOR_MODES, SECTOR_SPLINE_MODES, MERIDIAN_RIM_SPLINE_ROLES
 from UI.model.sketch_eccentric_planar_region import (
     ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_PLANAR_MODES, ECCENTRIC_SEGMENT_CLOSEST, ECCENTRIC_SPLINE_CLOSEST,
+)
+from UI.model.sketch_cylinder_spatial_spline import (
+    CYLINDER_SPATIAL_SPLINE_CLOSEST, CYLINDER_SPATIAL_SPLINE_CLAMP, CYLINDER_SPATIAL_SPLINE_TWO_RIMS,
+    CYLINDER_WEIGHTED_SPATIAL_SPLINE, CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, CYLINDER_WEIGHTED_SPATIAL_CLAMP,
+    CYLINDER_WEIGHTED_SPATIAL_TWO_RIMS, CYLINDER_WEIGHTED_SPATIAL_SIDE, CYLINDER_WEIGHTED_SPATIAL_TWO_SIDES,
+    CYLINDER_WEIGHTED_SPATIAL_SIDE_RIM, CYLINDER_WEIGHTED_SPATIAL_CORNER,
+    CYLINDER_CORNER_MODES, CYLINDER_WEIGHTED_EXTENDED_CORNER_MODES,
+    CYLINDER_SPATIAL_SPLINE_SIDE, CYLINDER_SPATIAL_SPLINE_TWO_SIDES, CYLINDER_SPATIAL_SPLINE_SIDE_RIM, CYLINDER_SPATIAL_SPLINE_CORNER,
+    CYLINDER_SPATIAL_SPLINE_TWO_CORNERS, CYLINDER_SPATIAL_SPLINE_CORNER_TWO_SIDES, CYLINDER_SPATIAL_SPLINE_CORNER_TWO_RIMS,
+    CYLINDER_SPATIAL_SPLINE_MIXED_MODES,
+)
+from UI.model.sketch_spline_cylinder_side import SPLINE_CYLINDER_GENERATOR_MODES, SPLINE_CYLINDER_GENERATOR_START
+from UI.model.sketch_spline_cylinder_rim import (
+    SPLINE_CYLINDER_RIM_MODES, SPLINE_CYLINDER_UPPER_RIM,
+    SPLINE_CYLINDER_SECTOR_UPPER_RIM, SPLINE_CYLINDER_SECTOR_LOWER_RIM, SPLINE_CYLINDER_SIDE_CLAMP_RECIPES,
+    SPLINE_CYLINDER_BOTH_SIDES_RECIPES,
 )
 from UI.model.project_to_surface import (
     EXACT_SKETCH_PAIR_MODES,
@@ -97,6 +118,7 @@ class SectionPreviewRow:
     target_name: str = ''
     face_number: int | None = None
     analytic_role: str | None = None
+    cylinder_corners: tuple[tuple[int, str], ...] = ()
 
 
 def ordered_opening_roles(roles):
@@ -131,7 +153,7 @@ def available_projection_curves(sketch, mode=None):
         curve_types = ('CIRCLE','ELLIPSE') if mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
             'ELLIPSE',) if mode in (ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE) else ('CIRCLE',)
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name in curve_types}
-    if mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
+    if mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *ROUND_SPLINE_MODES):
         curves={name:edge for name,edge in curves.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
     if mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name != 'LINE'}
@@ -197,7 +219,7 @@ class SketchSurfaceProjectionSession:
                 self.locked_section_source = original['source_face']
             self.original_corner_roles = deepcopy(original.get('section_corner_roles'))
             self.fixed_direction_reference = original.get(PROJECTION_DIRECTION_REFERENCE)
-            if self.original_mode in (SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
+            if self.original_mode in (WEIGHTED_SPLINE_AXIS_SWITCH, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
                                        *CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES,
                                        *SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES, *MERIDIAN_RIM_SPLINE_ROLES):
                 self.original_round_recipe = deepcopy((original['section_topology'], original['section_roles'],
@@ -603,6 +625,10 @@ class SketchSurfaceProjectionSession:
                 exact_conic=mode == CONIC_RAIL_SECTION,
                 exact_open_cone=mode == OPEN_CONE_SECTION,
                 exact_inclined_torus=mode == INCLINED_TORUS_SECTION,
+                exact_inclined_torus_crossing=mode == INCLINED_TORUS_CROSSING,
+                exact_inclined_torus_one_contact=mode == INCLINED_TORUS_ONE_CONTACT,
+                exact_inclined_torus_two_open_contacts=mode == INCLINED_TORUS_TWO_OPEN_CONTACTS,
+                exact_inclined_torus_mixed_contacts=mode == INCLINED_TORUS_MIXED_CONTACTS,
                 exact_torus_meridian=mode == TORUS_MERIDIAN_SECTION,
                 exact_torus_axial=mode == TORUS_AXIAL_SECTION,
                 exact_torus_axial_arcs=mode == TORUS_AXIAL_ARCS_SECTION,
@@ -621,6 +647,9 @@ class SketchSurfaceProjectionSession:
             if (self.original_mode in (SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION)
                     and self.original_round_recipe != (link.get('section_topology'), link.get('section_roles'), None)):
                 raise ValueError('Relink must preserve the split circular section sectors.')
+            if (self.original_mode == WEIGHTED_SPLINE_AXIS_SWITCH
+                    and self.original_round_recipe != (link.get('section_topology'),link.get('section_roles'),None)):
+                raise ValueError('Relink must preserve the reviewed weighted spline axis routes.')
             return link, geometry
         if self.sketch_pair:
             return make_sketch_curve_intersection(
@@ -689,6 +718,27 @@ class SketchSurfaceProjectionSession:
             preserve_spline_pierced=self.original_mode==PLANAR_SPLINE_PIERCED_CLOSEST,
             preserve_spline_round=self.original_mode if self.original_mode in PLANAR_SPLINE_ROUND_MODES else None,
             preserve_round_spline=self.original_mode if self.original_mode in ROUND_SPLINE_MODES else None,
+            preserve_spline_cylinder_rim=self.original_mode if self.original_mode in SPLINE_CYLINDER_RIM_MODES else None,
+            preserve_spline_cylinder_side=(self.original_mode if self.original_mode in SPLINE_CYLINDER_GENERATOR_MODES else None),
+            preserve_cylinder_spatial_spline=self.original_mode == CYLINDER_SPATIAL_SPLINE_CLOSEST,
+            preserve_weighted_spatial_spline=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_SPLINE,
+            preserve_weighted_spatial_clamp=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_CLAMP,
+            preserve_weighted_spatial_two_sides=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_TWO_SIDES,
+            preserve_weighted_spatial_side_rim=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_SIDE_RIM,
+            preserve_weighted_spatial_corner=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_CORNER,
+            preserve_weighted_extended_corner=(self.original_mode if self.original_mode
+                                               in CYLINDER_WEIGHTED_EXTENDED_CORNER_MODES else None),
+            preserve_weighted_spatial_side=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_SIDE,
+            preserve_weighted_spatial_two_rims=self.original_mode == CYLINDER_WEIGHTED_SPATIAL_TWO_RIMS,
+            preserve_cylinder_spatial_clamp=self.original_mode == CYLINDER_SPATIAL_SPLINE_CLAMP,
+            preserve_cylinder_spatial_two_rims=self.original_mode == CYLINDER_SPATIAL_SPLINE_TWO_RIMS,
+            preserve_cylinder_spatial_side=self.original_mode == CYLINDER_SPATIAL_SPLINE_SIDE,
+            preserve_cylinder_spatial_two_sides=self.original_mode == CYLINDER_SPATIAL_SPLINE_TWO_SIDES,
+            preserve_cylinder_spatial_side_rim=self.original_mode == CYLINDER_SPATIAL_SPLINE_SIDE_RIM,
+            preserve_cylinder_spatial_corner=self.original_mode == CYLINDER_SPATIAL_SPLINE_CORNER,
+            preserve_cylinder_spatial_two_corners=self.original_mode == CYLINDER_SPATIAL_SPLINE_TWO_CORNERS,
+            preserve_cylinder_spatial_corner_two_sides=self.original_mode == CYLINDER_SPATIAL_SPLINE_CORNER_TWO_SIDES,
+            preserve_cylinder_spatial_corner_two_rims=self.original_mode == CYLINDER_SPATIAL_SPLINE_CORNER_TWO_RIMS,
             preserve_transverse_spline=(self.original_mode if self.original_mode in TRANSVERSE_SPLINE_CYLINDER_MODES else None),
             preserve_affine_spline=self.original_mode if self.original_mode in AFFINE_SPLINE_VECTOR_MODES else None,
             preserve_polygon=self.original_mode == PLANAR_POLYGON_CLOSEST,
@@ -817,7 +867,7 @@ class SketchSurfaceProjectionSession:
                                     self.preview.append(manager.draw_sketch_edge(cad.Edge.make_line(start, point),
                                                                                  '#85b6cf', 2, pickable=False))
                     topology = link.get('section_topology', ())
-                    if self.closest_guides and link['direction_mode'] in (*CENTRAL_SPLINE_SPHERE_MIXED_MODES, *ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                    if self.closest_guides and link['direction_mode'] in (*CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
                         self._closest_path_guides(self.lines[source], geometry.edges)
                     by_branch = {}
                     roles = link.get('section_roles', ())
@@ -843,7 +893,9 @@ class SketchSurfaceProjectionSession:
                             rational_cone_results.append(edge)
                             if self.closest_guides:
                                 self._closest_guides(self.lines[source], edge)
-                        if link['direction_mode'] in (*TILTED_ELLIPSE_CONE_RIM_MODES, TILTED_ELLIPSE_CONE_SECTOR_START_RIM, TILTED_ELLIPSE_CONE_SECTOR_END_RIM, *ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, *TILTED_ELLIPSE_SINGLE_RIM_MODES, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *ROUND_SPLINE_MODES):
+                        if link['direction_mode'] in (*SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES) and self.closest_guides:
+                            self._closest_guides(self.lines[source], edge, use_locus=True)
+                        if link['direction_mode'] in (*TILTED_ELLIPSE_CONE_RIM_MODES, TILTED_ELLIPSE_CONE_SECTOR_START_RIM, TILTED_ELLIPSE_CONE_SECTOR_END_RIM, *ROUND_PATCH_PROJECTION_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, *TILTED_ELLIPSE_SINGLE_RIM_MODES, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *ROUND_SPLINE_MODES):
                             if link['direction_mode'] in (TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST):
                                 ellipse_results.append(edge)
                             else:
@@ -851,7 +903,7 @@ class SketchSurfaceProjectionSession:
                             if self.closest_guides and link['direction_mode'] not in CENTRAL_SPLINE_SPHERE_MIXED_MODES:
                                 coverage = link['direction_mode'] in (
                                     TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, *TILTED_ELLIPSE_SINGLE_RIM_MODES, *CONIC_CYLINDER_COVERAGE_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES,
-                                    *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE)
+                                    *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE, *SPLINE_CYLINDER_RIM_MODES)
                                 self._closest_guides(self.lines[source], edge, use_locus=coverage)
                         by_branch.setdefault(branch if topology else 1, []).append((actor, edge.length, edge.geom_type.name))
                     if (topology or self.cross_feature_targets) and (self.face is not None or self.faces):
@@ -881,7 +933,10 @@ class SketchSurfaceProjectionSession:
                                                           target_label, face_index+1 if target_label else None,
                                                           roles[branch-1] if link['direction_mode'] in
                                                           (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION,
-                                                           TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, INCLINED_TORUS_SECTION, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else None))
+                                                           TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else None,
+                                                          tuple(map(tuple, link['section_corner_roles']))
+                                                          if link['direction_mode'] in CYLINDER_CORNER_MODES
+                                                          else ()))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:
@@ -910,6 +965,50 @@ class SketchSurfaceProjectionSession:
                         prompt = ('Closest path preview: {chains} curves, {pieces} native edges. Click Apply Projection.'
                                   if self.face is not None or self.faces else
                                   'Closest path preview: {chains} curves, {pieces} native edges. Click to select.')
+                    if any(link['direction_mode'] in WEIGHTED_SPLINE_SEAM_MODES for link, _ in pairs):
+                        prompt = ('Exact weighted section on an internal spline seam: {chains} curves, {pieces} native edges. Click Apply Intersection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted section on an internal spline seam: {chains} curves, {pieces} native edges. Click to select.')
+                    elif any(link['direction_mode'] == WEIGHTED_SPLINE_AXIS_SWITCH for link, _ in pairs):
+                        prompt = ('Exact weighted section with a U/V switch: {chains} curves, {pieces} native edges. Click Apply Intersection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted section with a U/V switch: {chains} curves, {pieces} native edges. Click to select.')
+                    elif any(link['direction_mode'] in MIXED_WEIGHT_SPLINE_MODES for link, _ in pairs):
+                        prompt = ('Exact section of polynomial and weighted splines: {chains} curves, {pieces} native edges. Click Apply Intersection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact section of polynomial and weighted splines: {chains} curves, {pieces} native edges. Click to select.')
+                    elif any(link['direction_mode'] in DISTINCT_WEIGHT_SPLINE_MODES for link, _ in pairs):
+                        prompt = ('Exact section with distinct spline weights: {chains} curves, {pieces} native edges. Click Apply Intersection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact section with distinct spline weights: {chains} curves, {pieces} native edges. Click to select.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] in CYLINDER_WEIGHTED_EXTENDED_CORNER_MODES:
+                        prompt = ('Exact weighted rail and corner transitions: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail and corner transitions: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_CORNER:
+                        prompt = ('Exact weighted rail at a cylinder corner: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail at a cylinder corner: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_SIDE_RIM:
+                        prompt = ('Exact weighted rail, angular side and axial rim: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail, angular side and axial rim: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_TWO_SIDES:
+                        prompt = ('Exact weighted rail and both angular sides: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail and both angular sides: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_SIDE:
+                        prompt = ('Exact weighted rail and angular side: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail and angular side: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_TWO_RIMS:
+                        prompt = ('Exact weighted rail and two axial rims: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail and two axial rims: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_CLAMP:
+                        prompt = ('Exact weighted rail and axial rim: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact weighted rail and axial rim: {pieces} native edges. Click the face to select it.')
                     manager.status_callback(self.translate(prompt).format(chains=chains, pieces=pieces))
                 elif self.excluded_pairs:
                     self.manager.status_callback(self.translate(
@@ -945,6 +1044,50 @@ class SketchSurfaceProjectionSession:
                               if self.face is not None or self.faces else
                               'Exact tilted ellipse on cylinder: {length:.6g} {unit}. Click the face to select it.')
                     manager.status_callback(self.translate(prompt).format(length=length, unit=unit))
+                elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_WEIGHTED_SPATIAL_SPLINE:
+                    prompt = ('Exact weighted spline on cylinder. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact weighted spline on cylinder. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt))
+                elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == CYLINDER_SPATIAL_SPLINE_CLOSEST:
+                    prompt = ('Exact spatial spline on the cylinder. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact spatial spline on the cylinder. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt))
+                elif len(pairs) == 1 and pairs[0][0]['direction_mode'] in SPLINE_CYLINDER_GENERATOR_MODES:
+                    side = self.translate('start sector side' if pairs[0][0]['direction_mode'] == SPLINE_CYLINDER_GENERATOR_START
+                                          else 'end sector side')
+                    prompt = ('Exact cylindrical generator on the {side}. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact cylindrical generator on the {side}. Click the face to select it.')
+                    manager.status_callback(self.translate(prompt).format(side=side))
+                elif len(pairs) == 1 and pairs[0][0]['direction_mode'] in SPLINE_CYLINDER_RIM_MODES:
+                    unit = manager.document_units
+                    length = circular_results[0].length / LENGTH_UNITS[unit]
+                    mode = pairs[0][0]['direction_mode']
+                    recipe = SPLINE_CYLINDER_SIDE_CLAMP_RECIPES.get(mode)
+                    ordered = SPLINE_CYLINDER_BOTH_SIDES_RECIPES.get(mode)
+                    clamped = recipe or ordered
+                    rim = self.translate({
+                        SPLINE_CYLINDER_UPPER_RIM:'upper cylinder rim',
+                        SPLINE_CYLINDER_SECTOR_UPPER_RIM:'upper cylindrical sector rim',
+                        SPLINE_CYLINDER_SECTOR_LOWER_RIM:'lower cylindrical sector rim',
+                    }.get(mode,'lower cylinder rim') if clamped is None else
+                        'upper cylindrical sector rim' if clamped[0]=='upper' else 'lower cylindrical sector rim')
+                    prompt = ('Exact spline projection on the {rim}: {length:.6g} {unit}. Click Apply Projection.'
+                              if self.face is not None or self.faces else
+                              'Exact spline projection on the {rim}: {length:.6g} {unit}. Click the face to select it.')
+                    note = ''
+                    if recipe is not None:
+                        owner = self.translate('first source endpoint' if recipe[2]=='first' else 'last source endpoint')
+                        side = self.translate('start sector side' if recipe[1]=='start' else 'end sector side')
+                        note = ' ' + self.translate('Clamped: {endpoint}, {side}.').format(endpoint=owner,side=side)
+                    if ordered is not None:
+                        low = self.translate('start sector side')
+                        high = self.translate('end sector side')
+                        first,last = (low,high) if ordered[1]=='start' else (high,low)
+                        note = ' ' + self.translate('Both sides fixed: {first} → {last}.').format(first=first,last=last)
+                    manager.status_callback(self.translate(prompt).format(rim=rim,length=length,unit=unit)+note)
                 elif circular_results and len(circular_results) == len(pairs):
                     unit = manager.document_units
                     length = sum(edge.length for edge in circular_results) / LENGTH_UNITS[unit]

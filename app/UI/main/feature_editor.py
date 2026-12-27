@@ -314,8 +314,9 @@ class FeatureEditor(QtWidgets.QDialog):
             from UI.main.unified_hole_class_controls import describe_unified_hole_class, refresh_unified_hole_classes
 
             designation = self.fields[('designation',)][0].currentData()
-            tolerance = refresh_unified_hole_classes(self.fields[('tolerance',)][0], designation)
-            self.unified_class_reference.setText(describe_unified_hole_class(designation, tolerance))
+            translate = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            tolerance = refresh_unified_hole_classes(self.fields[('tolerance',)][0], designation, translate=translate)
+            self.unified_class_reference.setText(describe_unified_hole_class(designation, tolerance, translate))
         if self.custom_tap_span is not None:
             checked = self.custom_tap_span.isChecked()
             through = self.fields.get(('through_all',))

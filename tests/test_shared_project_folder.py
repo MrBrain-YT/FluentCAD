@@ -82,21 +82,16 @@ class SharedProjectFolderTest(unittest.TestCase):
 
         from UI.main.document_tabs import Document, Documents
 
-        class Harness:
-            _shared_folder_path = Documents._shared_folder_path
-            add_shared_project_copy = Documents.add_shared_project_copy
-            open_file = Documents.open_file
-            save = Documents.save
-
+        class Harness(Documents):
             def __init__(self, owner):
-                self.owner, self.current = owner, Document()
-                self.documents = [self.current]
+                self.owner, self.index = owner, 0
+                self.documents = [Document()]
 
             def add(self, document, *, reuse_blank=True):
                 if reuse_blank:
                     raise AssertionError('The shared copy must open separately')
                 self.documents.append(document)
-                self.current = document
+                self.index = len(self.documents)-1
                 return True
 
             can_switch = lambda self: True

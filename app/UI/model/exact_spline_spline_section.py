@@ -33,10 +33,33 @@ EXACT_WEIGHTED_SPLINE_SPLINE_U = 'intersection_exact_weighted_spline_spline_u'
 EXACT_WEIGHTED_SPLINE_SPLINE_V = 'intersection_exact_weighted_spline_spline_v'
 EXACT_WEIGHTED_SPLINE_SPLINE_ARCHIVE = 542
 WEIGHTED_SPLINE_SPLINE_MODES = (EXACT_WEIGHTED_SPLINE_SPLINE_U, EXACT_WEIGHTED_SPLINE_SPLINE_V)
+EXACT_DISTINCT_WEIGHT_SPLINE_U = 'intersection_exact_distinct_weight_spline_u'
+EXACT_DISTINCT_WEIGHT_SPLINE_V = 'intersection_exact_distinct_weight_spline_v'
+EXACT_DISTINCT_WEIGHT_SPLINE_ARCHIVE = 753
+DISTINCT_WEIGHT_SPLINE_MODES = (EXACT_DISTINCT_WEIGHT_SPLINE_U, EXACT_DISTINCT_WEIGHT_SPLINE_V)
+MIXED_WEIGHT_SPLINE_U_SOURCE = 'intersection_exact_mixed_weight_spline_u_source'
+MIXED_WEIGHT_SPLINE_V_SOURCE = 'intersection_exact_mixed_weight_spline_v_source'
+MIXED_WEIGHT_SPLINE_U_TARGET = 'intersection_exact_mixed_weight_spline_u_target'
+MIXED_WEIGHT_SPLINE_V_TARGET = 'intersection_exact_mixed_weight_spline_v_target'
+MIXED_WEIGHT_SPLINE_ARCHIVE = 754
+MIXED_WEIGHT_SPLINE_RECIPES = {
+    MIXED_WEIGHT_SPLINE_U_SOURCE: ('u','source'),
+    MIXED_WEIGHT_SPLINE_V_SOURCE: ('v','source'),
+    MIXED_WEIGHT_SPLINE_U_TARGET: ('u','target'),
+    MIXED_WEIGHT_SPLINE_V_TARGET: ('v','target'),
+}
+MIXED_WEIGHT_SPLINE_MODES = tuple(MIXED_WEIGHT_SPLINE_RECIPES)
+WEIGHTED_SPLINE_AXIS_SWITCH = 'intersection_exact_weighted_spline_axis_switch'
+WEIGHTED_SPLINE_AXIS_SWITCH_ARCHIVE = 755
+WEIGHTED_SPLINE_U_SEAM = 'intersection_exact_weighted_spline_u_seam'
+WEIGHTED_SPLINE_V_SEAM = 'intersection_exact_weighted_spline_v_seam'
+WEIGHTED_SPLINE_SEAM_ARCHIVE = 756
+WEIGHTED_SPLINE_SEAM_MODES = (WEIGHTED_SPLINE_U_SEAM, WEIGHTED_SPLINE_V_SEAM)
 SPLINE_SPLINE_SEAM_MODES = (EXACT_SPLINE_SPLINE_U_SEAM, EXACT_SPLINE_SPLINE_V_SEAM)
 SPLINE_SPLINE_SECTION_MODES = (EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_V_SECTION,
                              *SPLINE_SPLINE_SEAM_MODES, EXACT_SPLINE_SPLINE_MIXED,
-                             *WEIGHTED_SPLINE_SPLINE_MODES)
+                             *WEIGHTED_SPLINE_SPLINE_MODES, *DISTINCT_WEIGHT_SPLINE_MODES,
+                             *MIXED_WEIGHT_SPLINE_MODES, WEIGHTED_SPLINE_AXIS_SWITCH, *WEIGHTED_SPLINE_SEAM_MODES)
 
 
 
@@ -240,11 +263,15 @@ def _elevated_height(surface, normal, origin, m, n):
     return np.array(tuple(zip(*cols,strict=True)))
 
 
-def _coefficients(a,b,normal,weighted=False):
+def _coefficients(a,b,normal,weighted=False,distinct_weights=False):
+    distinct_tile = False
     if weighted:
-        from UI.model.weighted_spline_pair_section import common_weight_height_difference
+        from UI.model.weighted_spline_pair_section import common_weight_height_difference, distinct_weight_height_difference
 
-        delta = common_weight_height_difference(a,b,normal)
+        if distinct_weights:
+            delta,distinct_tile = distinct_weight_height_difference(a,b,normal)
+        else:
+            delta = common_weight_height_difference(a,b,normal)
         m = delta.shape[0]-1
     else:
         m,n=max(a.UDegree(),b.UDegree()),max(a.VDegree(),b.VDegree())
@@ -252,11 +279,12 @@ def _coefficients(a,b,normal,weighted=False):
         delta=_elevated_height(a,normal,origin,m,n)-_elevated_height(b,normal,origin,m,n)
     numerator=-delta[0]
     denominator=delta[-1]-delta[0]
-    if np.max(np.abs(delta-(delta[0]+np.linspace(0.,1.,m+1)[:,None]*denominator)))>_TOL:
+    tolerance = min(_TOL, max(map(abs,denominator))*2.e-9) if distinct_weights else _TOL
+    if np.max(np.abs(delta-(delta[0]+np.linspace(0.,1.,m+1)[:,None]*denominator)))>tolerance:
         raise SplineSectionAxisError('The two native spline surfaces are not affine-different in their shared transverse station.')
     if max(map(abs,denominator))<=_TOL:
         raise SplineSectionAxisError('The two spline sheets must cross transversely, not coincide in the chart.')
-    return np.column_stack((numerator,denominator))
+    return np.column_stack((numerator,denominator)),distinct_tile
 
 
 def _windows(data):
@@ -401,6 +429,7 @@ class _SectionTile:
     second: object
     coefficients: object
     native_charts: tuple
+    distinct_weights: bool = False
 
     @property
     def seam(self):
@@ -419,10 +448,38 @@ def _seam_controls(surface, side, degree):
     return np.array(tuple(zip(*(_product(axis, elevate) for axis in zip(*points, strict=True)), strict=True)))
 
 
-def _one_native_seam(first, last):
+def _weighted_seam_controls(surface,side,degree,origin):
+    index=1 if side==0 else surface.NbUPoles()
+    weights=_net(surface)[index-1]
+    homogeneous=[tuple((cad.Vector(surface.Pole(index,j).Coord())-origin)*weight)+(weight,)
+                 for j,weight in enumerate(weights,1)]
+    elevate=(1.,)*(1+degree-surface.VDegree())
+    poles=np.asarray(tuple(zip(*(_product(axis,elevate) for axis in zip(*homogeneous,strict=True)),strict=True)))
+    return poles/float(poles[:,3].max())
+
+
+def _same_weighted_seam(owners,degree):
+    first,side=owners[0]
+    index=1 if side==0 else first.NbUPoles()
+    origin=cad.Vector(first.Pole(index,1).Coord())
+    reference=_weighted_seam_controls(first,side,degree,origin)
+    for surface,side in owners[1:]:
+        candidate=_weighted_seam_controls(surface,side,degree,origin)
+        if not (np.all(np.isfinite(candidate)) and np.all(np.isfinite(reference))):
+            return False
+        minimum=np.minimum(reference[:,3],candidate[:,3])
+        if (np.max(np.abs(reference[:,3]-candidate[:,3])/minimum)>2.e-10
+                or np.max(np.linalg.norm(reference[:,:3]-candidate[:,:3],axis=1)/minimum)>_TOL):
+            return False
+    return True
+
+
+def _one_native_seam(first, last, *, weighted=False):
     low, high = first.first, last.first
     surfaces = (low, high, first.second, last.second)
     degree = max(surface.VDegree() for surface in surfaces)
+    if weighted:
+        return _same_weighted_seam(tuple(zip(surfaces,(1,0,1,0),strict=True)),degree)
     rows = (_seam_controls(low, 1, degree), _seam_controls(high, 0, degree),
             _seam_controls(first.second, 1, degree), _seam_controls(last.second, 0, degree))
     # Control equality proves the complete shared locus, including its
@@ -430,7 +487,7 @@ def _one_native_seam(first, last):
     return all(np.max(np.linalg.norm(row - rows[0], axis=1)) <= _TOL for row in rows[1:])
 
 
-def _seam_owners(tiles):
+def _seam_owners(tiles, *, weighted=False):
     pairs = {}
     for index, tile in enumerate(tiles):
         side = tile.seam
@@ -452,7 +509,7 @@ def _seam_owners(tiles):
         slope = np.concatenate((left.coefficients[:, 1], right.coefficients[:, 1]))
         if not (np.all(slope > _TOL) or np.all(slope < -_TOL)):
             raise ValueError('The two spline sheets touch or fold at their native tile seam.')
-        if not _one_native_seam(left, right):
+        if not _one_native_seam(left, right,weighted=weighted):
             raise ValueError('Adjacent native tiles disagree on their shared exact spline seam.')
         owners.add(slots[1])
     return owners
@@ -468,12 +525,12 @@ def _bounded_iso_seam(surface, side, lo, hi):
 
 
 def _make_section_tile(cell, a_surface, b_surface, chart, other, first, second,
-                       a_bounds, b_bounds, alignment, normal, exchange, weighted=False):
+                       a_bounds, b_bounds, alignment, normal, exchange, weighted=False, distinct_weights=False):
     aa, bb = _bezier_cell(a_surface, cell), _bezier_cell(b_surface, cell)
     if exchange:
         aa.ExchangeUV()
         bb.ExchangeUV()
-    coefficients = _coefficients(aa, bb, normal, weighted)
+    coefficients,distinct_tile = _coefficients(aa, bb, normal, weighted, distinct_weights)
     identity = (False, False, False)
     swap, reverse_u, reverse_v = alignment
     first_uv = (True, False, False) if exchange else identity
@@ -485,7 +542,7 @@ def _make_section_tile(cell, a_surface, b_surface, chart, other, first, second,
          other.trim, other.domain, second_uv),
     )
     bounds = (*cell[2:], *cell[:2]) if exchange else cell
-    return _SectionTile(bounds, aa, bb, coefficients, native_charts)
+    return _SectionTile(bounds, aa, bb, coefficients, native_charts, distinct_tile)
 
 
 def _oriented_section(section, first, second):
@@ -501,44 +558,75 @@ def _oriented_section(section, first, second):
     return section if signs[0] else section.reversed(), not signs[0]
 
 
-def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis='u', allow_internal_seams=False, weighted=False):
+def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis='u', allow_internal_seams=False,
+                                 weighted=False, distinct_weights=False, mixed_weighted_side=None,
+                                 weighted_axis_switch=False, with_axis_routes=False, weighted_seam=False):
     """Return all disjoint finite rational branches without a sampled BRep section."""
     if not isinstance(first,cad.Face) or not isinstance(second,cad.Face) or first.is_same(second):
         raise ValueError('Choose two distinct native spline support faces.')
     if (transverse_axis not in ('u', 'v', 'mixed') or type(allow_internal_seams) is not bool
             or transverse_axis == 'mixed' and allow_internal_seams):
         raise ValueError('Choose a supported transverse spline axis.')
-    if type(weighted) is not bool or weighted and (allow_internal_seams or transverse_axis == 'mixed'):
+    if mixed_weighted_side is not None:
+        if (mixed_weighted_side not in ('source','target') or weighted is not False
+                or distinct_weights is not False):
+            raise ValueError('Choose the original weighted support of the mixed spline section.')
+        weighted=distinct_weights=True
+    if (type(weighted_axis_switch) is not bool or type(with_axis_routes) is not bool
+            or with_axis_routes and not weighted_axis_switch
+            or weighted_axis_switch and (weighted is not True or transverse_axis!='mixed'
+                                         or distinct_weights or allow_internal_seams)):
+        raise ValueError('Choose a common-weight U/V tile intersection to review its axis route.')
+    if (type(weighted_seam) is not bool
+            or weighted_seam and (weighted is not True or not allow_internal_seams or distinct_weights)):
+        raise ValueError('Choose a common-weight internal spline seam.')
+    if (type(weighted) is not bool or type(distinct_weights) is not bool or distinct_weights and not weighted
+            or weighted and (allow_internal_seams and not weighted_seam
+                             or transverse_axis == 'mixed' and not weighted_axis_switch)):
         raise ValueError('The weighted spline section needs a single strict interior direction.')
+    first_weighted=second_weighted=False
     if weighted:
         from UI.model.weighted_spline_pair_section import intrinsic_weighted_height
 
         a, b = _native_surface(first), _native_surface(second)
-        if not is_weighted_spline(a) or not is_weighted_spline(b):
-            raise ValueError('The saved weighted spline section needs two weighted charts.')
+        first_weighted,second_weighted=is_weighted_spline(a),is_weighted_spline(b)
+        if mixed_weighted_side is None:
+            if not (first_weighted and second_weighted):
+                raise ValueError('The saved weighted spline section needs two weighted charts.')
+        elif (first_weighted,second_weighted)!=(mixed_weighted_side=='source',mixed_weighted_side=='target'):
+            raise ValueError('The mixed spline section needs one polynomial chart and the original weighted support.')
         normal=intrinsic_weighted_height(a,b) if normal is None else cad.Vector(normal)
     else:
         normal=intrinsic_spline_height(first,second) if normal is None else cad.Vector(normal)
     if not math.isfinite(normal.length) or normal.length<=1.e-9:
         raise ValueError('Choose a finite sketch normal for the exact spline section.')
     normal=normal.normalized()
-    chart,other=_chart(first,normal,weighted),_chart(second,normal,weighted)
+    chart,other=_chart(first,normal,first_weighted),_chart(second,normal,second_weighted)
     from UI.model.spline_spline_openings import clip_section_openings
 
     a_surface,b_surface,alignment,a_bounds,b_bounds=_aligned_overlapping_charts(chart,other)
     def tile(cell, exchange):
         return _make_section_tile(cell, a_surface, b_surface, chart, other, first, second,
-                                  a_bounds, b_bounds, alignment, normal, exchange, weighted)
+                                  a_bounds, b_bounds, alignment, normal, exchange, weighted, distinct_weights)
 
     cells = _grid(a_surface, b_surface)
     if transverse_axis == 'mixed':
         from UI.model.spline_mixed_tile_section import mixed_native_branches
 
-        return mixed_native_branches(cells, tile, first, second)
+        if weighted_axis_switch:
+            branches,routes=mixed_native_branches(cells,tile,first,second,with_axis_routes=True)
+            _verify_finite_crossing(branches,first,second)
+            return (branches,routes) if with_axis_routes else branches
+        return mixed_native_branches(cells,tile,first,second)
     # Certify one shared axis on every native tile before building curves.
     charts = [tile(cell, transverse_axis == 'v') for cell in cells]
-    owners = _seam_owners(charts) if allow_internal_seams else set()
+    if distinct_weights and not any(chart.distinct_weights for chart in charts):
+        from UI.model.weighted_spline_pair_section import SplineDistinctWeightLawRequired
+
+        raise SplineDistinctWeightLawRequired('The reviewed distinct-weight spline section now has a common denominator.')
+    owners = _seam_owners(charts,weighted=weighted_seam) if allow_internal_seams else set()
     pieces=[]
+    retained_seam=False
     for index, tile in enumerate(charts):
         coefficients = tile.coefficients
         seam = tile.seam if allow_internal_seams else None
@@ -559,9 +647,22 @@ def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis=
                 if not section.is_valid or section.length<=_TOL:
                     raise ValueError('The exact spline section produced a degenerate branch.')
                 pieces.append(section)
+                retained_seam |= seam is not None
                 if len(pieces)>128:
                     raise ValueError('The exact spline intersection exceeds its native branch span budget.')
     branches = [_oriented_section(section, first, second)[0] for section in _join_tile_branches(pieces)]
     if not branches:
         raise ValueError('The two spline faces have no transverse intersection inside their common finite trim.')
+    if weighted_seam and not retained_seam:
+        raise ValueError('The common-weight seam is outside both reviewed native trims.')
+    if distinct_weights or weighted_seam:
+        _verify_finite_crossing(branches,first,second)
     return tuple(branches)
+
+
+def _verify_finite_crossing(branches,first,second):
+    for branch in branches:
+        for station in (0.,.21,.48,.76,1.):
+            witness=cad.Vertex(*branch.position_at(station))
+            if any(face.distance_to(witness)>2.e-6 for face in (first,second)):
+                raise ValueError('The exact weighted section left a finite native spline face.')

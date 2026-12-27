@@ -147,6 +147,9 @@ def _live_stationary_point(link):
 
 
 def _live_stationary_single_curve(mode):
+    from UI.model.sketch_cylinder_spatial_spline import CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES
+    from UI.model.sketch_spline_cylinder_side import SPLINE_CYLINDER_GENERATOR_MODES
+    from UI.model.sketch_spline_cylinder_rim import SPLINE_CYLINDER_RIM_MODES
     from UI.model.sketch_tilted_ellipse_cone import (
         TILTED_ELLIPSE_CONE_INTERIOR_MODES, TILTED_ELLIPSE_CONE_SECTOR_CLOSEST,
         TILTED_ELLIPSE_CONE_RIM_MODES, TILTED_ELLIPSE_CONE_SECTOR_START_RIM,
@@ -168,6 +171,12 @@ def _live_stationary_single_curve(mode):
         return cad.GeomType.ELLIPSE, 'line', None
     if mode == TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST:
         return cad.GeomType.ELLIPSE, 'line', False
+    if mode in SPLINE_CYLINDER_GENERATOR_MODES:
+        return cad.GeomType.LINE, 'line', False
+    if mode in CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES:
+        return cad.GeomType.BEZIER, 'curve', False
+    if mode in SPLINE_CYLINDER_RIM_MODES:
+        return cad.GeomType.CIRCLE, 'arc', False
     if mode in TILTED_ELLIPSE_SINGLE_RIM_MODES:
         return cad.GeomType.CIRCLE, 'arc', None
     return None
@@ -254,6 +263,9 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
         from UI.model.exact_spline_plane_section import EXACT_SPLINE_FACE_PAIR_MODES
         from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
         from UI.model.project_to_surface import EXACT_ANALYTIC_FACE_PAIR_MODES
+        from UI.model.sketch_cylinder_spatial_spline import (
+            CYLINDER_CORNER_MODES, CYLINDER_SPATIAL_SPLINE_MIXED_MODES,
+        )
         from UI.model.sketch_tilted_ellipse_cone import (
             TILTED_ELLIPSE_CONE_MIXED_MODES, TILTED_ELLIPSE_CONE_SECTOR_CORNERS, TILTED_ELLIPSE_CONE_SECTOR_SIDES,
             TILTED_ELLIPSE_CONE_SECTOR_CLIPPED, TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES,
@@ -268,9 +280,11 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
         if mode in (*TILTED_ELLIPSE_CONE_MIXED_MODES, TILTED_ELLIPSE_CONE_SECTOR_SIDES,
                     TILTED_ELLIPSE_CONE_SECTOR_CORNERS, TILTED_ELLIPSE_CONE_SECTOR_CLIPPED,
                     *TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES, *TILTED_ELLIPSE_MIXED_CYLINDER_MODES,
-                    *TILTED_ELLIPSE_SECTOR_CLIPPED_MODES, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST):
+                    *TILTED_ELLIPSE_SECTOR_CLIPPED_MODES, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST,
+                    *CYLINDER_SPATIAL_SPLINE_MIXED_MODES):
             fields = {'curve', 'target_face', 'section_topology', 'section_roles'}
-            if mode in (TILTED_ELLIPSE_CONE_SECTOR_CORNERS, *TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES):
+            if mode in (*CYLINDER_CORNER_MODES, TILTED_ELLIPSE_CONE_SECTOR_CORNERS,
+                        *TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES):
                 fields.add('section_corner_roles')
             return fields <= link.keys()
 
@@ -1197,35 +1211,105 @@ def _independent_pipe_stock(graph, steps, base, sketch_id):
     return bool(graph.body_names.get(base))
 
 
-def _terminal_pipe_translation(graph, steps, pipe, consumers):
-    if len(consumers) != 1 or not pipe.parameters.get('base_id'):
-        return None
-    move, = consumers
+def _earlier_pipe_move_support(graph, steps, receiver_id, support_id):
+    """An independent support must have an entirely earlier, built ancestry."""
+    history = {step.id: (index, step) for index, step in enumerate(steps)}
+    receiver = history.get(receiver_id)
+    if receiver is None:
+        return False
+    pending = [(support_id, receiver[0])]
+    visited = set()
+    while pending:
+        identity, limit = pending.pop()
+        record = history.get(identity)
+        if record is None or record[0] >= limit or identity not in graph.results:
+            return False
+        if identity in visited:
+            continue
+        visited.add(identity)
+        station, step = record
+        pending.extend((parent, station) for parent in feature_dependencies(step) - {None})
+    return True
+
+
+def _owned_pipe_support_move(graph, steps, receiver_id, predecessor, move):
+    from UI.model.referenced_move import REFERENCED_MOVE
+    from UI.model.sketch_reprojected_move_support import construction_motion, construction_move_dependencies
+
     args = move.parameters
-    target = f'body:{pipe.id}'
-    names = graph.body_names[pipe.id]
-    if (move.kind != 'move' or move.input_id != pipe.id or move.id not in graph.results
-            or feature_dependencies(move) != {pipe.id}
-            or set(args) - {'translation', 'rotation', 'pivot', 'copy', 'body_targets'}
+    if set(args) != {REFERENCED_MOVE, 'copy', 'body_targets'}:
+        return False
+    recipe = args[REFERENCED_MOVE]
+    supports = construction_move_dependencies(recipe)
+    if not supports or len(supports) != 1:
+        return False
+    support, = supports
+    if (feature_dependencies(move) != {predecessor.id, support}
+            or not _earlier_pipe_move_support(graph, steps, receiver_id, support)):
+        return False
+    try:
+        witness = construction_motion(graph, move.id, recipe)
+    except (TypeError, ValueError):
+        return False
+    return bool(witness.angle if witness.angle is not None else any(witness.displacement))
+
+
+def _owned_pipe_rigid_move(graph, steps, pipe, predecessor, move, target, names, *, allow_rotation):
+    from UI.model.referenced_move import REFERENCED_MOVE
+
+    args = move.parameters
+    if (move.kind != 'move' or move.input_id != predecessor.id or move.id not in graph.results
             or args.get('copy', False) is not False or args.get('body_targets') != [target]
-            or len(names) < 2 or names[-1] != target or names.count(target) != 1
-            or graph.body_names[move.id] != names
-            or any(move.id in feature_dependencies(other) for other in steps if other.id != move.id)):
-        return None
-    travel = args.get('translation')
+            or graph.body_names.get(predecessor.id) != names or graph.body_names.get(move.id) != names):
+        return False
+    if REFERENCED_MOVE in args:
+        return allow_rotation and _owned_pipe_support_move(graph, steps, pipe.input_id, predecessor, move)
+    if (feature_dependencies(move) != {predecessor.id}
+            or set(args) - {'translation', 'rotation', 'pivot', 'copy', 'body_targets'}):
+        return False
+    travel = args.get('translation', (0., 0., 0.))
     spin, pivot = (args.get(key, (0., 0., 0.)) for key in ('rotation', 'pivot'))
     for vector in (travel, spin, pivot):
         if (not isinstance(vector, (list, tuple)) or len(vector) != 3
                 or any(type(value) not in (int, float) or not -1.e6 <= value <= 1.e6 for value in vector)):
+            return False
+    # Nonzero rotation must carry its true fixed world pivot.
+    if any(spin) and (not allow_rotation or 'pivot' not in args):
+        return False
+    return any(spin) or any(travel)
+
+
+def _terminal_pipe_rigid_chain(graph, steps, pipe, consumers, *, limit, allow_rotation=True):
+    if not pipe.parameters.get('base_id'):
+        return None
+    target=f'body:{pipe.id}'
+    names=graph.body_names.get(pipe.id,())
+    if len(names)<2 or names[-1]!=target or names.count(target)!=1:
+        return None
+    chain=[]
+    predecessor=pipe
+    while consumers:
+        if len(consumers)!=1 or len(chain)>=limit:
             return None
-    # Native Free Move records its display pivot even in Translate mode.
-    # A finite unchanged pivot is inert only when every rotation is zero.
-    return move if not any(spin) and any(travel) else None
+        move,=consumers
+        if not _owned_pipe_rigid_move(graph, steps, pipe, predecessor, move, target, names,
+                                      allow_rotation=allow_rotation):
+            return None
+        chain.append(move)
+        predecessor=move
+        consumers=tuple(other for other in steps if other.id!=move.id and move.id in feature_dependencies(other))
+    return tuple(chain)
+
+
+def _stationary_pipe_paths(sketch, live):
+    sections = sketch.reference_section_curves | {name for name, _ in sketch.live_cylinder_spline_rims}
+    return {name: edge for name, edge in live.items() if name in sections}
 
 
 def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live, *, allow_move=False):
     from UI.model.sketch_pipe import (
-        FIXED_SECTION_PIPE_AXIS, FIXED_SECTION_PIPE_OPTIONS, NATIVE_OPEN_CONIC_PIPE_OPTIONS, native_open_conic_pipe_mode,
+        CYLINDER_SPLINE_RIM_PIPE, cylinder_spline_rim_pipe_candidates, FIXED_SECTION_PIPE_AXIS,
+        FIXED_SECTION_PIPE_OPTIONS, NATIVE_OPEN_CONIC_PIPE_OPTIONS, native_open_conic_pipe_mode,
         NATIVE_SPLINE_PIPE_KINDS, NATIVE_SPLINE_PIPE_OPTIONS, native_open_conic_section_candidates,
         native_spline_pipe_marker, native_spline_pipe_mode, section_pipe_paths,
     )
@@ -1233,6 +1317,29 @@ def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live, *, allow_move
     if not fixed_live or step.input_id != sketch_id or step.id not in graph.results:
         return None
     params = step.parameters
+    if CYLINDER_SPLINE_RIM_PIPE in params:
+        ref, = params['path']
+        sketch = graph.results[sketch_id]
+        witnessed = cylinder_spline_rim_pipe_candidates(sketch_id, sketch).get(tuple(ref))
+        consumers = tuple(other for other in steps if other.id != step.id and step.id in feature_dependencies(other))
+        moves = ()
+        if consumers:
+            # Preserve the narrower translation-only contract of the
+            # specially certified cylinder/rim transition pipe.
+            moves = _terminal_pipe_rigid_chain(graph, steps, step, consumers, allow_rotation=False,limit=1)
+            if moves is None or not allow_move:
+                return None
+        base = params.get('base_id')
+        dependencies = {sketch_id}
+        if base is not None:
+            if not _independent_pipe_stock(graph, steps, base, sketch_id):
+                return None
+            dependencies.add(base)
+        if (witnessed is not None and witnessed[1] == params[CYLINDER_SPLINE_RIM_PIPE]
+                and ref[1].removeprefix('derived:') in fixed_live
+                and feature_dependencies(step) == dependencies):
+            return step, moves
+        return None
     spline_mode = native_spline_pipe_mode(params)
     conic_mode = native_open_conic_pipe_mode(params)
     allowed = (NATIVE_OPEN_CONIC_PIPE_OPTIONS if conic_mode else
@@ -1246,10 +1353,12 @@ def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live, *, allow_move
             or params.get('section', 'circular') != 'circular' or feature_dependencies(step) != dependencies):
         return None
     consumers = tuple(other for other in steps if step.id in feature_dependencies(other) and other.id != step.id)
-    move = None
+    moves = ()
     if consumers:
-        move = _terminal_pipe_translation(graph, steps, step, consumers)
-        if move is None or not allow_move:
+        from UI.model.sketch_reprojected_moves import MAX_REVIEWED_PLACEMENTS
+
+        moves = _terminal_pipe_rigid_chain(graph, steps, step, consumers, limit=MAX_REVIEWED_PLACEMENTS)
+        if moves is None or not allow_move:
             return None
     sketch = graph.results[sketch_id]
     eligible = {(sketch_id, 'derived:' + name): edge for name, edge in fixed_live.items()}
@@ -1259,19 +1368,19 @@ def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live, *, allow_move
         kinds = {eligible[ref].geom_type for ref in branch}
         if conic_mode:
             if len(branch) == 1 and branch[0] in native_open_conic_section_candidates(sketch_id, sketch, conic_mode):
-                return step, move
+                return step, moves
             continue
         if (spline_mode and len(branch) == 1 and kinds == {NATIVE_SPLINE_PIPE_KINDS[spline_mode]}
                 and native_spline_pipe_marker(eligible[branch[0]]) == spline_mode):
             # Certified native spline sweeps already use a world frame.
-            return step, move
+            return step, moves
         if not spline_mode and kinds == {cad.GeomType.LINE} and FIXED_SECTION_PIPE_AXIS not in params:
-            return step, move
+            return step, moves
         if not spline_mode and kinds <= {cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE}:
             # OCCT's generated conic sweep depends on the circular section seam.
             # Freeze the original world axis, never derive it from a new datum.
             axis = params.get(FIXED_SECTION_PIPE_AXIS, list(sketch.plane.z_dir))
-            return replace(step, parameters={**params, FIXED_SECTION_PIPE_AXIS: axis}), move
+            return replace(step, parameters={**params, FIXED_SECTION_PIPE_AXIS: axis}), moves
     return None
 
 
@@ -1305,19 +1414,22 @@ def _review_fixed_section_pipe(graph, candidate, step, reviewed):
     raise ValueError(f'“{step.name}” did not retain the same circular Pipe in model coordinates.')
 
 
-def _review_stationary_pipe_translation(graph, candidate, pipe, move):
+def _review_stationary_pipe_placement(graph, candidate, pipe, predecessor, move):
     from UI.model.sketch_reprojected_moves import review_placement
 
     reviewed = review_placement(graph, candidate, move, _overlap)
+    if reviewed.input_id!=predecessor.id or reviewed.targets != (f'body:{pipe.id}',):
+        raise ValueError(f'“{move.name}” did not keep the same selected tube.')
     for model in (graph, candidate):
-        prior = tuple(model.results[pipe.id].solids())
+        prior = tuple(model.results[predecessor.id].solids())
         current = tuple(model.results[move.id].solids())
-        if not all(left.is_same(right) for left, right in zip(prior[:-1], current[:-1], strict=True)):
-            raise ValueError(f'“{move.name}” changed stock outside the translated tube.')
+        if (len(prior) != len(current) or
+                not all(left.is_same(right) for left, right in zip(prior[:-1], current[:-1], strict=True))):
+            raise ValueError(f'“{move.name}” changed stock outside the placed tube.')
     previous = tuple(graph.results[move.id].solids())[-1]
     result = tuple(candidate.results[move.id].solids())[-1]
     if not _same_stationary_pipe_solid(previous, result):
-        raise ValueError(f'“{move.name}” did not retain the translated tube in model coordinates.')
+        raise ValueError(f'“{move.name}” did not retain the placed tube in model coordinates.')
     return reviewed
 
 
@@ -1418,12 +1530,12 @@ def can_review_redefine_placements(graph, sketch_id):
                                                      allow_live=True, allow_direct_native=True)
             except ValueError:
                 live = {}
-            fixed_live = {name: edge for name, edge in live.items() if name in sketch.reference_section_curves}
+            fixed_live = _stationary_pipe_paths(sketch, live)
         extrusions, rigid, booleans, pipes = _dependent_bodies(
             graph.features, graph, sketch_id, allow_moves=True, allow_rigid_moves=True, fixed_live=fixed_live)
         return (any(chain for _, chain in (*extrusions, *rigid))
                 or any(chain for _, _, chain in booleans)
-                or any(move is not None for _, _, move in pipes))
+                or any(chain for _, _, chain in pipes))
     except (ValueError, RuntimeError):
         return False
 
@@ -1610,8 +1722,7 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         extrusions, rigid, booleans, fixed_pipes = _dependent_bodies(steps, graph, sketch_id,
             allow_moves=allow_placements or allow_reproject and bool(sketch.parameters.get('links')),
             allow_rigid_moves=allow_placements,
-            fixed_live={name: edge for name, edge in fixed_live.items() if name in original.reference_section_curves}
-            if _direct_earlier_datum else ())
+            fixed_live=_stationary_pipe_paths(original, fixed_live) if _direct_earlier_datum else ())
     prepared, conic_transition_review = sketch.parameters, False
     if allow_reproject and _direct_earlier_datum and scope is None and not (fixed_points or detached_points):
         prepared, conic_transition_review = prepared_exact_conic_transition_parameters(sketch.parameters, original)
@@ -1696,10 +1807,12 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
         if not check_owned_body_consumer(graph, candidate, witness, transform):
             raise ValueError('The owned new body could not move without altering unrelated solids.')
     resized, moves = [], []
-    for step, reviewed, move in fixed_pipes:
+    for step, reviewed, chain in fixed_pipes:
         _review_fixed_section_pipe(graph, candidate, step, reviewed)
-        if move is not None:
-            moves.append(_review_stationary_pipe_translation(graph, candidate, step, move))
+        predecessor=step
+        for move in chain:
+            moves.append(_review_stationary_pipe_placement(graph,candidate,step,predecessor,move))
+            predecessor=move
     for step, chain in rigid:
         if step.kind == 'revolve':
             _review_revolved_axis(graph,candidate,step,transform)
@@ -1776,4 +1889,4 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                                   if _stationary_point_kind(link) == 'planar_projection'
                                   and link['id'] in fixed_points.values()),
                               fixed_pipes=tuple(step.name for step, _, _ in fixed_pipes),
-                              fixed_pipe_move_ids=tuple(move.id for _, _, move in fixed_pipes if move is not None))
+                              fixed_pipe_move_ids=tuple(move.id for _, _, chain in fixed_pipes for move in chain))

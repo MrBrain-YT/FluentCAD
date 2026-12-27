@@ -11,6 +11,11 @@ import stat
 
 _CHANGED = 'The reviewed file changed or is no longer a regular local file.'
 
+_NONRESIDENT_ATTRIBUTES = (getattr(stat, 'FILE_ATTRIBUTE_OFFLINE', 0x1000)
+                           | getattr(stat, 'FILE_ATTRIBUTE_RECALL_ON_OPEN', 0x40000)
+                           | getattr(stat, 'FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS', 0x400000))
+_LINK_OR_PLACEHOLDER = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400) | _NONRESIDENT_ATTRIBUTES
+
 
 def _identity(info):
     """Stamp comparable file identity and observable revision metadata."""
@@ -25,7 +30,7 @@ def _identity(info):
 def _descriptor_stamp(stream):
     info = os.fstat(stream.fileno())
     attrs = getattr(info, 'st_file_attributes', 0)
-    if attrs & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+    if attrs & _LINK_OR_PLACEHOLDER:
         raise ValueError(_CHANGED)
     return _identity(info), info.st_ctime_ns, attrs
 
@@ -42,7 +47,7 @@ def _reviewed_file(path, expected=None):
             raise ValueError(_CHANGED)
         probe = path.lstat()
         attrs = getattr(probe, 'st_file_attributes', 0)
-        if not stat.S_ISREG(probe.st_mode) or probe.st_nlink != 1 or attrs & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+        if not stat.S_ISREG(probe.st_mode) or probe.st_nlink != 1 or attrs & _LINK_OR_PLACEHOLDER:
             raise ValueError(_CHANGED)
         return _identity(probe)
 
@@ -108,16 +113,15 @@ def _directory(project, *, create=False):
     folder = project.parent
     for component in (_VERSION_ROOT, project.name):
         folder /= component
-        if create:
-            folder.mkdir(mode=0o700, exist_ok=True)
         try:
             info = folder.lstat()
         except FileNotFoundError:
             if not create:
                 return None
-            raise
+            folder.mkdir(mode=0o700, exist_ok=True)
+            info = folder.lstat()
         attrs = getattr(info, 'st_file_attributes', 0)
-        if (not stat.S_ISDIR(info.st_mode) or attrs & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+        if (not stat.S_ISDIR(info.st_mode) or attrs & _LINK_OR_PLACEHOLDER
                 or folder.resolve(strict=True) != folder):
             raise ValueError('Named versions require a regular local project folder.')
     return folder

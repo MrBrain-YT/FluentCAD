@@ -3,7 +3,7 @@
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.external_component_commands import (
-    _current_path, _document_context, _pick_source, _translate, _unchanged,
+    _current_path, _pick_source, _source_review, _translate, _unchanged,
 )
 from UI.model.derive_sketch import (
     active_derive_sketch, prepare_derive_sketch_break, prepare_derive_sketch_insert,
@@ -93,7 +93,8 @@ def _review(owner, *, name, text, details, button):
 def insert_derived_sketch(owner):
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, part = context = _document_context(owner)
+    context = _source_review(owner)
+    _, graph, part = context.model
     if (not owner._direct_model_allowed() or manager.active_component_occurrence is not None
             or graph is None and part is not None):
         owner.report_status(tr('Activate Root in a parametric project before inserting a derived sketch.'))
@@ -134,7 +135,8 @@ def insert_derived_sketch(owner):
 def derived_sketch_command(owner, identity, operation):
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, _ = context = _document_context(owner)
+    context = _source_review(owner)
+    graph = context.graph
     if graph is None or not owner._direct_model_allowed() or manager.active_component_occurrence is not None:
         return False
     prior = graph.to_data()
@@ -188,6 +190,8 @@ def derived_sketch_command(owner, identity, operation):
             elif not _review(owner, name='Review Derived Sketch Revision', text=title,
                              details='\n'.join(lines), button='Apply Update'):
                 return False
+            if not _unchanged(owner, context, prior):
+                raise ValueError('The project changed. Open the Derive command again.')
             if read_derive_sketch_source(path, _current_path(owner)).revision != source.revision:
                 raise ValueError('The saved design changed after preview. Review the revision again.')
         elif operation == 'detach':

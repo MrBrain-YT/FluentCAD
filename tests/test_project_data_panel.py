@@ -350,7 +350,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         menu = panel.menu_for(str(project))
         self.addCleanup(menu.deleteLater)
         self.assertEqual([item.text() for item in menu.actions()],
-                         ['Open Shared Project Copy', 'Project File Details…'])
+                         ['Open Shared Project Copy', 'Keep Local Copy for Offline Use', 'Project File Details…'])
         self.assertTrue(panel.open_listed_project(str(project)))
         self.assertIsNone(owner.documents.current.path)
         self.assertTrue(owner.documents.current.dirty)
@@ -391,6 +391,425 @@ class ProjectDataPanelTest(unittest.TestCase):
             self.assertEqual(target.read_bytes(), contents)
             self.assertEqual(source.read_bytes(), contents)
             self.assertEqual(panel.projects.currentItem().toolTip(), str(target))
+
+    def test_offline_copy_real_russian_review_cancels_then_opens_and_saves_locally(self):
+        from UI.main.panel_inputs import PanelInputs
+        from UI.main.shell_language import ShellLanguage
+
+        owner, errors = self.owner, []
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        shared, local = self.directory / 'Shared', self.directory / 'Local'
+        shared.mkdir()
+        local.mkdir()
+        source = shared / 'Original.fcad'
+        save_snapshot(source, Box(7, 2, 3), [], [])
+        original = source.read_bytes()
+        panel = owner.data_panel
+        panel.shared_path, panel.local_path = str(shared), str(local)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+        owner.data_panel_toggle.click()
+        with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **_kw: QtWidgets.QWidget(parent)):
+            owner.add_3d_viewport()
+        owner.panel_inputs = PanelInputs(owner)
+        owner.operation_panel.navigation_size = lambda: (130, 130)
+        self.app.processEvents()
+        target = local / 'Working offline.fcad'
+        active = owner.documents.current
+
+        def attempt(accept):
+            menu = panel.menu_for(str(source))
+            action = next(item for item in menu.actions() if item.text().endswith('для офлайн-работы'))
+
+            def drive():
+                dialog = owner.panel_inputs.active_dialog
+                try:
+                    self.assertIsNotNone(dialog)
+                    self.assertEqual(dialog.objectName(), 'keepOfflineProjectReview')
+                    self.assertFalse(dialog.isWindow())
+                    self.assertTrue(owner.action_manager.interaction_locked)
+                    listing = dialog.findChild(QtWidgets.QListWidget)
+                    self.assertEqual([listing.item(i).text() for i in range(listing.count())],
+                                     [str(source), str(target)])
+                    buttons = owner.operation_panel.hosted_buttons[2]
+                    cancel = buttons.button(QtWidgets.QDialogButtonBox.Cancel)
+                    self.assertTrue(cancel.isDefault())
+                    self.assertIs(owner.documents.current, active)
+                    self.assertFalse(target.exists())
+                    chosen = next(b for b in buttons.buttons() if b.text() == 'Сохранить локальную копию') if accept else cancel
+                    QtTest.QTest.mouseClick(chosen, QtCore.Qt.LeftButton)
+                except BaseException as exc:
+                    errors.append(exc)
+                    if dialog is not None:
+                        dialog.reject()
+
+            with patch.object(owner.panel_inputs, 'getText', return_value=('Working offline', True)):
+                QtCore.QTimer.singleShot(0, drive)
+                action.trigger()
+            if errors:
+                raise errors[0]
+            self.assertFalse(owner.action_manager.interaction_locked)
+            self.assertIs(owner.documents.current, active)
+
+        attempt(False)
+        self.assertFalse(target.exists())
+        attempt(True)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(source.read_bytes(), original)
+        owner.report_status.assert_called_with(f'Офлайн-копия сохранена: {target}')
+        self.wait_for_thumbnails(panel.projects.thumbnails)
+        disconnected = self.directory / 'Disconnected share'
+        shared.rename(disconnected)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('folder'))
+        self.assertTrue(panel.open_listed_project(str(target)))
+        self.assertEqual(owner.documents.current.path, str(target))
+        self.assertFalse(owner.documents.current.shared_source)
+        self.assertAlmostEqual(owner.action_manager.current_part.volume, 42.)
+        owner.action_manager.current_part = Box(9, 2, 3)
+        owner.write_document_snapshot = lambda path: save_snapshot(path, owner.action_manager.current_part, [], [])
+        owner.set_document_path = Mock()
+        self.assertTrue(owner.documents.save())
+        self.assertAlmostEqual(load_snapshot(target)[0].volume, 54.)
+        self.assertEqual((disconnected / source.name).read_bytes(), original)
+
+    def test_real_offline_workspace_uses_only_chosen_local_root_and_restores_shared_view(self):
+        from UI.main.shell_language import ShellLanguage
+
+        owner = self.owner
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        shared, offline = self.directory / 'Shared', self.directory / 'Offline'
+        shared.mkdir()
+        offline.mkdir()
+        original, copy = shared / 'Only shared.fcad', offline / 'Resident.fcad'
+        save_snapshot(original, Box(7, 2, 3), [], [])
+        save_snapshot(copy, Box(8, 2, 3), [], [])
+        unrelated = self.snapshot('Unrelated recent', 3)
+        self.assertTrue(owner.documents.open_file(path=unrelated))
+        starting = owner.documents.current
+        panel = owner.data_panel
+        if not owner.data_panel_toggle.isChecked():
+            owner.data_panel_toggle.click()
+        panel.shared_path = str(shared)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+        self.assertEqual(panel.shared_watcher.directories(), [str(shared)])
+        self.wait_for_thumbnails(panel.projects.thumbnails)
+        hidden = self.directory / 'Unavailable share'
+        shared.rename(hidden)
+
+        with (patch.object(panel, 'shared_folder', side_effect=AssertionError('shared folder access')),
+              patch.object(panel.projects.thumbnails, 'request',
+                           side_effect=AssertionError('unexpected offline thumbnail')),
+              patch.object(owner.documents, '_shared_folder_path', side_effect=AssertionError('shared open'))):
+            panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+            self.assertEqual(panel.subheading.text(), 'Офлайн-проекты')
+            self.assertIn('Выберите папку', panel.empty.text())
+            self.assertEqual(panel.shared_watcher.directories(), [])
+            self.assertEqual(panel.projects.count(), 0)
+            self.assertFalse(panel.projects.dragEnabled())
+            self.assertIs(owner.documents.current, starting)
+            with patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', return_value=str(offline)):
+                QtTest.QTest.mouseClick(panel.offline_folder_button, QtCore.Qt.LeftButton)
+            self.assertEqual(owner.settings.value('data_panel/offline_folder'), str(offline))
+            self.assertEqual(panel.shared_watcher.directories(), [str(offline)])
+            self.assertEqual(panel.projects.count(), 1)
+            item = panel.projects.item(0)
+            self.assertEqual(item.data(QtCore.Qt.UserRole), str(copy))
+            menu = panel.menu_for(str(copy))
+            self.assertEqual([action.text() for action in menu.actions()], ['Открыть офлайн-проект'])
+            menu.actions()[0].trigger()
+            self.assertEqual(owner.documents.current.path, str(copy))
+            self.assertAlmostEqual(owner.action_manager.current_part.volume, 48.)
+            self.assertFalse(owner.documents.current.shared_source)
+            with patch.object(panel, 'warn'):
+                self.assertFalse(panel.open_listed_project(str(unrelated)))
+            offline.rename(self.directory / 'Removed offline folder')
+            panel.refresh()
+            self.assertEqual(panel.projects.count(), 0)
+            self.assertIn('больше недоступна', panel.empty.text())
+            self.assertNotIn(str(shared), panel.shared_watcher.directories())
+            self.assertEqual(owner.documents.current.path, str(copy))
+
+        hidden.rename(shared)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+        self.assertEqual(panel.shared_watcher.directories(), [str(shared)])
+        self.assertTrue(panel.projects.preview_enabled)
+        self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(original))
+
+    def test_extracted_offline_bundle_has_russian_provisional_label_and_editable_local_path(self):
+        from UI.main.shell_language import ShellLanguage
+        from UI.model.portable_project import export_package, review_export, review_import, unpack_package, validate_pin
+        from test_portable_project import linked_project
+
+        owner = self.owner
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        shared, offline = self.directory / 'Shared', self.directory / 'Offline'
+        shared.mkdir()
+        offline.mkdir()
+        original, source, _ = linked_project(shared)
+        review = review_export(original)
+        pin, = review.pins
+        archive = self.directory / 'Bundle.fcadpack'
+        export_package(review, {pin: (source, validate_pin(source, pin))}, archive)
+        bundle = unpack_package(review_import(archive), offline)
+        local_source = bundle.parent / 'Sources' / pin.digest / pin.name
+        pin_bytes = local_source.read_bytes()
+        shared.rename(self.directory / 'Disconnected')
+        panel = owner.data_panel
+        if not owner.data_panel_toggle.isChecked():
+            owner.data_panel_toggle.click()
+        panel.shared_path, panel.offline_path = str(shared), str(offline)
+        with patch.object(owner.documents, '_shared_folder_path', side_effect=AssertionError('shared open')):
+            panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+            self.assertEqual(panel.projects.count(), 1)
+            row = panel.projects.item(0)
+            self.assertEqual(row.text(), 'assembly · Локальный пакет')
+            self.assertIn('Закреплённые версии проверяются при открытии', row.toolTip())
+            self.assertEqual(row.data(QtCore.Qt.UserRole), str(bundle))
+            self.assertTrue(panel.open_listed_project(str(bundle)))
+            self.assertEqual(owner.documents.current.path, str(bundle))
+            self.assertFalse(owner.documents.current.shared_source)
+            self.assertAlmostEqual(owner.action_manager.current_part.volume, 720.)
+
+            another = offline / 'Resident.fcad'
+            save_snapshot(another, Box(2, 3, 4), [], [])
+            self.assertTrue(panel.open_listed_project(str(another)))
+            unrelated = owner.documents.current
+            local_source.write_bytes(pin_bytes[:-1])
+            with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+                self.assertFalse(panel.open_listed_project(str(bundle)))
+            self.assertIn('отсутствует или изменена', warning.call_args.args[2])
+            self.assertIs(owner.documents.current, unrelated)
+            local_source.write_bytes(pin_bytes)
+            self.assertTrue(panel.open_listed_project(str(bundle)))
+            self.assertEqual(owner.documents.current.path, str(bundle))
+
+        _, _, _, base = load_snapshot(bundle, include_feature_graph=True)
+        addition = Feature.create('Offline solid', 'primitive', {
+            'type': 'box', 'dimensions': [2, 3, 4], 'position': [40, 0, 0],
+        }, base.features[-1].id)
+        edited = FeatureGraph([*base.features, addition])
+        owner.write_document_snapshot = lambda path: save_snapshot(
+            path, edited.latest_solid, [], [], feature_graph=edited)
+        owner.set_document_path = Mock()
+        self.assertTrue(owner.documents.save())
+        self.assertEqual(owner.documents.current.path, str(bundle))
+        self.assertEqual(owner.data_panel.offline_folder().projects(), (bundle, another))
+        reopened, _ = owner.data_panel.offline_folder().open_project(bundle)
+        self.assertAlmostEqual(reopened[0].volume, 744.)
+        self.assertEqual(local_source.read_bytes(), pin_bytes)
+
+    def test_offline_import_hosted_russian_review_cancel_stale_and_confirm(self):
+        from UI.main.shell_language import ShellLanguage
+        from UI.model.portable_project import export_package, review_export, validate_pin
+        from test_portable_project import linked_project
+
+        owner = self.owner
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **_kw: QtWidgets.QWidget(parent)):
+            owner.add_3d_viewport()
+        owner.panel_inputs = PanelInputs(owner)
+        owner.operation_panel.navigation_size = lambda: (130, 130)
+        self.app.processEvents()
+        shared, offline, other = (self.directory / name for name in ('Shared', 'Offline', 'Other'))
+        for folder in (shared, offline, other):
+            folder.mkdir()
+        original, source, _ = linked_project(shared)
+        review = review_export(original)
+        pin, = review.pins
+        pin_bytes = source.read_bytes()
+        archive = self.directory / 'Assembly.fcadpack'
+        export_package(review, {pin: (source, validate_pin(source, pin))}, archive)
+        shared.rename(self.directory / 'Disconnected')
+        panel = owner.data_panel
+        if not owner.data_panel_toggle.isChecked():
+            owner.data_panel_toggle.click()
+        self.assertTrue(panel.offline_import.isHidden())
+        panel.shared_path = str(shared)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+        self.assertFalse(panel.offline_import.isEnabled())
+        panel.offline_path = str(offline)
+        panel.refresh()
+        self.assertTrue(panel.offline_import.isEnabled())
+        self.assertEqual(panel.offline_import.text(), 'Импортировать офлайн-пакет…')
+        active = owner.documents.current
+
+        def run_review(mode):
+            errors = []
+
+            def drive():
+                dialog = owner.panel_inputs.active_dialog
+                try:
+                    self.assertIsNotNone(dialog)
+                    self.assertEqual(dialog.objectName(), 'importOfflinePackageReview')
+                    self.assertFalse(dialog.isWindow())
+                    self.assertTrue(owner.action_manager.interaction_locked)
+                    listing = dialog.findChild(QtWidgets.QListWidget)
+                    self.assertEqual([listing.item(i).text() for i in range(listing.count())], [
+                        f'Архив: {archive}', f'Офлайн-папка: {offline}', 'Проект: assembly.fcad',
+                        f'{pin.name} · {pin.digest[:12]}',
+                    ])
+                    self.assertEqual(list(offline.iterdir()), [])
+                    self.assertIs(owner.documents.current, active)
+                    buttons = owner.operation_panel.hosted_buttons[2]
+                    cancel = buttons.button(QtWidgets.QDialogButtonBox.Cancel)
+                    self.assertTrue(cancel.isDefault())
+                    accept = next(button for button in buttons.buttons()
+                                  if button.text() == 'Распаковать и открыть офлайн')
+                    if mode == 'change':
+                        panel.offline_path = str(other)
+                    QtTest.QTest.mouseClick(cancel if mode == 'cancel' else accept, QtCore.Qt.LeftButton)
+                except BaseException as exc:
+                    errors.append(exc)
+                    if dialog is not None:
+                        dialog.reject()
+
+            with (patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(archive), '')) as choose,
+                  patch.object(QtWidgets.QFileDialog, 'getExistingDirectory',
+                               side_effect=AssertionError('unexpected second folder chooser')),
+                  patch.object(owner.documents, '_shared_folder_path', side_effect=AssertionError('shared open')),
+                  patch.object(panel, 'warn') as warn):
+                QtCore.QTimer.singleShot(0, drive)
+                QtTest.QTest.mouseClick(panel.offline_import, QtCore.Qt.LeftButton)
+                if errors:
+                    raise errors[0]
+                self.assertEqual(choose.call_args.args[2], str(offline))
+                if mode == 'change':
+                    self.assertIn('папка или активный проект изменились', warn.call_args.args[1])
+                else:
+                    warn.assert_not_called()
+            self.assertFalse(owner.action_manager.interaction_locked)
+
+        run_review('cancel')
+        self.assertIs(owner.documents.current, active)
+        self.assertEqual(list(offline.iterdir()), [])
+        run_review('change')
+        self.assertIs(owner.documents.current, active)
+        self.assertEqual(list(offline.iterdir()), [])
+        self.assertEqual(list(other.iterdir()), [])
+        panel.offline_path = str(offline)
+        run_review('confirm')
+        package, = list(offline.iterdir())
+        self.assertEqual(Path(owner.documents.current.path), package / 'assembly.fcad')
+        self.assertEqual((package / 'Sources' / pin.digest / pin.name).read_bytes(), pin_bytes)
+        self.assertEqual(panel.projects.item(0).text(), 'assembly · Локальный пакет')
+        self.assertAlmostEqual(owner.action_manager.current_part.volume, 720.)
+
+    def test_offline_export_hosted_russian_uses_saved_graph_and_never_asks_for_pin_path(self):
+        from UI.main.shell_language import ShellLanguage
+        from UI.model.offline_project_copy import OfflineWorkspace
+        from UI.model.portable_project import export_package, review_export, validate_pin
+        from test_portable_project import linked_project
+
+        owner = self.owner
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **_kw: QtWidgets.QWidget(parent)):
+            owner.add_3d_viewport()
+        owner.panel_inputs = PanelInputs(owner)
+        owner.operation_panel.navigation_size = lambda: (130, 130)
+        self.app.processEvents()
+        shared, offline, other = (self.directory / name for name in ('Shared', 'Offline', 'Other'))
+        for folder in (shared, offline, other):
+            folder.mkdir()
+        original, source, _ = linked_project(shared)
+        review = review_export(original)
+        pin, = review.pins
+        pin_bytes = source.read_bytes()
+        archive = self.directory / 'Assembly.fcadpack'
+        export_package(review, {pin: (source, validate_pin(source, pin))}, archive)
+        input_bytes = archive.read_bytes()
+        shared.rename(self.directory / 'Disconnected')
+        workspace = OfflineWorkspace.from_path(offline, shared)
+        local = workspace.import_package(workspace.review_package(archive))
+        panel = owner.data_panel
+        if not owner.data_panel_toggle.isChecked():
+            owner.data_panel_toggle.click()
+        panel.shared_path, panel.offline_path = str(shared), str(offline)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+        self.assertFalse(panel.menu_for(str(local)).actions()[1].isEnabled())
+        self.assertTrue(panel.open_listed_project(str(local)))
+        _, _, _, base = load_snapshot(local, include_feature_graph=True)
+        detail = Feature.create('Offline provision', 'primitive', {
+            'type': 'box', 'dimensions': [2, 3, 5], 'position': [40, 0, 0],
+        }, base.features[-1].id)
+        edited = FeatureGraph([*base.features, detail])
+        owner.write_document_snapshot = lambda path: save_snapshot(
+            path, edited.latest_solid, [], [], feature_graph=edited)
+        owner.set_document_path = Mock()
+        active = owner.documents.current
+        owner.document_fingerprint = lambda: ('edited independently',)
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName') as chooser:
+            self.assertFalse(panel.export_offline_package(str(local)))
+        chooser.assert_not_called()
+        self.assertTrue(owner.documents.save())
+        self.assertFalse(active.dirty)
+        target = offline / 'Updated.fcadpack'
+
+        def run_review(mode):
+            errors = []
+
+            def drive():
+                dialog = owner.panel_inputs.active_dialog
+                try:
+                    self.assertIsNotNone(dialog)
+                    self.assertEqual(dialog.objectName(), 'exportOfflinePackageReview')
+                    self.assertFalse(dialog.isWindow())
+                    self.assertTrue(owner.action_manager.interaction_locked)
+                    listing = dialog.findChild(QtWidgets.QListWidget)
+                    self.assertEqual([listing.item(i).text() for i in range(listing.count())], [
+                        f'Сохранённый проект: {local}', f'Новый архив: {target}',
+                        f'{pin.name} · {pin.digest[:12]}',
+                    ])
+                    self.assertFalse(target.exists())
+                    self.assertIs(owner.documents.current, active)
+                    buttons = owner.operation_panel.hosted_buttons[2]
+                    cancel = buttons.button(QtWidgets.QDialogButtonBox.Cancel)
+                    self.assertTrue(cancel.isDefault())
+                    accept = next(button for button in buttons.buttons()
+                                  if button.text() == 'Экспортировать офлайн-пакет')
+                    if mode == 'collision':
+                        target.write_bytes(b'keep me')
+                    QtTest.QTest.mouseClick(cancel if mode == 'cancel' else accept, QtCore.Qt.LeftButton)
+                except BaseException as exc:
+                    errors.append(exc)
+                    if dialog is not None:
+                        dialog.reject()
+
+            with (patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')) as choose,
+                  patch.object(QtWidgets.QFileDialog, 'getOpenFileName',
+                               side_effect=AssertionError('unexpected source picker')),
+                  patch.object(owner.documents, '_shared_folder_path', side_effect=AssertionError('shared access')),
+                  patch.object(panel, 'warn') as warn):
+                menu = panel.menu_for(str(local))
+                action = menu.actions()[1]
+                self.assertTrue(action.isEnabled())
+                self.assertEqual(action.text(), 'Экспортировать обновлённый офлайн-пакет…')
+                QtCore.QTimer.singleShot(0, drive)
+                action.trigger()
+                if errors:
+                    raise errors[0]
+                self.assertEqual(choose.call_args.args[2], str(offline / 'assembly-updated.fcadpack'))
+                if mode == 'collision':
+                    self.assertIn('уже существует', warn.call_args.args[1])
+                else:
+                    warn.assert_not_called()
+            self.assertFalse(owner.action_manager.interaction_locked)
+
+        run_review('cancel')
+        self.assertFalse(target.exists())
+        run_review('collision')
+        self.assertEqual(target.read_bytes(), b'keep me')
+        target.unlink()
+        run_review('confirm')
+        self.assertEqual(archive.read_bytes(), input_bytes)
+        destination = OfflineWorkspace.from_path(other, shared)
+        copy = destination.import_package(destination.review_package(target))
+        self.assertAlmostEqual(destination.open_project(copy)[0][0].volume, 750.)
+        self.assertEqual((copy.parent / 'Sources' / pin.digest / pin.name).read_bytes(), pin_bytes)
+        self.assertIs(owner.documents.current, active)
 
     def test_save_as_rechecks_existing_file_after_explicit_replace_review(self):
         owner = self.owner
@@ -673,7 +1092,7 @@ class ProjectDataPanelTest(unittest.TestCase):
     def test_fixed_workspace_copies_bundle_only_once_and_lists_user_projects(self):
         panel, asset = self.example_panel()
         self.assertEqual({panel.workspace.itemData(i) for i in range(panel.workspace.count())},
-                         {'local', 'example', 'shared', 'folder'})
+                         {'local', 'example', 'shared', 'folder', 'offline'})
         copied = panel.examples.directory / asset.name
         self.assertEqual(copied.read_bytes(), asset.read_bytes())
         self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(copied))

@@ -7,11 +7,13 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.bezier_z_drag import camera_pose, project
 
 
-def visible_control_pole(view, position, points, normal=(0., 0., 1.)):
+def visible_control_pole(view, position, points, normal=(0., 0., 1.), *, require_unique=False):
     """Choose the closest displayed point, favoring the front at equal distance.
 
     The cage is an editing overlay: intentionally use its displayed points, not
     a surface actor, which could otherwise hide off-surface control poles.
+    For a strictly isolated edit, refuse near-tied screen hits rather than
+    guessing which of the overlapping poles the user intended.
     """
     if not view.rect().contains(position.toPoint()):
         return None
@@ -29,7 +31,10 @@ def visible_control_pole(view, position, points, normal=(0., 0., 1.)):
     if not hits:
         return None
     closest = min(hit[0] for hit in hits)
-    return min((hit for hit in hits if hit[0] <= closest + .75), key=lambda hit: (hit[1], hit[0], hit[2]))[2]
+    nearby = [hit for hit in hits if hit[0] <= closest + .75]
+    if require_unique and len(nearby) != 1:
+        return None
+    return min(nearby, key=lambda hit: (hit[1], hit[0], hit[2]))[2]
 
 
 class BezierControlPick(QtCore.QObject):
@@ -37,7 +42,7 @@ class BezierControlPick(QtCore.QObject):
 
     def __init__(self, view, navigation, on_click, begin_drag, move_drag, cancel_drag, *,
                  on_double_click=None, drag_modifier=QtCore.Qt.ShiftModifier,
-                 alternate_drag_modifier=None, alternate_begin_drag=None):
+                 alternate_drag_modifier=None, alternate_begin_drag=None, on_finish_drag=None):
         super().__init__(view)
         self.view = view
         self.navigation = navigation
@@ -45,6 +50,7 @@ class BezierControlPick(QtCore.QObject):
         self.begin_drag = begin_drag
         self.move_drag = move_drag
         self.cancel_drag = cancel_drag
+        self.on_finish_drag = on_finish_drag
         self.on_double_click = on_double_click
         self.drag_modifier = drag_modifier
         self.alternate_drag_modifier = alternate_drag_modifier
@@ -59,8 +65,11 @@ class BezierControlPick(QtCore.QObject):
 
     def _end_drag(self, restore):
         state, self.drag = self.drag, None
-        if state is not None and restore:
-            self.cancel_drag(state)
+        if state is not None:
+            if restore:
+                self.cancel_drag(state)
+            elif self.on_finish_drag is not None:
+                self.on_finish_drag(state)
 
     def interrupt(self):
         self.press = None

@@ -41,6 +41,48 @@ def viewport_ray(view, xy):
     return None if not np.isfinite(length) or length < 1.e-10 else (ends[0], ray / length)
 
 
+class BezierPlaneDrag:
+    """Intersect each pointer ray with the fixed plane through an authored pole."""
+
+    def __init__(self, view, cursor, world, axes):
+        self.view = view
+        self.world = np.asarray(world, dtype=float)
+        self.axes = np.asarray(axes, dtype=float)
+        if (self.world.shape != (3,) or self.axes.shape != (2, 3) or not np.isfinite(self.world).all()
+                or not np.isfinite(self.axes).all()
+                or not np.allclose(self.axes @ self.axes.T, np.eye(2), rtol=0., atol=1.e-8)):
+            raise ValueError('The V pole needs a valid support frame.')
+        self.normal = np.cross(*self.axes)
+        self.pose = camera_pose(view)
+        self.start = self._hit(cursor)
+        if self.start is None:
+            raise ValueError('Turn the view toward the support plane before dragging the V pole.')
+
+    def _hit(self, cursor):
+        if self.view.width() < 2 or self.view.height() < 2 or not self.view.rect().contains(cursor.toPoint()):
+            return None
+        ray = viewport_ray(self.view, (cursor.x(), cursor.y()))
+        if ray is None:
+            return None
+        origin, direction = ray
+        projection = float(direction @ self.normal)
+        if abs(projection) < .087:
+            return None
+        station = float((self.world - origin) @ self.normal) / projection
+        if not np.isfinite(station) or station <= 0.:
+            return None
+        return origin + station * direction
+
+    def delta(self, cursor):
+        if camera_pose(self.view) != self.pose:
+            return None
+        target = self._hit(cursor)
+        if target is None:
+            return None
+        xy = self.axes @ (target - self.start)
+        return tuple(map(float, xy)) if np.isfinite(xy).all() else None
+
+
 class BezierZDrag:
     """Measure signed motion along a local axis under either camera projection."""
 

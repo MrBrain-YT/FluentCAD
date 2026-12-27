@@ -21,7 +21,7 @@ from UI.model.sketch_reprojected_scale_support import (
 )
 
 
-_MAX_STEPS = 4
+MAX_REVIEWED_PLACEMENTS = 4
 _MAX_BODIES = 12
 _TOL = 2.e-7
 
@@ -121,7 +121,7 @@ def placement_chain(steps, graph, root, *, enabled):
             if not enabled or not _could_be_placement(step, source.id, graph):
                 label = 'extruded result' if root.kind == 'extrude' else f'{root.kind} result'
                 raise ValueError(f'“{step.name}” shares or references the {label} of “{root.name}”.')
-        if len(consumers) != 1 or len(chain) >= _MAX_STEPS:
+        if len(consumers) != 1 or len(chain) >= MAX_REVIEWED_PLACEMENTS:
             raise ValueError('Sketch plane redefinition only reviews one chain of up to four world placements per generated body.')
         source, = consumers
         chain.append(source)

@@ -297,19 +297,22 @@ def _require_source_closed(owner, path):
 
 def edit_in_place(owner, saved, context, prior):
     from UI.main.external_component_commands import (
-        _current_path, _pick_source, _review_context_matches, _translate, _unchanged,
+        _current_path, _linked_source_allowed, _pick_source, _review_context_matches, _translate, _unchanged,
     )
+
+    if not _linked_source_allowed(owner):
+        return False
 
     manager = owner.action_manager
     tr = _translate(owner)
-    if context[1].latest_solid_id != saved.id or context[1].features[-1].id != saved.id:
+    if context.graph.latest_solid_id != saved.id or context.graph.features[-1].id != saved.id:
         raise ValueError('Edit in Place requires the last active external step with no later Timeline steps.')
     path = _pick_source(owner, 'Choose the Exact Pinned Source for Edit in Place')
     if not path:
         return False
     if not _unchanged(owner, context, prior):
         raise ValueError('The assembly changed. Open the external component command again.')
-    edit = begin_external_edit(context[1], saved.id, path, _current_path(owner))
+    edit = begin_external_edit(context.graph, saved.id, path, _current_path(owner))
     _require_source_closed(owner, edit.path)
     occurrence = saved.parameters['occurrence']
     indices = manager.project_selection.component_index()[1].get(occurrence, ())

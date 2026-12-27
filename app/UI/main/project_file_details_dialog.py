@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.panel_inputs import run_viewport_tool
+from UI.main.project_access_mode import project_access
 from UI.model.project_file_details import project_file_details
 
 
@@ -16,7 +17,14 @@ def show_project_file_details(owner, path, *, shared=False):
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
     title = tr('Project File Details')
     try:
-        details = project_file_details(Path(path).absolute(), include_versions=not shared)
+        source = Path(path).absolute()
+        mode = project_access(owner)
+        include_versions = not shared
+        if mode.offline is not None:
+            workspace = mode.workspace(owner)
+            source = workspace.project_path(source)
+            include_versions = source.parent == workspace.path
+        details = project_file_details(source, include_versions=include_versions)
         modified = datetime.fromtimestamp(details.modified_ns / 1.e9).strftime('%Y-%m-%d %H:%M:%S')
     except (OSError, ValueError, RuntimeError, OverflowError) as error:
         owner.report_status(tr(str(error)))

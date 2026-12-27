@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from itertools import groupby
 import math
 
+from UI.model.form_plane_point_pair import JointFormProjection, POINT_PAIR, POINT_PAIR_AXIS, build_point_pair
+from UI.model.form_weighted_metric import propose_cage_metric, validated_cage_metric, weighted_derivative_bounds
+
+
 DEGREE = 3
 MAX_SPANS = 8
 MIN_KNOT_GAP = 1.e-4
@@ -22,6 +26,16 @@ MAX_FORM_CREASES = 4
 CREASE_FIELDS = frozenset(('crease', 'creases'))
 FORM_EXTENSION_SIDES = ('u+', 'u-', 'v+', 'v-')
 FORM_EXTENSION_FIELDS = frozenset(('extension', 'extension_side'))
+
+FORM_PLANE_WEIGHTED_METRIC = 'weighted_uv_metric'
+FORM_PLANE_WEIGHTED_ARCHIVE = 750
+FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE = 751
+FORM_PLANE_WEIGHTED_POINT_ARCHIVE = 752
+FORM_PLANE_LOCAL_COLUMN = 'local_column'
+FORM_PLANE_LOCAL_COLUMN_ARCHIVE = 757
+_LOCAL_REFINEMENTS = {'local_row', FORM_PLANE_LOCAL_COLUMN}
+_COLUMN_CONFLICTS = {'local_row', 'global_knots', 'interior_point', POINT_PAIR, POINT_PAIR_AXIS,
+                     *CREASE_FIELDS, *FORM_EXTENSION_FIELDS}
 
 
 def _numbers(values, count, limit, label):
@@ -65,20 +79,23 @@ class FormProjectionWitness:
 
 
 class FormPlaneProjectionError(ValueError):
-    def __init__(self, witnesses, *, inserted_refinement=False, directional=False):
+    def __init__(self, witnesses, *, inserted_refinement=False, directional=False, joint=None, envelope=None, metric=None):
         super().__init__('This cage movement would risk folding the surface. Reduce the transform.')
         self.witnesses = tuple(witnesses)
         self.inserted_refinement = inserted_refinement
         self.directional = directional
+        self.joint = joint
+        self.envelope = envelope
+        self.metric = metric
 
 
-def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False):
+def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False, metric=None):
     # The normalized support projection equals (u,v)+d(u,v), where
     # Greville coordinates reproduce (u,v) exactly. Derivative coefficient
     # bounds for both coordinates prove a uniform contraction for d.
     # This proves global injectivity, not just absence of sampled folds.
     uu, vv = _greville(u), _greville(v)
-    bounds, rejected = [], []
+    bounds, witnesses = [], []
 
     def witness(direction, index, derivative):
         j, i = index
@@ -95,11 +112,16 @@ def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False):
                      for j in range(len(vv) - 1) for i in range(len(uu))), key=lambda record: abs(record[0]))
         du, dv = abs(u_max[0]), abs(v_max[0])
         bounds.append((du, dv))
-        if du + dv > .85:
-            rejected.append(FormProjectionWitness('UV'[axis], witness('U', u_max[1], u_max[0]),
-                                                  witness('V', v_max[1], v_max[0])))
+        weights = (1.,1.) if metric is None else tuple(w/metric[axis] for w in metric)
+        witnesses.append(FormProjectionWitness('UV'[axis], witness('U', u_max[1], u_max[0]*weights[0]),
+                                               witness('V', v_max[1], v_max[0]*weights[1])))
+    row_bounds = tuple(map(sum,bounds)) if metric is None else weighted_derivative_bounds(bounds,metric)
+    rejected = [record for record,bound in zip(witnesses,row_bounds,strict=True) if bound > .85]
     if rejected:
-        raise FormPlaneProjectionError(rejected, inserted_refinement=inserted_refinement)
+        raise FormPlaneProjectionError(rejected, inserted_refinement=inserted_refinement,
+                                       envelope=tuple(bounds), metric=metric)
+    if metric is not None:
+        return tuple((bound,0.) for bound in row_bounds)
     return tuple(bounds)
 
 
@@ -156,6 +178,15 @@ def _insert_row(knots, poles, at):
 
 
 @dataclass(frozen=True)
+class LocalFormColumn:
+    column: int
+    knot: float
+    support_u: tuple[float, float]
+    poles: tuple
+    v_positions: tuple[float, ...]
+
+
+@dataclass(frozen=True)
 class FormChart:
     # Each control row uses its own U knots; the native tensor chart is
     # derived data and never replaces or densifies the saved edit cage.
@@ -171,6 +202,9 @@ class FormChart:
     crease_v: float | None = None
     crease_stations: tuple = ()
     projection_bound: float = 0.
+    inserted_points: tuple = ()
+    joint_projection: JointFormProjection | None = None
+    local_column: LocalFormColumn | None = None
 
 
 def form_crease_specs(args):
@@ -201,13 +235,58 @@ def directional_form_point(args):
 
 def can_verify_form_point_directionally(args):
     return ('interior_point' in args
-            and not ({'offsets_uv', 'local_row', 'global_knots', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS} & args.keys()))
+            and not ({'offsets_uv', *_LOCAL_REFINEMENTS, 'global_knots', FORM_PLANE_WEIGHTED_METRIC,
+                      *CREASE_FIELDS, *FORM_EXTENSION_FIELDS} & args.keys()))
+
+
+def supports_weighted_form_plane(args):
+    return (not ({POINT_PAIR,POINT_PAIR_AXIS,*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys())
+            and not ('global_knots' in args and _LOCAL_REFINEMENTS & args.keys())
+            and not (FORM_PLANE_LOCAL_COLUMN in args and _COLUMN_CONFLICTS & args.keys())
+            and ('interior_point' not in args or (
+                not ({'global_knots', *_LOCAL_REFINEMENTS} & args.keys()) and not directional_form_point(args))))
+
+
+def weighted_form_plane_archive(args):
+    if FORM_PLANE_WEIGHTED_METRIC not in args:
+        return 0
+    if 'interior_point' in args:
+        return FORM_PLANE_WEIGHTED_POINT_ARCHIVE
+    return FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE if 'local_row' in args else FORM_PLANE_WEIGHTED_ARCHIVE
+
+
+def verify_weighted_form_plane(args):
+    """Keep the offset array exactly as authored; prove the projection instead."""
+    from copy import deepcopy
+
+    if not supports_weighted_form_plane(args):
+        raise ValueError('Weighted UV verification requires a regular or single-row Form Plane, or one inserted point on a regular cage.')
+    result = deepcopy(args)
+    try:
+        form_chart(result)
+    except FormPlaneProjectionError as error:
+        if error.envelope is None:
+            raise
+        result[FORM_PLANE_WEIGHTED_METRIC] = list(propose_cage_metric(error.envelope))
+    else:
+        raise ValueError('The requested Form Plane movement already passes the no-fold check.')
+    form_chart(result)
+    return result
 
 
 def form_chart(args):
     required = {'origin', 'span', 'spans', 'heights'}
-    if not isinstance(args, dict) or not required <= args.keys() <= required | {'local_row', 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', 'global_knots'}:
+    if not isinstance(args, dict) or not required <= args.keys() <= required | {*_LOCAL_REFINEMENTS, 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', POINT_PAIR, POINT_PAIR_AXIS, 'global_knots', FORM_PLANE_WEIGHTED_METRIC}:
         raise ValueError('Enter an origin, two spans and the Form Plane control heights.')
+    if FORM_PLANE_LOCAL_COLUMN in args and _COLUMN_CONFLICTS & args.keys():
+        raise ValueError('A local V column needs a regular, unextended Form Plane with no other refinement.')
+    metric = None
+    if FORM_PLANE_WEIGHTED_METRIC in args:
+        if not supports_weighted_form_plane(args):
+            raise ValueError('Weighted UV verification requires a regular or single-row Form Plane, or one inserted point on a regular cage.')
+        metric = validated_cage_metric(args[FORM_PLANE_WEIGHTED_METRIC],2)
+    if POINT_PAIR_AXIS in args and POINT_PAIR not in args:
+        raise ValueError('The common axis verifier needs two independent inserted points.')
     origin = _numbers(args['origin'], 3, 100000., 'origin')
     width, length = _numbers(args['span'], 2, 10000., 'size')
     if min(width, length) < .01:
@@ -218,7 +297,7 @@ def form_chart(args):
         raise ValueError('Enter 1 to 8 spans in each direction.')
     nu, nv = (n + DEGREE for n in spans)
     if 'global_knots' in args:
-        if {'local_row', 'extension', 'interior_point'} & args.keys():
+        if {*_LOCAL_REFINEMENTS, 'extension', 'interior_point', POINT_PAIR} & args.keys():
             raise ValueError('Global knots need a regular, unextended Form Plane.')
         internal = args['global_knots']
         if not isinstance(internal, dict) or set(internal) != {'u', 'v'}:
@@ -264,15 +343,27 @@ def form_chart(args):
         native = (*lifted[:row], edited, *lifted[row + 1:])
         k = bisect_right(u, at)
         native_u = (*u[:k], float(at), *u[k:])
+    column, column_recipe = None, args.get(FORM_PLANE_LOCAL_COLUMN)
+    if FORM_PLANE_LOCAL_COLUMN in args:
+        native, v, column = _refine_v_column(column_recipe, rows, u, v, (width, length), spans[1])
     if any(not math.isfinite(p) or abs(p) > 100000. for row in native for pole in row for p in pole):
         raise ValueError('All control points must lie within ±100000 mm.')
     projection_bound = 0.
     shifted_interior = shifted_interior_form_point(args)
-    if not shifted_interior and ('offsets_uv' in args or (local is not None and 'offsets_uv' in local)):
-        projection_bound = max(map(sum, _certify_projection(native, native_u, v, origin, (width, length))))
+    if not shifted_interior and (metric is not None or 'offsets_uv' in args
+                                 or local is not None and 'offsets_uv' in local
+                                 or column is not None and 'offsets_uv' in column_recipe):
+        projection_bound = max(map(sum, _certify_projection(native, native_u, v, origin, (width, length), metric=metric)))
     control_parameters = tuple(_greville(native_u if local is not None and j == local['row'] else u)
                                for j in range(len(controls)))
     inserted_pole = None
+    inserted_points = ()
+    joint_projection = None
+    if POINT_PAIR in args:
+        if {'local_row','interior_point','offsets_uv',*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys():
+            raise ValueError('Two inserted points need an unshifted regular base cage.')
+        native_u,v,native,inserted_points,projection_bound,joint_projection = build_point_pair(
+            args,rows,u,v,origin,(width,length))
     if 'interior_point' in args:
         if {'local_row', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS} & args.keys():
             raise ValueError('Insert Point needs a regular unextended Form Plane cage.')
@@ -322,8 +413,9 @@ def form_chart(args):
         # derives the final tensor net that is actually sent to OCC.
         if directional:
             projection_bound = _certify_inserted_direction(native, native_u, v, (pj,pi), (dx,dy), (width,length))
-        elif shifted_interior or dx or dy:
-            bounds = _certify_projection(native, native_u, v, origin, (width, length), inserted_refinement=True)
+        elif metric is not None or shifted_interior or dx or dy:
+            bounds = _certify_projection(native, native_u, v, origin, (width, length),
+                                         inserted_refinement=True, metric=metric)
             projection_bound = max(map(sum, bounds))
     crease_u = crease_v = None
     crease_stations = []
@@ -402,13 +494,124 @@ def form_chart(args):
         else:
             native, native_u = work, knots
     return FormChart(controls, control_parameters, native_u, v, native, support, crease_u, extension_rows,
-                     inserted_pole, crease_v, tuple(crease_stations), projection_bound)
+                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column)
+
+
+def _refine_v_column(spec, rows, u, v, spans, span_count):
+    keys = {'column', 'at', 'offsets'}
+    if not isinstance(spec, dict) or not keys <= spec.keys() <= keys | {'offsets_uv'}:
+        raise ValueError('Local V insertion needs a column, internal knot and offsets for the refined poles.')
+    column, at = spec['column'], spec['at']
+    if type(column) is not int or not 0 <= column < len(rows[0]):
+        raise ValueError('Select a valid control column.')
+    if (type(at) not in (int, float) or not MIN_KNOT_GAP < at < 1. - MIN_KNOT_GAP
+            or min(abs(at - value) for value in v) <= MIN_KNOT_GAP or span_count >= MAX_SPANS):
+        raise ValueError('Choose an internal V parameter apart from existing knots and keep at most eight V spans.')
+    support = u[column], u[column + DEGREE + 1]
+    if support == (0., 1.):
+        raise ValueError('Choose a column with local U support instead of one spanning the whole surface.')
+    offsets = _numbers(spec['offsets'], len(rows) + 1, 10. * min(spans), 'refined control offsets')
+    offset_uv = _offset_pairs(spec.get('offsets_uv', ((0., 0.),) * len(offsets)), len(offsets), 100000.)
+    columns = [_insert_row(v, poles, at) for poles in zip(*rows, strict=True)]
+    edited = tuple((x + dx, y + dy, z + dz)
+                   for (x, y, z), (dx, dy), dz in zip(columns[column], offset_uv, offsets, strict=True))
+    columns[column] = edited
+    k = bisect_right(v, at)
+    refined_v = (*v[:k], float(at), *v[k:])
+    return (tuple(zip(*columns, strict=True)), refined_v,
+            LocalFormColumn(column, float(at), support, edited, _greville(refined_v)))
+
+
+def insert_local_column_knot(args, column, at):
+    """Refine one V control sequence, retaining the native U and V directions."""
+    from copy import deepcopy
+
+    if (_COLUMN_CONFLICTS | {FORM_PLANE_LOCAL_COLUMN}) & args.keys():
+        raise ValueError('A local V column needs a regular, unextended Form Plane with no other refinement.')
+    chart = form_chart(args)
+    result = deepcopy(args)
+    result[FORM_PLANE_LOCAL_COLUMN] = {'column': column, 'at': at, 'offsets': [0.] * (len(chart.control_rows) + 1)}
+    form_chart(result)
+    return result
+
+
+def insert_form_local_column_edge(args, row, column, mode, fraction):
+    """Use the V parameter interval of the specific picked cage edge."""
+    if mode != 'v_edge':
+        raise ValueError('Choose a single V cage edge for relative local insertion.')
+    if type(fraction) not in (int, float) or not 0. < fraction < 1.:
+        raise ValueError('Relative local insertion needs a regular cage and a location between 0% and 100%.')
+    if (_COLUMN_CONFLICTS | {FORM_PLANE_LOCAL_COLUMN}) & args.keys():
+        raise ValueError('A local V column needs a regular, unextended Form Plane with no other refinement.')
+    source = form_chart(args)
+    (j, i), (next_j, _) = cage_selection(source, row, column, mode)
+    greville = _greville(source.v_knots)
+    start, stop = greville[j], greville[next_j]
+    at = float(start + fraction * (stop - start))
+    if min(at - start, stop - at) <= MIN_KNOT_GAP:
+        raise ValueError('The requested location is too close to an existing knot or row.')
+    result = insert_local_column_knot(args, i, at)
+    column_proof = form_chart(result).local_column
+    candidates = [(abs(value - at), index) for index, value in enumerate(column_proof.v_positions)
+                  if start < value < stop]
+    if not candidates:
+        raise ValueError('No new local cage pole fits inside the selected edge interval.')
+    distance, pole = min(candidates)
+    tied = [index for delta, index in candidates if abs(delta-distance) <= 1.e-12]
+    if len(tied) > 1:
+        if j+1 not in tied:
+            raise ValueError('The new local cage pole is ambiguous in the selected interval.')
+        pole = j+1
+    return result, pole
+
+
+def slide_local_column_knot(args, at):
+    from copy import deepcopy
+
+    if FORM_PLANE_LOCAL_COLUMN not in args:
+        raise ValueError('Insert a local V knot before sliding the edge.')
+    result = deepcopy(args)
+    result[FORM_PLANE_LOCAL_COLUMN]['at'] = at
+    form_chart(result)
+    return result
+
+
+def _local_column_pole_draft(args, pole, delta):
+    from copy import deepcopy
+
+    dx, dy, dz = _numbers(delta, 3, 100000., 'refined column XYZ offset')
+    result = deepcopy(args)
+    spec = result[FORM_PLANE_LOCAL_COLUMN]
+    offsets = list(spec['offsets'])
+    offsets[pole] = dz
+    spec['offsets'] = offsets
+    uv = list(spec.get('offsets_uv', ((0., 0.),) * len(offsets)))
+    uv[pole] = [dx, dy]
+    if any(value for pair in uv for value in pair):
+        spec['offsets_uv'] = [list(pair) for pair in uv]
+    else:
+        spec.pop('offsets_uv', None)
+    return result
+
+
+def _require_local_column_pole(chart, pole):
+    column = chart.local_column
+    if column is None or type(pole) is not int or not 0 <= pole < len(column.poles):
+        raise ValueError('Choose a refined V-column control point.')
+
+
+def set_local_form_column_pole(args, pole, delta):
+    """Replace one authored column offset in the original local XYZ frame."""
+    _require_local_column_pole(form_chart(args), pole)
+    result = _local_column_pole_draft(args, pole, delta)
+    form_chart(result)
+    return result
 
 
 def insert_local_knot(args, row, at, *, mode='exact'):
     from copy import deepcopy
 
-    if 'local_row' in args or mode not in ('exact', 'simple'):
+    if {*_LOCAL_REFINEMENTS,POINT_PAIR} & args.keys() or mode not in ('exact', 'simple'):
         raise ValueError('Only one local U knot can be inserted in this Form Plane.')
     previous = form_chart(args)
     count = len(previous.control_rows[0])
@@ -433,7 +636,7 @@ def insert_form_local_edge(args, row, col, mode, fraction, *, insertion='exact')
     if mode != 'u_edge':
         raise ValueError('Choose a single U cage edge for relative local insertion.')
     if (type(fraction) not in (int,float) or not 0. < fraction < 1.
-            or {'local_row','global_knots','interior_point',*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys()):
+            or {*_LOCAL_REFINEMENTS,'global_knots','interior_point',POINT_PAIR,*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys()):
         raise ValueError('Relative local insertion needs a regular cage and a location between 0% and 100%.')
     if insertion not in ('exact','simple'):
         raise ValueError('Choose Exact or Simple insertion.')
@@ -476,7 +679,7 @@ def insert_global_form_edge(args, axis, at):
     from copy import deepcopy
 
     if (axis not in ('u', 'v') or type(at) not in (int, float) or not MIN_KNOT_GAP < at < 1. - MIN_KNOT_GAP
-            or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys()):
+            or {*_LOCAL_REFINEMENTS, *CREASE_FIELDS, 'extension', 'interior_point', POINT_PAIR} & args.keys()):
         raise ValueError('Choose an interior U or V knot on a regular, uncreased Form Plane.')
     chart = form_chart(args)
     u, v = chart.u_knots, chart.v_knots
@@ -523,7 +726,7 @@ def bake_form_refinement(args):
     from copy import deepcopy
 
     if ({*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys()
-            or not {'local_row','interior_point'} & args.keys()):
+            or not {*_LOCAL_REFINEMENTS,'interior_point', POINT_PAIR} & args.keys()):
         raise ValueError('Bake a local or point refinement on an uncreased, unextended Form Plane.')
     chart=form_chart(args)
     u,v=chart.u_knots,chart.v_knots
@@ -531,8 +734,11 @@ def bake_form_refinement(args):
     if any(not 1<=count<=MAX_SPANS for count in spans):
         raise ValueError('The refined tensor cage would exceed eight spans in a direction.')
     result=deepcopy(args)
-    result.pop('local_row',None)
+    for key in _LOCAL_REFINEMENTS:
+        result.pop(key, None)
     result.pop('interior_point',None)
+    result.pop(POINT_PAIR,None)
+    result.pop(POINT_PAIR_AXIS,None)
     result['spans']=spans
     result['global_knots']={'u':list(u[4:-4]),'v':list(v[4:-4])}
     x,y,z=args['origin']
@@ -560,7 +766,7 @@ def refine_form_cell(args,row,column,at_u=None,at_v=None):
     refined again and every new control remains editable.
     """
     chart=form_chart(args)
-    if {'local_row','interior_point',*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys():
+    if {*_LOCAL_REFINEMENTS,'interior_point',POINT_PAIR,*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys():
         raise ValueError('Bake any local refinement before refining another regular control cell.')
     if (type(row) is not int or type(column) is not int
             or not 0<=row<len(chart.native_rows)-1 or not 0<=column<len(chart.native_rows[0])-1):
@@ -596,7 +802,7 @@ def refine_form_cell(args,row,column,at_u=None,at_v=None):
 
 def _regular_cage_for_slide(args, fraction):
     if (type(fraction) not in (float, int) or not -.45 <= fraction <= .45
-            or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys()):
+            or {*_LOCAL_REFINEMENTS, *CREASE_FIELDS, 'extension', 'interior_point', POINT_PAIR} & args.keys()):
         raise ValueError('Slide Edge needs a regular cage and a relative distance between −45% and 45%.')
     return form_chart(args)
 
@@ -659,6 +865,8 @@ def slide_regular_form_single_edge(args, row, col, mode, fraction):
 
 
 def cage_selection(chart, row, point, mode):
+    if getattr(chart, 'local_column', None) is not None:
+        raise ValueError('Bake the exact V-column refinement before editing the full cage.')
     if (type(row) is not int or type(point) is not int or not 0 <= row < len(chart.control_rows)
             or not 0 <= point < len(chart.control_rows[row])):
         raise ValueError('Choose a valid control point.')
@@ -746,7 +954,7 @@ def adjacent_face_strip(first, second):
 
 def can_symmetrize_cage(args, axis):
     """The reflected parameter must have the same cubic knot basis."""
-    if axis not in ('u', 'v') or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys():
+    if axis not in ('u', 'v') or {*_LOCAL_REFINEMENTS, *CREASE_FIELDS, 'extension', 'interior_point', POINT_PAIR} & args.keys():
         return False
     if 'global_knots' not in args:
         return True

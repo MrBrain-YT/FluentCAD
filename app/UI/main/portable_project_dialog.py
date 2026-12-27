@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6 import QtWidgets
 
 from UI.main.model_change_review import review_hosted_model_change
+from UI.main.project_access_mode import project_access
 from UI.model.portable_project import (
     PACKAGE_SUFFIX, export_package, review_export, review_import, unpack_package, validate_pin,
 )
@@ -26,8 +27,11 @@ def export_current_package(owner):
     docs = owner.documents
     if not docs.can_switch() or not owner._direct_model_allowed():
         return False
+    mode = project_access(owner)
     document = docs.current
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+    if mode.offline is not None:
+        return mode.panel.export_offline_package(document.path)
     docs.refresh()
     if document.path is None or document.dirty:
         owner.report_status(tr('Save the current project before creating a portable package.'))
@@ -37,7 +41,7 @@ def export_current_package(owner):
     title = tr('Export FluentCAD Package…')
 
     def current():
-        return (owner.documents is docs and docs.current is document and document.path is not None
+        return (project_access(owner) == mode and owner.documents is docs and docs.current is document and document.path is not None
                 and Path(document.path) == path and not document.dirty and docs.can_switch()
                 and owner._direct_model_allowed() and owner.document_fingerprint() == fingerprint)
 
@@ -68,6 +72,8 @@ def export_current_package(owner):
                        explanation=tr('The package keeps the native Timeline and does not overwrite any file.'),
                        action=tr('Export Package'), rows=rows):
             return False
+        if not current():
+            return False
         written = export_package(reviewed, selections, target, current)
         owner.report_status(tr('FluentCAD package saved: {name}').format(name=written.name))
         return True
@@ -82,13 +88,16 @@ def open_project_package(owner):
     docs = owner.documents
     if not docs.can_switch() or not owner._direct_model_allowed():
         return False
+    mode = project_access(owner)
     document = docs.current
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+    if mode.offline is not None:
+        return mode.panel.import_offline_package()
     title = tr('Open FluentCAD Package…')
     fingerprint = owner.document_fingerprint()
 
     def current():
-        return (owner.documents is docs and docs.current is document and docs.can_switch()
+        return (project_access(owner) == mode and owner.documents is docs and docs.current is document and docs.can_switch()
                 and owner._direct_model_allowed() and owner.document_fingerprint() == fingerprint)
 
     try:
@@ -106,6 +115,8 @@ def open_project_package(owner):
                        prompt=tr('Extract and open this FluentCAD project?'),
                        explanation=tr('Files go into a new folder. Linked revisions are kept separately in Sources.'),
                        action=tr('Extract and Open'), rows=rows):
+            return False
+        if not current():
             return False
         extracted = unpack_package(reviewed, Path(target), current)
         if not current():

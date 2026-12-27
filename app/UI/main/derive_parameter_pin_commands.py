@@ -3,7 +3,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.derive_parameter_dialog import DerivedParameterSelection, add_parameter_review
 from UI.main.external_component_commands import (
-    _current_path, _document_context, _pick_source, _translate, _unchanged,
+    _current_path, _pick_source, _source_review, _translate, _unchanged,
 )
 from UI.model.derive_parameter_pin import (
     active_parameter_pin, prepare_parameter_pin, prepare_parameter_pin_break,
@@ -82,7 +82,8 @@ def _eligible(owner, graph, part):
 def insert_parameter_pin(owner):
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, part = context = _document_context(owner)
+    context = _source_review(owner)
+    _, graph, part = context.model
     if not _eligible(owner, graph, part):
         owner.report_status(tr('Activate Root in a Part or Hybrid Design before linking user parameters.'))
         return False
@@ -119,7 +120,8 @@ def insert_parameter_pin(owner):
 def parameter_pin_command(owner, identity, operation):
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, part = context = _document_context(owner)
+    context = _source_review(owner)
+    _, graph, part = context.model
     if graph is None or not _eligible(owner, graph, part):
         return False
     prior = graph.to_data()
@@ -141,6 +143,8 @@ def parameter_pin_command(owner, identity, operation):
                     return False
             finally:
                 dialog.deleteLater()
+            if not _unchanged(owner, context, prior):
+                raise ValueError('The project changed. Open the Derive command again.')
             if read_parameter_source(path, _current_path(owner)).revision != source.revision:
                 raise ValueError('The saved design changed after preview. Review the revision again.')
         elif operation == 'detach':

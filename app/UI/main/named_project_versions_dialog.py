@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.document_tabs import Document
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.panel_inputs import run_viewport_tool
+from UI.main.project_access_mode import project_access
 from UI.model.named_version_comparison import compare_named_version
 from UI.model.named_project_versions import (
     list_named_versions, load_named_version, project_revision, promote_named_version as promote_local,
@@ -19,14 +20,33 @@ def _active(owner):
     docs = owner.documents
     if not owner._direct_model_allowed() or not docs.can_switch():
         return None
+    mode = project_access(owner)
     docs.refresh()
     document = docs.current
-    if document.path is None:
+    if document.path is None or document.shared_output:
         return None
-    panel = getattr(owner, 'data_panel', None)
-    if document.shared_output or (panel is not None and panel.is_shared_original(document.path)):
+    path = Path(document.path)
+    if mode.offline is not None:
+        workspace = mode.workspace(owner)
+        if path.parent != workspace.path:
+            # Named versions must not add another member to an extracted bundle.
+            raise ValueError('Open a stand-alone project in the offline folder to use Named Versions.')
+        workspace.project_path(path)
+    elif mode.panel is not None and mode.panel.is_shared_original(path):
         return None
-    return docs, document, Path(document.path), owner.document_fingerprint()
+    return docs, document, path, owner.document_fingerprint(), mode
+
+
+def _review_active(owner, tr, *, require_saved=False):
+    try:
+        active = _active(owner)
+        if active is not None and (not require_saved or not active[1].dirty):
+            return active
+    except (OSError, ValueError, RuntimeError) as error:
+        owner.report_status(tr(str(error)))
+        return None
+    owner.report_status(tr('Save and finish the project before using Named Versions.'))
+    return None
 
 
 def _active_disk_revision(document, path):
@@ -36,27 +56,37 @@ def _active_disk_revision(document, path):
     return observed
 
 
-def _unchanged(owner, docs, document, path, fingerprint):
+def _still_in_mode(owner, path, mode):
+    if project_access(owner) != mode:
+        return False
+    if mode.offline is None:
+        return True
+    try:
+        workspace = mode.workspace(owner)
+        return path.parent == workspace.path and workspace.project_path(path) == path
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _unchanged(owner, docs, document, path, fingerprint, mode):
     return (owner.documents is docs and docs.current is document and document.path == str(path)
             and owner._direct_model_allowed() and docs.can_switch()
-            and owner.document_fingerprint() == fingerprint)
+            and _still_in_mode(owner, path, mode) and owner.document_fingerprint() == fingerprint)
 
 
 def save_named_version(owner):
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
-    active = _active(owner)
-    if active is None or active[1].dirty:
-        owner.report_status(tr('Save and finish the project before using Named Versions.'))
+    if (active := _review_active(owner, tr, require_saved=True)) is None:
         return False
-    docs, document, path, fingerprint = active
+    docs, document, path, fingerprint, mode = active
 
     def unchanged():
-        return _unchanged(owner, docs, document, path, fingerprint) and not document.dirty
+        return _unchanged(owner, docs, document, path, fingerprint, mode) and not document.dirty
 
     try:
         stamp = _active_disk_revision(document, path)
         name, accepted = owner.panel_inputs.getText(owner.window, 'Save Named Version…', 'Version name:')
-        if not accepted:
+        if not accepted or not unchanged():
             return False
         destination = archive_version(path, name, stamp, unchanged=unchanged)
     except (OSError, ValueError, RuntimeError) as exc:
@@ -222,7 +252,7 @@ class NamedVersionPicker(QtWidgets.QDialog):
 
 
 def _pick_version(owner, active, title, prompt):
-    docs, document, path, fingerprint = active
+    docs, document, path, fingerprint, mode = active
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
     stamp = _active_disk_revision(document, path)
     versions = list_named_versions(path)
@@ -234,12 +264,12 @@ def _pick_version(owner, active, title, prompt):
     def comparison_context_current():
         panel = getattr(owner.panel_inputs, 'active_dialog', None)
         if panel is None:
-            return _unchanged(owner, docs, document, path, fingerprint)
+            return _unchanged(owner, docs, document, path, fingerprint, mode)
         # A hosted read-only picker intentionally blocks other document actions.
         # It is valid here only when this picker still owns that exact panel.
         return (panel is picker and owner.documents is docs and docs.current is document
                 and getattr(owner, 'action_manager', None) is manager and document.path == str(path)
-                and owner.document_fingerprint() == fingerprint)
+                and _still_in_mode(owner, path, mode) and owner.document_fingerprint() == fingerprint)
 
     def compare(version):
         if not comparison_context_current():
@@ -256,18 +286,16 @@ def _pick_version(owner, active, title, prompt):
         picker.deleteLater()
     if version is None:
         return None
-    if not _unchanged(owner, docs, document, path, fingerprint):
+    if not _unchanged(owner, docs, document, path, fingerprint, mode):
         raise ValueError('The project or version changed; reopen Named Versions.')
     return version, stamp
 
 
 def open_named_versions(owner):
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
-    active = _active(owner)
-    if active is None:
-        owner.report_status(tr('Save and finish the project before using Named Versions.'))
+    if (active := _review_active(owner, tr)) is None:
         return False
-    docs, document, path, fingerprint = active
+    docs, document, path, fingerprint, mode = active
     try:
         choice = _pick_version(owner, active, 'Open Named Version…', 'Open a version in a new unsaved tab:')
         if choice is None:
@@ -275,7 +303,7 @@ def open_named_versions(owner):
         version, stamp = choice
         data = load_named_version(path, version, stamp)
         state = owner.document_state_from_snapshot(data)
-        if not _unchanged(owner, docs, document, path, fingerprint):
+        if not _unchanged(owner, docs, document, path, fingerprint, mode):
             raise ValueError('The project or version changed; reopen Named Versions.')
         copy = Document(title=f'{path.stem} · {version.name}', state=state, dirty=True)
         if not docs.add(copy, reuse_blank=False):
@@ -289,14 +317,12 @@ def open_named_versions(owner):
 
 def promote_named_version(owner):
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
-    active = _active(owner)
-    if active is None or active[1].dirty:
-        owner.report_status(tr('Save and finish the project before using Named Versions.'))
+    if (active := _review_active(owner, tr, require_saved=True)) is None:
         return False
-    docs, document, path, fingerprint = active
+    docs, document, path, fingerprint, mode = active
 
     def unchanged():
-        return _unchanged(owner, docs, document, path, fingerprint) and not document.dirty
+        return _unchanged(owner, docs, document, path, fingerprint, mode) and not document.dirty
 
     try:
         choice = _pick_version(owner, active, 'Promote Local Version…', 'Choose the version to make current:')

@@ -6,7 +6,8 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.document_tabs import Document
 from UI.main.drawing_base_view_dialog import DrawingBaseViewDialog, DrawingSheetPreview
-from UI.main.external_component_commands import _current_path, _document_context, _translate
+from UI.main.external_component_commands import _current_path, _document_context, _linked_source_allowed, _translate
+from UI.main.project_access_mode import project_access
 from UI.model.derive_solid import derive_graph_digest, prepare_derive_insert, read_derive_source
 from UI.model.drawing_base_view import DRAWING_BASE_VIEW_KIND, rebuild_drawing_base_view
 from UI.model.feature_graph import Feature, FeatureGraph
@@ -17,6 +18,9 @@ TITLE = 'Drawing From Design…'
 
 
 def drawing_from_design(owner):
+    if not _linked_source_allowed(owner):
+        return False
+    access = project_access(owner)
     tr = _translate(owner)
     documents = owner.documents
     manager = owner.action_manager
@@ -32,7 +36,8 @@ def drawing_from_design(owner):
 
     def current():
         live = _document_context(owner)
-        return (owner.action_manager is manager and all(a is b for a, b in zip(context, live, strict=True))
+        return (project_access(owner) == access and owner.action_manager is manager
+                and all(a is b for a, b in zip(context, live, strict=True))
                 and graph.to_data() == original and _current_path(owner) == path and manager.document_units == units
                 and manager.active_component_occurrence is None)
 

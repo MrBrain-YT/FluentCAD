@@ -80,7 +80,7 @@ class UnifiedBoreThreadClassTest(TestCase):
                     match = match_library_thread('unified_inch', diameter, True, tolerance=tolerance)
                     self.assertEqual(match.designation if match else None, expected)
         self.assertIsNone(match_library_thread('unified_inch', 5.20, False, tolerance='2B'))
-        self.assertEqual(unified_thread_class_options('1/2-13 UNC', internal=True), ())
+        self.assertEqual(unified_thread_class_options('#10-24 UNC', internal=True), ())
         self.assertEqual(unified_thread_class_options('1/4-20 UNC', internal=None), ())
 
     def test_trace_keeps_bore_brep_and_stays_inside_cylinder_with_both_start_directions(self):

@@ -835,6 +835,105 @@ _RU = {
     'Choose Folder…': 'Выбрать папку…',
     'Import Copy…': 'Импортировать копию…',
     'Choose Shared Project Folder': 'Выберите общую папку проектов',
+    'Choose a package directly in the offline folder.': 'Выберите пакет непосредственно в офлайн-папке.',
+    'Export this saved offline project?': 'Экспортировать сохранённый офлайн-проект?',
+    'Open a stand-alone project in the offline folder to use Named Versions.':
+        'Для работы с именованными версиями откройте отдельный проект в офлайн-папке.',
+    'Sending a saved project to 3D Printing is unavailable in Project Offline Mode.':
+        'Отправка сохранённого проекта в 3D-печать недоступна в офлайн-режиме.',
+    'Reading or updating linked source files is unavailable in Project Offline Mode.':
+        'Чтение и обновление файлов-ссылок недоступно в офлайн-режиме.',
+    'Open the saved offline package before inspecting its pinned source.':
+        'Откройте сохранённый офлайн-пакет, чтобы посмотреть закреплённый источник.',
+    'The offline project changed on disk. Reopen it before inspecting its pinned source.':
+        'Офлайн-проект изменился на диске. Откройте его заново, чтобы посмотреть закреплённый источник.',
+    'The active source revision is not pinned in this saved offline package.':
+        'Текущая версия источника не закреплена в сохранённом офлайн-пакете.',
+    'The assembly or its pinned source changed. Open the source again.':
+        'Сборка или закреплённый источник изменились. Откройте источник заново.',
+    'Offline source copy — {name}': 'Копия офлайн-источника: {name}',
+    'Opened the exact pinned source as an unsaved copy. The assembly and source files were not changed.':
+        'Закреплённая версия источника открыта как несохранённая копия. Сборка и файлы источника не изменены.',
+    'Choose a new local filename for the offline source copy.':
+        'Выберите новое имя локального файла для копии офлайн-источника.',
+    'Work Offline': 'Работать офлайн',
+    'Go Online': 'Выйти из офлайн-режима',
+    'Keep project browsing and saves in the offline folder.':
+        'Открытие и сохранение проектов ограничено офлайн-папкой.',
+    'Wait for the current project preview, then try Work Offline again.':
+        'Дождитесь загрузки текущего эскиза проекта и снова включите офлайн-режим.',
+    'Shared project actions are unavailable in Project Offline Mode.':
+        'Действия с общими проектами недоступны в офлайн-режиме.',
+    'Project insertion is unavailable in Project Offline Mode.':
+        'Вставка проекта недоступна в офлайн-режиме.',
+    'The offline project folder changed. Open the project again.':
+        'Офлайн-папка изменилась. Откройте проект заново.',
+    'Offline Projects': 'Офлайн-проекты',
+    'Choose Offline Folder…': 'Выбрать офлайн-папку…',
+    'Choose an offline project folder.': 'Выберите папку для офлайн-проектов.',
+    'The offline project folder is no longer available.': 'Папка офлайн-проектов больше недоступна.',
+    'No resident projects in the offline folder': 'В офлайн-папке нет доступных локальных проектов',
+    'Import Offline Package…': 'Импортировать офлайн-пакет…',
+    'Archive: {path}': 'Архив: {path}',
+    'Offline folder: {path}': 'Офлайн-папка: {path}',
+    'Project: {name}': 'Проект: {name}',
+    'Extract this package into the selected offline folder?':
+        'Распаковать пакет в выбранную офлайн-папку?',
+    'A new local folder is created. Existing projects are not replaced.':
+        'Будет создана новая локальная папка. Существующие проекты не заменяются.',
+    'Extract and Open Offline': 'Распаковать и открыть офлайн',
+    'Opened offline package: {name}': 'Офлайн-пакет открыт: {name}',
+    'Choose a resident local package outside the shared folder.':
+        'Выберите доступный локальный пакет вне общей папки.',
+    'The package, offline folder or active project changed. Review the import again.':
+        'Пакет, офлайн-папка или активный проект изменились. Проверьте импорт заново.',
+    'Export Updated Offline Package…': 'Экспортировать обновлённый офлайн-пакет…',
+    'Open and save this offline project before exporting its package.':
+        'Откройте и сохраните этот офлайн-проект перед экспортом пакета.',
+    'The offline project or its pinned revisions changed. Review the export again.':
+        'Офлайн-проект или закреплённые версии изменились. Проверьте экспорт заново.',
+    'Choose a new package filename directly in the offline folder.':
+        'Выберите новое имя пакета непосредственно в офлайн-папке.',
+    'Saved project: {path}': 'Сохранённый проект: {path}',
+    'New archive: {path}': 'Новый архив: {path}',
+    'Export this saved offline project with its local pinned revisions?':
+        'Экспортировать сохранённый офлайн-проект с локальными закреплёнными версиями?',
+    'This creates a new package without changing existing files.':
+        'Будет создан новый пакет. Существующие файлы не изменятся.',
+    'Export Offline Package': 'Экспортировать офлайн-пакет',
+    'Offline package saved: {path}': 'Офлайн-пакет сохранён: {path}',
+    'Local package': 'Локальный пакет',
+    'Pinned revisions are checked when opening.': 'Закреплённые версии проверяются при открытии.',
+    'Choose a single project from an extracted portable package.':
+        'Выберите единственный проект из распакованного переносимого пакета.',
+    'The offline package has a missing or changed pinned revision.':
+        'В офлайн-пакете отсутствует или изменена закреплённая версия.',
+    'The offline package changed while opening. Open it again.':
+        'Офлайн-пакет изменился при открытии. Откройте его снова.',
+    'Open Offline Project': 'Открыть офлайн-проект',
+    'Choose a project directly in the offline folder.': 'Выберите проект непосредственно в офлайн-папке.',
+    'Open a saved project from the offline folder.': 'Откройте сохранённый проект из офлайн-папки.',
+    'Keep Local Copy for Offline Use': 'Сохранить локальную копию для офлайн-работы',
+    'Choose an Offline Copy Folder': 'Выберите папку для офлайн-копии',
+    'Name the local copy:': 'Имя локальной копии:',
+    'Keep this shared revision as a separate editable local project?':
+        'Сохранить эту общую версию как отдельный локальный проект для редактирования?',
+    'The shared original stays unchanged. Local edits will not be synchronized.':
+        'Общий оригинал останется без изменений. Локальные правки не синхронизируются.',
+    'Keep Local Copy': 'Сохранить локальную копию',
+    'Offline copy saved: {path}': 'Офлайн-копия сохранена: {path}',
+    'Choose both a shared project folder and a separate local folder.':
+        'Выберите общую папку проекта и отдельную локальную папку.',
+    'Choose a local folder separate from the shared workspace.':
+        'Выберите локальную папку отдельно от общей рабочей папки.',
+    'Choose a visible project directly in the shared folder.':
+        'Выберите видимый проект непосредственно в общей папке.',
+    'The shared project or local folder changed. Review the offline copy again.':
+        'Общий проект или локальная папка изменились. Проверьте офлайн-копию заново.',
+    'Make the shared project available locally before copying it for offline use.':
+        'Сначала сделайте общий проект доступным локально, затем создайте офлайн-копию.',
+    'This project has linked source files. Use a portable project package for offline work.':
+        'У проекта есть связанные исходные файлы. Для офлайн-работы используйте переносимый пакет проекта.',
     'Choose a shared project folder. A sync app can manage that folder separately.':
         'Выберите общую папку. При необходимости её может синхронизировать отдельное приложение.',
     'Import Project Copy': 'Импорт копии проекта',
@@ -2210,6 +2309,162 @@ _RU = {
         'Для ближайшей проекции наклонного эллипса нужен полный конический пояс.',
     'The tilted ellipse center must lie on the cone axis.':
         'Центр наклонного эллипса должен лежать на оси конуса.',
+    'Start angular side of cylinder': 'Начальная угловая граница цилиндра',
+    'End angular side of cylinder': 'Конечная угловая граница цилиндра',
+    'The source and cylinder sector must stay in one common angular half turn.':
+        'Исходная кривая и сектор цилиндра должны лежать в пределах общей половины оборота.',
+    'The spatial spline must keep a strictly directed cylinder azimuth.':
+        'Угол пространственного сплайна на цилиндре должен меняться строго в одном направлении.',
+    'A source endpoint is too close to a cylindrical angular side.':
+        'Конец исходной кривой слишком близок к угловой границе цилиндра.',
+    'The spatial spline must cross both opposite angular cylinder sides.':
+        'Пространственный сплайн должен пересечь обе противоположные угловые границы цилиндра.',
+    'The angular cylinder crossings must stay distinct and directed.':
+        'Пересечения угловых границ цилиндра должны оставаться раздельными и идти в заданном порядке.',
+    'The exact cylindrical rail must keep both opposite angular sides in the original order.':
+        'Точная проекция на цилиндр должна сохранять обе противоположные угловые границы в исходном порядке.',
+    'The angular side and axial rim must clamp opposite ends of the spatial spline.':
+        'Угловая граница и торцевая кромка должны ограничивать противоположные концы пространственного сплайна.',
+    'The angular side and axial rim must leave a finite interior rail between them.':
+        'Между угловой границей и торцевой кромкой должен оставаться внутренний участок сплайна.',
+    'The angular side, rail and rim did not retain their directed endpoints.':
+        'Угловая граница, сплайн и торцевая кромка не сохранили направленные концы.',
+    'The angular side, rail and rim did not join at both exact trims.':
+        'Угловая граница, сплайн и торцевая кромка не соединились точно в обеих точках обрезки.',
+    'Could not construct the exact angular side, cylindrical rail and axial rim.':
+        'Не удалось построить точные угловую границу, сплайн и торцевую кромку цилиндра.',
+    'The exact cylindrical rail must keep one angular side and one axial rim in order.':
+        'Точная проекция на цилиндр должна сохранять порядок угловой границы и торцевой кромки.',
+    'The angular side and axial rim must clamp the same endpoint for a cylinder corner.':
+        'Для угла цилиндра угловая граница и торцевая кромка должны ограничивать один и тот же конец.',
+    'The cylinder corner needs two distinct departures from its side and rim.':
+        'Выходы из угловой границы и из торцевой кромки цилиндра должны быть раздельными.',
+    'Could not construct the exact spatial spline at the cylinder corner.':
+        'Не удалось построить точную проекцию пространственного сплайна у угла цилиндра.',
+    'Both cylinder corners need separate boundary pieces and a finite interior rail.':
+        'Для двух углов цилиндра нужны раздельные участки на границах и внутренний участок сплайна.',
+    'Could not construct the exact spatial spline at both cylinder corners.':
+        'Не удалось построить точную проекцию пространственного сплайна у двух углов цилиндра.',
+    'The spatial cylinder projection needs both opposite endpoint corners in order.':
+        'Проекция на цилиндр должна сохранять оба противоположных угла и их порядок.',
+    'The corner and opposite angular side need separate boundaries and a finite interior rail.':
+        'Угол и противоположная угловая граница должны давать отдельные участки и внутренний сплайн.',
+    'Could not construct the exact cylindrical corner and opposite angular side.':
+        'Не удалось построить точную проекцию на угол цилиндра и противоположную угловую границу.',
+    'The spatial cylinder projection needs one corner and its opposite angular side in order.':
+        'Проекция на цилиндр должна сохранять один угол и противоположную угловую границу в исходном порядке.',
+    'The corner and opposite axial rim need separate boundaries and a finite interior rail.':
+        'Угол и противоположная торцевая кромка должны давать отдельные участки и внутренний сплайн.',
+    'Could not construct the exact cylindrical corner and opposite axial rim.':
+        'Не удалось построить точную проекцию на угол цилиндра и противоположную торцевую кромку.',
+    'The spatial cylinder projection needs one corner and its opposite axial rim in order.':
+        'Проекция на цилиндр должна сохранять один угол и противоположную торцевую кромку в исходном порядке.',
+    'The spatial cylinder projection needs one owned endpoint corner.':
+        'Проекция на цилиндр должна сохранять один определённый угол на конце пути.',
+    'Fixed cylinder corner at {endpoint}: {side} / {rim}':
+        'Фиксированный угол цилиндра ({endpoint}): {side} / {rim}',
+    'path start': 'начало пути',
+    'path end': 'конец пути',
+    'The spatial spline must cross exactly one angular cylinder side.':
+        'Пространственный сплайн должен пересечь ровно одну угловую границу цилиндра.',
+    'Could not certify a nondegenerate angular cylinder crossing.':
+        'Не удалось подтвердить невырожденное пересечение угловой границы цилиндра.',
+    'The rail and angular cylinder side did not retain their directed endpoints.':
+        'Сплайн и угловая граница цилиндра не сохранили направленные концы.',
+    'The rail and angular cylinder side did not join at the exact trim.':
+        'Сплайн не соединился с угловой границей точно в точке обрезки.',
+    'Could not construct the exact cylindrical rail and angular side.':
+        'Не удалось построить точные сплайн и угловую границу цилиндра.',
+    'The exact cylindrical rail must keep one spatial piece and one owned angular side.':
+        'Точная проекция на цилиндр должна сохранять один пространственный участок и одну выбранную угловую границу.',
+    'Spatial spline on cylinder': 'Пространственный сплайн на цилиндре',
+    'Upper cylinder rim': 'Верхняя кромка цилиндра',
+    'Lower cylinder rim': 'Нижняя кромка цилиндра',
+    'The exact spatial spline must cross both opposite axial cylinder rims.': 'Точный пространственный сплайн должен пересекать обе противоположные торцевые кромки цилиндра.',
+    'The exact cylindrical rail must keep both opposite rims in the original order.': 'Точный путь на цилиндре должен сохранять обе противоположные кромки в исходном порядке.',
+    'The spatial spline must cross exactly one axial cylinder rim.': 'Пространственный сплайн должен пересекать ровно одну торцевую кромку цилиндра.',
+    'Exact weighted rail and corner transitions: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн и переходы у углов: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail and corner transitions: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн и переходы у углов: {pieces} рёбер. Щёлкните грань, чтобы выбрать её.',
+    'Could not construct the exact weighted cylinder rail with its corner transitions.':
+        'Не удалось построить точный взвешенный сплайн с переходами у углов цилиндра.',
+    'Choose a supported weighted cylindrical corner route.':
+        'Выберите поддерживаемый тип взвешенной проекции у углов цилиндра.',
+    'Exact weighted rail at a cylinder corner: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн у угла цилиндра: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail at a cylinder corner: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн у угла цилиндра: {pieces} рёбер. Щёлкните грань, чтобы выбрать её.',
+    'Could not construct the exact weighted cylindrical rail at the corner.':
+        'Не удалось построить точный взвешенный сплайн у угла цилиндра.',
+    'Exact weighted rail, angular side and axial rim: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн, угловая граница и осевой обод: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail, angular side and axial rim: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн, угловая граница и осевой обод: {pieces} рёбер. Щёлкните грань, чтобы выбрать её.',
+    'Could not construct the exact weighted cylindrical rail between its side and rim.':
+        'Не удалось построить точный взвешенный сплайн между угловой границей и ободом цилиндра.',
+    'Exact weighted rail and both angular sides: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн и обе угловые границы: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail and both angular sides: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн и обе угловые границы: {pieces} рёбер. Нажмите на грань для выбора.',
+    'Exact weighted rail and angular side: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн и угловая граница: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail and angular side: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн и угловая граница: {pieces} рёбер. Нажмите на грань для выбора.',
+    'Exact weighted rail and two axial rims: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн и обе торцевые кромки: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail and two axial rims: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн и обе торцевые кромки: {pieces} рёбер. Щёлкните грань, чтобы выбрать её.',
+    'Exact weighted rail and axial rim: {pieces} native edges. Click Apply Projection.':
+        'Точный взвешенный сплайн и торцевая кромка: {pieces} рёбер. Нажмите «Применить проекцию».',
+    'Exact weighted rail and axial rim: {pieces} native edges. Click the face to select it.':
+        'Точный взвешенный сплайн и торцевая кромка: {pieces} рёбер. Щёлкните грань, чтобы выбрать её.',
+    'The weighted cylindrical rail and rim did not retain their directed endpoints.':
+        'Взвешенный сплайн и торцевая кромка не сохранили направленные концы.',
+    'The weighted cylindrical rail and rim did not join at the exact trim.':
+        'Взвешенный сплайн и торцевая кромка не соединились точно в точке обрезки.',
+    'Could not construct the exact weighted cylindrical rail and rim.':
+        'Не удалось построить точные взвешенный сплайн и торцевую кромку цилиндра.',
+    'Exact weighted spline on cylinder. Click Apply Projection.':
+        'Точный взвешенный сплайн на цилиндре. Нажмите «Применить проекцию».',
+    'Exact weighted spline on cylinder. Click the face to select it.':
+        'Точный взвешенный сплайн на цилиндре. Щёлкните грань, чтобы выбрать её.',
+    'Weighted spatial cylinder projection needs one rational quadratic span.':
+        'Для взвешенной пространственной проекции нужен один рациональный квадратичный участок.',
+    'The weighted spatial spline must have bounded positive non-uniform weights.':
+        'Веса пространственного сплайна должны быть положительными, неравными и в допустимых пределах.',
+    'The weighted spatial spline must stay strictly inside both axial cylinder rims.':
+        'Взвешенный пространственный сплайн должен оставаться строго между обеими торцевыми кромками.',
+    'The weighted spatial spline heights must keep a strictly directed order.':
+        'Высота взвешенного пространственного сплайна должна меняться строго в одном направлении.',
+    'Could not construct the exact weighted cylindrical rail.':
+        'Не удалось построить точную проекцию взвешенного сплайна на цилиндр.',
+    'Exact spatial spline on the cylinder. Click Apply Projection.': 'Точный пространственный сплайн на цилиндре. Нажмите «Применить проекцию».',
+    'Exact spatial spline on the cylinder. Click the face to select it.': 'Точный пространственный сплайн на цилиндре. Щёлкните грань, чтобы выбрать её.',
+    'The squared radial distance is not a certified positive quadratic square.': 'Не удалось подтвердить точный квадрат радиального расстояния для этого сплайна.',
+    'Exact cylindrical generator on the {side}. Click Apply Projection.': 'Точная образующая цилиндра: {side}. Нажмите «Применить проекцию».',
+    'Exact cylindrical generator on the {side}. Click the face to select it.': 'Точная образующая цилиндра: {side}. Щёлкните грань, чтобы выбрать её.',
+    'The spline no longer projects onto its original cylindrical side.': 'Сплайн больше не проецируется на исходную сторону цилиндрического сектора.',
+    'Both sides fixed: {first} → {last}.': 'Закреплены обе стороны: {first} → {last}.',
+    'The complete rim needs one directed endpoint beyond each distinct sector side.': 'Для полной кромки нужен один направленный конец за каждой из двух разных боковых границ.',
+    'The spline no longer keeps the original complete rim and ordered sides.': 'Сплайн больше не сохраняет исходную полную кромку и порядок боковых границ.',
+    'Clamped: {endpoint}, {side}.': 'Ограничение: {endpoint}, {side}.',
+    'first source endpoint': 'первый конец исходной кривой',
+    'last source endpoint': 'последний конец исходной кривой',
+    'start sector side': 'начальная боковая граница сектора',
+    'end sector side': 'конечная боковая граница сектора',
+    'The spline no longer keeps the original clamped rim and directed endpoint.': 'Сплайн больше не сохраняет исходную ограниченную кромку и направленный конец.',
+    'The spline crosses the ambiguous nearest boundary between sector sides.': 'Сплайн пересекает границу равного расстояния до двух боковых сторон сектора.',
+    'A source endpoint is too close to a cylindrical sector side.': 'Конец исходной кривой слишком близок к боковой границе сектора цилиндра.',
+    'A one-sided spline arc requires exactly one clamped endpoint.': 'Односторонняя дуга сплайна требует ровно одного ограниченного конца.',
+    'upper cylindrical sector rim': 'верхнюю кромку сектора цилиндра',
+    'lower cylindrical sector rim': 'нижнюю кромку сектора цилиндра',
+    'The spline leaves the strictly interior angular span of its cylindrical sector.': 'Сплайн выходит за внутренний угловой диапазон сектора цилиндра.',
+    'This spline rim projection requires its original finite cylindrical sector.': 'Для проекции нужен исходный конечный сектор цилиндра.',
+    'upper cylinder rim': 'верхнюю кромку цилиндра',
+    'lower cylinder rim': 'нижнюю кромку цилиндра',
+    'Exact spline projection on the {rim}: {length:.6g} {unit}. Click Apply Projection.': 'Точная проекция сплайна на {rim}: {length:.6g} {unit}. Нажмите «Применить проекцию».',
+    'Exact spline projection on the {rim}: {length:.6g} {unit}. Click the face to select it.': 'Точная проекция сплайна на {rim}: {length:.6g} {unit}. Щёлкните грань, чтобы выбрать её.',
     'Exact circular projection: {length:.6g} {unit}. Click Apply Projection.':
         'Точная круговая проекция: {length:.6g} {unit}. Нажмите «Применить проекцию».',
     'Exact circular projection: {length:.6g} {unit}. Click the face to select it.':
@@ -3082,6 +3337,12 @@ _RU = {
     'Open curve': 'Разомкнутая',
     'Open Bézier branch': 'Разомкнутая ветвь Безье',
     'Open hyperbolic branch': 'Открытая ветвь гиперболы',
+    'Select a linked path': 'Выберите связанный путь',
+    'Open cylindrical rim': 'Открытая дуга кромки цилиндра',
+    'A cylindrical rim Pipe needs Circular and New Body with one live exact rim.': 'Для трубы по дуге цилиндра выберите одну связанную точную дугу, круглое сечение и новое тело.',
+    'Choose one complete linked cylindrical rim.': 'Выберите одну полную связанную дугу кромки цилиндра.',
+    'Restore the original live cylindrical rim recipe for this Pipe.': 'Восстановите исходную связанную дугу кромки цилиндра для этой трубы.',
+    'The Pipe diameter must be smaller than twice the cylindrical rim radius.': 'Диаметр трубы должен быть меньше удвоенного радиуса дуги кромки цилиндра.',
     'A hyperbolic Pipe needs one complete live hyperbola, Circular and New Body.': 'Для трубы по гиперболе выберите одну полную связанную гиперболу, круглое сечение и новое тело.',
     'Restore the original complete live hyperbolic intersection for this Pipe.': 'Восстановите исходное связанное гиперболическое пересечение для этой трубы.',
     'Clearance is not certified for this diameter on the hyperbolic path.': 'Для этого диаметра на гиперболе не подтверждён просвет. Уменьшите диаметр.',
@@ -3104,6 +3365,26 @@ _RU = {
     'Choose a row to highlight a curve. Apply keeps every listed curve.': 'Выберите строку, чтобы подсветить кривую. При применении сохраняется весь список.',
     'Intersection preview: {chains} curves, {pieces} native edges. Click to select.': 'Кривых: {chains}. Рёбер: {pieces}. Щёлкните для выбора.',
     'Intersection preview: {chains} curves, {pieces} native edges. Click Apply Intersection.': 'Кривых: {chains}. Рёбер: {pieces}. Нажмите «Применить пересечение».',
+    'Exact weighted section on an internal spline seam: {chains} curves, {pieces} native edges. Click Apply Intersection.':
+        'Точное взвешенное пересечение по внутреннему шву сплайна: кривых {chains}, рёбер {pieces}. Нажмите «Применить пересечение».',
+    'Exact weighted section on an internal spline seam: {chains} curves, {pieces} native edges. Click to select.':
+        'Точное взвешенное пересечение по внутреннему шву сплайна: кривых {chains}, рёбер {pieces}. Нажмите для выбора.',
+    'Exact weighted section with a U/V switch: {chains} curves, {pieces} native edges. Click Apply Intersection.':
+        'Точное взвешенное пересечение с переходом U/V: кривых {chains}, рёбер {pieces}. Нажмите «Применить пересечение».',
+    'Exact weighted section with a U/V switch: {chains} curves, {pieces} native edges. Click to select.':
+        'Точное взвешенное пересечение с переходом U/V: кривых {chains}, рёбер {pieces}. Нажмите для выбора.',
+    'Relink must preserve the reviewed weighted spline axis routes.':
+        'При повторном связывании должны сохраниться проверенные переходы U/V сплайна.',
+    'Exact section of polynomial and weighted splines: {chains} curves, {pieces} native edges. Click Apply Intersection.':
+        'Точное пересечение полиномиального и взвешенного сплайнов: кривых {chains}, рёбер {pieces}. Нажмите «Применить пересечение».',
+    'Exact section of polynomial and weighted splines: {chains} curves, {pieces} native edges. Click to select.':
+        'Точное пересечение полиномиального и взвешенного сплайнов: кривых {chains}, рёбер {pieces}. Нажмите для выбора.',
+    'The mixed spline section needs one polynomial chart and the original weighted support.':
+        'Для смешанного пересечения нужны полиномиальная поверхность и исходная взвешенная поверхность.',
+    'Exact section with distinct spline weights: {chains} curves, {pieces} native edges. Click Apply Intersection.':
+        'Точное пересечение сплайнов с разными весами: кривых {chains}, рёбер {pieces}. Нажмите «Применить пересечение».',
+    'Exact section with distinct spline weights: {chains} curves, {pieces} native edges. Click to select.':
+        'Точное пересечение сплайнов с разными весами: кривых {chains}, рёбер {pieces}. Нажмите для выбора.',
     'Exact synchronized section. Native edges: {pieces}. Click Apply Intersection.':
         'Точное пересечение по общим станциям. Рёбер: {pieces}. Нажмите «Применить пересечение».',
     'Exact synchronized section. Native edges: {pieces}. Click to select.':
@@ -4810,6 +5091,29 @@ _RU = {
     'The directional lower bound is below the required margin.': 'Нижняя оценка вдоль направления меньше допустимого запаса.',
     'Directional verification requires one shifted inserted point on an unshifted regular cage.': 'Проверка направления требует одной смещённой вставленной точки и неизменного базового каркаса.',
     'The current point does not pass the selected verification.': 'Текущее положение точки не проходит выбранную проверку.',
+    'Insert Point in Selected Cell': 'Вставить точку в выбранную ячейку',
+    'Insert Second Point in Selected Cell': 'Вставить вторую точку в выбранную ячейку',
+    'Inserted point {number}': 'Вставленная точка {number}',
+    'Verification for both inserted points': 'Проверка двух вставленных точек',
+    'Standard no-fold check': 'Стандартная проверка складок',
+    'Common local X axis': 'Общая локальная ось X',
+    'Common local Y axis': 'Общая локальная ось Y',
+    'Common oblique direction': 'Общее наклонное направление',
+    'Joint check for independent XY shifts': 'Совместная проверка независимых смещений XY',
+    'Common directions constrain both points. The joint XY check allows different directions.': 'Общее направление ограничивает обе точки. Совместная проверка XY допускает разные направления.',
+    'Joint XY lower bounds: diagonal {x:.3f}, {y:.3f}; determinant {det:.3f}.': 'Нижние оценки проверки XY: диагональ {x:.3f}, {y:.3f}; определитель {det:.3f}.',
+    'Projection {coordinate}: native cage edges {edges}.': 'Проекция {coordinate}: рёбра точной сетки {edges}.',
+    'Local Y per unit of X': 'Локальная Y на единицу X',
+    'Signed Y/X ratio. Enter the X displacement; Y follows the same direction.': 'Отношение Y/X со знаком. Введите смещение по X, Y вычисляется по выбранному направлению.',
+    'Enter a nonzero Y/X ratio from −1 to 1, or select a local axis.': 'Введите ненулевое отношение Y/X от −1 до 1 или выберите локальную ось.',
+    'Both inserted points must stay on the selected oblique direction.': 'Обе вставленные точки должны оставаться на выбранном наклонном направлении.',
+    'Both inserted points must move only along the chosen common axis.': 'Обе вставленные точки должны смещаться только вдоль выбранной общей оси.',
+    'The current point pair does not pass the selected verification.': 'Текущее положение двух точек не проходит выбранную проверку.',
+    'Active inserted point': 'Активная вставленная точка',
+    'Choose a cell that does not change the first inserted handle.': 'Выберите ячейку, которая не меняет положение первой вставленной точки.',
+    'Insert the second point before moving the first one.': 'Вставьте вторую точку до смещения первой.',
+    'The two inserted points need separate U and V knot positions.': 'Для двух вставленных точек нужны разные положения узлов по U и V.',
+    'Choose a different coarse cell for the second inserted point.': 'Выберите другую ячейку исходного каркаса для второй точки.',
     'Move Inserted Point in Plane…': 'Сместить вставленную точку в плоскости…',
     'Move inserted point in the support plane': 'Смещение вставленной точки в опорной плоскости',
     'Move only the inserted point along the Form Plane local X and Y axes.': 'Смещает только вставленную точку вдоль локальных осей X и Y опорной плоскости.',
@@ -4829,8 +5133,15 @@ _RU = {
     'No nonzero part of this movement can be repaired safely.': 'Не удалось найти безопасную ненулевую часть этого смещения.',
     'The surface shown is the last certified preview.': 'Показана последняя проверенная поверхность.',
     'Projection {coordinate}: bound {bound:.3f}. Native cage edges: {edges}.': 'Проекция {coordinate}: оценка {bound:.3f}. Рёбра расчётной сетки: {edges}.',
-    'NBS 479 reference · shaft {major_low:.3f}–{major_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.': 'Справочно по NBS 479: диаметр вала {major_low:.3f}–{major_high:.3f} мм, средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная.',
-    'NBS 479 reference · bore {minor_low:.3f}–{minor_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.': 'Справочно по NBS 479: диаметр отверстия {minor_low:.3f}–{minor_high:.3f} мм, средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная.',
+    '{publication}, table {table}, p. {page}.': '{publication}, таблица {table}, стр. {page}.',
+    'NBS Circular 479 (1949)': 'Циркуляр NBS 479 (1949)',
+    'NBS Handbook H28 (1957), Part I': 'Справочник NBS H28 (1957), часть I',
+    'This edition notes a pending revision of the 1B and 2B minor diameter limits.':
+        'В этом издании отмечено, что пределы малого диаметра для 1B и 2B ожидали пересмотра.',
+    'Historical 1949 limits for nominal-diameter engagement ({length:.3f} mm).':
+        'Исторические значения 1949 года для длины свинчивания, равной номинальному диаметру ({length:.3f} мм).',
+    'Reference shaft {major_low:.3f}–{major_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.': 'Справочный диаметр вала {major_low:.3f}–{major_high:.3f} мм, средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная.',
+    'Reference bore {minor_low:.3f}–{minor_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.': 'Справочный диаметр отверстия {minor_low:.3f}–{minor_high:.3f} мм, средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная.',
     'This class does not match the selected face and designation.': 'Этот класс не подходит выбранной грани и обозначению резьбы.',
     'Unified internal classes require a complete cylindrical bore and cosmetic Thread.': 'Для класса внутренней дюймовой резьбы выберите полную цилиндрическую стенку отверстия и условную резьбу.',
     'The bore diameter is outside the selected Unified class minor diameter limits.': 'Диаметр отверстия вне пределов малого диаметра выбранного класса дюймовой резьбы.',
@@ -4838,7 +5149,7 @@ _RU = {
     'Choose a supported Unified external class for this thread size.': 'Выберите поддерживаемый класс наружной дюймовой резьбы для этого размера.',
     'Basic profile': 'Основной профиль',
     'Basic profile; no tolerance class': 'Основной профиль без класса допуска',
-    'NBS 479 reference · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only; not gauge-certified.': 'Справочно по NBS 479: средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная, не для контроля калибром.',
+    'Pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only; not gauge-certified.': 'Справочный средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная, не для контроля калибром.',
     'A Unified internal class is available for cosmetic Hole only.': 'Класс внутренней дюймовой резьбы доступен только для условной резьбы в отверстии.',
     'Choose a supported Unified internal class for this thread size.': 'Выберите поддерживаемый класс внутренней дюймовой резьбы для этого размера.',
     'Exact split transverse arcs of a torus': 'Точные раздельные дуги поперечного сечения тора',
@@ -4911,6 +5222,58 @@ _RU = {
     'The original live face is no longer available for spherical section repair.': 'Исходная грань больше недоступна для восстановления сечения сферы.',
     'Spherical section, arc {index}': 'Сечение сферы, дуга {index}',
     'Exact inclined circles of a torus': 'Точные окружности наклонного сечения тора',
+    'Two complete crossing circles of a torus': 'Две полные пересекающиеся окружности тора',
+    'Two open torus arcs with two crossings': 'Две открытые дуги тора с двумя пересечениями',
+    'Keep two separate open arcs through both shared interior contacts.':
+        'Сохраняет две отдельные открытые дуги через обе общие внутренние точки.',
+    'Inclined arc {branch}, two interior crossings': 'Наклонная дуга {branch}, два внутренних пересечения',
+    'Both open torus arcs must retain both shared crossings.':
+        'Обе открытые дуги тора должны сохранять две общие точки пересечения.',
+    'Both shared torus crossings must be inside both arcs, not at an endpoint.':
+        'Обе общие точки пересечения должны быть внутри обеих дуг, а не на концах.',
+    'The two open torus arcs must cross transversely at both reviewed contacts.':
+        'Две открытые дуги тора должны пересекаться под ненулевым углом в обеих общих точках.',
+    'The two open torus arcs must retain their ordered branches and both crossing contacts.':
+        'Две открытые дуги тора должны сохранять порядок ветвей и обе точки пересечения.',
+    'Torus circle and arc with two crossings': 'Окружность и дуга тора с двумя пересечениями',
+    'Keep one complete circle and one open arc through both shared crossings.':
+        'Сохраняет одну полную окружность и одну открытую дугу через обе общие точки пересечения.',
+    'Inclined circle {branch}, two crossings': 'Наклонная окружность {branch}, два пересечения',
+    'Inclined arc {branch}, two crossings with circle': 'Наклонная дуга {branch}, два пересечения с окружностью',
+    'The mixed torus section needs one complete circle and one separate open arc.':
+        'Смешанное сечение тора требует одной полной окружности и одной отдельной открытой дуги.',
+    'The circle and open arc must retain both shared crossings.':
+        'Окружность и открытая дуга должны сохранять обе общие точки пересечения.',
+    'Both shared crossings must be inside the open arc, not at an endpoint.':
+        'Обе общие точки пересечения должны быть внутри открытой дуги, а не на её концах.',
+    'The torus circle and open arc must cross transversely at both reviewed contacts.':
+        'Окружность и дуга тора должны пересекаться под ненулевым углом в обеих выбранных точках.',
+    'The mixed torus section must retain the ordered open arc and the same closed branch.':
+        'Смешанное сечение тора должно сохранять порядок ветвей и ту же замкнутую ветвь.',
+    'Two torus arcs with one crossing': 'Две дуги тора с одним пересечением',
+    'Keep two separate open arcs through one shared interior contact.':
+        'Сохраняет две отдельные открытые дуги через одну общую внутреннюю точку.',
+    'Inclined arc {branch}, crossing at {side}': 'Наклонная дуга {branch}, пересечение на стороне {side}',
+    'The finite torus crossing needs one open arc on each circle.':
+        'Для ограниченного сечения тора нужна одна открытая дуга на каждой окружности.',
+    'Both torus arcs must retain exactly one shared crossing.':
+        'Обе дуги тора должны сохранять ровно одно общее пересечение.',
+    'The shared torus crossing must be inside both arcs, not at an endpoint.':
+        'Общее пересечение должно быть внутри обеих дуг, а не на конце.',
+    'The torus arcs must cross transversely at the reviewed contact.':
+        'Дуги тора должны пересекаться под ненулевым углом в выбранной точке.',
+    'The two torus arcs must retain their ordered branches and the same crossing side.':
+        'Дуги тора должны сохранять порядок ветвей и одну и ту же сторону пересечения.',
+    'Keep two separate closed circles through both shared torus contacts.':
+        'Сохраняет две отдельные замкнутые окружности через обе общие точки на торе.',
+    'First complete inclined circle': 'Первая полная наклонная окружность',
+    'Second complete inclined circle': 'Вторая полная наклонная окружность',
+    'Both crossing torus circles must be complete within the selected face trims.':
+        'Обе пересекающиеся окружности тора должны целиком лежать в пределах выбранных граней.',
+    'The two exact torus circles must cross transversely at both reviewed contacts.':
+        'Две точные окружности тора должны пересекаться под ненулевым углом в обеих общих точках.',
+    'The crossing torus section must keep two ordered complete native circles.':
+        'Сечение тора должно сохранить две полные окружности в заданном порядке.',
     'Keep the circular arcs of a central inclined torus section, outside the shared tangencies.':
         'Сохранить круговые дуги наклонного сечения через центр тора, исключив точки касания.',
     'First inclined circle, arc {index}': 'Первая наклонная окружность, дуга {index}',
@@ -5026,6 +5389,10 @@ _RU = {
         'Для проверки разных масштабов по осям нужно одно замкнутое тело с плоскими гранями и прямыми рёбрами.',
     'A reviewed Scale needs a factor between 0.001 and 1000.':
         'Для проверки масштаба нужен коэффициент от 0,001 до 1000.',
+    'The tube retains both world placements. Preview shows only the final position: {name}.':
+        'Оба перемещения трубы сохранятся. В предпросмотре показано только конечное положение: {name}.',
+    'Rotation X, Y, Z: {angles}; fixed world pivot {pivot} {unit}.':
+        'Поворот X, Y, Z: {angles}; фиксированная мировая точка поворота {pivot} {unit}.',
     'Rotation X, Y, Z: {angles}; pivot {pivot} {unit}.': 'Поворот X, Y, Z: {angles}; центр {pivot} {unit}.',
     'Sketch plane redefinition only reviews one chain of up to four world placements per generated body.':
         'Для каждого построенного тела можно проверить одну цепочку до четырёх операций размещения.',
@@ -8606,6 +8973,31 @@ _RU = {
     'Relax shared cage offsets…': 'Ослабить смещения каркаса…',
     'Explicitly reduce all offsets toward the reference box while retaining its topology.': 'Уменьшает все смещения к исходному параллелепипеду с сохранением топологии.',
     'Shared cage derivative bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; limit 0.850. {state}': 'Границы производных каркаса: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; предел 0.850. {state}',
+    'Verify rejected move with weighted bounds': 'Проверить отклонённое изменение с весами',
+    'Try a weighted fold check without reducing or changing any control-point offsets.':
+        'Проверить каркас с весами, не уменьшая и не изменяя смещения управляющих точек.',
+    'Weighted cage derivative bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; limit 0.850. {state}':
+        'Взвешенные границы производных каркаса: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; предел 0.850. {state}',
+    'Weighted inserted-point UV bound: {bound:.3f}.': 'Взвешенная граница UV вставленной точки: {bound:.3f}.',
+    'Weighted UV verification supports one inserted point.': 'Взвешенная проверка UV поддерживает одну вставленную точку.',
+    'Weighted local UV bound: {bound:.3f}.': 'Взвешенная граница UV локального ряда: {bound:.3f}.',
+    'Use Weighted Move': 'Применить проверенное смещение',
+    'Weighted UV bound {bound:.3f}. Confirm to keep the full displacement.':
+        'Взвешенная граница UV: {bound:.3f}. Подтвердите, чтобы сохранить полное смещение.',
+    'Weighted UV verification requires a regular or single-row Form Plane, or one inserted point on a regular cage.':
+        'Взвешенная проверка UV поддерживает обычную сетку, одну уточнённую строку или одну вставленную точку на обычной сетке.',
+    'The weighted cage metric must have positive normalized weights.':
+        'Для взвешенной проверки нужны положительные нормализованные веса каркаса.',
+    'Weighted cage verified. All requested offsets retained in preview.':
+        'Взвешенная проверка пройдена. В предпросмотре сохранены все заданные смещения.',
+    'No positive weighted cage metric was certified for this proposal.':
+        'Не удалось подтвердить взвешенную проверку для этого варианта.',
+    'Weighted verification requires a regular shared cage without an extension or crease.':
+        'Для взвешенной проверки нужен обычный общий каркас без продолжения или складки.',
+    'Crease is not available with the weighted cage metric.':
+        'При взвешенной проверке каркаса складка недоступна.',
+    'Repair requires the same fixed cage verification metric before and after the move.':
+        'Для уменьшения смещения нужна одна и та же проверка каркаса до и после изменения.',
     'Rejected proposal shown in red.': 'Отклонённый вариант отмечен красным.',
     'Current certified cage.': 'Текущий проверенный каркас.',
     'Repaired movement: retained {percent:.1f}% of the requested move.': 'Исправлено смещение: сохранено {percent:.1f}% запрошенного перемещения.',
@@ -8640,6 +9032,75 @@ _RU = {
     'Sharp shared crease created on four faces.': 'Резкий перегиб создан на четырёх гранях.',
     'Extending a cage with a shared crease is not supported.': 'Каркас с резким перегибом пока нельзя вытянуть.',
     'Relative local insertion': 'Локальная вставка по ребру',
+    'Refined V pole': 'Уточнённая точка V',
+    'Alt-drag the selected V pole to preview a move in the support plane.':
+        'Перетащите выбранную точку V с Alt для предпросмотра смещения в опорной плоскости.',
+    'The V pole needs a valid support frame.': 'Для точки V нужна допустимая опорная система координат.',
+    'Turn the view toward the support plane before dragging the V pole.':
+        'Поверните вид к опорной плоскости перед перетаскиванием точки V.',
+    'The pointer no longer intersects the support plane reliably.':
+        'По положению указателя не удаётся надёжно определить точку в опорной плоскости.',
+    'Drag to preview X/Y displacement; press Esc to cancel.':
+        'Перетаскивайте для предпросмотра смещения по X/Y. Для отмены нажмите Esc.',
+    'V pole preview: local X {x:+.3f}, Y {y:+.3f} {unit}.':
+        'Предпросмотр точки V: локальные X {x:+.3f}, Y {y:+.3f} {unit}.',
+    'V pole drag not applied. Use the X/Y editor to review a smaller movement.':
+        'Перетаскивание точки V не применено. Меньшее смещение можно проверить в редакторе X/Y.',
+    'Local V knot': 'Локальный узел V',
+    'Click a V pole to select it; double-click to edit its X/Y displacement.':
+        'Щелчок по точке V выбирает её; двойной щелчок открывает смещение по X и Y.',
+    'Move Refined V Pole in Plane…': 'Сместить уточнённую точку V в плоскости…',
+    'Move Entire Refined V Column in Plane…': 'Сместить весь уточнённый столбец V в плоскости…',
+    'Rotate / Scale Refined V Column…': 'Повернуть / масштабировать уточнённый столбец V…',
+    'Use the selected refined V pole as the fixed pivot in the support plane.':
+        'Выбранная уточнённая точка V остаётся центром преобразования в опорной плоскости.',
+    'Rotate or scale the refined V column around the selected pole':
+        'Поворот или масштабирование столбца V вокруг выбранной точки',
+    'Fixed local pivot': 'Фиксированный локальный центр',
+    'Refined pole {index}: X {x:.3f}, Y {y:.3f}, Z {z:.3f} {unit}':
+        'Уточнённая точка {index}: X {x:.3f}, Y {y:.3f}, Z {z:.3f} {unit}',
+    'The pivot is fixed in the local support frame while this preview is open.':
+        'Во время предпросмотра центр зафиксирован в локальной системе опорной плоскости.',
+    'In-plane rotation angle': 'Угол поворота в плоскости',
+    'In-plane scale factor': 'Коэффициент масштаба в плоскости',
+    'Preview V Column Orientation': 'Предпросмотр преобразования столбца V',
+    'Use V Column Orientation': 'Принять преобразование столбца V',
+    'Preview: the refined V column rotates or scales in X/Y. Its pivot and heights stay fixed. Confirm to use it.':
+        'Предпросмотр: столбец V поворачивается или масштабируется по X и Y. Центр и высоты сохраняются. Подтвердите преобразование.',
+    'Shorten the pole displacements, not the angle or scale factor.':
+        'Сократить перемещения точек, а не угол поворота или коэффициент масштаба.',
+    'Enter a V-column scale factor between 0.25 and 4.': 'Введите коэффициент масштаба столбца V от 0,25 до 4.',
+    'Move the whole refined V column together, without moving the base cage.':
+        'Сместить все точки уточнённого столбца V вместе, не меняя основной каркас.',
+    'Insert a local V column before moving the whole column.':
+        'Вставьте локальный столбец V, прежде чем смещать его целиком.',
+    'Move the whole refined V column in the support plane': 'Смещение всего уточнённого столбца V в опорной плоскости',
+    'Preview Whole V Column Move': 'Предпросмотр смещения всего столбца V',
+    'Use Whole V Column Move': 'Принять смещение всего столбца V',
+    'Preview: all refined V poles move together in X/Y. Their heights stay fixed. Confirm to use it.':
+        'Предпросмотр: все уточнённые точки V смещаются вместе по X и Y. Высоты сохраняются. Подтвердите смещение.',
+
+    'Move refined V pole in the support plane': 'Смещение уточнённой точки V в опорной плоскости',
+    'Move the selected V pole along local X and Y without changing its height.':
+        'Сместить выбранную точку V вдоль локальных X и Y без изменения её высоты.',
+    'Preview V Pole Move': 'Предпросмотр смещения точки V',
+    'Use V Pole Move': 'Принять смещение точки V',
+    'Preview: only the selected V pole moves in X/Y. Its height stays fixed. Confirm to use it.':
+        'Предпросмотр: только выбранная точка V смещается по X и Y. Высота сохраняется. Подтвердите смещение.',
+    'Fixed V-column UV bound: {bound:.3f}.': 'Фиксированная граница UV для столбца V: {bound:.3f}.',
+    'Choose a refined V-column control point.': 'Выберите уточнённую точку столбца V.',
+    'Insert in selected V edge': 'Вставить узел в выбранное ребро V',
+    'Choose one V cage edge with local support.': 'Выберите одно ребро V с локальной опорой.',
+    'Choose Exact insertion for a local V column.': 'Для локального столбца V выберите точную вставку.',
+    'Proposed local V knot: {station}.': 'Предпросмотр локального узла V: {station}.',
+    'Local V column {column}; only its refined poles are directly editable.':
+        'Локальный столбец V {column}: напрямую можно менять только его уточнённые точки.',
+    'Bake the exact V-column refinement before editing the full cage.':
+        'Перенесите точное уточнение столбца V в общую сетку перед её редактированием.',
+    'A local V column needs a regular, unextended Form Plane with no other refinement.':
+        'Для локального столбца V нужна обычная нерасширенная плоскость Form без других уточнений.',
+    'Choose a column with local U support instead of one spanning the whole surface.':
+        'Выберите столбец с локальной опорой по U, а не столбец, охватывающий всю поверхность.',
     'Insert in selected U edge': 'Вставить узел в выбранное ребро U',
     'Choose one U cage edge with local support.': 'Выберите одно ребро U, у которого есть локальная опора.',
     'Choose a single U cage edge for relative local insertion.': 'Для локальной вставки выберите одно ребро U.',

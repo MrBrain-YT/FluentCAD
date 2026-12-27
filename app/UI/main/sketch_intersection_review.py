@@ -27,6 +27,11 @@ _CLAMP_LABELS = {
     'inner-minor-end': 'Inner ring, end rim',
     'outer': 'Outer toroidal ring',
     'inner': 'Inner toroidal ring',
+    'cylinder-azimuth-start': 'Start angular side of cylinder',
+    'cylinder-azimuth-end': 'End angular side of cylinder',
+    'cylinder-spatial-rail': 'Spatial spline on cylinder',
+    'cylinder-upper-rim': 'Upper cylinder rim',
+    'cylinder-lower-rim': 'Lower cylinder rim',
     'upper-spherical-rim': 'Upper spherical rim',
     'lower-spherical-rim': 'Lower spherical rim',
 }
@@ -156,7 +161,7 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         'meridian-negative': 'Meridian branch A, arc {index}',
                         'meridian-positive': 'Meridian branch B, arc {index}',
                         'difference': 'First elliptical branch, arc {index}',
-                        'villarceau-negative': 'First inclined circle, arc {index}',
+                        'villarceau-negative': ('First complete inclined circle' if row.closed else 'First inclined circle, arc {index}'),
                         'torus-inner': ('Inner torus circle' if row.closed else 'Inner torus arc {index}'),
                         'torus-outer': ('Outer torus circle' if row.closed else 'Outer torus arc {index}'),
                         'tube-negative': ('Negative tube circle' if row.closed else 'Negative tube arc {index}'),
@@ -164,12 +169,23 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         'cone-plane': ('Cone section ellipse' if row.closed else 'Cone section, elliptical arc {index}'),
                         'cylinder-plane': ('Cylinder section ellipse' if row.closed else 'Cylinder section, elliptical arc {index}'),
                         'sphere-plane': ('Spherical section circle' if row.closed else 'Spherical section, arc {index}'),
-                        'villarceau-positive': 'Second inclined circle, arc {index}',
+                        'villarceau-positive': ('Second complete inclined circle' if row.closed else 'Second inclined circle, arc {index}'),
                         'parabola': 'Parabola arc {index}', 'hyperbola': 'Hyperbola arc {index}',
                         'sum': 'Second elliptical branch, arc {index}',
                     }
                     if side in analytic_names:
                         label = tr(analytic_names[side]).format(index=index)
+                    elif side.startswith('villarceau-') and '-contact-' in side:
+                        circle, contact = side.removeprefix('villarceau-').split('-contact-')
+                        branch = '1' if circle == 'negative' else '2'
+                        if contact in ('both-mixed-open', 'both-mixed-closed'):
+                            label = tr('Inclined circle {branch}, two crossings' if row.closed
+                                       else 'Inclined arc {branch}, two crossings with circle').format(branch=branch)
+                        elif contact == 'both':
+                            label = tr('Inclined arc {branch}, two interior crossings').format(branch=branch)
+                        else:
+                            label = tr('Inclined arc {branch}, crossing at {side}').format(
+                                branch=branch, side='−U' if contact == 'minus' else '+U')
                     elif side.startswith('sphere-band-trim-'):
                         owners, sector = side.removeprefix('sphere-band-trim-').split('-sector-')
                         ends = {'p': tr('Plate edge'), 'l': tr('Lower latitude'), 'h': tr('Upper latitude')}
@@ -208,12 +224,22 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                     label = tr('Face {face} · {curve}').format(face=row.support, curve=label)
                 if row.source_number is not None:
                     label = tr('Source {source} · {curve}').format(source=row.source_number,curve=label)
+                corner_notes = []
+                for index, corner in row.cylinder_corners:
+                    side, rim = corner.split('-')
+                    corner_notes.append(tr('Fixed cylinder corner at {endpoint}: {side} / {rim}').format(
+                        endpoint=tr('path start' if index == 0 else 'path end'),
+                        side=tr(_CLAMP_LABELS[f'cylinder-azimuth-{side}']),
+                        rim=tr(_CLAMP_LABELS['cylinder-upper-rim' if rim == 'top' else 'cylinder-lower-rim'])))
+                if corner_notes:
+                    label = ' · '.join((label, *corner_notes))
                 locale = self.locale()
                 length = locale.toString(row.length, 'f', 3)
                 item = QtWidgets.QTreeWidgetItem([label, length])
                 item.setData(0, QtCore.Qt.UserRole, row.key)
                 item.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                item.setToolTip(0, tr('Native edge count: {count}').format(count=row.pieces))
+                edges_tip = tr('Native edge count: {count}').format(count=row.pieces)
+                item.setToolTip(0, '\n'.join((edges_tip, *corner_notes)))
                 item.setToolTip(1, tr('{length} mm').format(length=length))
                 self.rows.addTopLevelItem(item)
                 opening_roles = ordered_opening_roles(piece.role for piece in row.details)

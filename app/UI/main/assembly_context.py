@@ -218,11 +218,14 @@ class AssemblyPointContextDialog(QtWidgets.QDialog):
 
 def review_assembly_context(owner, saved, context, prior, *, refresh):
     from UI.main.external_component_commands import (
-        _current_path, _pick_source, _review_context_matches, _translate, _unchanged,
+        _current_path, _linked_source_allowed, _pick_source, _review_context_matches, _translate, _unchanged,
     )
 
+    if not _linked_source_allowed(owner):
+        return False
+
     tr = _translate(owner)
-    parent = context[1]
+    parent = context.graph
     manager = owner.action_manager
     points = eligible_assembly_references(parent, saved.id)
     if not points:

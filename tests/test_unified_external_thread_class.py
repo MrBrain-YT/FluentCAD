@@ -61,7 +61,7 @@ class UnifiedExternalClassTest(TestCase):
         self.assertEqual(match_library_thread('unified_inch', 6.35, False, tolerance='3A').size, '1/4')
         self.assertIsNone(match_library_thread('unified_inch', 6.35, False, tolerance='2A'))
         self.assertIsNone(match_library_thread('unified_inch', 6.3, True, tolerance='2A'))
-        self.assertEqual(available_unified_external_classes('1/2-13 UNC'), ())
+        self.assertEqual(available_unified_external_classes('#10-24 UNC'), ())
 
     def test_cosmetic_preserves_shaft_and_refuses_outside_blank_internal_and_modeled(self):
         graph, _, index = stock()

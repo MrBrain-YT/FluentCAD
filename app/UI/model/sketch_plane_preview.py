@@ -35,7 +35,7 @@ def _terminal_placement_geometry(plan):
     # A generated body superseded by a reviewed placement is not a second output.
     last = tuple(identifier for identifier in stage_ids if identifier not in parents)
     fixed_tube_moves = {stage.identifier: stage.targets for stage in plan.retained_moves
-                        if stage.identifier in plan.fixed_pipe_move_ids}
+                        if stage.identifier in plan.fixed_pipe_move_ids and stage.identifier in last}
     curves = tuple(edge for identifier in last if identifier not in fixed_tube_moves
                    for edge in plan.graph.results[identifier].edges())
     for identifier, targets in fixed_tube_moves.items():

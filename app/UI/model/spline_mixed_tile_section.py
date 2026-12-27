@@ -115,7 +115,7 @@ def _join_oriented(sections):
     return final
 
 
-def _connect(pieces):
+def _connect(pieces, *, with_axis_routes=False):
     successors, predecessors = {}, {}
     for i, a in enumerate(pieces):
         candidates = [j for j,b in enumerate(pieces) if j != i
@@ -134,24 +134,32 @@ def _connect(pieces):
     for i, piece in enumerate(pieces):
         if i not in predecessors and _needs_neighbor(piece.start):
             raise ValueError(_BAD_JOIN)
-    result, visited = [], set()
+    result, routes, visited = [], [], set()
     for i in range(len(pieces)):
         if i in predecessors:
             continue
-        row = []
+        row, axis = [], []
         while i is not None:
             if i in visited:
                 raise ValueError(_BAD_JOIN)
             visited.add(i)
             row.append(pieces[i].edge)
+            coordinate = 'v' if pieces[i].exchange else 'u'
+            if not axis or axis[-1] != coordinate:
+                axis.append(coordinate)
             i = successors.get(i)
         result.append(_join_oriented(row))
+        routes.append(''.join(axis))
     if len(visited) != len(pieces):
         raise ValueError('The mixed-axis spline crossing contains a cyclic or unresolved branch.')
+    if with_axis_routes:
+        if not any(len(route)>1 for route in routes):
+            raise SplineSectionAxisError('The weighted spline section needs a connected U/V tile crossing.')
+        return tuple(result),tuple(sorted(routes))
     return tuple(result)
 
 
-def mixed_native_branches(cells, make_tile, first, second):
+def mixed_native_branches(cells, make_tile, first, second, *, with_axis_routes=False):
     pieces = []
     for cell in cells:
         exchange = False
@@ -175,4 +183,4 @@ def mixed_native_branches(cells, make_tile, first, second):
                     raise ValueError('The mixed-axis section exceeds its native branch span budget.')
     if {piece.exchange for piece in pieces} != {False,True}:
         raise SplineSectionAxisError('The saved mixed-axis section no longer uses both native directions.')
-    return _connect(pieces)
+    return _connect(pieces,with_axis_routes=with_axis_routes)

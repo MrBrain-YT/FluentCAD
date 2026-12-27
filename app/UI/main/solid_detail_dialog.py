@@ -340,6 +340,7 @@ class SolidDetailDialog(ExtrudeDialog):
             field, classes, selected=previous, translate=self._unified_class_translate)
 
     def update_unified_class_summary(self, designation, tolerance):
+        from UI.main.unified_hole_class_controls import unified_reference_details
         from UI.model.unified_external_classes import unified_external_class
         from UI.model.unified_internal_classes import UNIFIED_INTERNAL_CLASSES, unified_internal_class
 
@@ -349,18 +350,21 @@ class SolidDetailDialog(ExtrudeDialog):
         tr = self._unified_class_translate
         if tolerance not in self._unified_thread_class_options(designation):
             self.external_class_summary.setText(tr('This class does not match the selected face and designation.'))
-        elif tolerance in UNIFIED_INTERNAL_CLASSES:
+            return
+        if tolerance in UNIFIED_INTERNAL_CLASSES:
             limits = unified_internal_class(designation, tolerance)
-            self.external_class_summary.setText(tr(
-                'NBS 479 reference · bore {minor_low:.3f}–{minor_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.'
+            summary = tr(
+                'Reference bore {minor_low:.3f}–{minor_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.'
             ).format(minor_low=limits.minor_minimum, minor_high=limits.minor_maximum,
-                     low=limits.pitch_minimum, high=limits.pitch_maximum))
+                     low=limits.pitch_minimum, high=limits.pitch_maximum)
         else:
             limits = unified_external_class(designation, tolerance)
-            self.external_class_summary.setText(tr(
-                'NBS 479 reference · shaft {major_low:.3f}–{major_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.'
+            summary = tr(
+                'Reference shaft {major_low:.3f}–{major_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.'
             ).format(major_low=limits.major_minimum, major_high=limits.major_maximum,
-                     low=limits.pitch_minimum, high=limits.pitch_maximum))
+                     low=limits.pitch_minimum, high=limits.pitch_maximum)
+
+        self.external_class_summary.setText(summary + ' ' + unified_reference_details(designation, limits.reference, tr))
 
     def selected_thread_class(self, standard):
         if standard == 'iso_metric':

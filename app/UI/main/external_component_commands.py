@@ -1,5 +1,6 @@
 """Explicit pick, preview and atomic update of a pinned local source project."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import math
 from pathlib import Path
@@ -8,12 +9,13 @@ import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.panel_inputs import run_viewport_tool
+from UI.main.project_access_mode import ProjectAccessMode, project_access
 from UI.model.component_graph import EXTERNAL_KIND, component_projection
 from UI.model.construction_geometry import ANGLE_PLANE, OFFSET_TO_OBJECT
 from UI.model.external_component import (
     edit_external_position, external_member_ids, prepare_chosen_external_revision, prepare_external_break_link,
     prepare_external_insert, prepare_external_replacement, prepare_external_update,
-    read_external_revision, read_source_bytes, require_same_source, validated_selection,
+    read_external_revision, read_source_bytes, require_same_source, revision_from_bytes, validated_selection,
 )
 from UI.model.feature_graph import FeatureGraph
 from UI.model.external_source_location import (external_source_location_key, remembered_external_source,
@@ -33,7 +35,16 @@ def _current_path(owner):
     return getattr(document, 'path', None) or getattr(owner, 'document_path', None)
 
 
+def _linked_source_allowed(owner):
+    if project_access(owner).offline is None:
+        return True
+    owner.report_status(_translate(owner)('Reading or updating linked source files is unavailable in Project Offline Mode.'))
+    return False
+
+
 def _pick_source(owner, title):
+    if not _linked_source_allowed(owner):
+        return None
     tr = _translate(owner)
     current = _current_path(owner)
     directory = str(Path(current).parent) if current else ''
@@ -47,12 +58,27 @@ def _document_context(owner):
     return (_current_document(owner), manager.parametric_graph, manager.current_part)
 
 
+@dataclass(frozen=True)
+class _SourceReview:
+    model: tuple
+    access: ProjectAccessMode
+
+    @property
+    def graph(self):
+        return self.model[1]
+
+
+def _source_review(owner):
+    return _SourceReview(_document_context(owner), project_access(owner))
+
+
 def _review_context_matches(owner, manager, context, prior_data):
     """Check a live review's pinned document without rejecting its own hosted panel."""
     if owner.action_manager is not manager or manager.active_component_occurrence is not None:
         return False
     current = _document_context(owner)
-    return (all(before is after for before, after in zip(context, current, strict=True))
+    return (project_access(owner) == context.access
+            and all(before is after for before, after in zip(context.model, current, strict=True))
             and (current[1] is None or current[1].to_data() == prior_data))
 
 
@@ -458,6 +484,8 @@ def _review_external_revision(owner, dialog, saved, context, prior, build):
 
 
 def _selected_revisions(owner, saved, context, prior):
+    if not _linked_source_allowed(owner):
+        return None
     tr = _translate(owner)
     current = _current_path(owner)
     directory = str(Path(current).parent) if current else ''
@@ -469,6 +497,8 @@ def _selected_revisions(owner, saved, context, prior):
         raise ValueError('Choose at most eight saved .fcad revisions.')
     choices, omitted = {}, 0
     for path in paths:
+        if not _unchanged(owner, context, prior):
+            raise ValueError('The assembly changed. Open the external component command again.')
         try:
             revision = read_external_revision(path, current)
         except (OSError, ValueError, RuntimeError):
@@ -487,7 +517,7 @@ def _selected_revisions(owner, saved, context, prior):
     def build():
         if (revision := dialog.revision()) is None:
             raise ValueError('Select a saved external revision.')
-        return prepare_chosen_external_revision(context[1], saved.id, revision)
+        return prepare_chosen_external_revision(context.graph, saved.id, revision)
 
     return _review_external_revision(owner, dialog, saved, context, prior, build)
 
@@ -518,7 +548,7 @@ def _named_revision(owner, saved, context, prior):
                                           owner.action_manager.document_units, owner.window, translate=tr)
     dialog.table.selectRow(0)
     return _review_external_revision(owner, dialog, saved, context, prior, lambda: prepare_chosen_external_revision(
-        context[1], saved.id, revision))
+        context.graph, saved.id, revision))
 
 
 
@@ -535,9 +565,12 @@ def _lookup(owner, occurrence):
 
 
 def insert_external_component(owner):
+    if not _linked_source_allowed(owner):
+        return False
     tr = _translate(owner)
     manager = owner.action_manager
-    _, graph, part = context = _document_context(owner)
+    context = _source_review(owner)
+    _, graph, part = context.model
     from UI.model.design_intent import HYBRID_DESIGN, feature_design_notice
 
     if notice := feature_design_notice(getattr(graph, 'design_intent', HYBRID_DESIGN), EXTERNAL_KIND):
@@ -596,16 +629,59 @@ def _remember_or_forget_source(owner, command, saved, context, prior):
     return True
 
 
+def _open_offline_external_source(owner, saved, context, prior):
+    from UI.main.document_tabs import Document
+    from UI.model.external_component import _MAX_SOURCE_BYTES
+    from UI.model.portable_project import Pin
+
+    documents = owner.documents
+    document = context.model[0]
+    if document is None or not document.path or document.file_revision is None:
+        raise ValueError('Open the saved offline package before inspecting its pinned source.')
+    path, stamp = document.path, document.file_revision
+
+    def current():
+        return (owner.documents is documents and documents.current is document
+                and document.path == path and document.file_revision == stamp and documents.can_switch()
+                and _unchanged(owner, context, prior))
+
+    if not current():
+        return False
+    workspace = context.access.workspace(owner)
+    pin = Pin(saved.parameters['basename'], saved.parameters['revision'])
+    payload = workspace.read_pinned_source(path, pin, stamp, maximum=_MAX_SOURCE_BYTES)
+    revision = revision_from_bytes(pin.name, payload.data)
+    require_same_source(saved, revision)
+    if revision.revision != saved.parameters['revision']:
+        raise ValueError('The active source revision is not pinned in this saved offline package.')
+    state = owner.document_state_from_snapshot(payload.snapshot())
+    if not current() or not workspace.pinned_source_current(payload):
+        raise ValueError('The assembly or its pinned source changed. Open the source again.')
+    tr = _translate(owner)
+    copy = Document(title=tr('Offline source copy — {name}').format(name=Path(pin.name).stem),
+                    state=state, dirty=True, default_title=False, offline_copy_workspace=workspace)
+    if not documents.add(copy, reuse_blank=False):
+        return False
+    owner.report_status(tr('Opened the exact pinned source as an unsaved copy. The assembly and source files were not changed.'))
+    return True
+
+
 def external_command(owner, occurrence, command):
+    # Open uses a different, checked resident-pin route while offline.
+    if command not in ('open', 'position', 'break_link', 'forget_source') and not _linked_source_allowed(owner):
+        return False
     tr = _translate(owner)
     saved = _lookup(owner, occurrence)
     if saved is None:
         return False
-    _, graph, _ = context = _document_context(owner)
+    context = _source_review(owner)
+    graph = context.graph
     manager = owner.action_manager
     prior = graph.to_data()
     args = saved.parameters
     try:
+        if command == 'open' and context.access.offline is not None:
+            return _open_offline_external_source(owner, saved, context, prior)
         if command in ('remember_source', 'forget_source'):
             return _remember_or_forget_source(owner, command, saved, context, prior)
         if command == 'edit_in_place':
@@ -716,6 +792,8 @@ def external_command(owner, occurrence, command):
             if reviewed is None:
                 return False
             if remembered:
+                if not _unchanged(owner, context, prior):
+                    raise ValueError('The assembly changed. Open the external component command again.')
                 latest_path = review_remembered_source(owner.settings, args, _current_path(owner))
                 if (latest_path != chosen
                         or sha256(read_source_bytes(latest_path)).hexdigest() != revision.revision):

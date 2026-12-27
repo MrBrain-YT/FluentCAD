@@ -217,8 +217,11 @@ class RedefineTiltedClosestPathTest(TestCase):
         self._native_redefine(corners)
 
     def _native_redefine(self, fixture):
+        self._review_native_redefine(design(fixture))
+
+    def _review_native_redefine(self, design_result):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        graph, _, _, receiver, station, _, _, _, exact = design(fixture)
+        graph, _, _, receiver, station, _, _, _, exact = design_result
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QWidget()
         self.addCleanup(owner.window.deleteLater)

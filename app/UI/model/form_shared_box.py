@@ -28,12 +28,16 @@ from UI.model.form_box import (FACE_AXES,FACE_AXIS_SIGNS,FORM_BOX_AXIS_KNOTS,
                                box_patches,sew_native_box_faces)
 from UI.model.form_plane import DEGREE,MAX_SPANS,MIN_KNOT_GAP,_greville,_insert_row,_knots,_numbers,cage_selection
 
+from UI.model.form_weighted_metric import propose_cage_metric, validated_cage_metric, weighted_derivative_bounds
+
 SHARED_VOLUME_CAGE='shared_volume_cage'
 SHARED_BOX_ARCHIVE=348
 SHARED_EXTENDED_CAGE='shared_extended_cage'
 SHARED_EXTENDED_ARCHIVE=354
 SHARED_CREASE_CAGE='shared_loop_crease'
 SHARED_CREASE_ARCHIVE=608
+SHARED_WEIGHTED_CAGE='shared_weighted_metric'
+SHARED_WEIGHTED_ARCHIVE=749
 _MAX_CONTRACTION=.85
 
 
@@ -46,6 +50,7 @@ class SharedBoxChart:
     points: np.ndarray  # z,y,x,xyz; normalized reference coordinates
     offsets: np.ndarray
     contraction: tuple
+    metric: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,7 @@ class SharedCageEdgeWarning:
 class SharedCageReview:
     component_bounds: tuple
     witnesses: tuple
+    metric: tuple | None = None
 
     @property
     def certified(self):
@@ -135,11 +141,41 @@ def _derivative_bound(offsets,knots,axis):
     return np.max(np.abs(_edge_derivatives(offsets,knots,axis)),axis=(0,1,2))
 
 
-def _review_chart(offsets,knots,points,size,origin):
+def _fixed_metric(args):
+    if SHARED_WEIGHTED_CAGE not in args:
+        return None
+    if SHARED_EXTENDED_CAGE in args or SHARED_CREASE_CAGE in args:
+        raise ValueError('Weighted verification requires a regular shared cage without an extension or crease.')
+    return validated_cage_metric(args[SHARED_WEIGHTED_CAGE],3)
+
+
+def _derivative_envelope(offsets, knots):
+    # Rows are displacement components; columns are parameter axes.
+    return np.column_stack([_derivative_bound(offsets, vector, axis)
+                            for axis, vector in enumerate(knots)])
+
+
+def verify_weighted_shared_cage(args):
+    """Propose and independently verify one fixed metric for this draft."""
+    _, _, _, knots, _, offsets = _parse_shared_box(args)
+    if SHARED_EXTENDED_CAGE in args or SHARED_CREASE_CAGE in args:
+        raise ValueError('Weighted verification requires a regular shared cage without an extension or crease.')
+    result = deepcopy(args)
+    result[SHARED_WEIGHTED_CAGE] = list(propose_cage_metric(_derivative_envelope(offsets,knots)))
+    shared_box_chart(result)
+    return result
+
+
+def _review_chart(offsets,knots,points,size,origin,metric=None):
     world=points*np.asarray(size)+np.asarray(origin)
     matrices=[np.abs(_edge_derivatives(offsets,k,axis)) for axis,k in enumerate(knots)]
     maxima=np.array([np.max(values,axis=(0,1,2)) for values in matrices])
-    bounds=tuple(float(value) for value in maxima.sum(axis=0))
+    if metric is None:
+        bounds=tuple(float(value) for value in maxima.sum(axis=0))
+    else:
+        bounds=tuple(weighted_derivative_bounds(maxima.T, metric))
+        w=np.asarray(metric)
+        matrices=[matrix*w[axis]/w for axis,matrix in enumerate(matrices)]
     components=[i for i,b in enumerate(bounds) if b>_MAX_CONTRACTION]
     if not components:
         components=[int(np.argmax(bounds))]
@@ -154,16 +190,17 @@ def _review_chart(offsets,knots,points,size,origin):
                 continue
             witnesses.append(SharedCageEdgeWarning(axis,component,value,index,other,
                             tuple(world[index]),tuple(world[other])))
-    return SharedCageReview(bounds,tuple(witnesses))
+    return SharedCageReview(bounds,tuple(witnesses),metric)
 
 
 def _parse_shared_box(args):
     if (not isinstance(args,dict) or
             not {'origin','size','spans',SHARED_VOLUME_CAGE}<=set(args)<=
-                {'origin','size','spans',SHARED_VOLUME_CAGE,FORM_BOX_AXIS_KNOTS,SHARED_EXTENDED_CAGE,SHARED_CREASE_CAGE}):
+                {'origin','size','spans',SHARED_VOLUME_CAGE,FORM_BOX_AXIS_KNOTS,SHARED_EXTENDED_CAGE,SHARED_CREASE_CAGE,SHARED_WEIGHTED_CAGE}):
         raise ValueError('Enter a shared Form Box origin, size, spans and one 3D offset per control pole.')
     if SHARED_EXTENDED_CAGE in args and (args[SHARED_EXTENDED_CAGE] is not True or FORM_BOX_AXIS_KNOTS not in args):
         raise ValueError('Invalid extended shared cage settings.')
+    _fixed_metric(args)
     origin=_numbers(args['origin'],3,100000.,'origin')
     size=_numbers(args['size'],3,10000.,'size')
     if min(size)<.01:
@@ -186,18 +223,25 @@ def _parse_shared_box(args):
 
 def shared_box_review(args):
     origin,size,_,knots,points,offsets=_parse_shared_box(args)
-    return _review_chart(offsets,knots,points,size,origin)
+    return _review_chart(offsets,knots,points,size,origin,_fixed_metric(args))
 
 
 def shared_box_chart(args):
     origin,size,spans,knots,points,offsets=_parse_shared_box(args)
-    bounds=tuple(sum((_derivative_bound(offsets,k,axis) for axis,k in enumerate(knots)),start=np.zeros(3)))
+    metric = _fixed_metric(args)
+    if metric is None:
+        bounds=tuple(sum((_derivative_bound(offsets,k,axis) for axis,k in enumerate(knots)),start=np.zeros(3)))
+    else:
+        # A contraction in the weighted infinity norm rules out two
+        # material points coinciding and keeps the homotopy to identity
+        # nonsingular, including between spline knot stations.
+        bounds = tuple(weighted_derivative_bounds(_derivative_envelope(offsets, knots), metric))
     if not np.all(np.isfinite(bounds)) or np.any(np.asarray(bounds)>_MAX_CONTRACTION):
-        raise SharedCageFoldError(args,_review_chart(offsets,knots,points,size,origin))
+        raise SharedCageFoldError(args,_review_chart(offsets,knots,points,size,origin,metric))
     world=points*np.asarray(size)+np.asarray(origin)
     if np.max(np.abs(world))>100000.:
         raise ValueError('World control points must lie within ±100000 mm.')
-    return SharedBoxChart(origin,size,spans,knots,points,offsets,bounds)
+    return SharedBoxChart(origin,size,spans,knots,points,offsets,bounds,metric)
 
 
 def shared_box_arguments(origin=(0.,0.,0.),size=(30.,25.,20.),spans=(2,2,2)):

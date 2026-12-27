@@ -28,7 +28,7 @@ from UI.model.shared_box_topology import (simple_shared_station,remove_shared_st
                                           uncrease_shared_loop,uncreased_loop_anchor)
 from UI.model.form_shared_box import (
     SHARED_EDGE_LOOP_MODES,SHARED_FACE_STRIP_MODES,SHARED_VOLUME_CAGE,SharedCageFoldError,
-    SHARED_CREASE_CAGE,SHARED_EXTENDED_CAGE,
+    SHARED_CREASE_CAGE,SHARED_EXTENDED_CAGE,SHARED_WEIGHTED_CAGE,verify_weighted_shared_cage,
     shared_box_review,build_shared_form_box,convert_box_to_shared,insert_shared_volume_knot,shared_box_arguments,
     shared_adjacent_face_strip,shared_box_chart,shared_box_edge_loop,shared_box_face_strip,
     shared_face_chart,transform_shared_box_cage,
@@ -278,11 +278,16 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     repair.setObjectName('sharedFormRepairMove')
     repair.setToolTip(tr('Find the largest certified part of the rejected move without changing untouched points.'))
     repair.setEnabled(False)
+    weighted=QtWidgets.QPushButton(tr('Verify rejected move with weighted bounds'))
+    weighted.setObjectName('sharedFormVerifyWeighted')
+    weighted.setToolTip(tr('Try a weighted fold check without reducing or changing any control-point offsets.'))
+    weighted.setEnabled(False)
     relax=QtWidgets.QPushButton(tr('Relax shared cage offsets…'))
     relax.setObjectName('sharedFormRelax')
     relax.setToolTip(tr('Explicitly reduce all offsets toward the reference box while retaining its topology.'))
     form.addRow(diagnose)
     form.addRow(repair)
+    form.addRow(weighted)
     form.addRow(relax)
     buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok|QtWidgets.QDialogButtonBox.Cancel)
     finish=buttons.button(QtWidgets.QDialogButtonBox.Ok)
@@ -339,7 +344,10 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             plotter.add_mesh(PolyData(vertices),name=_DIAGNOSTICS[0],point_size=13.,**style)
             plotter.add_mesh(PolyData(vertices,lines=links),name=_DIAGNOSTICS[1],line_width=4.,**style)
         x,y,z=review.component_bounds
-        status.setText(tr('Shared cage derivative bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; limit 0.850. {state}').format(
+        message=('Weighted cage derivative bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; limit 0.850. {state}'
+                 if review.metric is not None else
+                 'Shared cage derivative bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}; limit 0.850. {state}')
+        status.setText(tr(message).format(
             x=x,y=y,z=z,state=tr('Rejected proposal shown in red.' if failed else 'Current certified cage.')))
         manager.refresh_camera_clipping()
         plotter.render()
@@ -349,11 +357,13 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         if isinstance(error,SharedCageFoldError):
             rejected=error
             repair.setEnabled(last_valid is not None)
+            weighted.setEnabled(not any(key in error.proposal for key in (SHARED_CREASE_CAGE,SHARED_EXTENDED_CAGE)))
             relax.setEnabled(True)
             draw_review(error.review,failed=True)
         else:
             rejected=None
             repair.setEnabled(False)
+            weighted.setEnabled(False)
             for name in _DIAGNOSTICS:plotter.remove_actor(name,render=False)
             status.setText(tr(str(error)))
 
@@ -368,6 +378,7 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         clear()
         rejected=None
         repair.setEnabled(False)
+        weighted.setEnabled(False)
         relax.setEnabled(False)
         pick_keys=pick_points=()
         face_picker=None
@@ -487,7 +498,8 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             remove.setEnabled(remove_choice.count()>0)
             section.setMaximum(args['spans'][chosen_axis]+1)
             slide.setEnabled(True)
-            extend.setEnabled(SHARED_CREASE_CAGE not in args and args['spans'][active//2]+3<=MAX_SPANS
+            extend.setEnabled(SHARED_CREASE_CAGE not in args and SHARED_WEIGHTED_CAGE not in args
+                              and args['spans'][active//2]+3<=MAX_SPANS
                               and args['size'][active//2]<9999.99)
             face_axes=FACE_AXES[active]
             cell.setEnabled(mode.currentData()=='face' and row.currentIndex()<row.count()-1
@@ -497,6 +509,8 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             if loop:
                 message=tr('Closed cage loop: {count} shared control edges.').format(count=len(loop))
                 try:
+                    if SHARED_WEIGHTED_CAGE in proposal:
+                        raise ValueError('Crease is not available with the weighted cage metric.')
                     if SHARED_CREASE_CAGE in proposal or SHARED_EXTENDED_CAGE in proposal:
                         raise ValueError('Crease currently requires an unextended cage with no existing crease.')
                     crease_axis,crease_at=shared_loop_crease_location(
@@ -731,6 +745,18 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             # Keep the diagnostic evidence and available alternate repair.
             status.setText(tr(str(error)))
 
+    def verify_weighted():
+        if not intact() or rejected is None:
+            return
+        try:
+            proposal=verify_weighted_shared_cage(rejected.proposal)
+            build_shared_form_box(proposal)
+            install_draft(proposal,repopulate=True)
+            if preview is not None:
+                status.setText(tr('Weighted cage verified. All requested offsets retained in preview.'))
+        except (ValueError,RuntimeError) as error:
+            status.setText(tr(str(error)))
+
     def relax_cage():
         if not intact():return
         try:
@@ -946,6 +972,7 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     extend.clicked.connect(extend_face)
     diagnose.clicked.connect(diagnose_cage)
     repair.clicked.connect(reduce_movement)
+    weighted.clicked.connect(verify_weighted)
     relax.clicked.connect(relax_cage)
     buttons.accepted.connect(accept);buttons.rejected.connect(dialog.reject)
     populate()

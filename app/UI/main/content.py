@@ -8566,6 +8566,12 @@ class LayoutManager:
         self.render_container.show()
 
     def send_project_to_printing_workspace(self, path):
+        from UI.main.project_access_mode import project_access
+
+        if project_access(self).offline is not None:
+            tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+            self.report_status(tr('Sending a saved project to 3D Printing is unavailable in Project Offline Mode.'))
+            return False
         if self.enter_printing_workspace():
             self.printing_workspace.send_paths((path,))
 
@@ -13153,7 +13159,9 @@ class LayoutManager:
         from UI.model.sketch_central_conic_sphere import CENTRAL_CONIC_SPHERE_CLOSEST
         from UI.model.sketch_central_spline_sphere import CENTRAL_SPLINE_SPHERE_SECTION_MODES
         from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
-        from UI.model.exact_inclined_torus_section import INCLINED_TORUS_SECTION
+        from UI.model.exact_inclined_torus_section import (
+            INCLINED_TORUS_SECTION, INCLINED_TORUS_CROSSING, INCLINED_TORUS_ONE_CONTACT, INCLINED_TORUS_TWO_OPEN_CONTACTS, INCLINED_TORUS_MIXED_CONTACTS, INCLINED_TORUS_MODES,
+        )
         from UI.model.exact_torus_meridian_section import TORUS_MERIDIAN_ARCS_SECTION, TORUS_MERIDIAN_SECTION
         from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
         from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
@@ -13170,7 +13178,7 @@ class LayoutManager:
             AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES, EXACT_SKETCH_PAIR_MODES,
             ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
             FACE_PAIR_MODES, INTERSECTION_MODES, SECTION_GROUP_MODES, allowed_affine_spline_source,
-            LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
+            LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, SPLINE_CYLINDER_RIM_MODES, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
@@ -13228,7 +13236,7 @@ class LayoutManager:
                 types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, *CROSS_CYLINDER_MODES) else
                          ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
                          ('CONE', 'PLANE') if original_mode in (OPEN_CONE_SECTION, CONE_PLANE_ELLIPSE_SECTION) else
-                         ('TORUS', 'PLANE') if original_mode in (INCLINED_TORUS_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else
+                         ('TORUS', 'PLANE') if original_mode in (*INCLINED_TORUS_MODES, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else
                          ('SPHERE', 'PLANE') if original_mode in (SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION) else
                          ('CYLINDER', 'PLANE') if original_mode == CYLINDER_PLANE_SECTION else
                          ('TORUS', 'CYLINDER', 'CONE', 'SPHERE') if original_mode == TOROIDAL_ROUND_SECTION else
@@ -13245,7 +13253,7 @@ class LayoutManager:
                 curves = named_surface_projection_curves(sketch)
                 if original_mode in AFFINE_SPLINE_VECTOR_MODES:
                     return [(key, edge) for key, edge in curves if allowed_affine_spline_source(original_mode, edge)]
-                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *ROUND_SPLINE_MODES):
+                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *SPLINE_CYLINDER_RIM_MODES, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
                     kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
@@ -13346,7 +13354,7 @@ class LayoutManager:
                     for key in (source_id, target_id))
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
-                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_sphere_plane = exact_sphere_plane_arcs = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
+                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -13427,6 +13435,24 @@ class LayoutManager:
                     exact_inclined_torus.setObjectName('sketchFacePairExactInclinedTorus')
                     exact_inclined_torus.setToolTip(tr('Keep the circular arcs of a central inclined torus section, outside the shared tangencies.'))
                     panel.form.addRow(exact_inclined_torus)
+                    exact_inclined_torus_crossing = QtWidgets.QCheckBox(tr('Two complete crossing circles of a torus'))
+                    exact_inclined_torus_crossing.setObjectName('sketchFacePairExactInclinedTorusCrossing')
+                    exact_inclined_torus_crossing.setToolTip(tr('Keep two separate closed circles through both shared torus contacts.'))
+                    panel.form.addRow(exact_inclined_torus_crossing)
+                    exact_inclined_torus_one_contact = QtWidgets.QCheckBox(tr('Two torus arcs with one crossing'))
+                    exact_inclined_torus_one_contact.setObjectName('sketchFacePairExactInclinedTorusOneContact')
+                    exact_inclined_torus_one_contact.setToolTip(tr('Keep two separate open arcs through one shared interior contact.'))
+                    panel.form.addRow(exact_inclined_torus_one_contact)
+                    exact_inclined_torus_two_open_contacts = QtWidgets.QCheckBox(tr('Two open torus arcs with two crossings'))
+                    exact_inclined_torus_two_open_contacts.setObjectName('sketchFacePairExactInclinedTorusTwoOpenContacts')
+                    exact_inclined_torus_two_open_contacts.setToolTip(
+                        tr('Keep two separate open arcs through both shared interior contacts.'))
+                    panel.form.addRow(exact_inclined_torus_two_open_contacts)
+                    exact_inclined_torus_mixed_contacts = QtWidgets.QCheckBox(tr('Torus circle and arc with two crossings'))
+                    exact_inclined_torus_mixed_contacts.setObjectName('sketchFacePairExactInclinedTorusMixedContacts')
+                    exact_inclined_torus_mixed_contacts.setToolTip(
+                        tr('Keep one complete circle and one open arc through both shared crossings.'))
+                    panel.form.addRow(exact_inclined_torus_mixed_contacts)
                     exact_torus_meridian = QtWidgets.QCheckBox(tr('Exact meridian section of a torus'))
                     exact_torus_meridian.setObjectName('sketchFacePairExactTorusMeridian')
                     exact_torus_meridian.setToolTip(tr('Keep the exact tube circles or arcs where the plane contains the torus axis.'))
@@ -13470,7 +13496,7 @@ class LayoutManager:
                     exact_cylinder_plane.setToolTip(tr('Keep one native ellipse or elliptical arc within the two face trims.'))
                     panel.form.addRow(exact_cylinder_plane)
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs)
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13508,6 +13534,20 @@ class LayoutManager:
                     if (original_mode == INCLINED_TORUS_SECTION
                             or exact_inclined_torus is not None and exact_inclined_torus.isChecked()):
                         return INCLINED_TORUS_SECTION, None
+                    if (original_mode == INCLINED_TORUS_CROSSING
+                            or exact_inclined_torus_crossing is not None and exact_inclined_torus_crossing.isChecked()):
+                        return INCLINED_TORUS_CROSSING, None
+                    if (original_mode == INCLINED_TORUS_ONE_CONTACT
+                            or exact_inclined_torus_one_contact is not None and exact_inclined_torus_one_contact.isChecked()):
+                        return INCLINED_TORUS_ONE_CONTACT, None
+                    if (original_mode == INCLINED_TORUS_TWO_OPEN_CONTACTS
+                            or exact_inclined_torus_two_open_contacts is not None
+                            and exact_inclined_torus_two_open_contacts.isChecked()):
+                        return INCLINED_TORUS_TWO_OPEN_CONTACTS, None
+                    if (original_mode == INCLINED_TORUS_MIXED_CONTACTS
+                            or exact_inclined_torus_mixed_contacts is not None
+                            and exact_inclined_torus_mixed_contacts.isChecked()):
+                        return INCLINED_TORUS_MIXED_CONTACTS, None
                     if (original_mode == SPHERE_PLANE_SECTION
                             or exact_sphere_plane is not None and exact_sphere_plane.isChecked()):
                         return SPHERE_PLANE_SECTION, None
