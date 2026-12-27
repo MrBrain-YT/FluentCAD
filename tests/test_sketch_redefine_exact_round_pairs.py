@@ -13,7 +13,8 @@ import test_exact_cylinder_rail_section as rail
 import test_exact_coaxial_round_section as coaxial
 import test_exact_toroidal_round_section as torus
 from UI.model.feature_graph import Feature
-from UI.model.project_to_surface import make_face_pair_intersection
+from UI.model.project_to_surface import FACE_PAIR_GROUP, make_face_pair_intersection
+from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS
 
 def make_pair(name):
     if name == 'rails':
@@ -105,7 +106,7 @@ class RedefineExactRoundPairsTest(TestCase):
                 self.assertEqual(opened.feature_step(receiving.id).parameters['links'][0]['section_roles'],
                                  line['section_roles'])
 
-    def test_lost_rail_blocks_redefinition_and_general_face_pair_remains_unsupported(self):
+    def test_redefine_admits_only_live_witnessed_rails_not_legacy_generic_pairs(self):
         graph, first, second, receiving, support, recipe, _ = make_pair('rails')
         graph.set_parameters({'offset': '12 mm'})
         names = {name for name, _ in graph.results[receiving.id].linked_edges}
@@ -117,7 +118,24 @@ class RedefineExactRoundPairsTest(TestCase):
             redefine_sketch_plane(graph, receiving.id, support.id, allow_reorient=True)
         self.assertEqual(graph.to_data(), before)
         graph.set_parameters({'offset': '6 mm'})
-        general, _ = make_face_pair_intersection(*rail.selection(graph, first), *rail.selection(graph, second))
+        selected_faces = (*rail.selection(graph, first), *rail.selection(graph, second))
+        tracked, geometry = make_face_pair_intersection(*selected_faces)
+        self.assertEqual(tracked['direction_mode'], TRACKED_GENERIC_CYLINDER_RAILS)
+        self.assertEqual(len(tracked['section_roles']), 2)
+        step = graph.feature_step(receiving.id)
+        graph.edit(receiving.id, parameters={**step.parameters, 'links': [tracked]})
+        live = graph.results[receiving.id]
+        self.assertFalse(lost_projections(graph, receiving.id))
+        before = graph.to_data()
+        plan = redefine_sketch_plane(graph, receiving.id, support.id, allow_reorient=True)
+        self.assertEqual(plan.fixed_live_curves, tuple(name for name, _ in geometry.edges))
+        self.assert_same_directed_edges(live.linked_edges, plan.graph.results[receiving.id].linked_edges)
+        self.assertEqual(graph.to_data(), before)
+
+        # Reconstruct the untracked recipe of an existing generic link.
+        # A fresh link from these same cylindrical faces is witnessed by B66.
+        general, _ = make_face_pair_intersection(*selected_faces, link_id=recipe['id'])
+        self.assertEqual(general['direction_mode'], FACE_PAIR_GROUP)
         step = graph.feature_step(receiving.id)
         graph.edit(receiving.id, parameters={**step.parameters, 'links': [general]})
         self.assertFalse(lost_projections(graph, receiving.id))
