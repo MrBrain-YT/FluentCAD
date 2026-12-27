@@ -297,6 +297,16 @@ def _obj(data):
 def read_mesh(path, *, units='mm', center=False, ground=False, group_colors=False):
     """Read bounded STL, OBJ or 3MF, in world-space millimeters."""
     path = Path(path)
+    if path.suffix.casefold() not in ('.stl', '.obj', '.3mf'):
+        raise ValueError('Choose an STL, OBJ, or 3MF mesh file.')
+    with path.open('rb') as stream:
+        data = stream.read(MAX_INPUT_BYTES + 1)
+    return read_mesh_data(data, path.name, units=units, center=center, ground=ground, group_colors=group_colors)
+
+
+def read_mesh_data(data, filename, *, units='mm', center=False, ground=False, group_colors=False):
+    """Decode reviewed bytes without following accompanying external files."""
+    path = Path(filename)
     suffix = path.suffix.casefold()
     if suffix not in ('.stl', '.obj', '.3mf'):
         raise ValueError('Choose an STL, OBJ, or 3MF mesh file.')
@@ -308,9 +318,7 @@ def read_mesh(path, *, units='mm', center=False, ground=False, group_colors=Fals
         center = 'xy' if center else 'source'
     if type(center) is not str or center not in ('source', 'xy', 'xyz') or type(ground) is not bool:
         raise ValueError('Choose a supported mesh placement.')
-    with path.open('rb') as stream:
-        data = stream.read(MAX_INPUT_BYTES + 1)
-    if len(data) > MAX_INPUT_BYTES:
+    if not isinstance(data, bytes) or len(data) > MAX_INPUT_BYTES:
         raise ValueError('The mesh file is larger than 32 MiB.')
     labels, default_group = None, None
     if suffix == '.stl':

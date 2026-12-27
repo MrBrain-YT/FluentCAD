@@ -186,18 +186,26 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         else:
                             label = tr('Inclined arc {branch}, crossing at {side}').format(
                                 branch=branch, side='−U' if contact == 'minus' else '+U')
-                    elif side.startswith('sphere-pair/'):
+                    elif side.startswith(('sphere-pair/', 'sphere-patch-pair/')):
+                        family, _, endpoints = side.partition('/')
                         if row.closed:
                             label = tr('Circle shared by both spheres')
                         else:
-                            start, _, end = side.removeprefix('sphere-pair/').partition('>')
+                            start, _, end = endpoints.partition('>')
                             boundaries = {
                                 'first-lower': 'Lower latitude of first sphere',
                                 'first-upper': 'Upper latitude of first sphere',
                                 'second-lower': 'Lower latitude of second sphere',
                                 'second-upper': 'Upper latitude of second sphere',
+                                'first-meridian-start': 'Start meridian of first sphere',
+                                'first-meridian-end': 'End meridian of first sphere',
+                                'second-meridian-start': 'Start meridian of second sphere',
+                                'second-meridian-end': 'End meridian of second sphere',
                             }
-                            label = tr('Spherical intersection arc {index}: {start} → {end}').format(
+                            template = ('Trimmed spherical intersection arc {index}: {start} → {end}'
+                                        if family == 'sphere-patch-pair' else
+                                        'Spherical intersection arc {index}: {start} → {end}')
+                            label = tr(template).format(
                                 index=row.branch,
                                 start=tr(boundaries[start.rpartition('-')[0]]),
                                 end=tr(boundaries[end.rpartition('-')[0]]))

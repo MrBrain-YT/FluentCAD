@@ -17,8 +17,13 @@ from UI.model.offline_linked_copy import review_linked_offline_copy, write_linke
 from UI.model.offline_project_copy import (
     LinkedOfflineCopyRequired, OfflineWorkspace, review_offline_project, write_offline_project,
 )
+from UI.model.offline_shared_revision import publish_offline_shared_revision, review_offline_shared_revision
+from UI.model.offline_shared_package import publish_offline_shared_package, review_offline_shared_package
 from UI.model.portable_project import PACKAGE_SUFFIX
 from UI.model.shared_project_folder import SharedProjectFolder, publish_shared_copy, review_shared_import
+from UI.model.shared_package_receive import receive_shared_package, review_shared_package_receipt
+from UI.model.shared_step_import import publish_shared_step, review_shared_step
+from UI.model.shared_mesh_import import SHARED_MESH_SUFFIXES, publish_shared_mesh, review_shared_mesh
 
 
 _PROJECT_SEARCH_FIELDS = (('Name or path', 'path'), ('Project name only', 'name'), ('Folder only', 'folder'))
@@ -51,11 +56,13 @@ class ProjectFileList(QtWidgets.QListWidget):
         QtWidgets.QApplication.instance().applicationStateChanged.connect(self._stop_inactive_drag)
 
     def _warm_preview(self, current, _previous):
-        if self.preview_enabled and current is not None and (path := current.data(QtCore.Qt.UserRole)):
+        if (self.preview_enabled and current is not None and (path := current.data(QtCore.Qt.UserRole))
+                and Path(path).suffix.casefold() == '.fcad'):
             self._set_preview(path, self.thumbnails.request(path, priority=True))
 
     def queue_preview(self, item):
-        if self.preview_enabled and (path := item.data(QtCore.Qt.UserRole)):
+        if (self.preview_enabled and (path := item.data(QtCore.Qt.UserRole))
+                and Path(path).suffix.casefold() == '.fcad'):
             image = self.thumbnails.request(path)
             if not image.isNull():
                 item.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(image)))
@@ -171,7 +178,7 @@ class ProjectFileList(QtWidgets.QListWidget):
         urls = []
         for item in self.selectedItems():
             value = item.data(QtCore.Qt.UserRole)
-            if value and Path(value).is_file() and Path(value).suffix.casefold() == '.fcad':
+            if value and Path(value).suffix.casefold() == '.fcad' and Path(value).is_file():
                 urls.append(QtCore.QUrl.fromLocalFile(value))
         if urls:
             if self._try_internal_drag(url.toLocalFile() for url in urls):
@@ -472,6 +479,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.workspace.setEnabled(not self.project_offline)
 
     def _workspace_changed(self):
+        self.workspace_epoch += 1
         if self.project_offline and self.workspace.currentData() != 'offline':
             with QtCore.QSignalBlocker(self.workspace):
                 self.workspace.setCurrentIndex(self.workspace.findData('offline'))
@@ -705,6 +713,88 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self.warn(title, tr(str(exc)))
             return False
 
+    def publish_offline_revision(self, path):
+        if not path or self.project_offline or not self.showing_offline_folder() or not self.can_manage():
+            return False
+        owner = self.owner
+        documents = owner.documents
+        documents.refresh()
+        document = documents.current
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        title = 'Publish Offline Revision…'
+        source = Path(path)
+        fingerprint = owner.document_fingerprint()
+        configuration = self.workspace_epoch, self.offline_path, self.shared_path
+        revision = document.file_revision
+
+        def current():
+            return (not self.project_offline and self.showing_offline_folder()
+                    and (self.workspace_epoch, self.offline_path, self.shared_path) == configuration
+                    and owner.documents is documents and documents.current is document and not document.dirty
+                    and document.path is not None and Path(document.path) == source and documents.can_switch()
+                    and document.file_revision == revision and owner.document_fingerprint() == fingerprint)
+
+        if not current():
+            owner.report_status(tr('Open and save this offline project before publishing a revision.'))
+            return False
+        try:
+            workspace = self.offline_folder()
+            shared = self.shared_folder()
+            baseline, _ = QtWidgets.QFileDialog.getOpenFileName(
+                owner.window, tr('Choose the related shared project'), str(shared.path), tr('FluentCAD model (*.fcad)'))
+            if not baseline:
+                return False
+            if not current():
+                raise ValueError('The offline project, shared revision or workspace changed. Review the new copy again.')
+            linked = source.parent != workspace.path
+            if linked:
+                review = review_offline_shared_package(workspace, source, shared, baseline)
+                published_stamp = review.export.revision.stamp
+                compared = review.baseline
+                pins = review.export.revision.pins
+            else:
+                review = review_offline_shared_revision(workspace, source, shared, baseline)
+                published_stamp = review.upload.source_stamp
+                compared = review.shared_baseline
+                pins = ()
+            if published_stamp != revision:
+                raise ValueError('This file changed on disk. Reopen it before publishing a revision.')
+            name, ok = owner.panel_inputs.getText(
+                owner.window, tr(title), tr('Name the new shared revision:'), text=source.stem)
+            if not ok:
+                return False
+            if linked and name.casefold().endswith(PACKAGE_SUFFIX):
+                name = name[:-len(PACKAGE_SUFFIX)]
+            target = project_filename(name)
+            if linked:
+                target = Path(target).with_suffix(PACKAGE_SUFFIX).name
+            if not current():
+                raise ValueError('The offline project, shared revision or workspace changed. Review the new copy again.')
+            difference = review.difference
+            approved = review_hosted_model_change(
+                owner, identity='publishOfflineRevisionReview', title=title,
+                prompt='Save the offline edits and linked files as a separate shared package?' if linked
+                else 'Save the offline edits as a separate shared revision?',
+                explanation='This does not merge edits or replace either project. Your sync app handles the shared folder.',
+                action='Publish Separate Package' if linked else 'Publish Separate Revision',
+                details=('Reviewed files:', (
+                    tr('Saved offline project: {path}').format(path=source),
+                    tr('Selected shared project: {path}').format(path=compared),
+                    tr('New shared copy: {path}').format(path=shared.path / target),
+                    tr('Compared features: {added} added, {changed} changed, {absent} not present.').format(
+                        added=difference.added, changed=difference.changed, absent=difference.absent),
+                    *(f'{pin.name} · {pin.digest[:12]}' for pin in pins),
+                )),
+                project_review=True)
+            if approved is not True:
+                return False
+            stored = (publish_offline_shared_package if linked else publish_offline_shared_revision)(review, target, current)
+            owner.report_status(tr('New shared revision saved: {path}').format(path=stored))
+            return True
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.warn(tr(title), tr(str(exc)))
+            return False
+
     def is_shared_original(self, path):
         if not self.shared_path or self.project_offline:
             return False
@@ -718,37 +808,79 @@ class ProjectDataPanel(QtWidgets.QFrame):
         documents = owner.documents
         document = documents.current
         baseline = owner.document_fingerprint()
+        epoch = self.workspace_epoch
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         try:
             folder = self.shared_folder()
-            filename, _ = QtWidgets.QFileDialog.getOpenFileName(owner.window, tr('Import Project Copy'), '',
-                                                               tr('FluentCAD model (*.fcad)'))
+            def current():
+                return (self.showing_shared_folder() and self.workspace_epoch == epoch
+                        and self.shared_path == str(folder.path)
+                        and owner.documents is documents and documents.current is document and documents.can_switch()
+                        and owner.document_fingerprint() == baseline)
+
+            filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+                owner.window, tr('Import Project Copy'), str(folder.path),
+                tr('FluentCAD projects, packages and geometry (*.fcad *.fcadpack *.step *.stp *.stl *.obj *.3mf)'))
             if not filename:
                 return False
-            review = review_shared_import(Path(filename), folder)
+            if not current():
+                raise ValueError('The shared folder or selected project changed. Review the copy again.')
+            source = Path(filename)
+            suffix = source.suffix.casefold()
+            if suffix == PACKAGE_SUFFIX:
+                return self.receive_reviewed_shared_package(source, folder, current, tr)
+            facts = ()
+            if suffix in ('.step', '.stp'):
+                review = review_shared_step(source, folder)
+                publish = publish_shared_step
+                prompt = 'Convert the reviewed STEP into a new shared FluentCAD project?'
+                explanation = 'The STEP geometry becomes a starting feature. The source and existing projects stay unchanged.'
+                action = 'Import STEP Project'
+                facts = (tr('Solid bodies found: {count}').format(count=review.body_count),)
+            elif suffix in SHARED_MESH_SUFFIXES:
+                embedded = suffix == '.3mf'
+                units, unit_label = None, tr('From the 3MF file')
+                if not embedded:
+                    labels = {tr(label): key for key, label in (
+                        ('mm','Millimeters (mm)'), ('cm','Centimeters (cm)'), ('m','Meters (m)'),
+                        ('in','Inches (in)'), ('ft','Feet (ft)'))}
+                    unit_label, ok = owner.panel_inputs.getItem(
+                        owner.window, tr('Import Project Copy'), tr('Choose source mesh units:'),
+                        list(labels), 0, False)
+                    if not ok or unit_label not in labels:
+                        return False
+                    if not current():
+                        raise ValueError('The shared folder or selected project changed. Review the copy again.')
+                    units = labels[unit_label]
+                review = review_shared_mesh(source, folder, units=units)
+                publish = publish_shared_mesh
+                prompt = 'Create a shared FluentCAD project with the reviewed mesh?'
+                explanation = 'The geometry remains a triangle mesh, not a solid. The source and existing projects stay unchanged.'
+                action = 'Import Mesh Project'
+                facts = (tr('Mesh units: {unit}').format(unit=unit_label),
+                         tr('Triangles found: {count}').format(count=review.mesh.geometry.triangle_count))
+            else:
+                review = review_shared_import(source, folder)
+                publish = publish_shared_copy
+                prompt = 'Publish a separate copy to the chosen shared folder?'
+                explanation = 'The source file and existing shared projects will not be changed.'
+                action = 'Publish Copy'
             name, ok = owner.panel_inputs.getText(owner.window, tr('Import Project Copy'), tr('Name the shared copy:'),
                                                   text=review.source.stem)
             if not ok:
                 return False
             target = project_filename(name)
 
-            def current():
-                return (self.showing_shared_folder() and self.shared_path == str(folder.path)
-                        and owner.documents is documents and documents.current is document and documents.can_switch()
-                        and owner.document_fingerprint() == baseline)
-
             if not current():
                 raise ValueError('The shared folder or selected project changed. Review the copy again.')
             approved = review_hosted_model_change(
                 owner, identity='importSharedProjectReview', title='Import Project Copy',
-                prompt='Publish a separate copy to the chosen shared folder?',
-                explanation='The source file and existing shared projects will not be changed.',
-                action='Publish Copy',
-                details=('Source and destination:', (str(review.source), str(folder.path / target))),
+                prompt=prompt, explanation=explanation, action=action,
+                details=('Source and destination:', (str(review.source), str(folder.path / target), *facts)),
                 project_review=True)
             if approved is not True:
                 return False
-            result = publish_shared_copy(review, target, current)
+            result = publish(review, target, current)
             self.refresh()
             for row in range(self.projects.count()):
                 if self.projects.item(row).data(QtCore.Qt.UserRole) == str(result):
@@ -759,6 +891,38 @@ class ProjectDataPanel(QtWidgets.QFrame):
         except (ValueError, OSError, RuntimeError) as exc:
             self.warn(tr('Import Project Copy'), tr(str(exc)))
             return False
+
+    def receive_reviewed_shared_package(self, source, folder, current, tr):
+        owner = self.owner
+        configuration = self.workspace_epoch, self.offline_path, self.shared_path
+        workspace = self.offline_folder()
+
+        def unchanged():
+            return (not self.project_offline and self.showing_shared_folder()
+                    and (self.workspace_epoch, self.offline_path, self.shared_path) == configuration and current())
+
+        if not unchanged():
+            raise ValueError('The shared package or offline folder changed. Review the package again.')
+        receipt = review_shared_package_receipt(folder, workspace, source)
+        review = receipt.archive
+        rows = (
+            tr('Archive: {path}').format(path=review.package),
+            tr('Offline folder: {path}').format(path=workspace.path),
+            tr('Project: {name}').format(name=review.project),
+            *(f'{pin.name} · {pin.digest[:12]}' for pin in review.pins),
+        )
+        if not review_portable_package(
+                owner, tr, title=tr('Receive Shared Package…'), identity='receiveSharedPackageReview',
+                prompt=tr('Save this reviewed shared package for local work?'),
+                explanation=tr('A new local folder is created. Existing projects are not replaced.'),
+                action=tr('Extract and Open Offline'), rows=rows):
+            return False
+        extracted = receive_shared_package(receipt, unchanged)
+        opened = unchanged() and owner.documents.open_file(path=str(extracted), offline_workspace=workspace)
+        self.refresh()
+        owner.report_status(tr('Opened offline package: {name}').format(name=extracted.name) if opened
+                            else tr('Package extracted; the project could not be opened automatically.'))
+        return bool(opened)
 
     def keep_offline_copy(self, path):
         if self.project_offline or not self.can_manage():
@@ -866,6 +1030,17 @@ class ProjectDataPanel(QtWidgets.QFrame):
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         try:
             folder = self.shared_folder()
+            if Path(path).suffix.casefold() == PACKAGE_SUFFIX:
+                documents, active = owner.documents, owner.documents.current
+                fingerprint, epoch = owner.document_fingerprint(), self.workspace_epoch
+
+                def current():
+                    return (self.showing_shared_folder() and self.shared_path == str(folder.path)
+                            and self.workspace_epoch == epoch and owner.documents is documents
+                            and documents.current is active and documents.can_switch()
+                            and owner.document_fingerprint() == fingerprint)
+
+                return self.receive_reviewed_shared_package(Path(path), folder, current, tr)
             data = folder.open_copy(path)
             return owner.documents.add_shared_project_copy(data, Path(path))
         except (ValueError, OSError, RuntimeError) as exc:
@@ -913,7 +1088,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         if shared or local or offline:
             try:
                 workspace = self.offline_folder() if offline else self.shared_folder() if shared else self.local_folder()
-                paths = [str(path) for path in workspace.projects()]
+                entries = workspace.projects(include_packages=True) if shared else workspace.projects()
+                paths = [str(path) for path in entries]
                 folder = str(workspace.path)
                 self.folder.setToolTip(folder)
                 self.folder.setText(self.folder.fontMetrics().elidedText(folder, QtCore.Qt.ElideMiddle, self.width() - 23))
@@ -950,7 +1126,12 @@ class ProjectDataPanel(QtWidgets.QFrame):
             title = ('★  ' if path in pinned else '') + project.stem
             item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples or shared or local or offline else f'{title}\n{project.parent}')
             item.setData(QtCore.Qt.UserRole, path)
-            if offline and project.parent != workspace.path:
+            if shared and project.suffix.casefold() == PACKAGE_SUFFIX:
+                tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                item.setText(f"{title} · {tr('Shared package')}")
+                item.setToolTip(f"{path}\n{tr('Review and extract this copy to work locally.')}")
+                item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsDragEnabled)
+            elif offline and project.parent != workspace.path:
                 tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
                 item.setText(f"{title} · {tr('Local package')}")
                 item.setToolTip(f"{path}\n{tr('Pinned revisions are checked when opening.')}")
@@ -1188,6 +1369,19 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
         return show_project_file_details(self.owner, path, shared=shared)
 
+    def show_shared_archive_details(self, path):
+        if not self.showing_shared_folder() or not self.can_manage():
+            return False
+        from UI.main.shared_package_details_dialog import show_shared_package_details
+
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        try:
+            folder = self.shared_folder()
+        except (OSError, ValueError, RuntimeError) as error:
+            self.warn(tr('Shared Package Details'), tr(str(error)))
+            return False
+        return show_shared_package_details(self.owner, path, folder)
+
     def menu_for(self, path):
         documents = self.owner.documents
         menu = QtWidgets.QMenu(self.projects)
@@ -1201,6 +1395,14 @@ class ProjectDataPanel(QtWidgets.QFrame):
                                         lambda: self.export_offline_package(path))
                 active = documents.current
                 action.setEnabled(bool(active.path and Path(active.path) == Path(path) and not active.dirty))
+            local_path = Path(path)
+            separately_publishable = self.offline_path and (
+                local_path.parent == Path(self.offline_path)
+                or OfflineWorkspace.package_candidate(self.offline_path, local_path))
+            if not self.project_offline and self.shared_path and separately_publishable:
+                active = documents.current
+                action = menu.addAction(tr('Publish Offline Revision…'),lambda: self.publish_offline_revision(path))
+                action.setEnabled(bool(active.path and Path(active.path) == Path(path) and not active.dirty))
             return menu
         pinned = path in documents.read_paths('pinned')
         try:
@@ -1209,6 +1411,11 @@ class ProjectDataPanel(QtWidgets.QFrame):
             published = True
         if self.showing_shared_folder() or published:
             tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            if self.showing_shared_folder() and Path(path).suffix.casefold() == PACKAGE_SUFFIX:
+                action = menu.addAction(tr('Receive Shared Package…'), lambda: self.open_listed_project(path))
+                action.setEnabled(bool(self.offline_path))
+                menu.addAction(tr('Shared Package Details…'), lambda: self.show_shared_archive_details(path))
+                return menu
             menu.addAction(tr('Open Shared Project Copy'), lambda: self.open_listed_project(path))
             menu.addAction(tr('Keep Local Copy for Offline Use'), lambda: self.keep_offline_copy(path))
             menu.addAction(tr('Project File Details…'), lambda: self.show_file_details(path, shared=True))

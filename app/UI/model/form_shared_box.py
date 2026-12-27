@@ -24,6 +24,7 @@ from OCP.TColStd import TColStd_Array1OfReal,TColStd_Array1OfInteger
 from numpy.polynomial.legendre import leggauss
 from scipy.interpolate import BSpline
 
+from UI.model.curve_spans import make_curve_edge
 from UI.model.form_box import (FACE_AXES,FACE_AXIS_SIGNS,FORM_BOX_AXIS_KNOTS,
                                box_patches,sew_native_box_faces)
 from UI.model.form_plane import DEGREE,MAX_SPANS,MIN_KNOT_GAP,_greville,_insert_row,_knots,_numbers,cage_selection
@@ -36,6 +37,17 @@ SHARED_EXTENDED_CAGE='shared_extended_cage'
 SHARED_EXTENDED_ARCHIVE=354
 SHARED_CREASE_CAGE='shared_loop_crease'
 SHARED_CREASE_ARCHIVE=608
+SHARED_PARALLEL_CREASES='shared_parallel_loop_creases'
+SHARED_PARALLEL_CREASE_ARCHIVE=795
+SHARED_CROSSED_CREASES='shared_crossed_loop_creases'
+SHARED_CROSSED_CREASE_ARCHIVE=796
+SHARED_LOCAL_CREASE='shared_local_crease'
+SHARED_LOCAL_CREASE_ARCHIVE=797
+SHARED_PAIRED_LOCAL_CREASES='shared_paired_local_creases'
+SHARED_PAIRED_LOCAL_CREASE_ARCHIVE=798
+SHARED_CROSSED_LOCAL_CREASES='shared_crossed_local_creases'
+SHARED_CROSSED_LOCAL_CREASE_ARCHIVE=799
+SHARED_LOCAL_CREASE_KEYS=(SHARED_LOCAL_CREASE,SHARED_PAIRED_LOCAL_CREASES,SHARED_CROSSED_LOCAL_CREASES)
 SHARED_WEIGHTED_CAGE='shared_weighted_metric'
 SHARED_WEIGHTED_ARCHIVE=749
 _MAX_CONTRACTION=.85
@@ -82,22 +94,103 @@ class SharedCageFoldError(ValueError):
         self.review=review
 
 
-def shared_crease_record(args):
-    record=args.get(SHARED_CREASE_CAGE)
-    if SHARED_CREASE_CAGE not in args:
-        return None
-    if (not isinstance(record,dict) or set(record)!={'axis','at','strength','original_multiplicity'}
-            or type(record['axis']) is not int or not 0<=record['axis']<3
-            or type(record['at']) not in (int,float) or not MIN_KNOT_GAP<record['at']<1.-MIN_KNOT_GAP
-            or type(record['strength']) not in (int,float) or not .001<=abs(record['strength'])<=.35
-            or type(record['original_multiplicity']) is not int or record['original_multiplicity'] not in (0,1)
-            or FORM_BOX_AXIS_KNOTS not in args or SHARED_EXTENDED_CAGE in args):
+def _validate_shared_crease(record):
+    if (not isinstance(record, dict) or set(record) != {'axis','at','strength','original_multiplicity'}
+            or type(record['axis']) is not int or not 0 <= record['axis'] < 3
+            or type(record['at']) not in (int,float) or not MIN_KNOT_GAP < record['at'] < 1.-MIN_KNOT_GAP
+            or type(record['strength']) not in (int,float) or not .001 <= abs(record['strength']) <= .35
+            or type(record['original_multiplicity']) is not int or record['original_multiplicity'] not in (0,1)):
         raise ValueError('Invalid shared Form Box crease recipe.')
     return record
 
 
+def shared_crease_records(args):
+    markers = [key for key in (SHARED_CREASE_CAGE, SHARED_PARALLEL_CREASES, SHARED_CROSSED_CREASES) if key in args]
+    if not markers:
+        return ()
+    if len(markers) != 1 or FORM_BOX_AXIS_KNOTS not in args or SHARED_EXTENDED_CAGE in args:
+        raise ValueError('Invalid shared Form Box crease recipe.')
+    (marker,) = markers
+    if marker == SHARED_CREASE_CAGE:
+        return (_validate_shared_crease(args[marker]),)
+    raw = args[marker]
+    if not isinstance(raw,list) or len(raw) != 2:
+        raise ValueError('A paired crease record needs two authored closed loops.')
+    first, second = map(_validate_shared_crease, raw)
+    if marker == SHARED_PARALLEL_CREASES:
+        if first['axis'] != second['axis'] or second['at']-first['at'] <= MIN_KNOT_GAP:
+            raise ValueError('The two shared creases must be parallel, separated and ordered.')
+    elif first['axis'] >= second['axis']:
+        raise ValueError('The two crossed shared creases must be on distinct ordered axes.')
+    return first, second
+
+
+def shared_crease_record(args):
+    records = shared_crease_records(args)
+    return records[0] if len(records) == 1 else None
+
+
+def _validate_local_record(raw):
+    error='The local shared crease needs one interior cubic basis on a different axis.'
+    if not isinstance(raw,dict) or set(raw)!={'hinge','carrier_axis','carrier_knots','basis'}:
+        raise ValueError(error)
+    hinge=_validate_shared_crease(raw['hinge'])
+    axis,knots,index = raw['carrier_axis'],raw['carrier_knots'],raw['basis']
+    if (type(axis) is not int or not 0<=axis<3 or axis==hinge['axis']
+            or not isinstance(knots,list) or not 8<=len(knots)<=MAX_SPANS+7
+            or any(type(value) not in (int,float) or not math.isfinite(value) for value in knots)
+            or knots[:4]!=[0.]*4 or knots[-4:]!=[1.]*4
+            or any(b-a<MIN_KNOT_GAP for a,b in zip(knots[3:-4],knots[4:-3]))
+            or type(index) is not int or not 0<=index<len(knots)-4
+            or not 0.<knots[index]<knots[index+4]<1.):
+        raise ValueError(error)
+    return raw
+
+
+def shared_local_crease_records(args):
+    markers=[key for key in SHARED_LOCAL_CREASE_KEYS if key in args]
+    if not markers:
+        return ()
+    if (len(markers)!=1 or FORM_BOX_AXIS_KNOTS not in args
+            or any(key in args for key in (SHARED_CREASE_CAGE, SHARED_PARALLEL_CREASES, SHARED_CROSSED_CREASES,
+                                           SHARED_EXTENDED_CAGE, SHARED_WEIGHTED_CAGE))):
+        raise ValueError('A bounded local crease needs its own unextended shared cage.')
+    marker,=markers
+    if marker==SHARED_LOCAL_CREASE:
+        return (_validate_local_record(args[marker]),)
+    items=args[marker]
+    if not isinstance(items,list) or len(items)!=2:
+        raise ValueError('A local crease pair needs two bounded strips.')
+    first,second=map(_validate_local_record,items)
+    a,b=first['hinge'],second['hinge']
+    if marker==SHARED_PAIRED_LOCAL_CREASES:
+        if a['axis']!=b['axis'] or b['at']-a['at']<=MIN_KNOT_GAP:
+            raise ValueError('Local crease strips must have distinct ordered stations on the same crease axis.')
+    elif a['axis']>=b['axis'] or not all(
+            local_crease_supports_crossing(record,other['hinge'])
+            for record,other in ((first,second),(second,first))):
+        raise ValueError('Crossed local creases need independent reciprocal carriers with interior overlap.')
+    return first,second
+
+
+def local_crease_supports_crossing(record,other_hinge):
+    axis,station=other_hinge['axis'],other_hinge['at']
+    basis,knots=record['basis'],record['carrier_knots']
+    return (record['carrier_axis']==axis
+            and knots[basis]+MIN_KNOT_GAP<station<knots[basis+4]-MIN_KNOT_GAP
+            and knots.count(station)<=other_hinge['original_multiplicity'])
+
+
+def shared_local_crease_record(args):
+    records=shared_local_crease_records(args)
+    return records[0] if len(records)==1 else None
+
+
 def _shared_knots(args,spans):
-    crease=shared_crease_record(args)
+    creases=shared_crease_records(args)
+    locals_=shared_local_crease_records(args)
+    if locals_:
+        creases=tuple(record['hinge'] for record in locals_)
     if FORM_BOX_AXIS_KNOTS not in args:
         return tuple(_knots(n) for n in spans)
     raw=args[FORM_BOX_AXIS_KNOTS]
@@ -115,16 +208,21 @@ def _shared_knots(args,spans):
                     or any(gap<0. or 0.<gap<MIN_KNOT_GAP for gap in gaps)
                     or any(count>3 for count in Counter(inner).values())):
                 raise ValueError('Shared extension knots must be ordered with multiplicity at most three.')
-        elif crease and crease['axis']==axis:
-            at=crease['at']
+        elif marked := {record['at'] for record in creases if record['axis']==axis}:
             distinct=tuple(dict.fromkeys(bounds))
-            if (inner.count(at)!=DEGREE or any(inner.count(value)>1 for value in inner if value!=at)
+            if (any(inner.count(at)!=DEGREE for at in marked)
+                    or any(inner.count(value)>1 for value in inner if value not in marked)
                     or any(b-a<MIN_KNOT_GAP for a,b in zip(distinct,distinct[1:]))
                     or any(gap<0. for gap in gaps)):
-                raise ValueError('A shared crease needs exactly one ordered cubic C0 knot.')
+                raise ValueError('Each shared crease needs an ordered cubic C0 knot.')
         elif any(gap<MIN_KNOT_GAP for gap in gaps):
             raise ValueError('The shared internal knots must be ordered and separated.')
         result.append((0.,)*4+inner+(1.,)*4)
+    for local in locals_:
+        old=local['carrier_knots']
+        current=result[local['carrier_axis']]
+        if any(current.count(knot)<old.count(knot) for knot in set(old)):
+            raise ValueError('The local crease carrier must preserve its recorded basis knots.')
     return tuple(result)
 
 
@@ -144,7 +242,7 @@ def _derivative_bound(offsets,knots,axis):
 def _fixed_metric(args):
     if SHARED_WEIGHTED_CAGE not in args:
         return None
-    if SHARED_EXTENDED_CAGE in args or SHARED_CREASE_CAGE in args:
+    if any(key in args for key in (SHARED_EXTENDED_CAGE, SHARED_CREASE_CAGE, SHARED_PARALLEL_CREASES, SHARED_CROSSED_CREASES, *SHARED_LOCAL_CREASE_KEYS)):
         raise ValueError('Weighted verification requires a regular shared cage without an extension or crease.')
     return validated_cage_metric(args[SHARED_WEIGHTED_CAGE],3)
 
@@ -158,7 +256,7 @@ def _derivative_envelope(offsets, knots):
 def verify_weighted_shared_cage(args):
     """Propose and independently verify one fixed metric for this draft."""
     _, _, _, knots, _, offsets = _parse_shared_box(args)
-    if SHARED_EXTENDED_CAGE in args or SHARED_CREASE_CAGE in args:
+    if any(key in args for key in (SHARED_EXTENDED_CAGE, SHARED_CREASE_CAGE, SHARED_PARALLEL_CREASES, SHARED_CROSSED_CREASES, *SHARED_LOCAL_CREASE_KEYS)):
         raise ValueError('Weighted verification requires a regular shared cage without an extension or crease.')
     result = deepcopy(args)
     result[SHARED_WEIGHTED_CAGE] = list(propose_cage_metric(_derivative_envelope(offsets,knots)))
@@ -196,7 +294,7 @@ def _review_chart(offsets,knots,points,size,origin,metric=None):
 def _parse_shared_box(args):
     if (not isinstance(args,dict) or
             not {'origin','size','spans',SHARED_VOLUME_CAGE}<=set(args)<=
-                {'origin','size','spans',SHARED_VOLUME_CAGE,FORM_BOX_AXIS_KNOTS,SHARED_EXTENDED_CAGE,SHARED_CREASE_CAGE,SHARED_WEIGHTED_CAGE}):
+                {'origin','size','spans',SHARED_VOLUME_CAGE,FORM_BOX_AXIS_KNOTS,SHARED_EXTENDED_CAGE,SHARED_CREASE_CAGE,SHARED_PARALLEL_CREASES,SHARED_CROSSED_CREASES,*SHARED_LOCAL_CREASE_KEYS,SHARED_WEIGHTED_CAGE}):
         raise ValueError('Enter a shared Form Box origin, size, spans and one 3D offset per control pole.')
     if SHARED_EXTENDED_CAGE in args and (args[SHARED_EXTENDED_CAGE] is not True or FORM_BOX_AXIS_KNOTS not in args):
         raise ValueError('Invalid extended shared cage settings.')
@@ -313,6 +411,31 @@ def native_shared_box_face(chart,side):
     if not face.is_valid or len(face.edges())!=4:
         raise ValueError('The shared Form Box face could not be constructed.')
     return face
+
+
+def native_shared_crease_edges(chart, axis, at):
+    """Witness a selected shared C0 station on the four incident native faces."""
+    if (type(axis) is not int or not 0 <= axis < 3 or type(at) not in (int, float)
+            or not MIN_KNOT_GAP < at < 1.-MIN_KNOT_GAP or chart.knots[axis].count(at) != DEGREE):
+        raise ValueError('Choose a verified native shared crease station.')
+    edges = []
+    for side, axes in enumerate(FACE_AXES):
+        if axis not in axes:
+            continue
+        dimension = axes.index(axis)
+        signed = at if FACE_AXIS_SIGNS[side][dimension] == 1 else 1.-at
+        face = native_shared_box_face(chart, side)
+        surface = BRep_Tool.Surface_s(face.wrapped)
+        native = surface.UIso(signed) if dimension == 0 else surface.VIso(signed)
+        edge = make_curve_edge(native, 0., 1.)
+        if not edge.is_valid or edge.is_closed or edge.length <= 1.e-8:
+            raise ValueError('Could not verify the four native edges of the selected crease.')
+        edges.append(edge)
+    endpoints = [(i, edge.position_at(t)) for i, edge in enumerate(edges) for t in (0., 1.)]
+    if len(edges) != 4 or any(sum(1 for j, other in endpoints if j != i and (other-point).length <= 1.e-7) != 1
+                              for i, point in endpoints):
+        raise ValueError('Could not verify the four native edges of the selected crease.')
+    return tuple(edges)
 
 
 def _basis(knots):

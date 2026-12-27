@@ -109,6 +109,7 @@ class SketchRedefinition:
     fixed_spherical_projection_points: tuple = ()
     fixed_toroidal_projection_points: tuple = ()
     fixed_bezier_projection_points: tuple = ()
+    fixed_bspline_projection_points: tuple = ()
 
 
 class SketchFrameChange:
@@ -135,6 +136,7 @@ class SketchFrameChange:
 def _stationary_point_kind(link):
     from UI.model.sketch_planar_point_projection import PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
     from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
+    from UI.model.sketch_rational_ray_recipes import RAY_RECIPE_BY_MODE
     from UI.model.sketch_round_point_recipe import ROUND_POINT_RECIPE_BY_MODE
     from UI.model.sketch_round_vertex_projection import CURVED_VERTEX_CLOSEST_MODES, curved_vertex_link_family
     from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
@@ -144,6 +146,8 @@ def _stationary_point_kind(link):
     mode = link.get('direction_mode')
     if mode in TILTED_CONE_CORNER_POINT_MODES and 'curve' in link:
         return 'conical_corner'
+    if ray := RAY_RECIPE_BY_MODE.get(mode):
+        return f'{ray.family}_projection'
     if mode in (*PLANAR_POINT_MODES, *PLANAR_POINT_VECTOR_MODES, PLANAR_VERTEX_CLOSEST):
         return 'planar_projection'
     if mode in CURVED_VERTEX_CLOSEST_MODES:
@@ -157,6 +161,7 @@ def _stationary_point_kind(link):
             cad.GeomType.SPHERE: 'spherical_projection',
             cad.GeomType.TORUS: 'toroidal_projection',
             cad.GeomType.BEZIER: 'bezier_projection',
+            cad.GeomType.BSPLINE: 'bspline_projection',
         }.get(recipe.face_kind)
     return None
 
@@ -260,6 +265,9 @@ def _witnessed_stationary_face_pair(link):
     from UI.model.exact_sphere_pair_section import (
         SPHERE_PAIR_ANCHOR, SPHERE_PAIR_SECTION, valid_sphere_pair_anchor, valid_sphere_pair_roles,
     )
+    from UI.model.exact_spherical_patch_pair_section import (
+        SPHERICAL_PATCH_PAIR_SECTION, valid_spherical_patch_pair_roles,
+    )
     from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS
     from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS
     from UI.model.tracked_generic_spherical_arcs import TRACKED_GENERIC_SPHERICAL_ARCS
@@ -271,11 +279,19 @@ def _witnessed_stationary_face_pair(link):
     if mode == SPHERE_PAIR_SECTION:
         return (valid_sphere_pair_anchor(link.get(SPHERE_PAIR_ANCHOR))
                 and valid_sphere_pair_roles(link['section_roles'], link['section_topology']))
+    if mode == SPHERICAL_PATCH_PAIR_SECTION:
+        return (valid_sphere_pair_anchor(link.get(SPHERE_PAIR_ANCHOR))
+                and valid_spherical_patch_pair_roles(link['section_roles'], link['section_topology']))
     return mode in (TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS)
 
 
 def _live_stationary_reference(link, *, allow_direct_native=False):
     from UI.model.exact_closed_conic_sketch_section import EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_CLOSED_CONIC_SKETCH_SECTION
+    from UI.model.exact_matched_conic_sketch_section import (
+        EXACT_MATCHED_CLOSED_CONIC_SKETCH_SECTION, EXACT_MATCHED_CONIC_SKETCH_SECTION,
+        EXACT_MATCHED_MIXED_CONIC_SKETCH_SECTION,
+    )
+    from UI.model.exact_open_conic_sketch_section import EXACT_OPEN_CONIC_ARC_SECTION, EXACT_OPEN_CONIC_RAIL_SECTION
     from UI.model.exact_periodic_spline_line_section import (
         EXACT_PERIODIC_SPLINE_LINE_SECTION, EXACT_PERIODIC_SPLINE_RAIL_SECTION,
     )
@@ -293,8 +309,9 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
         return {'id', 'curve', 'target_sketch', 'section_topology'} <= link.keys()
     if allow_direct_native:
         from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION
+        from UI.model.exact_spherical_patch_pair_section import SPHERICAL_PATCH_PAIR_SECTION
 
-        if mode == SPHERE_PAIR_SECTION:
+        if mode in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION):
             return _witnessed_stationary_face_pair(link)
         if _live_stationary_point(link) or _witnessed_stationary_face_pair(link):
             return True
@@ -336,6 +353,10 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
             *EXACT_STATION_EXTRUDED_MODES,
         ):
             return 'source_face' in link and 'target_face' in link
+    if allow_direct_native and mode in (
+            EXACT_OPEN_CONIC_ARC_SECTION, EXACT_OPEN_CONIC_RAIL_SECTION, EXACT_MATCHED_CONIC_SKETCH_SECTION,
+            EXACT_MATCHED_CLOSED_CONIC_SKETCH_SECTION, EXACT_MATCHED_MIXED_CONIC_SKETCH_SECTION):
+        return 'target_sketch' in link and 'section_roles' in link
     spherical = CENTRAL_SPLINE_SPHERE_SECTION_MODES if allow_direct_native else CENTRAL_SPLINE_SPHERE_MODES
     return mode in (
         *spherical, EXACT_CLOSED_CONIC_SKETCH_SECTION, EXACT_CLOSED_CONIC_RAIL_SECTION,
@@ -498,6 +519,9 @@ def _stationary_live_point_records(graph, step, sketch):
             elif kind == 'toroidal_projection':
                 restore_message = 'Restore the live toroidal-face point projection before changing the sketch plane.'
                 changed_message = 'The linked toroidal-face point no longer matches its saved world position.'
+            elif kind == 'bspline_projection':
+                restore_message = 'Restore the live B-spline-face point projection before changing the sketch plane.'
+                changed_message = 'The linked B-spline-face point no longer matches its saved world position.'
             elif kind == 'bezier_projection':
                 restore_message = 'Restore the live Bézier-face point projection before changing the sketch plane.'
                 changed_message = 'The linked Bézier-face point no longer matches its saved world position.'
@@ -1968,6 +1992,9 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                                   and link['id'] in fixed_points.values()),
                               fixed_toroidal_projection_points=tuple(link['id'] for link in original_links
                                   if _stationary_point_kind(link) == 'toroidal_projection'
+                                  and link['id'] in fixed_points.values()),
+                              fixed_bspline_projection_points=tuple(link['id'] for link in original_links
+                                  if _stationary_point_kind(link) == 'bspline_projection'
                                   and link['id'] in fixed_points.values()),
                               fixed_bezier_projection_points=tuple(link['id'] for link in original_links
                                   if _stationary_point_kind(link) == 'bezier_projection'

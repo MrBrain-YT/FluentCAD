@@ -241,7 +241,8 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     stationary += '\n' + self.translate('Live spatial reference curves stay fixed in model coordinates.')
                 surface_points = (*self.plan.fixed_planar_projection_points, *self.plan.fixed_cylindrical_projection_points,
                                   *self.plan.fixed_conical_projection_points, *self.plan.fixed_spherical_projection_points,
-                                  *self.plan.fixed_toroidal_projection_points, *self.plan.fixed_bezier_projection_points)
+                                  *self.plan.fixed_toroidal_projection_points, *self.plan.fixed_bezier_projection_points,
+                                  *self.plan.fixed_bspline_projection_points)
                 if len(self.plan.fixed_live_points) > len(surface_points):
                     stationary += '\n' + self.translate('Live conical corner points stay fixed in model coordinates.')
                 if self.plan.fixed_planar_projection_points:
@@ -254,6 +255,8 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     stationary += '\n' + self.translate('Live point projections on spherical faces stay fixed in model coordinates.')
                 if self.plan.fixed_toroidal_projection_points:
                     stationary += '\n' + self.translate('Live point projections on toroidal faces stay fixed in model coordinates.')
+                if self.plan.fixed_bspline_projection_points:
+                    stationary += '\n' + self.translate('Live point projections on B-spline faces stay fixed in model coordinates.')
                 if self.plan.fixed_bezier_projection_points:
                     stationary += '\n' + self.translate('Live point projections on Bézier faces stay fixed in model coordinates.')
                 if self.plan.fixed_detached_points:

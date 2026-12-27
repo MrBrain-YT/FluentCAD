@@ -7,9 +7,20 @@ from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.sketch_bezier_point_projection import bezier_point_domain, rectangular_bezier_point_domain
 from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
+from UI.model.sketch_rational_bezier_point_projection import (
+    rational_bezier_point_domain, rectangular_rational_bezier_point_domain,
+)
+from UI.model.sketch_rational_bspline_point_projection import (
+    rational_bspline_point_domain, rectangular_rational_bspline_point_domain,
+    opened_rational_bspline_point_domain, double_opened_rational_bspline_point_domain,
+    multi_opened_rational_bspline_point_domain, opened_rectangular_rational_bspline_point_domain,
+)
 from UI.model.sketch_round_point_recipe import (
     BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CYLINDRICAL_POINT_RECIPE, RECTANGULAR_BEZIER_POINT_RECIPE,
-    SPHERICAL_PATCH_POINT_RECIPE,
+    RATIONAL_BEZIER_POINT_RECIPE, RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE, SPHERICAL_PATCH_POINT_RECIPE,
+    RATIONAL_BSPLINE_POINT_RECIPE, RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
+    OPENED_RATIONAL_BSPLINE_POINT_RECIPE, DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
+    MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
     SPHERICAL_POINT_RECIPE, SPHERICAL_POLAR_PATCH_POINT_RECIPE, SPHERICAL_SECTOR_POINT_RECIPE,
     TOROIDAL_POINT_RECIPE, RoundPointRecipe,
 )
@@ -24,7 +35,18 @@ ROUND_VERTEX_CLOSEST_ARCHIVE = 775
 ROUND_VERTEX_FAMILY = 'round_vertex_family'
 BEZIER_VERTEX_CLOSEST = 'closest_bezier_solid_vertex'
 BEZIER_VERTEX_CLOSEST_ARCHIVE = 778
-CURVED_VERTEX_CLOSEST_MODES = (ROUND_VERTEX_CLOSEST, BEZIER_VERTEX_CLOSEST)
+RATIONAL_BEZIER_VERTEX_CLOSEST = 'closest_rational_bezier_solid_vertex'
+RATIONAL_BEZIER_VERTEX_CLOSEST_ARCHIVE = 783
+RATIONAL_BSPLINE_VERTEX_CLOSEST = 'closest_rational_bspline_solid_vertex'
+RATIONAL_BSPLINE_VERTEX_CLOSEST_ARCHIVE = 786
+OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST = 'closest_opened_rational_bspline_solid_vertex'
+OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST_ARCHIVE = 801
+OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST = 'closest_opened_rectangular_rational_bspline_solid_vertex'
+OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST_ARCHIVE = 803
+CURVED_VERTEX_CLOSEST_MODES = (
+    ROUND_VERTEX_CLOSEST, BEZIER_VERTEX_CLOSEST, RATIONAL_BEZIER_VERTEX_CLOSEST, RATIONAL_BSPLINE_VERTEX_CLOSEST,
+    OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST, OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST,
+)
 VERTEX_CLOSEST_MODES = (PLANAR_VERTEX_CLOSEST, *CURVED_VERTEX_CLOSEST_MODES)
 
 
@@ -54,6 +76,28 @@ ROUND_VERTEX_FAMILIES = MappingProxyType({
     'bezier-whole': RoundVertexFamily(BEZIER_POINT_RECIPE, bezier_point_domain, BEZIER_VERTEX_CLOSEST),
     'bezier-subtrim': RoundVertexFamily(RECTANGULAR_BEZIER_POINT_RECIPE, rectangular_bezier_point_domain,
                                        BEZIER_VERTEX_CLOSEST),
+    'rational-bezier-whole': RoundVertexFamily(
+        RATIONAL_BEZIER_POINT_RECIPE, rational_bezier_point_domain, RATIONAL_BEZIER_VERTEX_CLOSEST),
+    'rational-bezier-subtrim': RoundVertexFamily(
+        RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE, rectangular_rational_bezier_point_domain,
+        RATIONAL_BEZIER_VERTEX_CLOSEST),
+    'rational-bspline-whole': RoundVertexFamily(
+        RATIONAL_BSPLINE_POINT_RECIPE, rational_bspline_point_domain, RATIONAL_BSPLINE_VERTEX_CLOSEST),
+    'rational-bspline-subtrim': RoundVertexFamily(
+        RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, rectangular_rational_bspline_point_domain,
+        RATIONAL_BSPLINE_VERTEX_CLOSEST),
+    'rational-bspline-one-opening': RoundVertexFamily(
+        OPENED_RATIONAL_BSPLINE_POINT_RECIPE, opened_rational_bspline_point_domain,
+        OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST),
+    'rational-bspline-two-openings': RoundVertexFamily(
+        DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, double_opened_rational_bspline_point_domain,
+        OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST),
+    'rational-bspline-multiple-openings': RoundVertexFamily(
+        MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, multi_opened_rational_bspline_point_domain,
+        OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST),
+    'rational-bspline-subtrim-with-openings': RoundVertexFamily(
+        OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, opened_rectangular_rational_bspline_point_domain,
+        OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST),
 })
 
 

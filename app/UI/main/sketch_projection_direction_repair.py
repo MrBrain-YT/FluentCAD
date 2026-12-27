@@ -1,10 +1,13 @@
 """Live comparison before replacing only the direction of a lost projection."""
 from PySide6 import QtCore, QtWidgets
+import pyvista as pv
 
 from UI.main.sketch_projection_vector_source import SketchProjectionVectorSource
 from UI.model.sketch_links import restore_sketch_geometry
+from UI.model.sketch_planar_point_projection import PLANAR_GEOMETRY_VECTOR_MODES
 from UI.model.sketch_lost_projections import repair_projection_directions
 from UI.model.sketch_projection_direction import construction_projection_directions
+from UI.model.sketch_rational_ray_recipes import RATIONAL_SURFACE_RAY_MODES
 
 
 class SketchProjectionDirectionRepair(QtWidgets.QDialog):
@@ -18,8 +21,16 @@ class SketchProjectionDirectionRepair(QtWidgets.QDialog):
         self.initial = []
         self.setWindowTitle(translate('Repair Projection Direction'))
         self.setMinimumWidth(370)
-        self.source = SketchProjectionVectorSource(construction_projection_directions(graph, sketch_id),
-                                                  lambda: self.manager.history_edit_graph, translate, can_copy_xyz=False)
+        original = graph.feature_step(sketch_id).parameters['links']
+        ids = set(self.identifiers)
+        selected_modes = {link['direction_mode'] for link in original if link['id'] in ids}
+        planar_guide = not selected_modes.isdisjoint(PLANAR_GEOMETRY_VECTOR_MODES)
+        self.point_ray = planar_guide or not selected_modes.isdisjoint(RATIONAL_SURFACE_RAY_MODES)
+        choices = construction_projection_directions(graph, sketch_id)
+        if planar_guide:
+            choices = [(step, geometry) for step, axes in choices
+                       if (geometry := tuple(axis for axis in axes if isinstance(axis, tuple)))]
+        self.source = SketchProjectionVectorSource(choices,lambda: self.manager.history_edit_graph,translate,can_copy_xyz=False)
         self.source.feature.setItemText(0, translate('Choose a replacement direction'))
         self.fixed_vector = QtWidgets.QCheckBox(translate('Use the Last Working Vector'))
         self.fixed_vector.setToolTip(translate(
@@ -44,8 +55,6 @@ class SketchProjectionDirectionRepair(QtWidgets.QDialog):
         layout.addWidget(self.compare)
         layout.addWidget(self.note)
         layout.addWidget(buttons)
-        original = graph.feature_step(sketch_id).parameters['links']
-        ids = set(self.identifiers)
         plane = graph.results[sketch_id].plane
         self.previous = [restore_sketch_geometry(link['fallback'], plane, link['id'])
                          for link in original if link['id'] in ids]
@@ -77,11 +86,15 @@ class SketchProjectionDirectionRepair(QtWidgets.QDialog):
                     actor = self.manager.draw_sketch_edge(edge, '#d9914c', 3, pickable=False)
                     actor.GetProperty().SetOpacity(.66)
                     self.initial.append(actor)
+                for point in old.points:
+                    self.initial.append(self.manager._highlight_geometry(pv.PolyData([tuple(point)]),'#d9914c',size=13.))
         use_fixed = self.fixed_vector.isChecked()
         self.source.setEnabled(not use_fixed)
         reference = None if use_fixed else self.source.reference()
         if not use_fixed and reference is None:
-            self.note.setText(tr('Choose an earlier direction. The source curves and faces will stay linked.'))
+            template=('Choose an earlier direction guide. The point source and support face will stay linked.'
+                      if self.point_ray else 'Choose an earlier direction. The source curves and faces will stay linked.')
+            self.note.setText(tr(template))
         else:
             try:
                 self.candidate, repaired = repair_projection_directions(self.graph, self.sketch_id,
@@ -92,8 +105,11 @@ class SketchProjectionDirectionRepair(QtWidgets.QDialog):
                 for _, geometry in repaired:
                     self.actors.extend(self.manager.draw_sketch_edge(edge, '#48bcb4', 5, pickable=False)
                                        for _, edge in geometry.edges)
-                self.note.setText(tr('Direction ready for {count} projections. Orange: saved curves. Turquoise: rebuilt curves.').format(
-                    count=len(repaired)))
+                    for point in geometry.points:
+                        self.actors.append(self.manager._highlight_geometry(pv.PolyData([tuple(point)]),'#48bcb4',size=11.))
+                template=('Direction ready for {count} projections. Orange: saved geometry. Turquoise: rebuilt geometry.'
+                          if self.point_ray else 'Direction ready for {count} projections. Orange: saved curves. Turquoise: rebuilt curves.')
+                self.note.setText(tr(template).format(count=len(repaired)))
                 if use_fixed:
                     self.note.setText(self.note.text() + ' ' + tr('The direction will remain fixed in world coordinates.'))
                 self.apply_button.setEnabled(True)

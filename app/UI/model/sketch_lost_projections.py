@@ -14,12 +14,17 @@ from UI.model.project_to_surface import (
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import LinkedSketchGeometry, restore_sketch_geometry, validate_sketch_links
 from UI.model.sketch_round_point_recipe import ROUND_DATUM_POINT_MODES, ROUND_POINT_MODES
-from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_AXIS_VECTOR, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
+from UI.model.sketch_rational_ray_recipes import RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE
+from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS
+from UI.model.sketch_planar_point_projection import named_planar_source_point,native_datum_source_point
+from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_AXIS_VECTOR, PLANAR_GEOMETRY_VECTOR_MODES, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR, PLANAR_POINT_VECTOR_MODES
 from UI.model.sketch_planar_vertex_projection import resolve_projection_vertex
 from UI.model.sketch_round_vertex_projection import (
     CURVED_VERTEX_CLOSEST_MODES, ROUND_VERTEX_FAMILY, VERTEX_CLOSEST_MODES, validate_round_vertex_face,
 )
 from UI.model.sketch_planar_elliptic_point import PLANAR_ELLIPTIC_POINT_REGION
+from UI.model.sketch_planar_native_ray import PLANAR_NATIVE_RAY_REGION, native_planar_ray_support_matches
+from UI.model.sketch_planar_native_closest import PLANAR_NATIVE_CLOSEST_REGION
 from UI.model.sketch_toroidal_point_projection import TOROIDAL_POINT_REGION
 from UI.model.sketch_planar_round_point import PLANAR_ROUND_POINT_REGION
 from UI.model.sketch_face_relink import reviewed_face_relink_available
@@ -28,7 +33,7 @@ from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_REFERENCE,
 from UI.model.sketch_component_origin import KIND as ORIGIN_KIND, ORIGIN_PLACEMENT_REVIEW
 
 
-_EXACT_POINT_RELINK_MODES = (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES)
+_EXACT_POINT_RELINK_MODES = (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES, *RATIONAL_SURFACE_RAY_MODES)
 
 
 @dataclass(frozen=True)
@@ -60,7 +65,18 @@ _MAX_GROUP_GEOMETRY = 256
 def _allows_exact_surface_point(link):
     from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
-    return link.get('direction_mode') in (*TILTED_CONE_CORNER_POINT_MODES, *_EXACT_POINT_RELINK_MODES, *PLANAR_POINT_VECTOR_MODES)
+    return link.get('direction_mode') in (*TILTED_CONE_CORNER_POINT_MODES, *_EXACT_POINT_RELINK_MODES, *PLANAR_POINT_VECTOR_MODES,
+                                         *RATIONAL_SURFACE_RAY_MODES)
+
+
+def is_reviewed_point_ray(link):
+    return (link.get('direction_mode') in RATIONAL_SURFACE_RAY_MODES
+            or (link.get('direction_mode') in PLANAR_POINT_VECTOR_MODES and PLANAR_NATIVE_RAY_REGION in link
+                and link.get('kind') != 'vertex'))
+
+
+def _is_reviewed_point_relink(link):
+    return link.get('direction_mode') in _EXACT_POINT_RELINK_MODES or is_reviewed_point_ray(link)
 
 
 def _saved_planar_projection_point(link):
@@ -77,9 +93,44 @@ def _saved_planar_projection_point(link):
 
 def lost_planar_projection_point(graph, sketch_id, identifier):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
-    if row.direction_mode not in _EXACT_POINT_RELINK_MODES or not row.can_relink:
+    if not _is_reviewed_point_relink(params['links'][index]) or not row.can_relink:
         raise ValueError('The selected point projection is no longer available to relink.')
     return _saved_planar_projection_point(params['links'][index])
+
+
+def _live_ray_source(graph,link):
+    step=graph.feature_step(link['source_id'])
+    if step is None or step.suppressed or step.id in graph.blocked:
+        return None
+    result=graph.results.get(step.id)
+    if link['kind'] == 'vertex':
+        try:
+            return resolve_projection_vertex(link['source_vertex'], step.id, result, graph.body_names.get(step.id))
+        except (ValueError, RuntimeError):
+            return None
+    if link['kind']==DATUM_POINT_KIND:
+        return native_datum_source_point(result) if step.kind==DATUM_POINT_KIND else None
+    return named_planar_source_point(result,link.get('point_name'))
+
+
+def _lost_ray_support(graph,link):
+    target=surface_projection_target_id(link)
+    try:
+        face = resolve_projection_face(link['target_face'],graph.results.get(target),graph.body_names.get(target))
+    except (ValueError,RuntimeError):
+        return True
+    if PLANAR_NATIVE_RAY_REGION in link:
+        return not native_planar_ray_support_matches(face, link[PLANAR_NATIVE_RAY_REGION])
+    return False
+
+
+def _live_ray_guide(graph, link):
+    if reference := link.get(PROJECTION_DIRECTION_REFERENCE):
+        try:
+            resolve_projection_direction(reference, graph.results, graph.body_names)
+        except (ValueError, RuntimeError):
+            return False
+    return True
 
 
 def _vertex_repair_role(graph, link):
@@ -95,7 +146,9 @@ def _vertex_repair_role(graph, link):
             validate_round_vertex_face(link, face)
             face_live = True
         else:
-            face_live = face.geom_type == cad.GeomType.PLANE
+            region = link.get(PLANAR_NATIVE_CLOSEST_REGION)
+            face_live = face.geom_type == cad.GeomType.PLANE and (
+                region is None or native_planar_ray_support_matches(face, region))
     except (ValueError, RuntimeError):
         face_live = False
     if vertex_live == face_live:
@@ -138,7 +191,7 @@ def _named_curves(edges):
 
 
 def unresolved_projection_direction(link, results, names, issue):
-    # Point direction repair is still deliberately separate from curve repair.
+    # Keep the legacy planar construction-axis recipe unchanged.
     if link.get('direction_mode') == PLANAR_POINT_AXIS_VECTOR:
         return None
     reference = link.get(PROJECTION_DIRECTION_REFERENCE)
@@ -200,6 +253,9 @@ def lost_projections(graph, sketch_id):
                   or surface_projection and link['direction_mode'] in SECTION_GROUP_MODES
                   or surface_projection and link['direction_mode'] in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES)
                   and _saved_planar_projection_point(link) is not None
+                  or surface_projection and is_reviewed_point_ray(link)
+                  and _saved_planar_projection_point(link) is not None and _live_ray_source(graph,link) is not None
+                  and _lost_ray_support(graph,link) and _live_ray_guide(graph, link)
                   or surface_projection and link['direction_mode'] in VERTEX_CLOSEST_MODES
                   and _saved_planar_projection_point(link) is not None and _vertex_repair_role(graph, link) is not None
                   or not surface_projection and link['kind'] == 'face'
@@ -209,6 +265,10 @@ def lost_projections(graph, sketch_id):
             other = features.get(parent_ids[1])
             name += ' / ' + (other.name if other else 'Missing source')
         missing_direction = unresolved_projection_direction(link, graph.results, graph.body_names, issues[identifier]) if surface_projection else None
+        if (missing_direction is not None
+                and (is_reviewed_point_ray(link) or link.get('direction_mode') in PLANAR_GEOMETRY_VECTOR_MODES)
+                and (_lost_ray_support(graph,link) or _live_ray_source(graph,link) is None)):
+            missing_direction = None
         rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink and missing_direction is None,
                                    identifier not in bound_origins and
                                    _can_freeze(fallback, linked_edges, surface_projection=surface_projection,
@@ -308,7 +368,8 @@ def _review_replacement(row, original, replacement, geometry, sketch):
         if any(replacement.get(key) != original.get(key) for key in fields):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
         if any(replacement.get(field) != original.get(field)
-               for field in (PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION)):
+               for field in (PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION,
+                             PLANAR_NATIVE_RAY_REGION, PLANAR_NATIVE_CLOSEST_REGION)):
             raise ValueError('Relink must keep the original planar point boundary type.')
         if replacement.get(ROUND_VERTEX_FAMILY) != original.get(ROUND_VERTEX_FAMILY):
             raise ValueError('Relink must keep the original round vertex face family.')
@@ -319,6 +380,10 @@ def _review_replacement(row, original, replacement, geometry, sketch):
         if replacement.get(SPHERE_PAIR_ANCHOR) != original.get(SPHERE_PAIR_ANCHOR):
             raise ValueError('Relink must retain the saved spherical pair anchor and latitude branches.')
         if replacement.get('section_roles') != original.get('section_roles'):
+            from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
+
+            if original.get('direction_mode') == TRACKED_TWO_SKETCH_SECTION:
+                raise ValueError('The replacement must retain the same authored sketch boundaries.')
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
         if replacement.get('section_corner_roles') != original.get('section_corner_roles'):
             raise ValueError('Relink must keep the original closest-point corner plateaus.')
@@ -374,8 +439,15 @@ def _review_point_replacement(graph, params, index, replacement, geometry):
                 raise ValueError('Relink only the lost vertex and retain the original target face.')
         else:
             raise ValueError('Choose a projection with exactly one lost vertex or face reference.')
+    elif is_reviewed_point_ray(replacement):
+        old = params['links'][index]
+        if any(replacement.get(key)!=old.get(key) for key in ('source_id','point_name',RATIONAL_BSPLINE_RAY_OPENINGS)):
+            raise ValueError('Relink only the support and keep the original ray source and trim family.')
+        if _live_ray_source(graph,old) is None:
+            raise ValueError('The original point source for this ray is unavailable.')
     exact = rebuild_surface_projection(replacement, graph.results.get(parent), graph.results.get(support),
-                                       graph.body_names.get(support), source_names=graph.body_names.get(parent))
+                                       graph.body_names.get(support), source_names=graph.body_names.get(parent),
+                                       direction_results=graph.results,direction_body_names=graph.body_names)
     try:
         error = dist(exact.points[0], geometry.points[0])
     except (TypeError, ValueError):
@@ -393,11 +465,30 @@ def _require_locked_section_source(graph, original, replacement):
         raise ValueError('Keep the original live face of the spherical section.')
 
 
+def reviewed_ray_support_replacement(graph,sketch_id,identifier,support_id,face_index):
+    from UI.model.project_to_surface import _pin_projection_face
+
+    row,params,index=_current_lost_projection(graph,sketch_id,identifier)
+    if not is_reviewed_point_ray(params['links'][index]) or not row.can_relink:
+        raise ValueError('The selected directed point projection cannot relink its support.')
+    link={key:deepcopy(value) for key,value in params['links'][index].items() if key!='fallback'}
+    positions = {step.id: i for i, step in enumerate(graph.features)}
+    if positions.get(support_id, positions[sketch_id]) >= positions[sketch_id]:
+        raise ValueError('Choose a replacement support created before the receiving sketch.')
+    support=graph.results.get(support_id)
+    names=graph.body_names.get(support_id)
+    link['target_face']=_pin_projection_face(support_id,support,names,face_index)
+    geometry=rebuild_surface_projection(link,graph.results.get(link['source_id']),support,names,
+                                        direction_results=graph.results,direction_body_names=graph.body_names)
+    check_lost_relink_pick(graph,sketch_id,identifier,link,geometry)
+    return link,geometry
+
+
 def check_lost_relink_pick(graph, sketch_id, identifier, replacement, geometry):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
     _review_replacement(row, params['links'][index], replacement, geometry, graph.results[sketch_id])
     _require_locked_section_source(graph, params['links'][index], replacement)
-    if row.direction_mode in _EXACT_POINT_RELINK_MODES:
+    if _is_reviewed_point_relink(params['links'][index]):
         _review_point_replacement(graph, params, index, replacement, geometry)
 
 
@@ -408,7 +499,7 @@ def relink_lost_projections(graph, sketch_id, picks):
         raise ValueError('Relink at most 12 projections at a time.')
     identifiers = tuple(identifier for identifier, _, _ in picks)
     matches, params = _current_lost_projections(graph, sketch_id, identifiers)
-    if len(matches) > 1 and any(row.direction_mode in _EXACT_POINT_RELINK_MODES for row, _ in matches):
+    if len(matches) > 1 and any(_is_reviewed_point_relink(params['links'][index]) for _, index in matches):
         raise ValueError('Relink named surface points one at a time.')
     planned = {identifier: (replacement, geometry) for identifier, replacement, geometry in picks}
     sketch = graph.results[sketch_id]
@@ -418,7 +509,7 @@ def relink_lost_projections(graph, sketch_id, picks):
         replacement, geometry = planned[row.identifier]
         boundaries.extend(_review_replacement(row, original, replacement, geometry, sketch))
         _require_locked_section_source(graph, original, replacement)
-        if row.direction_mode in _EXACT_POINT_RELINK_MODES:
+        if _is_reviewed_point_relink(original):
             _review_point_replacement(graph, params, index, replacement, geometry)
         params['links'][index] = {**deepcopy(replacement), 'fallback': original['fallback']}
 
@@ -439,7 +530,7 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
 
 
 def repair_projection_directions(graph, sketch_id, identifiers, reference):
-    """Keep the source curve and support face; repair only the lost vector witness."""
+    """Keep the source geometry and support face; repair only the lost vector witness."""
     from UI.model.project_to_surface import rebuild_surface_projection
 
     matches, params = _current_lost_projections(graph, sketch_id, identifiers)
@@ -461,6 +552,11 @@ def repair_projection_directions(graph, sketch_id, identifiers, reference):
             # The last validated vector has always been stored in the record.
             # The explicit fixed-vector option removes only its lost witness.
             replaced.pop(PROJECTION_DIRECTION_REFERENCE)
+            if ray:=RAY_RECIPE_BY_MODE.get(original['direction_mode']):
+                mode=original['direction_mode']
+                replaced['direction_mode']=ray.mode(trimmed=ray.is_trimmed(mode),named=ray.is_named(mode),axis=False)
+            elif original['direction_mode'] in PLANAR_GEOMETRY_VECTOR_MODES:
+                replaced['direction_mode'] = PLANAR_POINT_VECTOR
         else:
             replaced[PROJECTION_DIRECTION_REFERENCE] = deepcopy(reference)
             replaced['vector'] = list(vector)

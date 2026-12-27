@@ -11,7 +11,8 @@ from UI.model.form_box import FORM_BOX_AXIS_KNOTS,FACE_AXES,FACE_AXIS_SIGNS
 from UI.model.form_plane import DEGREE,MAX_SPANS,MIN_KNOT_GAP,_greville,_knots
 from UI.model.form_shared_box import (
     SHARED_VOLUME_CAGE,SHARED_EXTENDED_CAGE,shared_box_chart,shared_box_volume,insert_shared_volume_knot,_face_knots,
-    shared_box_edge_loop,shared_box_selection,shared_face_indices,SHARED_CREASE_CAGE,shared_crease_record,
+    shared_box_edge_loop,shared_box_selection,shared_face_indices,SHARED_CREASE_CAGE,SHARED_PARALLEL_CREASES,
+    SHARED_CROSSED_CREASES, SHARED_LOCAL_CREASE_KEYS,shared_crease_records,
 )
 
 
@@ -195,10 +196,22 @@ def shared_loop_crease_location(chart, side, row, col, mode):
     return axis,value
 
 
+def _save_shared_crease_records(args, records):
+    result = {key:value for key,value in args.items()
+              if key not in (SHARED_CREASE_CAGE, SHARED_PARALLEL_CREASES, SHARED_CROSSED_CREASES)}
+    if len(records) == 1:
+        result[SHARED_CREASE_CAGE] = dict(records[0])
+    elif len(records) == 2:
+        marker = SHARED_PARALLEL_CREASES if records[0]['axis'] == records[1]['axis'] else SHARED_CROSSED_CREASES
+        result[marker] = [dict(record) for record in sorted(records,key=lambda record:(record['axis'],record['at']))]
+    return result
+
+
 def crease_shared_loop(args,side,row,col,mode,strength):
-    """Create one sharp closed section on the four intersecting native faces."""
-    if SHARED_CREASE_CAGE in args or SHARED_EXTENDED_CAGE in args:
-        raise ValueError('Crease currently requires an unextended cage with no existing crease.')
+    """Create a sharp closed section on the four intersecting native faces."""
+    records = shared_crease_records(args)
+    if len(records) >= 2 or any(key in args for key in (SHARED_EXTENDED_CAGE, *SHARED_LOCAL_CREASE_KEYS)):
+        raise ValueError('A shared Form Box can have at most two creases and no extension.')
     if type(strength) not in (int,float) or not math.isfinite(strength) or not .001<=abs(strength)<=.35:
         raise ValueError('Enter a nonzero signed crease strength up to 35%.')
     chart=shared_box_chart(args)
@@ -211,15 +224,20 @@ def crease_shared_loop(args,side,row,col,mode,strength):
     knots=list(chart.knots)
     knots[axis]=tuple(map(float,spline.t))
     points=np.moveaxis(spline.c,0,transverse)
-    result={**args,SHARED_CREASE_CAGE:{
-        'axis':axis,'at':at,'strength':float(strength),'original_multiplicity':multiplicity,
-    }}
+    record = {'axis':axis,'at':at,'strength':float(strength),'original_multiplicity':multiplicity}
+    result = _save_shared_crease_records(args, (*records, record))
     return _with_net(result,knots,points+_crease_hinge(knots,axis,at,strength))
 
 
 def shared_crease_anchor(original, amended, side, row, col, mode):
     """Keep the original directional edge and select the native C0 station."""
-    record=amended[SHARED_CREASE_CAGE]
+    added = [record for record in shared_crease_records(amended) if record not in shared_crease_records(original)]
+    if len(added) != 1:
+        raise ValueError('Cannot identify the newly creased cage loop.')
+    return shared_crease_anchor_for_record(original,amended,side,row,col,mode,added[0])
+
+
+def shared_crease_anchor_for_record(original,amended,side,row,col,mode,record):
     before,after=shared_box_chart(original),shared_box_chart(amended)
     axis,at=record['axis'],record['at']
     stations=_greville(after.knots[axis])
@@ -234,11 +252,18 @@ def shared_crease_anchor(original, amended, side, row, col, mode):
     return anchor
 
 
-def uncrease_shared_loop(args):
-    """Remove only the recorded hinge and prove the remaining spline is smooth."""
-    record=shared_crease_record(args)
-    if record is None:
+def uncrease_shared_loop(args, *, axis=None, at=None):
+    """Remove one recorded hinge and prove the remaining spline is exact."""
+    records = shared_crease_records(args)
+    if not records:
         raise ValueError('This Form Box has no shared crease to remove.')
+    if axis is None and at is None and len(records) == 1:
+        record, = records
+    else:
+        choices = [record for record in records if record['axis'] == axis and record['at'] == at]
+        if len(choices) != 1:
+            raise ValueError('Select one recorded crease loop to remove.')
+        record = choices[0]
     chart=shared_box_chart(args)
     axis,at=record['axis'],record['at']
     transverse=2-axis
@@ -263,7 +288,7 @@ def uncrease_shared_loop(args):
     points=np.moveaxis(restored.reshape((controls,*rows.shape[1:])),0,transverse)
     knots=list(chart.knots)
     knots[axis]=reduced
-    params={key:value for key,value in args.items() if key!=SHARED_CREASE_CAGE}
+    params=_save_shared_crease_records(args, tuple(other for other in records if other != record))
     result=_with_net(params,knots,points)
     amended=shared_box_chart(result)
     if not math.isclose(shared_box_volume(replace(chart,points=retained)),shared_box_volume(amended),
@@ -278,9 +303,10 @@ def uncreased_loop_anchor(original, amended, side, row, col, mode):
     """Rebind the active crease selection to its closest remaining interior row."""
     if mode not in ('u_loop','v_loop'):
         return None
-    record=shared_crease_record(original)
-    if record is None:
+    removed = [record for record in shared_crease_records(original) if record not in shared_crease_records(amended)]
+    if len(removed) != 1:
         return None
+    record = removed[0]
     before,after=shared_box_chart(original),shared_box_chart(amended)
     try:
         ring=shared_box_edge_loop(before,side,row,col,mode)
@@ -450,7 +476,7 @@ def extend_shared_box_face(args,side,distance):
     boundary control-row derivative. The explicit multiplicity-three join
     permits exact concatenation; the physical first derivatives match.
     """
-    if SHARED_CREASE_CAGE in args:
+    if shared_crease_records(args) or any(k in args for k in SHARED_LOCAL_CREASE_KEYS):
         raise ValueError('Extending a cage with a shared crease is not supported.')
     chart=shared_box_chart(args)
     if type(side) is not int or not 0<=side<6:

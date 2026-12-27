@@ -13252,6 +13252,9 @@ class LayoutManager:
         from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
         from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
         from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION
+        from UI.model.exact_spherical_patch_pair_section import (
+            SPHERICAL_PATCH_PAIR_SECTION, is_exact_spherical_pair_patch,
+        )
         from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
         from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
         from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
@@ -13272,6 +13275,7 @@ class LayoutManager:
 
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
+        from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
         from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES
         from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 
@@ -13304,10 +13308,11 @@ class LayoutManager:
                 from UI.model.sketch_planar_point_projection import PLANAR_POINT_MODES
 
                 from UI.model.sketch_round_vertex_projection import VERTEX_CLOSEST_MODES
+                from UI.model.sketch_lost_projections import is_reviewed_point_ray
 
                 if original_mode in VERTEX_CLOSEST_MODES:
                     return self.show_point_surface_projection(tr, repair_id=repair_id, vertex=True)
-                if original_mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES):
+                if original_mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES) or is_reviewed_point_ray(original):
                     return self.show_point_surface_projection(tr, repair_id=repair_id)
                 intersection = original_mode in INTERSECTION_MODES
                 sketch_pair = original_mode in SKETCH_PAIR_MODES
@@ -13322,7 +13327,7 @@ class LayoutManager:
                         else 'CONE' if original_mode in TILTED_ELLIPSE_CONE_MODES or original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
                 types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, TRACKED_GENERIC_CYLINDER_RAILS, *CROSS_CYLINDER_MODES) else
-                         ('SPHERE',) if original_mode == SPHERE_PAIR_SECTION else
+                         ('SPHERE',) if original_mode in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION) else
                          ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
                          ('CONE', 'PLANE') if original_mode in (OPEN_CONE_SECTION, CONE_PLANE_ELLIPSE_SECTION) else
                          ('TORUS', 'PLANE') if original_mode in (*INCLINED_TORUS_MODES, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else
@@ -13444,7 +13449,7 @@ class LayoutManager:
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
                 exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = normalized_spherical_seams = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
-                exact_sphere_pair = None
+                exact_sphere_pair = exact_spherical_patch_pair = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -13565,6 +13570,13 @@ class LayoutManager:
                     exact_sphere_pair.setObjectName('sketchFacePairExactSpherePair')
                     exact_sphere_pair.setToolTip(tr('Keep the native circle or arcs inside both spherical faces.'))
                     panel.form.addRow(exact_sphere_pair)
+                    if any(is_exact_spherical_pair_patch(face)
+                           for key in (source_id, target_id) for face in projection_support_faces(graph.results[key])):
+                        exact_spherical_patch_pair = QtWidgets.QCheckBox(tr('Exact intersection of trimmed spherical faces'))
+                        exact_spherical_patch_pair.setObjectName('sketchFacePairExactSphericalPatchPair')
+                        exact_spherical_patch_pair.setToolTip(
+                            tr('Keep native arcs within both spherical faces, including meridian and latitude trims.'))
+                        panel.form.addRow(exact_spherical_patch_pair)
 
                 if (original is None and (('SPHERE' in first_types and 'PLANE' in second_types)
                         or ('PLANE' in first_types and 'SPHERE' in second_types))):
@@ -13596,7 +13608,7 @@ class LayoutManager:
                     exact_cylinder_plane.setToolTip(tr('Keep one native ellipse or elliptical arc within the two face trims.'))
                     panel.form.addRow(exact_cylinder_plane)
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair)
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13615,6 +13627,9 @@ class LayoutManager:
                     item.toggled.connect(sync_round_choices)
 
                 def settings():
+                    if (original_mode == SPHERICAL_PATCH_PAIR_SECTION
+                            or exact_spherical_patch_pair is not None and exact_spherical_patch_pair.isChecked()):
+                        return SPHERICAL_PATCH_PAIR_SECTION, None
                     if original_mode == SPHERE_PAIR_SECTION or exact_sphere_pair is not None and exact_sphere_pair.isChecked():
                         return SPHERE_PAIR_SECTION, None
                     if original_mode == CYLINDER_RAIL_SECTION or exact_rails is not None and exact_rails.isChecked():
@@ -13707,13 +13722,32 @@ class LayoutManager:
                     panel.form.addRow(exact)
                     exact.toggled.connect(lambda active: all_segments.setEnabled(not active))
                     exact.toggled.connect(panel.refresh)
+                    tracked = QtWidgets.QCheckBox(tr('Track authored sketch boundaries'))
+                    tracked.setObjectName('sketchIntersectionTrackSketchBoundaries')
+                    tracked.setToolTip(tr('Keep each fitted branch tied to two identifiable source endpoints. This is not an exact analytic section.'))
+                    tracked.setEnabled(False)
+                    panel.form.addRow(tracked)
+
+                    def update_tracking():
+                        tracked.setEnabled(all_segments.isChecked() and not exact.isChecked())
+
+                    all_segments.toggled.connect(update_tracking)
+                    exact.toggled.connect(update_tracking)
+                    tracked.toggled.connect(panel.refresh)
+                elif original_mode == TRACKED_TWO_SKETCH_SECTION:
+                    panel.form.addRow(QtWidgets.QLabel(tr('The replacement must retain the same authored sketch boundaries.')))
 
                 def settings():
                     if original is None:
-                        return ('intersection_exact_affine_sketch' if exact.isChecked() else
-                                'intersection_group' if all_segments.isChecked() else 'intersection_sketches'), None
+                        if exact.isChecked():
+                            return 'intersection_exact_affine_sketch', None
+                        if all_segments.isChecked():
+                            return ('intersection_tracked_sketch' if tracked.isChecked() else 'intersection_group'), None
+                        return 'intersection_sketches', None
                     if original_mode in EXACT_SKETCH_PAIR_MODES:
                         return 'intersection_exact_affine_sketch', None
+                    if original_mode == TRACKED_TWO_SKETCH_SECTION:
+                        return 'intersection_tracked_sketch', None
                     return 'intersection_group' if original_mode in SECTION_GROUP_MODES else 'intersection_sketches', None
             elif original:
                 fixed_mode = ('intersection_exact_spline' if original_mode in EXACT_SPLINE_SECTION_MODES
@@ -13884,6 +13918,17 @@ class LayoutManager:
             if pair_review is not None:
                 pair_review.attach(manager.sketch_modifier)
             review.attach(manager.sketch_modifier)
+            if face_pair and (original_mode == SPHERICAL_PATCH_PAIR_SECTION or exact_spherical_patch_pair is not None):
+                session = manager.sketch_modifier
+
+                def sync_spherical_patch_review(rows):
+                    review.set_rows(rows)
+                    patch_mode = settings()[0] == SPHERICAL_PATCH_PAIR_SECTION
+                    panel.apply_button.setEnabled(not patch_mode or bool(rows and session.face is not None))
+
+                session.set_review_callback(sync_spherical_patch_review)
+                if exact_spherical_patch_pair is not None:
+                    exact_spherical_patch_pair.toggled.connect(lambda _on: sync_spherical_patch_review(session.review_rows))
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))
             return False

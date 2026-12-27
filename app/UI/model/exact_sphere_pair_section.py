@@ -98,11 +98,11 @@ def _events(rim, tolerance):
             _Crossing((phase+opening) % math.tau, f'{rim.label}-falling'))
 
 
-def _spans(rims, radius, tolerance):
-    events = sorted((event for rim in rims for event in _events(rim, tolerance)),
-                    key=lambda event: event.station)
+def _event_windows(events, radius, tolerance, contains):
+    """Partition the closed circle at verified cut stations before classifying."""
+    events = sorted(events, key=lambda event: event.station)
     if not events:
-        return ((0., math.tau, None, None),) if all(rim.includes(0.) for rim in rims) else ()
+        return ((0., math.tau, None, None),) if contains(0.) else ()
     first = events[0]
     wrap = _Crossing(first.station+math.tau, first.role)
     windows = []
@@ -110,9 +110,14 @@ def _spans(rims, radius, tolerance):
         span = right.station-left.station
         if span <= max(_PHASE_TOL, 4.*tolerance/radius):
             raise ValueError(_BOUNDARY)
-        if all(rim.includes(left.station + .5*span) for rim in rims):
+        if contains(left.station + .5*span):
             windows.append((left.station, right.station, left.role, right.role))
     return tuple(windows)
+
+
+def _spans(rims, radius, tolerance):
+    return _event_windows((event for rim in rims for event in _events(rim, tolerance)),
+                          radius, tolerance, lambda station: all(rim.includes(station) for rim in rims))
 
 
 def _verified_arc(frame, radius, faces, rims, window, tolerance):

@@ -4796,6 +4796,12 @@ _RU = {
     'Detached 3D points stay at their current world positions.':
         'Независимые 3D-точки останутся в прежних координатах модели.',
     'Restore the original directed section before changing the sketch plane.': 'Восстановите исходные ветви пересечения и их направления перед сменой плоскости эскиза.',
+    'Restore the live B-spline-face point projection before changing the sketch plane.':
+        'Восстановите связь проекции точки на грань B-сплайна перед сменой плоскости эскиза.',
+    'The linked B-spline-face point no longer matches its saved world position.':
+        'Связанная точка на грани B-сплайна больше не совпадает с сохранённым положением в координатах модели.',
+    'Live point projections on B-spline faces stay fixed in model coordinates.':
+        'Связанные проекции точек на грани B-сплайна остаются на своих местах в модели.',
     'Restore the live Bézier-face point projection before changing the sketch plane.': 'Восстановите связь проекции точки на грань Безье перед сменой плоскости эскиза.',
     'The linked Bézier-face point no longer matches its saved world position.': 'Связанная точка на грани Безье больше не совпадает с сохранённым положением в координатах модели.',
     'Live point projections on Bézier faces stay fixed in model coordinates.': 'Связанные проекции точек на гранях Безье останутся в координатах модели.',
@@ -5404,6 +5410,231 @@ _RU = {
     'Outer torus arc, sector {sector}': 'Наружная дуга тора, сектор {sector}',
     'Relink must preserve the split torus section sectors.': 'При восстановлении связи должны сохраниться секторы раздельного сечения тора.',
     'A torus arc midpoint has an ambiguous angular sector.': 'Середина дуги тора не имеет однозначного углового сектора.',
+    'Exact intersection of trimmed spherical faces': 'Точное пересечение обрезанных сферических граней',
+    'Keep native arcs within both spherical faces, including meridian and latitude trims.': 'Сохраняет точные дуги в пределах обеих сферических граней с учётом меридианов и широтных границ.',
+    'Trimmed spherical intersection arc {index}: {start} → {end}': 'Дуга пересечения обрезанных сфер {index}: {start} → {end}',
+    'Start meridian of first sphere': 'начальный меридиан первой сферы',
+    'End meridian of first sphere': 'конечный меридиан первой сферы',
+    'Start meridian of second sphere': 'начальный меридиан второй сферы',
+    'End meridian of second sphere': 'конечный меридиан второй сферы',
+    'Choose at least one spherical patch with verified native boundaries.': 'Выберите хотя бы одну обрезанную сферическую грань с проверяемыми точными границами.',
+    'Choose a full positive-weight Bézier face with four native parameter boundaries.': 'Выберите целую рациональную грань Безье с положительными весами и четырьмя точными границами.',
+    'Choose a proper positive-weight Bézier subtrim with four native parameter boundaries.': 'Выберите прямоугольную обрезку рациональной грани Безье с положительными весами.',
+    'Could not certify a unique nearest point on the selected weighted Bézier face.': 'Не удалось подтвердить единственную ближайшую точку на выбранной рациональной грани Безье.',
+    'Could not verify the closest point on the native weighted Bézier face.': 'Не удалось проверить ближайшую точку на точной рациональной грани Безье.',
+    'Closest Vertex requires a stable solid vertex and a stable weighted B-spline face.':
+        'Нужны однозначно определяемые вершина тела и рациональная грань B-сплайна.',
+    'Closest Vertex requires a stable solid vertex and a stable weighted Bézier face.': 'Нужны однозначно определяемые вершина тела и рациональная грань Безье.',
+    'Closest Point requires a point source and a stable weighted Bézier face.': 'Нужна исходная точка и однозначно определяемая рациональная грань Безье.',
+    'Closest Point requires a point source and a stable trimmed weighted Bézier face.': 'Нужна исходная точка и однозначно определяемая обрезанная рациональная грань Безье.',
+    'Track authored sketch boundaries': 'Отслеживать исходные границы эскизов',
+    'Keep each fitted branch tied to two identifiable source endpoints. This is not an exact analytic section.':
+        'Сохранять привязку каждой приближённой ветви к двум исходным концам. Это не точное аналитическое сечение.',
+    'The replacement must retain the same authored sketch boundaries.':
+        'Перепривязка должна сохранить исходные границы эскизов.',
+    'Tracked sketch intersections need distinct ordered authored boundary pairs.':
+        'Для отслеживания нужны однозначные пары исходных границ эскизов.',
+    'The intersection changed its authored boundary pairs.': 'Изменились исходные пары границ пересечения.',
+    'A section endpoint does not have one unique authored sketch boundary.':
+        'Конец ветви нельзя однозначно отнести к одной исходной границе эскиза.',
+    'Two section branches have the same authored boundary pair.':
+        'У двух ветвей пересечения одна и та же пара исходных границ.',
+    'The mixed conic pair needs two ordered branches of the original open trim.':
+        'Пересечению открытой и замкнутой кривых нужны две упорядоченные ветви в границах исходной дуги.',
+    'The open trim reaches a turning point of the shared conic station law.':
+        'Участок открытой дуги доходит до точки разворота их общей проекции.',
+    'The finite mixed conic branches are not distinguishable.':
+        'Не удалось однозначно различить две ветви пересечения в пределах дуги.',
+    'The complete conic pair needs two ordered periodic branch identities.':
+        'Пересечению двух замкнутых кривых нужны две однозначные замкнутые ветви.',
+    'The complete matched conics do not have two transverse branch identities.':
+        'Не удалось подтвердить две поперечные ветви пересечения замкнутых кривых.',
+    'The complete matched conic lost its positive station seam.':
+        'Замкнутая ветвь не сохранила точку шва на максимуме общей проекции.',
+    'The matched open conics need ordered analytic branch identities.':
+        'Пересечению двух открытых дуг нужны однозначные аналитические ветви в исходном порядке.',
+    'The two arc supports do not share one native conic station center and amplitude.':
+        'Проекции двух дуг на общую ось должны иметь одинаковый центр и размах.',
+    'The matched conic section reaches a shared station turning point.':
+        'Пересечение доходит до точки разворота общей проекции дуг.',
+    'The matched conics touch at a trim endpoint without a stable branch.':
+        'Дуги касаются у границы обрезки, но не образуют устойчивой ветви.',
+    'The open conic arc section needs ordered finite analytic branch boundaries.':
+        'Пересечению открытой дуги нужны однозначные границы ветвей в исходном порядке.',
+    'An open conic section endpoint has ambiguous source or straight-boundary ownership.':
+        'Конец ветви нельзя однозначно отнести к дуге или к границе прямой поверхности.',
+    'The open conic cannot distinguish its directed branch boundaries.':
+        'Не удалось различить границы направленных ветвей открытой дуги.',
+    'The open conic section needs ordered straight rail identities.':
+        'Пересечению открытой дуги нужны однозначные прямые ветви в исходном порядке.',
+    'The open conic changed its ordered crossings.':
+        'Изменились исходные ветви пересечения открытой дуги.',
+    'A conic crossing touches an authored arc endpoint.':
+        'Пересечение совпадает с концом исходной дуги.',
+    'The straight curtain has no certified transverse crossing of the open conic.':
+        'Не удалось подтвердить поперечное пересечение прямой поверхности с открытой дугой.',
+    'The finite open conic must contain one or two transverse crossings.':
+        'На исходной открытой дуге должно быть одно или два поперечных пересечения.',
+    'Weighted B-spline face with two openings {number}': 'Рациональная грань B-сплайна с двумя отверстиями {number}',
+    'Weighted B-spline face with three or four openings {number}': 'Рациональная грань B-сплайна с тремя или четырьмя отверстиями {number}',
+    'Point along construction direction on torus: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка на торе по направлению построения: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'The forward ray misses the retained toroidal face.': 'Луч не пересекает сохранённую часть тора.',
+    'Could not isolate simple toroidal ray roots away from grazing contacts.':
+        'Не удалось отделить пересечения луча с тором от касательных контактов.',
+    'Could not verify the ray root on the original toroidal face.':
+        'Не удалось подтвердить пересечение луча на исходной грани тора.',
+    'The directed torus projection no longer matches the reviewed trim family.':
+        'Направленная проекция не соответствует проверенной обрезке тора.',
+    'Choose a stable toroidal face and the reviewed point source for Along Vector.':
+        'Для проекции вдоль вектора выберите устойчивую грань тора и проверенную исходную точку.',
+    'Point along construction direction on an axial face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка на грани цилиндра или конуса по направлению построения: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Keep the original source point and projection direction. Choose only a replacement face.':
+        'Исходная точка и направление сохраняются. Выберите только замену грани.',
+    'Relink only the support and keep the original ray source and trim family.':
+        'Замените только опорную грань, сохранив исходную точку и тип обрезки.',
+    'The original point source for this ray is unavailable.': 'Исходная точка этого луча недоступна.',
+    'The selected directed point projection cannot relink its support.': 'Не удалось заменить опору выбранной направленной проекции.',
+    'Choose an earlier direction guide. The point source and support face will stay linked.':
+        'Выберите более раннюю направляющую. Связи с исходной точкой и опорной гранью сохранятся.',
+    'Along Model Geometry': 'По геометрии модели',
+    'Choose a direction guide.': 'Выберите направляющую для проекции.',
+    'Choose a direction guide': 'Выберите направляющую',
+    'Model geometry must be separate from the projected point and target face.':
+        'Выберите направляющую, не совпадающую с исходной точкой или опорной гранью.',
+    'Trimmed planar face {number}': 'Обрезанная плоская грань {number}',
+    'Closest point on trimmed planar face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на обрезанной плоской грани: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'The native planar trim has a spline outside the reviewed degree, pole or weight limits.':
+        'Сплайн контура выходит за допустимые пределы степени, числа опорных точек или весов.',
+    'The native trimmed planar face has more than one nearest point.':
+        'У обрезанной плоской грани несколько равноудалённых ближайших точек.',
+    'Closest Point needs a planar region bounded by lines, circular arcs or elliptical arcs.':
+        'Для ближайшей точки нужны плоские границы из отрезков, дуг окружностей или эллипсов.',
+    'Could not verify the nearest point on the exact trimmed planar face.':
+        'Не удалось проверить ближайшую точку на точной обрезанной грани.',
+    'Directed point on trimmed planar face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Проекция по направлению на обрезанную плоскую грань: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'The forward projection ray misses the material of the native trimmed planar face.':
+        'Луч проходит мимо материала обрезанной плоской грани.',
+    'The projected planar face changed its reviewed native trim topology.':
+        'Изменились контуры обрезки опорной плоской грани.',
+    'Choose one valid finite planar face with supported native boundary curves and at most four openings.':
+        'Выберите ограниченную плоскую грань с поддерживаемыми контурами и не более чем четырьмя отверстиями.',
+    'Point along model geometry: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка по геометрии модели: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Direction ready for {count} projections. Orange: saved geometry. Turquoise: rebuilt geometry.':
+        'Направление проверено для проекций: {count}. Оранжевым показана сохранённая геометрия, бирюзовым — пересчитанная.',
+    'The forward ray misses the retained axial surface face.':
+        'Луч не пересекает сохранённую часть боковой грани цилиндра или конуса.',
+    'The axial ray target no longer has the reviewed periodic or sector trim.':
+        'Опорная грань больше не соответствует проверенной полной или секторной обрезке.',
+    'A ray parallel to the cylinder axis has no stable isolated wall intersection.':
+        'Луч вдоль оси цилиндра не даёт устойчивого одиночного пересечения боковой грани.',
+    'A tangent or near-tangent cylinder ray is not a stable forward intersection.':
+        'Касательный или почти касательный луч не даёт устойчивого пересечения цилиндра.',
+    'A ray parallel or nearly parallel to a conical generator is not certified.':
+        'Луч вдоль образующей конуса или почти параллельный ей не поддерживается.',
+    'A tangent or near-tangent cone ray is not a stable forward intersection.':
+        'Касательный или почти касательный луч не даёт устойчивого пересечения конуса.',
+    'Could not verify the ray root on the original axial surface face.':
+        'Не удалось проверить пересечение на исходной боковой грани.',
+    'The ray root does not satisfy the original analytic side.':
+        'Точка пересечения не лежит на исходной аналитической грани.',
+    'Choose a stable cylindrical face and the reviewed point source for Along Vector.':
+        'Для проекции вдоль вектора выберите устойчивую цилиндрическую грань и проверенную исходную точку.',
+    'Choose a stable conical face and the reviewed point source for Along Vector.':
+        'Для проекции вдоль вектора выберите устойчивую коническую грань и проверенную исходную точку.',
+    'Point along construction direction on sphere: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка на сфере по направлению построения: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'The forward ray misses the retained spherical face.': 'Луч не пересекает сохранённую часть сферической грани.',
+    'A tangent or numerically near-tangent spherical ray is not a stable forward intersection.':
+        'Касательный или почти касательный луч не даёт устойчивого пересечения со сферой.',
+    'Could not verify the forward intersection on the native spherical face.':
+        'Не удалось проверить пересечение луча с исходной сферической гранью.',
+    'Choose a stable spherical face and the reviewed point source for Along Vector.':
+        'Для проекции вдоль вектора выберите устойчивую сферическую грань и проверенную исходную точку.',
+    'Point along construction direction on Bézier: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка на грани Безье по направлению построения: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Could not certify a single forward intersection for this weighted Bézier direction.':
+        'Не удалось подтвердить единственное пересечение луча с рациональной гранью Безье.',
+    'The forward ray has no verified hit on the retained Bézier face.':
+        'Луч не пересекает сохранённую часть грани Безье.',
+    'Could not verify the forward intersection on the original weighted Bézier face.':
+        'Не удалось проверить пересечение луча с исходной рациональной гранью Безье.',
+    'Choose a stable weighted Bézier face and the reviewed point source for Along Vector.':
+        'Для проекции вдоль вектора выберите устойчивую рациональную грань Безье и проверенную исходную точку.',
+    'Point along construction direction on B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка на B-сплайне по направлению построения: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Could not certify a single forward intersection for this weighted B-spline direction.':
+        'Не удалось подтвердить единственное пересечение по этому направлению с рациональным B-сплайном.',
+    'The forward ray has no verified hit on the retained B-spline face.':
+        'Луч не пересекает сохранённую часть грани B-сплайна.',
+    'Could not verify the forward intersection on the original weighted B-spline face.':
+        'Не удалось проверить пересечение луча на исходной рациональной грани B-сплайна.',
+    'Choose a stable weighted B-spline face and the reviewed point source for Along Vector.':
+        'Для проекции вдоль вектора выберите устойчивую рациональную грань B-сплайна и проверенную исходную точку.',
+    'The directed B-spline support no longer has the reviewed number of openings.':
+        'Число отверстий на опорной грани B-сплайна изменилось.',
+    'The directed B-spline projection needs a reviewed opening count.':
+        'Для направленной проекции на B-сплайн нужно проверенное число отверстий.',
+    'Trimmed weighted B-spline face with openings {number}': 'Обрезанная рациональная грань B-сплайна с отверстиями {number}',
+    'Choose a rectangular weighted B-spline subtrim with one or two disjoint native-parameter openings.':
+        'Выберите обрезанную прямоугольную грань рационального B-сплайна с одним или двумя непересекающимися отверстиями в параметрах поверхности.',
+    'Closest Point requires a point source and a stable trimmed weighted B-spline face with openings.':
+        'Для ближайшей точки выберите исходную точку и устойчивую обрезанную рациональную грань B-сплайна с отверстиями.',
+    'Closest point on trimmed weighted B-spline face with openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на обрезанной рациональной грани B-сплайна с отверстиями: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Choose a complete weighted B-spline face with three or four disjoint rectangular native-parameter openings.':
+        'Выберите целую рациональную грань B-сплайна с тремя или четырьмя непересекающимися прямоугольными отверстиями в параметрах поверхности.',
+    'Closest Point requires a point source and a stable weighted B-spline face with three or four openings.':
+        'Для ближайшей точки выберите исходную точку и устойчивую рациональную грань B-сплайна с тремя или четырьмя отверстиями.',
+    'Closest point on weighted B-spline face with multiple openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на рациональной грани B-сплайна с отверстиями: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Choose a complete weighted B-spline face with two disjoint rectangular native-parameter openings.':
+        'Выберите целую рациональную грань B-сплайна с двумя непересекающимися отверстиями вдоль исходных линий параметров.',
+    'Closest Point requires a point source and a stable weighted B-spline face with two openings.':
+        'Нужна исходная точка и однозначно определяемая рациональная грань B-сплайна с двумя отверстиями.',
+    'Closest point on weighted B-spline face with two openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на рациональной грани B-сплайна с двумя отверстиями: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Weighted B-spline face with one opening {number}': 'Рациональная грань B-сплайна с отверстием {number}',
+    'Choose a complete weighted B-spline face with one rectangular native-parameter opening.':
+        'Выберите целую рациональную грань B-сплайна с одним отверстием вдоль исходных линий параметров.',
+    'Closest Point requires a point source and a stable weighted B-spline face with one opening.':
+        'Нужна исходная точка и однозначно определяемая рациональная грань B-сплайна с отверстием.',
+    'Closest point on weighted B-spline face with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на рациональной грани B-сплайна с отверстием: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Trimmed weighted B-spline face {number}': 'Обрезанная рациональная грань B-сплайна {number}',
+    'Choose a proper weighted B-spline subtrim bounded by four native parameters.':
+        'Выберите обрезанную рациональную грань B-сплайна с четырьмя границами вдоль исходных линий параметров.',
+    'Closest Point requires a point source and a stable trimmed weighted B-spline face.':
+        'Нужна исходная точка и однозначно определяемая обрезанная рациональная грань B-сплайна.',
+    'Closest point on trimmed weighted B-spline face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на обрезанной рациональной грани B-сплайна: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Complete weighted B-spline face {number}': 'Целая рациональная грань B-сплайна {number}',
+    'Choose a complete clamped nonperiodic weighted B-spline face with a small native knot grid.':
+        'Выберите целую непериодическую рациональную грань B-сплайна с ограниченной сеткой узлов.',
+    'Could not certify one closest point across the weighted B-spline knot spans.':
+        'Не удалось подтвердить единственную ближайшую точку на участках рационального B-сплайна.',
+    'Could not verify the closest point on the original native B-spline face.':
+        'Не удалось проверить ближайшую точку на исходной грани B-сплайна.',
+    'Closest Point requires a point source and a stable complete weighted B-spline face.':
+        'Нужна исходная точка и однозначно определяемая целая рациональная грань B-сплайна.',
+    'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.':
+        'Для рационального B-сплайна выберите ближайшую точку. Для проекции вдоль вектора нужна плоская грань.',
+    'Closest point on weighted B-spline face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на рациональной грани B-сплайна: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Weighted Bézier face {number}': 'Рациональная грань Безье {number}',
+    'Trimmed weighted Bézier face {number}': 'Обрезанная рациональная грань Безье {number}',
+    'Closest point on weighted Bézier face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.': 'Ближайшая точка на рациональной грани Безье: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Closest point on trimmed weighted Bézier face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.': 'Ближайшая точка на обрезанной рациональной грани Безье: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Choose two valid native spherical faces.': 'Выберите две точные сферические грани.',
+    'The exact spherical patch pair must cross away from a trimmed pole.': 'Кривая пересечения должна проходить вдали от полюса обрезанной сферической грани.',
+    'Choose a spherical patch whose longitude boundaries are separated from each other.': 'Выберите сферическую грань, меридианы которой не совпадают и не сближаются вплотную.',
+    'The spherical pair meets an ambiguous meridian or latitude boundary.': 'Граница пересечения на меридиане или широтной линии неоднозначна.',
+    'An exact section endpoint did not land on its reviewed spherical boundary.': 'Конец дуги не попал на выбранную границу сферической грани.',
+    'The exact spherical patch pair lost or changed a reviewed boundary branch.': 'Одна из выбранных дуг пересечения обрезанных сфер изменилась или исчезла.',
     'Exact intersection of two spherical faces': 'Точное пересечение двух сферических граней',
     'Keep the native circle or arcs inside both spherical faces.': 'Сохраняет точную окружность или дуги в границах обеих сферических граней.',
     'Circle shared by both spheres': 'Общая окружность двух сфер',
@@ -9277,6 +9508,55 @@ _RU = {
     'Slide shared control section': 'Сдвинуть сечение каркаса',
     'Slide selected cage loop': 'Сдвинуть выбранную петлю каркаса',
     'Crease selected cage loop': 'Заострить выбранную петлю каркаса',
+    'Choose a verified native shared crease station.': 'Выберите проверенное положение общей складки.',
+    'Could not verify the four native edges of the selected crease.':
+        'Не удалось проверить четыре ребра выбранной складки.',
+    'Choose a local crease station parallel to the existing local crease.':
+        'Выберите петлю, параллельную первой локальной складке.',
+    'Select one recorded local crease strip to remove.':
+        'Выберите одну локальную складку для удаления.',
+    'Local crease strips must have distinct ordered stations on the same crease axis.':
+        'Для двух локальных складок нужны разные положения на одной оси.',
+    'Crease only this strip': 'Создать складку только в полосе',
+    'Local crease strip': 'Полоса локальной складки',
+    'Remove local crease': 'Удалить локальную складку',
+    'Remove only the bounded local crease.': 'Удалить только ограниченную локальную складку.',
+    '{axis} strip: {low}% to {high}%': 'Полоса {axis}: от {low}% до {high}%',
+    'The sharp line stops at both strip boundaries.': 'Линия складки заканчивается на обеих границах полосы.',
+    'Choose an interior loop and refine the transverse cage to make a bounded strip.':
+        'Выберите внутреннюю петлю и уточните поперечные ряды клетки, чтобы появилась ограниченная полоса.',
+    'Local crease created. Geometry outside the strip is unchanged.':
+        'Локальная складка создана. Геометрия за пределами полосы не изменилась.',
+    'Local crease removed without changing the surrounding cage.':
+        'Локальная складка удалена без изменения соседней клетки.',
+    'Could not verify the two clipped native local crease traces.':
+        'Не удалось проверить два ограниченных ребра локальной складки.',
+    'Crease to remove': 'Складка для удаления',
+    'Recorded crease': 'Созданная складка',
+    'Choose an interior crossing of independently supported local creases.': 'Выберите пересечение внутри двух независимых локальных полос.',
+    'Choose overlapping independent local crease carriers.': 'Выберите независимые локальные полосы с общей внутренней областью.',
+    'Crossed local creases need independent reciprocal carriers with interior overlap.': 'Для пересечения нужны независимые взаимно поперечные локальные полосы.',
+    'Change selected local crease strength': 'Изменить силу выбранной локальной складки',
+    'Change only the selected strip. Confirm the Form to keep this change.': 'Изменится только выбранная полоса. Чтобы сохранить правку, подтвердите форму.',
+    'Local crease strength changed. The other geometry is retained outside this strip.': 'Сила локальной складки изменена. Геометрия вне этой полосы сохранена.',
+    'Enter a nonzero signed crease strength up to 35%.': 'Укажите ненулевую силу складки со знаком, не более 35 % по модулю.',
+    'Select one recorded local crease strip.': 'Выберите одну из созданных локальных складок.',
+    'Could not preserve the cage outside the chosen change of crease strength.': 'Не удалось изменить силу складки без изменения остального каркаса.',
+    'Choose a crease loop': 'Выберите складку',
+    '{axis} at {station}': '{axis}, положение {station}',
+    'Select one recorded crease loop to remove.': 'Выберите сохранённую складку для удаления.',
+    'A shared Form Box can have at most two creases and no extension.':
+        'На общей клетке коробки допустимы две складки без расширения.',
+    'The two crossed shared creases must be on distinct ordered axes.':
+        'Пересекающиеся складки должны относиться к двум разным осям.',
+    'A paired crease record needs two authored closed loops.':
+        'Для двух складок нужны две исходные замкнутые петли.',
+    'A shared Form Box can have at most two parallel creases and no extension.':
+        'На общей клетке коробки допустимы две параллельные складки без расширения.',
+    'Choose an interior loop parallel to the original shared crease.':
+        'Выберите внутреннюю петлю, параллельную исходной складке.',
+    'Selected crease removed; the other crease is unchanged.':
+        'Выбранная складка удалена, другая осталась без изменений.',
     'Shared loop crease': 'Заострение петли каркаса',
     'Remove shared loop crease': 'Сгладить заострённую петлю',
     'Remove the recorded crease on {axis} at {station}.': 'Убрать резкий перегиб на оси {axis}: {station}.',
@@ -10460,6 +10740,68 @@ _RU = {
     'Insert External Component': 'Вставить внешний компонент',
     'Insert External Component…': 'Вставить внешний компонент…',
     'FluentCAD model (*.fcad)': 'Модель FluentCAD (*.fcad)',
+    'FluentCAD projects, packages and geometry (*.fcad *.fcadpack *.step *.stp *.stl *.obj *.3mf)': 'Проекты, пакеты и геометрия FluentCAD (*.fcad *.fcadpack *.step *.stp *.stl *.obj *.3mf)',
+    'Receive Shared Package…': 'Получить пакет из общей папки…',
+    'Shared package': 'Общий пакет',
+    'Shared Package Details…': 'Сведения об общем пакете…',
+    'Shared Package Details': 'Сведения об общем пакете',
+    'Nothing has been extracted. Linked files are checked when receiving the package.': 'Файлы не извлечены. Связанные файлы проверяются при получении пакета.',
+    'Archive': 'Архив',
+    'Packaged project': 'Проект в пакете',
+    'Packaged project size': 'Размер проекта в пакете',
+    'Declared linked files': 'Заявленные связанные файлы',
+    'Declared linked data': 'Размер заявленных связанных файлов',
+    'Declared source revisions': 'Заявленные версии связанных файлов',
+    'The shared package changed. Review the package again.': 'Общий пакет изменился. Проверьте его заново.',
+    'Review and extract this copy to work locally.': 'Проверьте и извлеките копию для локальной работы.',
+    'Save this reviewed shared package for local work?': 'Сохранить проверенный пакет из общей папки для локальной работы?',
+    'The shared package or offline folder changed. Review the package again.': 'Общий пакет или локальная папка изменились. Проверьте пакет заново.',
+    'Choose a visible FluentCAD package directly in the shared folder.': 'Выберите видимый пакет FluentCAD непосредственно в общей папке.',
+    'From the 3MF file': 'Из файла 3MF',
+    'Publish Offline Revision…': 'Сохранить локальную правку в общую папку…',
+    'Open and save this offline project before publishing a revision.': 'Откройте и сохраните этот локальный проект перед публикацией версии.',
+    'Choose the related shared project': 'Выберите связанный проект в общей папке',
+    'Name the new shared revision:': 'Имя новой версии в общей папке:',
+    'Save the offline edits as a separate shared revision?': 'Сохранить локальные правки отдельной версией в общей папке?',
+    'This does not merge edits or replace either project. Your sync app handles the shared folder.': 'Правки не объединяются, ни один проект не заменяется. Синхронизацией общей папки управляет ваше приложение.',
+    'Publish Separate Revision': 'Сохранить отдельную версию',
+    'Save the offline edits and linked files as a separate shared package?': 'Сохранить локальные правки и связанные файлы отдельным пакетом в общей папке?',
+    'Publish Separate Package': 'Сохранить отдельный пакет',
+    'Choose a portable .fcadpack filename.': 'Укажите переносимое имя файла с расширением .fcadpack.',
+    'Choose an offline package with saved linked revisions.': 'Выберите локальный пакет с сохранёнными версиями связанных файлов.',
+    'Reviewed files:': 'Проверенные файлы:',
+    'Saved offline project: {path}': 'Сохранённый локальный проект: {path}',
+    'Selected shared project: {path}': 'Выбранный общий проект: {path}',
+    'New shared copy: {path}': 'Новая копия в общей папке: {path}',
+    'Compared features: {added} added, {changed} changed, {absent} not present.': 'Сравнение операций: добавлено {added}, изменено {changed}, отсутствует {absent}.',
+    'New shared revision saved: {path}': 'Новая версия сохранена в общей папке: {path}',
+    'This file changed on disk. Reopen it before publishing a revision.': 'Файл изменился на диске. Откройте его заново перед публикацией версии.',
+    'The offline project, shared revision or workspace changed. Review the new copy again.': 'Локальный проект, общая версия или папка изменились. Проверьте копию заново.',
+    'Choose a shared project with the same starting feature as the offline project.': 'Выберите общий проект с той же первой операцией, что и у локального проекта.',
+    'The offline project and selected shared project already match.': 'Локальный и выбранный общий проекты уже совпадают.',
+    'A project with linked sources must be exported as an offline package.': 'Проект со связанными источниками нужно экспортировать локальным пакетом.',
+    'Millimeters (mm)': 'Миллиметры (мм)',
+    'Centimeters (cm)': 'Сантиметры (см)',
+    'Meters (m)': 'Метры (м)',
+    'Inches (in)': 'Дюймы (дюйм)',
+    'Feet (ft)': 'Футы (фут)',
+    'Choose source mesh units:': 'Выберите единицы исходной сетки:',
+    'Create a shared FluentCAD project with the reviewed mesh?': 'Создать общий проект FluentCAD с проверенной сеткой?',
+    'The geometry remains a triangle mesh, not a solid. The source and existing projects stay unchanged.': 'Геометрия останется треугольной сеткой, а не твёрдым телом. Исходный файл и существующие проекты не изменятся.',
+    'Import Mesh Project': 'Импортировать проект с сеткой',
+    'Mesh units: {unit}': 'Единицы сетки: {unit}',
+    'Triangles found: {count}': 'Найдено треугольников: {count}',
+    'The mesh source or shared folder changed. Review the import again.': 'Файл сетки или общая папка изменились. Проверьте импорт заново.',
+    'Choose a local STL, OBJ, or 3MF mesh file.': 'Выберите локальный файл сетки STL, OBJ или 3MF.',
+    'Use the 3MF file units or choose explicit source units for STL and OBJ.': 'Используйте единицы файла 3MF или явно выберите исходные единицы STL и OBJ.',
+    'Convert the reviewed STEP into a new shared FluentCAD project?': 'Преобразовать проверенный STEP в новый общий проект FluentCAD?',
+    'The STEP geometry becomes a starting feature. The source and existing projects stay unchanged.': 'Геометрия STEP станет исходным элементом. Исходный файл и существующие проекты не изменятся.',
+    'Import STEP Project': 'Импортировать проект STEP',
+    'Solid bodies found: {count}': 'Найдено твёрдых тел: {count}',
+    'The STEP source or shared folder changed. Review the import again.': 'Файл STEP или общая папка изменились. Проверьте импорт заново.',
+    'Choose a local STEP file.': 'Выберите локальный файл STEP.',
+    'A shared STEP import supports up to 128 valid solid bodies.': 'Импорт STEP в общую папку поддерживает до 128 корректных твёрдых тел.',
+    'The imported STEP bodies did not survive the project conversion.': 'Не удалось сохранить импортированные тела STEP при преобразовании проекта.',
     'Edit the original component earlier in the Timeline to update all linked instances.': 'Измени исходный компонент раньше в истории, чтобы обновить все связанные экземпляры.',
     'Root {axis} offset': 'Смещение по оси {axis}',
     'Enter a root XYZ offset from the original. The geometry stays linked.': 'Задай смещение по осям XYZ от оригинала. Геометрия останется связанной.',
@@ -10716,7 +11058,13 @@ class ShellLanguage(QtCore.QObject):
             self.changed.emit()
 
     def text(self, original):
-        return _RU.get(original, original) if self.locale == 'Russian' else original
+        if self.locale != 'Russian':
+            return original
+        prefix = 'The current projection direction cannot reach the target face: '
+        if isinstance(original, str) and original.startswith(prefix):
+            detail = original[len(prefix):]
+            return 'Текущее направление не достигает опорной грани: ' + _RU.get(detail, detail)
+        return _RU.get(original, original)
 
     def translate_hole_thread_panel(self, dialog):
         # These controls also live in the embedded operation panel where

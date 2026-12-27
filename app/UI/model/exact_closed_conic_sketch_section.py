@@ -24,9 +24,13 @@ def is_closed_conic_line_pair(first, second):
             or (second.geom_type in _CONICS and second.is_closed and first.geom_type == cad.GeomType.LINE))
 
 
-def _pair_frames(first, first_normal, second, second_normal):
-    if not is_closed_conic_line_pair(first, second):
-        raise ValueError('Choose a closed circle or ellipse and one straight curve in another sketch.')
+def _pair_frames(first, first_normal, second, second_normal, *, closed=True):
+    if not (isinstance(first, cad.Edge) and isinstance(second, cad.Edge)
+            and any(a.geom_type in _CONICS and a.is_closed == closed and b.geom_type == cad.GeomType.LINE
+                    for a, b in ((first, second), (second, first)))):
+        message = ('Choose a closed circle or ellipse and one straight curve in another sketch.' if closed
+                   else 'Choose one open circular or elliptical arc and one straight curve in another sketch.')
+        raise ValueError(message)
     if first.geom_type == cad.GeomType.LINE:
         line, line_normal, conic, conic_normal = first, first_normal, second, second_normal
     else:
@@ -56,24 +60,30 @@ def exact_closed_conic_sketch_intersection(first, first_normal, second, second_n
     The authored straight endpoints clip the affine image. A dual
     direction on the conic bounds all travel along the straight sketch normal.
     """
-    conic, line, source, target, along, plane_normal = _pair_frames(first, first_normal, second, second_normal)
+    return _project_conic_on_curtain(*_pair_frames(first, first_normal, second, second_normal))
+
+
+def _project_conic_on_curtain(conic, line, source, target, along, plane_normal):
     n, m = source.z_dir, target.z_dir
     start = line.position_at(0.)
     denominator = plane_normal.dot(n)
     if abs(denominator) < 1.e-6:
-        raise ValueError('The closed conic sweep is parallel to the straight sketch curtain.')
+        raise ValueError('The closed conic sweep is parallel to the straight sketch curtain.' if conic.is_closed
+                         else 'The open conic sweep is parallel to the straight sketch curtain.')
 
     dual = m - plane_normal * (m.dot(n) / denominator)
     scale = dual.length
     if not math.isfinite(scale) or scale < 1.e-9:
-        raise ValueError('Could not bound the closed conic travel on the straight curtain.')
+        raise ValueError('Could not bound the closed conic travel on the straight curtain.' if conic.is_closed
+                         else 'Could not bound the open conic travel on the straight curtain.')
     low, high = _station_range(conic, cad.Plane(origin=start, z_dir=dual))
     pad = max(1.e-4, (high - low) * scale * 1.e-6)
     face = _curtain(line, target, low * scale - pad, high * scale + pad)
     pieces = project_curve_to_plane(conic, n, face, n, clip=True, all_pieces=True, analytic_conic=True)
     for piece in pieces:
         if piece.geom_type not in _CONICS:
-            raise ValueError('The exact closed conic intersection did not retain an analytic edge.')
+            raise ValueError('The exact closed conic intersection did not retain an analytic edge.' if conic.is_closed
+                             else 'The exact open conic intersection did not retain an analytic edge.')
         for station in (0., .2, .4, .6, .8, 1.):
             p = piece.position_at(station)
             q = p - n * ((p - source.origin).dot(n))

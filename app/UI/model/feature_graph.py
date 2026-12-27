@@ -2235,6 +2235,7 @@ class FeatureGraph:
                         surface_projection_target_id,
                     )
                     from UI.model.sketch_round_point_recipe import ROUND_POINT_MODES
+                    from UI.model.sketch_rational_ray_recipes import RATIONAL_SURFACE_RAY_MODES
                     from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
                     from UI.model.sketch_round_vertex_projection import VERTEX_CLOSEST_MODES
 
@@ -2284,7 +2285,8 @@ class FeatureGraph:
                                 from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
                                 point_mode = link['direction_mode'] in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, *ROUND_POINT_MODES,
-                                                                          *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES)
+                                                                          *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES,
+                                                                          *RATIONAL_SURFACE_RAY_MODES)
                                 valid_cache = (not geometry.edges and len(geometry.points) == 1 if point_mode
                                                else bool(geometry.edges) and not geometry.points)
                                 if not geometry.spatial or not valid_cache:

@@ -25,10 +25,16 @@ from UI.model.shared_box_topology import (simple_shared_station,remove_shared_st
                                           shared_loop_slide_target,slide_shared_edge_loop,
                                           shared_single_edge_slide_target,slide_shared_single_edge,
                                           shared_loop_crease_location,crease_shared_loop,shared_crease_anchor,
-                                          uncrease_shared_loop,uncreased_loop_anchor)
+                                          uncrease_shared_loop,uncreased_loop_anchor,shared_crease_anchor_for_record)
+from UI.model.shared_box_local_crease import (
+    crease_shared_local_loop,crossed_local_carrier_candidates,local_carrier_knots,native_shared_local_crease_edges,retune_shared_local_crease,shared_local_carrier_candidates,uncrease_shared_local_loop,
+)
 from UI.model.form_shared_box import (
     SHARED_EDGE_LOOP_MODES,SHARED_FACE_STRIP_MODES,SHARED_VOLUME_CAGE,SharedCageFoldError,
-    SHARED_CREASE_CAGE,SHARED_EXTENDED_CAGE,SHARED_WEIGHTED_CAGE,verify_weighted_shared_cage,
+    SHARED_CREASE_CAGE,SHARED_PARALLEL_CREASES,SHARED_CROSSED_CREASES,SHARED_LOCAL_CREASE,SHARED_PAIRED_LOCAL_CREASES,
+    SHARED_EXTENDED_CAGE,SHARED_WEIGHTED_CAGE,
+    verify_weighted_shared_cage,
+    shared_crease_records,native_shared_crease_edges,shared_local_crease_records,
     shared_box_review,build_shared_form_box,convert_box_to_shared,insert_shared_volume_knot,shared_box_arguments,
     shared_adjacent_face_strip,shared_box_chart,shared_box_edge_loop,shared_box_face_strip,
     shared_face_chart,transform_shared_box_cage,
@@ -43,7 +49,9 @@ _LOOP_ACTOR=_PREFIX+'selected-loop'
 _LOOP_INSERT_PREVIEW=_PREFIX+'loop-insertion'
 _SINGLE_EDGE_ACTOR=_PREFIX+'selected-edge'
 _STRIP_ACTOR=_PREFIX+'selected-strip'
-_ACTORS=(_PREFIX+'preview',_PREFIX+'selected',_PREFIX+'sites',_LOOP_ACTOR,_STRIP_ACTOR,_LOOP_INSERT_PREVIEW,_SINGLE_EDGE_ACTOR,
+_CREASE_TARGET=_PREFIX+'crease-removal-target'
+_LOCAL_CARRIER_PREVIEW=_PREFIX+'local-crease-carrier'
+_ACTORS=(_PREFIX+'preview',_PREFIX+'selected',_PREFIX+'sites',_LOOP_ACTOR,_STRIP_ACTOR,_LOOP_INSERT_PREVIEW,_SINGLE_EDGE_ACTOR,_CREASE_TARGET,_LOCAL_CARRIER_PREVIEW,
          *(_PREFIX+str(i) for i in range(6)))
 _DIAGNOSTICS=(_PREFIX+'diagnostic-poles',_PREFIX+'diagnostic-links')
 _NORMALS=((-1.,0.,0.),(1.,0.,0.),(0.,-1.,0.),(0.,1.,0.),(0.,0.,-1.),(0.,0.,1.))
@@ -257,6 +265,31 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     uncrease.setObjectName('sharedFormUncrease')
     crease_row.addWidget(uncrease)
     form.addRow(tr('Shared loop crease'),crease_row)
+    local_crease_choice=QtWidgets.QComboBox()
+    local_crease_choice.setObjectName('sharedFormLocalCreaseCarrier')
+    local_crease=QtWidgets.QPushButton(tr('Crease only this strip'))
+    local_crease.setObjectName('sharedFormLocalCrease')
+    local_row=QtWidgets.QHBoxLayout()
+    local_row.addWidget(local_crease_choice)
+    local_row.addWidget(local_crease)
+    form.addRow(tr('Local crease strip'),local_row)
+
+    crease_choice=QtWidgets.QComboBox()
+    crease_choice.setObjectName('sharedFormCreaseChoice')
+    form.addRow(tr('Recorded crease'),crease_choice)
+    form.labelForField(crease_choice).setVisible(False)
+    crease_choice.setVisible(False)
+    local_strength=QtWidgets.QDoubleSpinBox()
+    local_strength.setObjectName('sharedFormRecordedCreaseStrength')
+    local_strength.setDecimals(2);local_strength.setRange(-35.,35.)
+    local_strength.setSuffix(' %');local_strength.setKeyboardTracking(False)
+    retune=QtWidgets.QPushButton(tr('Change selected local crease strength'))
+    retune.setObjectName('sharedFormRetuneLocalCrease')
+    retune.setToolTip(tr('Change only the selected strip. Confirm the Form to keep this change.'))
+    retune_row=QtWidgets.QHBoxLayout()
+    retune_row.addWidget(local_strength);retune_row.addWidget(retune)
+    form.addRow(retune_row)
+    strength_target=None
     extension=spin('Outward distance','sharedFormExtensionDistance',1.,.01,10000.)
     extend=QtWidgets.QPushButton(tr('Extend entire shared face'))
     extend.setObjectName('sharedFormExtend')
@@ -357,7 +390,7 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         if isinstance(error,SharedCageFoldError):
             rejected=error
             repair.setEnabled(last_valid is not None)
-            weighted.setEnabled(not any(key in error.proposal for key in (SHARED_CREASE_CAGE,SHARED_EXTENDED_CAGE)))
+            weighted.setEnabled(not any(key in error.proposal for key in (SHARED_CREASE_CAGE,SHARED_PARALLEL_CREASES,SHARED_CROSSED_CREASES,SHARED_LOCAL_CREASE,SHARED_PAIRED_LOCAL_CREASES,SHARED_EXTENDED_CAGE)))
             relax.setEnabled(True)
             draw_review(error.review,failed=True)
         else:
@@ -373,6 +406,97 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
                     exact=insertion_mode.currentData()=='exact',
                     fraction=loop_location.value()/100. if loop_custom.isChecked() else None)
 
+    def crease_choice_index(key):
+        return next((index for index in range(crease_choice.count()) if crease_choice.itemData(index)==key),-1)
+
+    def draw_crease_traces(edges,name,color):
+        points,lines=[],[]
+        for edge in edges:
+            begin=len(points)
+            points.extend(tuple(edge.position_at(i/24.)) for i in range(25))
+            lines.extend((25,*range(begin,begin+25)))
+        plotter.add_mesh(PolyData(np.asarray(points),lines=np.asarray(lines,dtype=np.int64)),
+                         name=name,color=color,line_width=4.,lighting=False,pickable=False,
+                         reset_camera=False,render=False)
+
+    def draw_local_carrier(*_,chart=None,render=True):
+        plotter.remove_actor(_LOCAL_CARRIER_PREVIEW,render=False)
+        choice=local_crease_choice.currentData()
+        if choice is not None and local_crease.isEnabled() and intact():
+            try:
+                current=chart if chart is not None else shared_box_chart(arguments())
+                axis,at=shared_loop_crease_location(current,face.currentIndex(),row.currentIndex(),
+                                                     point.currentIndex(),mode.currentData())
+                carrier,basis=choice
+                existing=shared_local_crease_records(arguments())
+                knots=local_carrier_knots(current,existing[0] if existing else None,axis,carrier)
+                region={'hinge':{'axis':axis,'at':at},'carrier_axis':carrier,'carrier_knots':knots,'basis':basis}
+                traces=native_shared_local_crease_edges(current,region)
+            except (ValueError,RuntimeError) as error:
+                local_crease.setEnabled(False)
+                local_crease.setToolTip(tr(str(error)))
+            else:
+                draw_crease_traces(traces,_LOCAL_CARRIER_PREVIEW,'#53d5de')
+        if render:
+            plotter.render()
+
+    def update_uncrease(*_, chart=None, render=True):
+        nonlocal strength_target
+        data=crease_choice.currentData()
+        plotter.remove_actor(_CREASE_TARGET,render=False)
+        current=arguments()
+        locals_=shared_local_crease_records(current)
+        local=next((record for record in locals_
+                    if (record['hinge']['axis'],record['hinge']['at'])==data),None)
+        local_strength.setVisible(bool(locals_));retune.setVisible(bool(locals_))
+        can_retune=intact() and local is not None
+        local_strength.setEnabled(can_retune);retune.setEnabled(can_retune)
+        target=data if can_retune else None
+        if strength_target!=target and target is not None:
+            local_strength.setValue(local['hinge']['strength']*100.)
+        strength_target=target
+        uncrease.setText(tr('Remove local crease' if locals_ else 'Remove shared loop crease'))
+        uncrease.setEnabled(intact() and data is not None)
+        if local is not None:
+            uncrease.setToolTip(tr('Remove only the bounded local crease.'))
+        elif data is not None:
+            axis,station=data
+            uncrease.setToolTip(tr('Remove the recorded crease on {axis} at {station}.').format(
+                axis='XYZ'[axis],station=f'{station:.6g}'))
+        elif crease_choice.count()>1:
+            uncrease.setToolTip(tr('Select one recorded crease loop to remove.'))
+        else:
+            uncrease.setToolTip(tr('No shared crease to remove.'))
+        if uncrease.isEnabled() and (local is not None or not crease_choice.isHidden()):
+            try:
+                faces=chart if chart is not None else shared_box_chart(current)
+                edges=(native_shared_local_crease_edges(faces,local) if local is not None
+                       else native_shared_crease_edges(faces,*data))
+            except (ValueError,RuntimeError) as error:
+                uncrease.setEnabled(False)
+                local_strength.setEnabled(False);retune.setEnabled(False)
+                uncrease.setToolTip(tr(str(error)))
+            else:
+                draw_crease_traces(edges,_CREASE_TARGET,'#ffe882')
+        if render:
+            plotter.render()
+
+    def set_local_crease_choices(items,previous):
+        with QtCore.QSignalBlocker(local_crease_choice):
+            local_crease_choice.clear()
+            for axis,index,(low,high) in items:
+                label=tr('{axis} strip: {low}% to {high}%').format(
+                    axis='XYZ'[axis],low=f'{low*100.:.1f}',high=f'{high*100.:.1f}')
+                local_crease_choice.addItem(label,(axis,index))
+            selected=next((i for i in range(local_crease_choice.count())
+                           if local_crease_choice.itemData(i)==previous),-1)
+            if items:
+                local_crease_choice.setCurrentIndex(max(0,selected))
+        local_crease_choice.setEnabled(bool(items))
+        local_crease.setEnabled(bool(items))
+        local_crease.setToolTip(tr('The sharp line stops at both strip boundaries.' if items else
+                                   'Choose an interior loop and refine the transverse cage to make a bounded strip.'))
+
     def refresh(*_):
         nonlocal preview,pick_keys,pick_points,face_picker,last_valid,rejected
         clear()
@@ -386,6 +510,9 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         finish.setEnabled(False);transform.setEnabled(False);move.setEnabled(False);insert.setEnabled(False)
         remove.setEnabled(False);cell.setEnabled(False);slide.setEnabled(False);extend.setEnabled(False)
         loop_insert.setEnabled(False);slide_loop.setEnabled(False);crease.setEnabled(False);uncrease.setEnabled(False)
+        local_strength.setEnabled(False);retune.setEnabled(False)
+        previous_local=local_crease_choice.currentData()
+        set_local_crease_choices((),previous_local)
         select_loop=tr('Double-click a cage edge to choose its closed loop.')
         loop_insert.setToolTip(select_loop);crease.setToolTip(select_loop)
         slide_loop.setToolTip(tr('Choose one cage edge or double-click it to select a loop.'))
@@ -396,12 +523,22 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             chart=shared_box_chart(proposal)
             preview=build_shared_form_box(proposal)
             last_valid=deepcopy(proposal)
-            if (creased:=proposal.get(SHARED_CREASE_CAGE)) is not None:
-                uncrease.setEnabled(True)
-                uncrease.setToolTip(tr('Remove the recorded crease on {axis} at {station}.').format(
-                    axis='XYZ'[creased['axis']],station=f"{creased['at']:.6g}"))
-            else:
-                uncrease.setToolTip(tr('No shared crease to remove.'))
+            creases=shared_crease_records(proposal)
+            locals_=shared_local_crease_records(proposal)
+            choices=creases or tuple(record['hinge'] for record in locals_)
+            previous_crease=crease_choice.currentData()
+            with QtCore.QSignalBlocker(crease_choice):
+                crease_choice.clear()
+                crease_choice.addItem(tr('Choose a crease loop'),None)
+                for record in choices:
+                    key=(record['axis'],record['at'])
+                    crease_choice.addItem(tr('{axis} at {station}').format(
+                        axis='XYZ'[key[0]],station=f'{key[1]:.6g}'),key)
+                i=crease_choice_index(previous_crease)
+                crease_choice.setCurrentIndex(1 if len(choices)==1 else max(0,i))
+            form.labelForField(crease_choice).setVisible(len(choices)>1)
+            crease_choice.setVisible(len(choices)>1)
+            update_uncrease(chart=chart,render=False)
             relax.setEnabled(any(abs(component)>1.e-12 for values in proposal[SHARED_VOLUME_CAGE] for component in values))
             active=face.currentIndex()
             face_chart=shared_face_chart(chart,active)
@@ -498,7 +635,7 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             remove.setEnabled(remove_choice.count()>0)
             section.setMaximum(args['spans'][chosen_axis]+1)
             slide.setEnabled(True)
-            extend.setEnabled(SHARED_CREASE_CAGE not in args and SHARED_WEIGHTED_CAGE not in args
+            extend.setEnabled(not choices and SHARED_WEIGHTED_CAGE not in args
                               and args['spans'][active//2]+3<=MAX_SPANS
                               and args['size'][active//2]<9999.99)
             face_axes=FACE_AXES[active]
@@ -511,16 +648,27 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
                 try:
                     if SHARED_WEIGHTED_CAGE in proposal:
                         raise ValueError('Crease is not available with the weighted cage metric.')
-                    if SHARED_CREASE_CAGE in proposal or SHARED_EXTENDED_CAGE in proposal:
-                        raise ValueError('Crease currently requires an unextended cage with no existing crease.')
+                    if len(choices)>=2 or SHARED_EXTENDED_CAGE in proposal:
+                        raise ValueError('A shared Form Box can have at most two creases and no extension.')
                     crease_axis,crease_at=shared_loop_crease_location(
                         chart,active,row.currentIndex(),point.currentIndex(),selected_mode)
                 except ValueError as error:
                     crease.setToolTip(tr(str(error)))
+                    local_crease.setToolTip(tr(str(error)))
                 else:
-                    crease.setEnabled(True)
-                    crease.setToolTip(tr('Create a sharp closed section on {axis} at {station}.').format(
-                        axis='XYZ'[crease_axis],station=f'{crease_at:.6g}'))
+                    if not locals_:
+                        crease.setEnabled(True)
+                        crease.setToolTip(tr('Create a sharp closed section on {axis} at {station}.').format(
+                            axis='XYZ'[crease_axis],station=f'{crease_at:.6g}'))
+                    if not creases:
+                        crossing=locals_ and locals_[0]['hinge']['axis']!=crease_axis
+                        candidates=(crossed_local_carrier_candidates(chart,locals_[0],crease_axis,crease_at)
+                                    if crossing else shared_local_carrier_candidates(chart,crease_axis))
+                        if crossing and not candidates:
+                            local_crease.setToolTip(tr('Choose an interior crossing of independently supported local creases.'))
+                        else:
+                            set_local_crease_choices(candidates,previous_local)
+                            draw_local_carrier(chart=chart,render=False)
                 try:
                     slide_axis,_=shared_loop_slide_target(chart,loop)
                 except ValueError as error:
@@ -695,7 +843,50 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             anchor=shared_crease_anchor(original,proposal,side,at_row,at_col,kind)
             install_draft(proposal,repopulate=True)
             choose_anchor(anchor,kind)
+            added=next(record for record in shared_crease_records(proposal) if record not in shared_crease_records(original))
+            index=crease_choice_index((added['axis'],added['at']))
+            if index>=0:
+                crease_choice.setCurrentIndex(index)
             status.setText(tr('Sharp shared crease created on four faces.'))
+        except (ValueError,RuntimeError) as error:
+            report_error(error)
+
+    def crease_local_strip():
+        if not intact() or not local_crease.isEnabled() or not crease_strength.hasAcceptableInput():
+            return
+        crease_strength.interpretText()
+        try:
+            original=arguments()
+            side,at_row,at_col,kind=face.currentIndex(),row.currentIndex(),point.currentIndex(),mode.currentData()
+            axis,basis=local_crease_choice.currentData()
+            proposal=crease_shared_local_loop(original,side,at_row,at_col,kind,axis,basis,crease_strength.value()/100.)
+            records=shared_local_crease_records(proposal)
+            record=next(item for item in records if item not in shared_local_crease_records(original))
+            hinge=record['hinge']
+            anchor=shared_crease_anchor_for_record(original,proposal,side,at_row,at_col,kind,hinge)
+            install_draft(proposal,repopulate=True)
+            choose_anchor(anchor,kind)
+            index=crease_choice_index((hinge['axis'],hinge['at']))
+            if index>=0:
+                crease_choice.setCurrentIndex(index)
+            status.setText(tr('Local crease created. Geometry outside the strip is unchanged.'))
+        except (ValueError,RuntimeError) as error:
+            report_error(error)
+
+    def retune_local_strip():
+        if not intact() or not retune.isEnabled() or not local_strength.hasAcceptableInput():
+            return
+        local_strength.interpretText()
+        chosen=crease_choice.currentData()
+        if chosen is None:
+            return
+        try:
+            original=arguments()
+            proposal=retune_shared_local_crease(original,local_strength.value()/100.,axis=chosen[0],at=chosen[1])
+            if proposal is original:
+                return
+            install_draft(proposal)
+            status.setText(tr('Local crease strength changed. The other geometry is retained outside this strip.'))
         except (ValueError,RuntimeError) as error:
             report_error(error)
 
@@ -704,13 +895,22 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
             return
         try:
             original=arguments()
-            proposal=uncrease_shared_loop(original)
+            chosen=crease_choice.currentData()
+            if chosen is None:
+                return
+            if shared_local_crease_records(original):
+                proposal=uncrease_shared_local_loop(original,axis=chosen[0],at=chosen[1])
+                install_draft(proposal,repopulate=True)
+                status.setText(tr('Local crease removed without changing the surrounding cage.'))
+                return
+            proposal=uncrease_shared_loop(original,axis=chosen[0],at=chosen[1])
             side,at_row,at_col,kind=face.currentIndex(),row.currentIndex(),point.currentIndex(),mode.currentData()
             anchor=uncreased_loop_anchor(original,proposal,side,at_row,at_col,kind)
             install_draft(proposal,repopulate=True)
             if anchor is not None:
                 choose_anchor(anchor,kind)
-            status.setText(tr('Shared crease removed. Smooth cage geometry recovered.'))
+            status.setText(tr('Selected crease removed; the other crease is unchanged.' if shared_crease_records(proposal)
+                              else 'Shared crease removed. Smooth cage geometry recovered.'))
         except (ValueError,RuntimeError) as error:
             report_error(error)
 
@@ -968,7 +1168,11 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     transform.clicked.connect(edit_selection);move.clicked.connect(move_selected);insert.clicked.connect(insert_station)
     remove.clicked.connect(remove_station);cell.clicked.connect(insert_cell);slide.clicked.connect(slide_slice)
     slide_loop.clicked.connect(slide_selected_cage_edge);crease.clicked.connect(crease_loop)
+    local_crease.clicked.connect(crease_local_strip)
+    local_crease_choice.currentIndexChanged.connect(draw_local_carrier)
     uncrease.clicked.connect(remove_crease_loop)
+    retune.clicked.connect(retune_local_strip)
+    crease_choice.currentIndexChanged.connect(update_uncrease)
     extend.clicked.connect(extend_face)
     diagnose.clicked.connect(diagnose_cage)
     repair.clicked.connect(reduce_movement)

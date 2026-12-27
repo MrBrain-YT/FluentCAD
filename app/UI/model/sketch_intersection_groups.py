@@ -267,7 +267,7 @@ def _native_closed_seam(chain, plane):
     raise ValueError('Closed native section seams cannot be distinguished on the source plane.')
 
 
-def _ordered_chains(pieces, plane, *, allow_nested_loops):
+def _ordered_chains(pieces, plane, *, allow_nested_loops, canonical_plane_order=True):
     nodes, directed = _track_nodes(pieces)
     incoming, outgoing = {}, {}
     for i, pair in enumerate(directed):
@@ -322,6 +322,8 @@ def _ordered_chains(pieces, plane, *, allow_nested_loops):
                                 'Closed intersection seams cannot be distinguished on the source plane.')
         start = indices.index(ordered[0])
         chains.append((True, tuple(pieces[k] for k in (*indices[start:], *indices[:start]))))
+    if not canonical_plane_order:
+        return tuple(chains), False, False
     return _bounds_order(chains, lambda item: _spans(item[1], plane),
                          'Separate intersection curves cannot be distinguished on the source plane.'), False, False
 

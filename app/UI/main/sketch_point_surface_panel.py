@@ -7,7 +7,7 @@ from typing import Callable, NamedTuple
 from PySide6 import QtCore, QtWidgets
 import pyvista as pv
 
-from UI.main.sketch_point_projection_direction import PointProjectionDirection, point_axis_choices
+from UI.main.sketch_point_projection_direction import PointProjectionDirection, point_axis_choices, point_geometry_choices
 from UI.main.sketch_point_surface_pick import NamedSketchPointPick, PointSurfaceFacePick
 from UI.main.sketch_tool_settings import SketchModifierPanel
 from UI.model.conical_surface_offset import conical_sector
@@ -15,30 +15,59 @@ from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.project_to_surface import (
     make_bezier_point_projection, make_conical_point_projection, make_cylindrical_point_projection, make_planar_datum_projection,
     make_planar_point_projection, make_rectangular_bezier_point_projection,
+    make_rational_bezier_point_projection, make_rectangular_rational_bezier_point_projection,
+    make_rational_bspline_point_projection, make_rectangular_rational_bspline_point_projection,
+    make_opened_rational_bspline_point_projection, make_double_opened_rational_bspline_point_projection,
+    make_multi_opened_rational_bspline_point_projection, make_opened_rectangular_rational_bspline_point_projection,
     make_spherical_patch_point_projection, make_spherical_point_projection,
     make_spherical_polar_patch_point_projection, make_spherical_sector_point_projection,
     make_toroidal_point_projection,
+    make_rational_bspline_ray_projection,make_rational_bezier_ray_projection,make_spherical_ray_projection,
+    make_axial_ray_projection,make_toroidal_ray_projection,
     same_surface_projection,
+)
+from UI.model.sketch_rational_ray_recipes import (
+    BEZIER_RAY_RECIPE,SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CONICAL_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
+    RATIONAL_SURFACE_RAY_AXIS_MODES,RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE,
 )
 from UI.model.sketch_round_vertex_projection import CURVED_VERTEX_CLOSEST_MODES, curved_vertex_link_family
 from UI.model.sketch_bezier_point_projection import bezier_point_domain, rectangular_bezier_point_domain
+from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS
+from UI.model.sketch_rational_bspline_point_projection import (
+    rational_bspline_point_domain, rectangular_rational_bspline_point_domain, opened_rational_bspline_point_domain,
+    double_opened_rational_bspline_point_domain, multi_opened_rational_bspline_point_domain,
+    opened_rectangular_rational_bspline_point_domain,
+)
+from UI.model.sketch_rational_bezier_point_projection import (
+    rational_bezier_point_domain, rectangular_rational_bezier_point_domain,
+)
 from UI.model.sketch_round_point_recipe import (
     BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CYLINDRICAL_POINT_RECIPE, RECTANGULAR_BEZIER_POINT_RECIPE,
-    ROUND_POINT_RECIPE_BY_MODE, ROUND_POINT_RECIPES,
+    ROUND_POINT_RECIPE_BY_MODE, ROUND_POINT_RECIPES, RATIONAL_BEZIER_POINT_RECIPE, RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE,
+    RATIONAL_BSPLINE_POINT_RECIPE, RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
+    DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
+    OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
     SPHERICAL_PATCH_POINT_RECIPE, SPHERICAL_POINT_RECIPE, SPHERICAL_POLAR_PATCH_POINT_RECIPE,
     SPHERICAL_SECTOR_POINT_RECIPE, TOROIDAL_POINT_RECIPE,
 )
 from UI.model.sketch_lost_projections import (
-    check_lost_relink_pick, detach_sketch_links, lost_planar_projection_point, relink_lost_projection,
+    check_lost_relink_pick, detach_sketch_links, is_reviewed_point_ray, lost_planar_projection_point,
+    relink_lost_projection, reviewed_ray_support_replacement,
 )
 from UI.model.sketch_planar_point_projection import (
-    DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_CLOSEST, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES,
+    DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_GEOMETRY_VECTOR_MODES,
+    PLANAR_POINT_CLOSEST, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES,
     named_planar_source_point, native_datum_source_point,
 )
 from UI.model.sketch_planar_elliptic_point import PLANAR_ELLIPTIC_POINT_REGION, planar_elliptic_point_region
+from UI.model.sketch_planar_native_closest import PLANAR_NATIVE_CLOSEST_REGION
+from UI.model.sketch_planar_native_ray import (
+    PLANAR_NATIVE_RAY_REGION, has_native_planar_ray_trim, native_planar_ray_support_matches,
+)
 from UI.model.sketch_planar_round_point import PLANAR_ROUND_POINT_REGION, planar_round_point_kind
 from UI.model.sketch_projection_support import projection_support_faces
 from UI.model.sketch_projection_support_overlay import ProjectionSupportOverlay
+from UI.model.sketch_projection_direction_picker import SketchProjectionDirectionPicker
 from UI.model.sketch_spherical_patch_point import spherical_patch_point_domain
 from UI.model.sketch_spherical_point_projection import spherical_point_domain
 from UI.model.sketch_spherical_polar_patch_point import spherical_polar_patch_point_domain
@@ -92,6 +121,44 @@ _ROUND_FACE_OPTIONS = {
         rectangular_bezier_point_domain, make_rectangular_bezier_point_projection, 'Trimmed Bézier face {number}',
         'Bézier point projection requires Closest Point. Vector modes need a planar face.',
         'Closest point on trimmed Bézier face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    RATIONAL_BEZIER_POINT_RECIPE: _RoundFaceOptions(
+        rational_bezier_point_domain, make_rational_bezier_point_projection, 'Weighted Bézier face {number}',
+        'Bézier point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on weighted Bézier face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE: _RoundFaceOptions(
+        rectangular_rational_bezier_point_domain, make_rectangular_rational_bezier_point_projection,
+        'Trimmed weighted Bézier face {number}',
+        'Bézier point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on trimmed weighted Bézier face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        rational_bspline_point_domain, make_rational_bspline_point_projection, 'Complete weighted B-spline face {number}',
+        'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on weighted B-spline face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        rectangular_rational_bspline_point_domain, make_rectangular_rational_bspline_point_projection,
+        'Trimmed weighted B-spline face {number}',
+        'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on trimmed weighted B-spline face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    OPENED_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        opened_rational_bspline_point_domain, make_opened_rational_bspline_point_projection,
+        'Weighted B-spline face with one opening {number}',
+        'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on weighted B-spline face with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        double_opened_rational_bspline_point_domain, make_double_opened_rational_bspline_point_projection,
+        'Weighted B-spline face with two openings {number}',
+        'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on weighted B-spline face with two openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        multi_opened_rational_bspline_point_domain, make_multi_opened_rational_bspline_point_projection,
+        'Weighted B-spline face with three or four openings {number}',
+        'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on weighted B-spline face with multiple openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        opened_rectangular_rational_bspline_point_domain, make_opened_rectangular_rational_bspline_point_projection,
+        'Trimmed weighted B-spline face with openings {number}',
+        'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
+        'Closest point on trimmed weighted B-spline face with openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
 }
 _ROUND_FACE_KINDS = tuple(dict.fromkeys(recipe.face_kind.name for recipe in _ROUND_FACE_OPTIONS))
 
@@ -119,9 +186,10 @@ def point_sources(graph, receiver, modes=PLANAR_POINT_MODES):
     return sources
 
 
-def _round_face_options(face, required_recipe=None, torus_region=None):
+def _round_face_options(face, required_recipe=None, torus_region=None, allowed_recipes=None):
     for recipe, options in _ROUND_FACE_OPTIONS.items():
-        if recipe.face_kind != face.geom_type or (required_recipe is not None and recipe != required_recipe):
+        if (recipe.face_kind != face.geom_type or (required_recipe is not None and recipe != required_recipe)
+                or (allowed_recipes is not None and recipe not in allowed_recipes)):
             continue
         try:
             domain = options.validate(face)
@@ -133,14 +201,15 @@ def _round_face_options(face, required_recipe=None, torus_region=None):
     return None
 
 
-def _supported_point_face(face, kinds, round_recipe, torus_region):
+def _supported_point_face(face, kinds, round_recipe, torus_region, allowed_recipes):
     kind = face.geom_type.name
-    return kind in kinds and (kind == 'PLANE' or _round_face_options(face, round_recipe, torus_region) is not None)
+    return kind in kinds and (
+        kind == 'PLANE' or _round_face_options(face, round_recipe, torus_region, allowed_recipes) is not None)
 
 
 def point_projection_supports(graph, receiver, *, kinds=('PLANE', *_ROUND_FACE_KINDS),
                               match_planar_region=False, planar_region=None, elliptic_region=None,
-                              round_recipe=None, torus_region=None):
+                              round_recipe=None, torus_region=None, allowed_recipes=None):
     targets = {}
     if graph is None:
         return targets
@@ -149,7 +218,7 @@ def point_projection_supports(graph, receiver, *, kinds=('PLANE', *_ROUND_FACE_K
             break
         result = graph.results.get(feature.id)
         faces = tuple(i for i, face in enumerate(projection_support_faces(result))
-                      if _supported_point_face(face, kinds, round_recipe, torus_region) and (
+                      if _supported_point_face(face, kinds, round_recipe, torus_region, allowed_recipes) and (
                           not match_planar_region or face.geom_type.name != 'PLANE'
                           or (planar_round_point_kind(face) == planar_region
                               and planar_elliptic_point_region(face) == elliptic_region)))
@@ -165,6 +234,7 @@ def planar_supports(graph, receiver, *, match_planar_region=False, planar_region
 
 
 class PointSurfaceSession:
+    allows_geometry_direction = True
     command = 'project_surface_point'
     source_locked = False
     target_locked = False
@@ -187,17 +257,30 @@ class PointSurfaceSession:
             raise ValueError('The selected point projection is no longer available to relink.')
         self.original_mode = self.original_planar_region = self.original_elliptic_region = None
         self.original_torus_region = None
+        self.original_native_closest = None
+        self.original_ray = None
         if repair_id is not None:
             receiver = self.installed.feature_step(self.edit_id)
             original = next(link for link in receiver.parameters['links'] if link['id'] == repair_id)
             self.original_mode = original['direction_mode']
             self.original_planar_region = original.get(PLANAR_ROUND_POINT_REGION)
             self.original_elliptic_region = original.get(PLANAR_ELLIPTIC_POINT_REGION)
+            self.original_native_closest = original.get(PLANAR_NATIVE_CLOSEST_REGION)
             self.original_torus_region = original.get(TOROIDAL_POINT_REGION)
-            source_modes = (self.original_mode,)
+            if is_reviewed_point_ray(original):
+                self.original_ray = original
+                self.source_locked = True
+                source_modes = (PLANAR_DATUM_POINT_CLOSEST if original['kind']==DATUM_POINT_KIND else PLANAR_POINT_CLOSEST,)
+            else:
+                source_modes = (self.original_mode,)
         else:
             source_modes = PLANAR_POINT_MODES
         self.sources = self.catalog_sources(self.installed, self.edit_id, source_modes)
+        if getattr(self,'original_ray',None) is not None:
+            key = self.original_ray['source_id']
+            source = self.sources.get(key)
+            name = self.original_ray.get('point_name',DATUM_PICK_ITEM)
+            self.sources = {key:(source[0],(name,))} if source is not None and name in source[1] else {}
         self.targets = self.catalog_targets(self.installed, self.edit_id)
         if not self.sources or not self.targets:
             raise ValueError(self.empty_catalog_message)
@@ -206,6 +289,7 @@ class PointSurfaceSession:
         self.markers = []
         self.face_pick = PointSurfaceFacePick(manager)
         self.point_pick = NamedSketchPointPick(manager)
+        self.direction_picker = None
         self.face_outline = ProjectionSupportOverlay(manager)
         self.preview_key = None
         self.review = None
@@ -215,15 +299,58 @@ class PointSurfaceSession:
     def catalog_sources(graph, receiver, modes):
         return point_sources(graph, receiver, modes)
 
+    def _native_trim_targets(self, graph, receiver, region):
+        compatible = {}
+        for identifier, (name, indices) in planar_supports(graph, receiver).items():
+            faces = projection_support_faces(graph.results.get(identifier))
+            matches = tuple(index for index in indices if native_planar_ray_support_matches(faces[index], region))
+            if matches:
+                compatible[identifier] = name, matches
+        return compatible
+
     def catalog_targets(self, graph, receiver):
         if self.original_mode is None:
             return point_projection_supports(graph, receiver)
+        if getattr(self,'original_ray',None) is not None:
+            if (record := self.original_ray.get(PLANAR_NATIVE_RAY_REGION)) is not None:
+                return self._native_trim_targets(graph, receiver, record)
+            recipe = RAY_RECIPE_BY_MODE[self.original_mode]
+            kind = {'bspline':'BSPLINE','bezier':'BEZIER','spherical':'SPHERE','cylindrical':'CYLINDER',
+                    'conical':'CONE','toroidal':'TORUS'}[recipe.family]
+            targets = point_projection_supports(graph,receiver,kinds=(kind,),torus_region=self.original_torus_region)
+            result = {}
+            for identifier,(name,indices) in targets.items():
+                faces = projection_support_faces(graph.results.get(identifier))
+                selected = tuple(index for index in indices if self.ray_support_kind(faces[index],recipe))
+                if selected:
+                    result[identifier] = name,selected
+            return result
         recipe = ROUND_POINT_RECIPE_BY_MODE.get(self.original_mode)
         if recipe is not None:
             return point_projection_supports(graph, receiver, kinds=(recipe.face_kind.name,), round_recipe=recipe,
                                              torus_region=self.original_torus_region)
+        if self.original_native_closest is not None:
+            return self._native_trim_targets(graph, receiver, self.original_native_closest)
         return planar_supports(graph, receiver, match_planar_region=True, planar_region=self.original_planar_region,
                                elliptic_region=self.original_elliptic_region)
+
+    def ray_support_kind(self,face,recipe):
+        options = _round_face_options(face,torus_region=self.original_torus_region)
+        if options is None:
+            return False
+        validate = options.validate
+        trimmed = recipe.is_trimmed(self.original_mode)
+        if recipe.family=='bspline':
+            proper = validate in (rectangular_rational_bspline_point_domain,opened_rectangular_rational_bspline_point_domain)
+            return (proper==trimmed and len(face.inner_wires())==self.original_ray[RATIONAL_BSPLINE_RAY_OPENINGS])
+        if recipe.family=='bezier':
+            return validate is (rectangular_rational_bezier_point_domain if trimmed else rational_bezier_point_domain)
+        if recipe.family=='spherical':
+            return validate is (spherical_sector_point_domain if trimmed else spherical_point_domain)
+        if recipe.family in ('cylindrical','conical'):
+            domain = validate(face)
+            return trimmed != domain[4 if recipe.family=='conical' else 2]
+        return validate is toroidal_point_region
 
     def label_face(self, target, index):
         face = projection_support_faces(self.graph.results.get(target))[index]
@@ -236,7 +363,8 @@ class PointSurfaceSession:
                      else 'Elliptical planar face {number}')
         else:
             label = {'disk': 'Circular planar face {number}', 'annulus': 'Planar ring face {number}'}.get(
-                planar_round_point_kind(face), 'Face {number}')
+                planar_round_point_kind(face), 'Trimmed planar face {number}' if has_native_planar_ray_trim(face)
+                else 'Face {number}')
         return self.translate(label).format(number=index + 1)
 
     def title(self):
@@ -264,9 +392,11 @@ class PointSurfaceSession:
             points.extend(self.review[2:4])
             if self.last_point is not None:
                 points.append(self.last_point)
-        if self.face_pick.actor is not None:
-            bounds = self.face_pick.actor.GetBounds()
-            points.extend((bounds[::2], bounds[1::2]))
+        direction_picker=getattr(self,'direction_picker',None)
+        for actor in (self.face_pick.actor,direction_picker.actor if direction_picker else None):
+            if actor is not None:
+                bounds=actor.GetBounds()
+                points.extend((bounds[::2],bounds[1::2]))
         if not points:
             return None
         return tuple(v for axis in zip(*points, strict=True) for v in (min(axis), max(axis)))
@@ -301,7 +431,58 @@ class PointSurfaceSession:
         panel.pick_point.setEnabled(not self.source_locked and self.current()
                                     and bool(self.point_options(panel.source.currentData())))
 
+    def start_direction_guide_pick(self,feature_id,kind):
+        panel=self.panel
+        if (panel is None or self.repair_id is not None or not self.current()
+                or panel.direction is None or panel.direction.mode.currentData()!='guide'
+                or kind not in ('model_edge','model_face')):
+            return False
+        selector=panel.direction.geometry_source
+        if selector is None or selector.feature.currentData()!=feature_id or feature_id not in selector.choices:
+            return False
+        result=self.graph.results.get(feature_id)
+        if result is None:
+            return False
+        self.cancel_direction_guide_pick()
+        self.face_pick.close()
+        self.point_pick.close()
+        self.clear_preview(render=False)
+        self.review=None
+        panel.apply_button.setEnabled(False)
+        try:
+            self.direction_picker=SketchProjectionDirectionPicker(self.manager,feature_id,result,kind)
+        except (ValueError,RuntimeError) as error:
+            panel.set_message(self.translate(str(error)))
+            return False
+        selector.set_pick_active(True)
+        self._pick_buttons()
+        panel.set_message(self.translate('Pick a planar face for its normal.' if kind=='model_face'
+                                         else 'Pick a straight edge for its direction.'))
+        self._render_with_picks()
+        return True
+
+    def cancel_direction_guide_pick(self):
+        if (picker:=getattr(self,'direction_picker',None)) is None:
+            return False
+        self.direction_picker=None
+        picker.close()
+        if self.panel is not None and self.panel.direction is not None:
+            self.panel.direction.geometry_source.set_pick_active(False)
+        return True
+
+    def _accept_direction_pick(self):
+        picker=self.direction_picker
+        if not self.current() or self.graph.results.get(picker.feature_id) is not picker.shape:
+            return self._invalid_pick()
+        index=picker.picked()
+        if index is None:
+            return False
+        selector=self.panel.direction.geometry_source
+        self.cancel_direction_guide_pick()
+        return selector.accept_model_pick(picker.feature_id,picker.kind,index)
+
     def toggle_point_pick(self):
+        self.cancel_direction_guide_pick()
         panel = self.panel
         if panel is None or self.source_locked:
             return False
@@ -358,6 +539,7 @@ class PointSurfaceSession:
         return True
 
     def _invalid_pick(self):
+        self.cancel_direction_guide_pick()
         self.face_pick.close()
         self.point_pick.close()
         self.face_outline.clear(render=False)
@@ -372,6 +554,7 @@ class PointSurfaceSession:
         return False
 
     def toggle_face_pick(self):
+        self.cancel_direction_guide_pick()
         panel = self.panel
         if panel is None or self.target_locked:
             return False
@@ -395,6 +578,7 @@ class PointSurfaceSession:
         return True
 
     def close(self):
+        self.cancel_direction_guide_pick()
         self.face_pick.close()
         self.point_pick.close()
         self.face_outline.clear(render=False)
@@ -417,6 +601,8 @@ class PointSurfaceSession:
             return
         if not self.current():
             self.refresh_preview()
+        elif (picker:=getattr(self,'direction_picker',None)) is not None:
+            picker.hover()
         elif self.point_pick.source is not None:
             names = self._point_candidates()
             if self.point_pick.shade(names):
@@ -432,6 +618,8 @@ class PointSurfaceSession:
     def apply(self):
         if self.panel is None:
             return False
+        if getattr(self,'direction_picker',None) is not None:
+            return self._accept_direction_pick()
         if self.point_pick.source is not None:
             return self._select_point()
         if self.face_pick.actor is None:
@@ -465,6 +653,8 @@ class PointSurfaceSession:
     def build(self, graph, choice, link_id=None):
         source, name, target, index = choice
         identifier = self.repair_id if link_id is None else link_id
+        if getattr(self,'original_ray',None) is not None:
+            return reviewed_ray_support_replacement(graph,self.receiver,identifier,target,index)
         support = graph.results.get(target), index, graph.body_names.get(target)
         faces = projection_support_faces(support[0])
         if not 0 <= index < len(faces):
@@ -477,13 +667,36 @@ class PointSurfaceSession:
         if kind != 'PLANE' and options is None:
             raise ValueError('The selected face does not match the reviewed round point projection.')
         if options is not None:
-            if (self.panel is not None and self.panel.direction is not None
-                    and self.panel.direction.mode.currentData() != 'closest'):
-                raise ValueError(options.direction_error)
             result = (self.source_point(graph, source, name) if name == DATUM_PICK_ITEM
                       else graph.results.get(source))
-            return options.project(source, result, target, *support, link_id=identifier,
-                              point_name=None if name == DATUM_PICK_ITEM else name)
+            point_name = None if name == DATUM_PICK_ITEM else name
+            direction = self.panel.direction if self.panel is not None else None
+            mode = direction.mode.currentData() if direction is not None else 'closest'
+            if mode in ('vector','axis','guide') and options.validate is toroidal_point_region:
+                return make_toroidal_ray_projection(
+                    source,result,target,*support,vector=direction.input_for(graph),
+                    point_name=point_name,link_id=identifier)
+            if mode in ('vector','axis','guide') and options.validate in (cylindrical_rectangle,conical_sector):
+                conical = options.validate is conical_sector
+                domain = options.validate(faces[index])
+                return make_axial_ray_projection(
+                    source,result,target,*support,vector=direction.input_for(graph),
+                    conical=conical,sector=not domain[4 if conical else 2],point_name=point_name,link_id=identifier)
+            if mode in ('vector','axis','guide') and options.validate in (spherical_point_domain,spherical_sector_point_domain):
+                return make_spherical_ray_projection(
+                    source,result,target,*support,vector=direction.input_for(graph),
+                    sector=options.validate is spherical_sector_point_domain,point_name=point_name,link_id=identifier)
+            weighted_bezier = options.validate in (rational_bezier_point_domain,rectangular_rational_bezier_point_domain)
+            if mode in ('vector','axis','guide') and (kind == 'BSPLINE' or weighted_bezier):
+                trimmed = options.validate in (rectangular_rational_bspline_point_domain,
+                                                opened_rectangular_rational_bspline_point_domain,
+                                                rectangular_rational_bezier_point_domain)
+                make_ray = make_rational_bezier_ray_projection if weighted_bezier else make_rational_bspline_ray_projection
+                return make_ray(source,result,target,*support,vector=direction.input_for(graph),subtrim=trimmed,
+                                point_name=point_name,link_id=identifier)
+            if mode != 'closest':
+                raise ValueError(options.direction_error)
+            return options.project(source, result, target, *support, link_id=identifier, point_name=point_name)
         vector = self.panel.vector(graph) if self.panel is not None else None
         if name == DATUM_PICK_ITEM:
             point = self.source_point(graph, source, name)
@@ -492,6 +705,7 @@ class PointSurfaceSession:
                                             link_id=identifier, vector=vector)
 
     def refresh_preview(self):
+        self.cancel_direction_guide_pick()
         panel = self.panel
         if panel is None:
             return False
@@ -525,7 +739,24 @@ class PointSurfaceSession:
                 panel.apply_button.setEnabled(True)
                 if self.last_point is not None:
                     template = 'Replacement point: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
-                elif link['direction_mode'] in PLANAR_POINT_VECTOR_MODES:
+                elif link['direction_mode'] in RATIONAL_SURFACE_RAY_AXIS_MODES:
+                    if link['direction_mode'] in TOROIDAL_RAY_RECIPE.modes:
+                        template = 'Point along construction direction on torus: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                    elif link['direction_mode'] in (*CYLINDRICAL_RAY_RECIPE.modes,*CONICAL_RAY_RECIPE.modes):
+                        template = 'Point along construction direction on an axial face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                    elif link['direction_mode'] in SPHERICAL_RAY_RECIPE.modes:
+                        template = 'Point along construction direction on sphere: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                    elif link['direction_mode'] in BEZIER_RAY_RECIPE.modes:
+                        template = 'Point along construction direction on Bézier: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                    else:
+                        template = 'Point along construction direction on B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                elif PLANAR_NATIVE_RAY_REGION in link:
+                    template = 'Directed point on trimmed planar face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                elif PLANAR_NATIVE_CLOSEST_REGION in link:
+                    template = 'Closest point on trimmed planar face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                elif link['direction_mode'] in PLANAR_GEOMETRY_VECTOR_MODES:
+                    template = 'Point along model geometry: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                elif link['direction_mode'] in (*PLANAR_POINT_VECTOR_MODES, *RATIONAL_SURFACE_RAY_MODES):
                     template = 'Point along vector: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
                 elif link['direction_mode'] in CURVED_VERTEX_CLOSEST_MODES:
                     template = _ROUND_FACE_OPTIONS[curved_vertex_link_family(link).recipe].preview
@@ -612,6 +843,10 @@ class PointSurfacePanel(SketchModifierPanel):
         self.session = session
         self.setProperty('ownsReviewStatus', True)
         self.done_button.setText(translate('Cancel'))
+        if getattr(session,'original_ray',None) is not None:
+            locked = QtWidgets.QLabel(translate('Keep the original source point and projection direction. Choose only a replacement face.'))
+            locked.setWordWrap(True)
+            self.form.addRow(locked)
         if session.last_point is not None:
             previous = translate('Last saved point: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.').format(
                 **dict(zip('xyz', session.last_point, strict=True)))
@@ -632,9 +867,15 @@ class PointSurfacePanel(SketchModifierPanel):
         self.form.addRow(self.pick_face)
         self.direction = None
         if session.repair_id is None:
-            self.direction = PointProjectionDirection(translate, tuple(point_axis_choices(session.graph, session.receiver)))
+            self.direction = PointProjectionDirection(
+                translate,tuple(point_axis_choices(session.graph,session.receiver)),
+                point_geometry_choices(session.graph,session.receiver) if session.allows_geometry_direction else (),
+                lambda:session.graph)
             self.label_field(translate('Projection Direction'), self.direction)
             self.direction.changed.connect(self.refresh)
+            if self.direction.geometry_source is not None:
+                self.direction.geometry_source.pick_requested.connect(session.start_direction_guide_pick)
+                self.direction.geometry_source.pick_cancelled.connect(self.refresh)
         self.keep_link = QtWidgets.QCheckBox(translate('Projection Link'))
         self.keep_link.setChecked(True)
         self.keep_link.setEnabled(session.repair_id is None)

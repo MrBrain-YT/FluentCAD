@@ -18,6 +18,7 @@ from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
 from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
 from UI.model.exact_cross_cylinder_section import CROSS_CYLINDER_MODES
 from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
 from UI.model.project_to_surface import (
     CURTAIN_GROUP_MODES, EXACT_SKETCH_PAIR_MODES, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, FACE_PAIR_MODES,
     INTERSECTION_MODES, SECTION_GROUP_MODES, SKETCH_PAIR_MODES,
@@ -75,6 +76,8 @@ class GroupSurfaceRepairPlan:
             fixed = 'intersection_exact_spline_pair'
         elif mode in EXACT_SKETCH_PAIR_MODES:
             fixed = 'intersection_exact_affine_sketch'
+        elif mode == TRACKED_TWO_SKETCH_SECTION:
+            fixed = 'intersection_tracked_sketch'
         elif mode in EXACT_SPLINE_SECTION_MODES:
             fixed = 'intersection_exact_spline'
         elif mode in (*CURTAIN_GROUP_MODES, *FACE_PAIR_MODES, *SKETCH_PAIR_MODES) and mode in SECTION_GROUP_MODES:

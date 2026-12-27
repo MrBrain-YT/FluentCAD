@@ -43,7 +43,7 @@ def _verify_polar_boundaries(face, chart, bounds, pole, pole_v, radius):
     if not outer.is_closed or len(outer.edges()) != 4 or face.inner_wires():
         raise ValueError(_TRIM_ERROR)
     native_edges = TopExp_Explorer(outer.wrapped, TopAbs_EDGE)
-    matched, polar_edges = set(), 0
+    matched, polar_edges = {}, 0
     while native_edges.More():
         raw = TopoDS.Edge_s(native_edges.Current())
         native_edges.Next()
@@ -61,12 +61,14 @@ def _verify_polar_boundaries(face, chart, bounds, pole, pole_v, radius):
                  if abs(edge.length-length) <= 4.*_FACE_TOLERANCE and _same_points(points, samples)]
         if len(slots) != 1 or slots[0] in matched:
             raise ValueError(_TRIM_ERROR)
-        matched.add(slots[0])
+        matched[slots[0]] = edge
     if len(matched) != 3 or polar_edges != 1:
         raise ValueError(_TRIM_ERROR)
+    return {'u_min': matched[0], 'u_max': matched[1], 'v_min' if pole_v > 0. else 'v_max': matched[2]}
 
 
-def spherical_polar_patch_point_domain(face):
+def verified_spherical_polar_patch(face):
+    """Return the checked angular chart and its three actual, noncollapsed edges."""
     if (not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.SPHERE
             or not face.is_valid or len(face.edges()) != 3):
         raise ValueError(_TRIM_ERROR)
@@ -86,10 +88,15 @@ def spherical_polar_patch_point_domain(face):
     pole_v = v1 if north else v0
     normal = cad.Vector(solid_sphere.Position().Direction().Coord())
     pole = center + normal*(radius if north else -radius)
-    _verify_polar_boundaries(face, chart, bounds, pole, pole_v, radius)
+    boundaries = _verify_polar_boundaries(face, chart, bounds, pole, pole_v, radius)
     area = radius**2*(u1-u0)*(math.sin(v1)-math.sin(v0))
     if not math.isclose(face.area, area, rel_tol=2.e-9, abs_tol=_FACE_TOLERANCE):
         raise ValueError(_TRIM_ERROR)
+    return chart, bounds, center, pole, pole_v, boundaries
+
+
+def spherical_polar_patch_point_domain(face):
+    chart, bounds, center, pole, pole_v, _ = verified_spherical_polar_patch(face)
     return chart, bounds, center, pole, pole_v
 
 

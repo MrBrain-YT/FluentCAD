@@ -19,9 +19,18 @@ PLANAR_POINT_VECTOR = 'vector_planar_typed_point'
 PLANAR_POINT_VECTOR_ARCHIVE = 699
 PLANAR_POINT_AXIS_VECTOR = 'vector_planar_point_construction'
 PLANAR_POINT_AXIS_VECTOR_ARCHIVE = 700
-PLANAR_POINT_VECTOR_MODES = (PLANAR_POINT_VECTOR, PLANAR_POINT_AXIS_VECTOR)
+PLANAR_POINT_GEOMETRY_VECTOR = 'vector_planar_point_geometry'
+PLANAR_POINT_GEOMETRY_VECTOR_ARCHIVE = 812
+PLANAR_VERTEX_GEOMETRY_VECTOR = 'vector_planar_vertex_geometry'
+PLANAR_VERTEX_GEOMETRY_VECTOR_ARCHIVE = 815
+PLANAR_GEOMETRY_VECTOR_MODES = (PLANAR_POINT_GEOMETRY_VECTOR, PLANAR_VERTEX_GEOMETRY_VECTOR)
+PLANAR_POINT_VECTOR_MODES = (PLANAR_POINT_VECTOR, PLANAR_POINT_AXIS_VECTOR, *PLANAR_GEOMETRY_VECTOR_MODES)
 PLANAR_POINT_MODES = (PLANAR_POINT_CLOSEST, PLANAR_DATUM_POINT_CLOSEST)
 _MAX_COORDINATE = 1.e6
+
+
+class PlanarPointRayMiss(ValueError):
+    """A valid forward ray failed to find a point within this support."""
 
 
 def validate_planar_point_direction(reference):
@@ -98,7 +107,7 @@ def _validate_point_ray(source, unit):
 def _forward_planar_ray_point(source, unit, origin, normal):
     cosine = unit.dot(normal)
     if abs(cosine) <= 1.e-8:
-        raise ValueError('The projection vector is parallel or nearly parallel to the planar face.')
+        raise PlanarPointRayMiss('The projection vector is parallel or nearly parallel to the planar face.')
     station = (origin - source).dot(normal) / cosine
     # Round-off in an OCCT rigid placement can give a point authored on
     # the face a tiny negative station. Keep the actual ray origin only
@@ -108,10 +117,10 @@ def _forward_planar_ray_point(source, unit, origin, normal):
     if -origin_error <= station < 0.:
         station = 0.
     if not math.isfinite(station) or not 0. <= station <= _MAX_COORDINATE:
-        raise ValueError('The forward projection ray does not reach the planar face within the supported range.')
+        raise PlanarPointRayMiss('The forward projection ray does not reach the planar face within the supported range.')
     point = source + station * unit
     if native_datum_source_point(point) is None:
-        raise ValueError('The projected point is outside the supported coordinate range.')
+        raise PlanarPointRayMiss('The projected point is outside the supported coordinate range.')
     return point
 
 
@@ -126,7 +135,7 @@ def directed_planar_point(source, unit, face):
         # inner rim. Nearest feet only certify membership; never return a foot.
         feet = region.feet(uv)
         if not any((float(delta[0])**2 + float(delta[1])**2) <= (2.e-8)**2 for delta in feet - uv):
-            raise ValueError('The projection ray misses the material of the selected planar face.')
+            raise PlanarPointRayMiss('The projection ray misses the material of the selected planar face.')
     if face.distance_to(cad.Vertex(*point)) > 1.e-7:
         raise ValueError('The ray hit cannot be verified on the native face.')
     return point

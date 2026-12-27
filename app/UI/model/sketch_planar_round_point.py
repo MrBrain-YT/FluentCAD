@@ -8,7 +8,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve
 from UI.model.sketch_annulus_closest import AnnulusFrame
 from UI.model.sketch_disk_closest import DiskFrame
 from UI.model.sketch_planar_point_projection import (
-    _forward_planar_ray_point, _validate_point_ray, native_datum_source_point,
+    PlanarPointRayMiss, _forward_planar_ray_point, _validate_point_ray, native_datum_source_point,
 )
 from UI.model.sketch_trimmed_round_closest import NativeAxes
 
@@ -115,7 +115,7 @@ def directed_planar_round_point(source, unit, face, *, expected=None):
     # returned point is never clamped, including for a hit near the boundary.
     eps = 2.e-9
     if radius < region.inner - eps or radius > region.outer + eps:
-        raise ValueError('The forward projection ray misses the material of the selected disk or ring.')
+        raise PlanarPointRayMiss('The forward projection ray misses the material of the selected disk or ring.')
     witness = face.distance_to(cad.Vertex(*point))
     if not math.isfinite(witness) or witness > _FACE_TOLERANCE:
         raise ValueError('The forward hit could not be verified on the native disk or ring.')

@@ -63,6 +63,186 @@ class ExplicitProjectOfflineTest(TestCase):
         QtTest.QTest.mouseClick(self.panel.offline_mode_button, QtCore.Qt.LeftButton)
         self.fixture.app.processEvents()
 
+    def test_shared_archive_receipt_reviews_destination_and_opens_resident_project_without_changing_mode(self):
+        from UI.model.portable_project import export_package,review_export,validate_pin
+        from test_portable_project import linked_project
+
+        panel,documents=self.panel,self.documents
+        model,pin_source,_=linked_project(self.shared)
+        review=review_export(model)
+        pin,=review.pins
+        pin_bytes=pin_source.read_bytes()
+        path=export_package(review,{pin:(pin_source,validate_pin(pin_source,pin))},
+                            self.shared/'Передача.fcadpack')
+        archive=path.read_bytes()
+        panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+        self.fixture.wait_for_thumbnails(panel.projects.thumbnails)
+        active=documents.current
+        entries=tuple(self.offline.iterdir())
+        tool='UI.main.project_data_panel.review_portable_package'
+        with patch.object(QtWidgets.QFileDialog,'getOpenFileName',return_value=(str(path),'')) as pick:
+            with patch(tool,return_value=False) as confirm:
+                self.assertFalse(panel.import_shared_copy())
+                args=confirm.call_args.kwargs
+                self.assertEqual(args['identity'],'receiveSharedPackageReview')
+                self.assertIn(f'{pin.name} · {pin.digest[:12]}',args['rows'])
+                self.assertTrue(any(str(self.offline) in row for row in args['rows']))
+                self.assertEqual(pick.call_args.args[2],str(self.shared))
+            self.assertIs(documents.current,active)
+            self.assertEqual(tuple(self.offline.iterdir()),entries)
+            with patch(tool,return_value=True):
+                self.assertTrue(panel.import_shared_copy())
+        self.assertTrue(panel.showing_shared_folder())
+        self.assertFalse(panel.project_offline)
+        resident=Path(documents.current.path)
+        self.assertEqual(resident.parent.parent,self.offline)
+        self.assertEqual(resident.read_bytes(),model.read_bytes())
+        self.assertEqual((resident.parent/'Sources'/pin.digest/pin.name).read_bytes(),pin_bytes)
+        self.assertEqual(path.read_bytes(),archive)
+
+        with patch.object(panel.projects.thumbnails,'request',wraps=panel.projects.thumbnails.request) as preview:
+            panel.refresh()
+            row=next(panel.projects.item(i) for i in range(panel.projects.count())
+                     if panel.projects.item(i).data(QtCore.Qt.UserRole)==str(path))
+            panel.projects.setCurrentItem(row)
+            self.assertIn('Общий пакет',row.text())
+            self.assertFalse(row.flags() & QtCore.Qt.ItemFlag.ItemIsDragEnabled)
+            self.assertNotIn(str(path),[call.args[0] for call in preview.call_args_list])
+        menu=panel.menu_for(str(path))
+        self.addCleanup(menu.deleteLater)
+        self.assertEqual([entry.text() for entry in menu.actions()],
+                         ['Получить пакет из общей папки…','Сведения об общем пакете…'])
+        before_inspection=tuple(self.offline.iterdir())
+        active_before=documents.current
+
+        def inspect(_,dialog):
+            self.assertEqual(dialog.objectName(),'sharedProjectPackageDetails')
+            self.assertTrue(dialog.property('anchorUnderCube'))
+            self.assertEqual(dialog.findChild(QtWidgets.QLabel,'packagedProjectName').text(),model.name)
+            self.assertEqual(dialog.findChild(QtWidgets.QLabel,'packagedSourceCount').text(),'1')
+            self.assertIn(f'{pin.name} · {pin.digest[:12]}',
+                          dialog.findChild(QtWidgets.QLabel,'packagedSourceRevisions').text())
+            self.assertTrue(any('Файлы не извлечены' in label.text() for label in dialog.findChildren(QtWidgets.QLabel)))
+            dialog.reject()
+
+        configured=panel.offline_path
+        panel.offline_path=''
+        try:
+            details_menu=panel.menu_for(str(path))
+            self.addCleanup(details_menu.deleteLater)
+            self.assertFalse(details_menu.actions()[0].isEnabled())
+            self.assertTrue(details_menu.actions()[1].isEnabled())
+            with patch('UI.main.shared_package_details_dialog.run_viewport_tool',side_effect=inspect):
+                details_menu.actions()[1].trigger()
+        finally:
+            panel.offline_path=configured
+        self.assertEqual(tuple(self.offline.iterdir()),before_inspection)
+        self.assertIs(documents.current,active_before)
+        before_list_open=documents.current
+        with patch(tool,return_value=True):
+            menu.actions()[0].trigger()
+        duplicate=Path(documents.current.path)
+        self.assertIsNot(documents.current,before_list_open)
+        self.assertNotEqual(duplicate.parent,resident.parent)
+        self.assertEqual(duplicate.read_bytes(),resident.read_bytes())
+        self.assertEqual(path.read_bytes(),archive)
+
+    def test_online_linked_return_reviews_the_pinned_revision_and_publishes_archive_only(self):
+        from UI.model.feature_graph import Feature,FeatureGraph
+        from UI.model.offline_project_copy import OfflineWorkspace
+        from UI.model.portable_project import export_package,review_export,review_import,unpack_package,validate_pin
+        from UI.model.snapshot import load_snapshot
+        from test_portable_project import linked_project
+
+        panel,documents=self.panel,self.documents
+        project,pin_file,_=linked_project(self.shared)
+        original=project.read_bytes()
+        pinned=pin_file.read_bytes()
+        export=review_export(project)
+        pin,=export.pins
+        archive=export_package(export,{pin:(pin_file,validate_pin(pin_file,pin))},self.root/'Source.fcadpack')
+        workspace=OfflineWorkspace.from_path(self.offline,self.shared)
+        resident=workspace.import_package(workspace.review_package(archive))
+        graph=load_snapshot(resident,include_feature_graph=True)[-1]
+        extra=Feature.create('Местная деталь','primitive',
+                             {'type':'box','dimensions':[2,3,4],'position':[40,0,0]},graph.latest_solid_id)
+        edited=FeatureGraph([*graph.features,extra])
+        save_snapshot(resident,edited.latest_solid,[],[],feature_graph=edited)
+        resident_bytes=resident.read_bytes()
+        panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+        self.assertTrue(panel.open_listed_project(resident))
+        current=documents.current
+        menu=panel.menu_for(str(resident))
+        self.addCleanup(menu.deleteLater)
+        action=next(a for a in menu.actions() if a.text()=='Сохранить локальную правку в общую папку…')
+        self.assertTrue(action.isEnabled())
+        self.owner.panel_inputs.getText.return_value=('Правки со ссылками.fcadpack',True)
+        result=self.shared/'Правки со ссылками.fcadpack'
+        tool='UI.main.project_data_panel.review_hosted_model_change'
+        with patch.object(QtWidgets.QFileDialog,'getOpenFileName',return_value=(str(project),'')):
+            with patch(tool,return_value=False) as review:
+                self.assertFalse(panel.publish_offline_revision(resident))
+                self.assertEqual(review.call_args.kwargs['action'],'Publish Separate Package')
+                self.assertIn(f'{pin.name} · {pin.digest[:12]}',review.call_args.kwargs['details'][1])
+            self.assertFalse(result.exists())
+            with patch(tool,return_value=True):
+                action.trigger()
+        self.assertIs(documents.current,current)
+        self.assertEqual(project.read_bytes(),original)
+        self.assertEqual(pin_file.read_bytes(),pinned)
+        self.assertFalse(result.with_suffix('.fcad').exists())
+        opened=unpack_package(review_import(result),self.offline)
+        self.assertEqual(opened.read_bytes(),resident_bytes)
+        self.assertEqual((opened.parent/'Sources'/pin.digest/pin.name).read_bytes(),pinned)
+
+    def test_offline_edits_publish_as_new_shared_revision_only_after_returning_online(self):
+        from dataclasses import replace
+        from test_offline_shared_revision import save_steps, stock
+        from UI.model.snapshot import load_snapshot
+
+        panel, documents = self.panel, self.documents
+        first=stock('Первое тело')
+        save_steps(self.remote,(first,))
+        revised=replace(first,name='Локально изменено')
+        save_steps(self.local,(revised,stock('Добавлено без сети',4,revised.id)))
+        original, edited = self.remote.read_bytes(), self.local.read_bytes()
+        panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+        self.fixture.wait_for_thumbnails(panel.projects.thumbnails)
+        self.toggle()
+        self.assertTrue(panel.project_offline)
+        with no_foreign_access(self.shared):
+            with patch.object(QtWidgets.QFileDialog,'getOpenFileName') as chooser:
+                self.assertFalse(panel.publish_offline_revision(self.local))
+                chooser.assert_not_called()
+            menu=panel.menu_for(str(self.local))
+            self.addCleanup(menu.deleteLater)
+            self.assertNotIn('Сохранить локальную правку в общую папку…',[a.text() for a in menu.actions()])
+            self.assertTrue(panel.open_listed_project(self.local))
+        self.toggle()
+        self.assertFalse(panel.project_offline)
+        self.assertTrue(panel.showing_offline_folder())
+        latest=documents.current
+        menu=panel.menu_for(str(self.local))
+        self.addCleanup(menu.deleteLater)
+        action=next(a for a in menu.actions() if a.text()=='Сохранить локальную правку в общую папку…')
+        self.assertTrue(action.isEnabled())
+        self.owner.panel_inputs.getText.return_value=('Правки офлайн',True)
+        target=self.shared/'Правки офлайн.fcad'
+        tool='UI.main.project_data_panel.review_hosted_model_change'
+        with patch.object(QtWidgets.QFileDialog,'getOpenFileName',return_value=(str(self.remote),'')):
+            with patch(tool,return_value=False) as review:
+                self.assertFalse(panel.publish_offline_revision(self.local))
+                detail=review.call_args.kwargs['details'][1]
+                self.assertIn('Сравнение операций: добавлено 1, изменено 1, отсутствует 0.',detail)
+            self.assertFalse(target.exists())
+            with patch(tool,return_value=True):
+                action.trigger()
+        self.assertEqual(target.read_bytes(),edited)
+        self.assertEqual(self.remote.read_bytes(),original)
+        self.assertEqual(self.local.read_bytes(),edited)
+        self.assertIs(documents.current,latest)
+        self.assertEqual(load_snapshot(target,include_feature_graph=True)[-1].features[0].name,'Локально изменено')
+
     def test_explicit_mode_unwatches_shared_and_blocks_all_normal_opens_outside_local_root(self):
         panel, documents = self.panel, self.documents
         original = self.remote.read_bytes()

@@ -62,9 +62,13 @@ def _uv_scale(domain):
     return min(1000., max(1., domain[1] - domain[0], domain[3] - domain[2])) * _UV_EPS
 
 
-def _trim_edges(face, trim, tol):
-    edges = tuple(face.edges())
-    if not face.outer_wire().is_closed or face.inner_wires() or len(edges) != 4:
+def _trim_edges(face, trim, tol, *, wire=None):
+    if wire is None:
+        if face.inner_wires():
+            raise ValueError(_DOMAIN_ERROR)
+        wire = face.outer_wire()
+    edges = tuple(wire.edges())
+    if not wire.is_closed or len(edges) != 4:
         raise ValueError(_DOMAIN_ERROR)
     sides = {}
     u0, u1, v0, v1 = trim

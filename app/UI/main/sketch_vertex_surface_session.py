@@ -7,7 +7,9 @@ from UI.model.project_to_surface import (
     make_referenced_round_vertex_projection, make_round_vertex_projection_on_face_reference, resolve_projection_face,
 )
 from UI.model.sketch_lost_projections import lost_vertex_projection_repair
-from UI.model.sketch_round_vertex_projection import ROUND_VERTEX_FAMILY, round_vertex_family, round_vertex_family_for_face
+from UI.model.sketch_round_vertex_projection import (
+    ROUND_VERTEX_FAMILIES, ROUND_VERTEX_FAMILY, round_vertex_family, round_vertex_family_for_face,
+)
 from UI.model.sketch_projection_support import projection_support_faces
 from UI.model.sketch_planar_vertex_projection import (
     pin_projection_vertex, resolve_projection_vertex, resolve_projection_vertex_index,
@@ -18,6 +20,7 @@ MAX_VERTICES = 64
 
 
 class VertexSurfaceSession(PointSurfaceSession):
+    allows_geometry_direction = True
     empty_catalog_message = 'No earlier single solid with vertices and supported target faces.'
     selection_prompt = 'Choose a solid vertex and a supported planar or curved face.'
     overlap_message = 'Several solid vertices overlap here. Choose a vertex from the list or rotate the view.'
@@ -65,7 +68,11 @@ class VertexSurfaceSession(PointSurfaceSession):
                 return point_projection_supports(graph, receiver, kinds=(recipe.face_kind.name,),
                                                  round_recipe=recipe, torus_region=self.original_torus_region)
             if self.repair_id is None:
-                return point_projection_supports(graph, receiver)
+                recipes = frozenset(family.recipe for family in ROUND_VERTEX_FAMILIES.values())
+                kinds = ('PLANE', *dict.fromkeys(recipe.face_kind.name for recipe in recipes))
+                return point_projection_supports(graph, receiver, kinds=kinds, allowed_recipes=recipes)
+            if self.original_native_closest is not None:
+                return self._native_trim_targets(graph, receiver, self.original_native_closest)
             return planar_supports(graph, receiver, match_planar_region=True,
                                    planar_region=self.original_planar_region,
                                    elliptic_region=self.original_elliptic_region)
@@ -165,6 +172,8 @@ class VertexSurfaceSession(PointSurfaceSession):
                 raise ValueError('The selected face does not match the reviewed round vertex projection.')
         direction = self.panel.direction if self.panel is not None else None
         if direction is not None and direction.mode.currentData() != 'closest':
+            if face.geom_type == cad.GeomType.BSPLINE:
+                raise ValueError('Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.')
             if face.geom_type == cad.GeomType.BEZIER:
                 raise ValueError('Bézier point projection requires Closest Point. Vector modes need a planar face.')
             raise ValueError('Vertex projection on a round face requires Closest Point. Vector modes need a planar face.')

@@ -9,7 +9,7 @@ from stat import S_ISDIR, S_ISREG
 import tempfile
 
 from UI.model.named_project_versions import _reviewed_file
-from UI.model.portable_project import MAX_PROJECT_BYTES, _read_local, _safe_basename
+from UI.model.portable_project import MAX_PROJECT_BYTES, PACKAGE_SUFFIX, _read_local, _safe_basename
 from UI.model.snapshot import load_snapshot
 
 
@@ -40,14 +40,15 @@ class SharedProjectFolder:
         except (OSError, ValueError):
             return False
 
-    def projects(self):
+    def projects(self, *, include_packages=False):
         if not self.unchanged():
             raise ValueError(_STALE)
         result = []
+        suffixes = ('.fcad', PACKAGE_SUFFIX) if include_packages else ('.fcad',)
         for i, candidate in enumerate(self.path.iterdir()):
             if i >= MAX_LIST:
                 raise ValueError('The selected folder exceeds the 5,000-entry project list limit.')
-            if candidate.suffix.lower() != '.fcad' or candidate.name.startswith('.'):
+            if candidate.suffix.casefold() not in suffixes or candidate.name.startswith('.'):
                 continue
             try:
                 entry = candidate.lstat()
@@ -98,8 +99,13 @@ def review_shared_import(source, folder):
     return SharedImport(path, stamp, sha256(data).hexdigest(), folder)
 
 
-def _shared_target(folder, name, current):
-    _safe_basename(name)
+def _shared_target(folder, name, current, *, package=False):
+    if package:
+        if not isinstance(name, str) or not name.casefold().endswith(PACKAGE_SUFFIX):
+            raise ValueError('Choose a portable .fcadpack filename.')
+        _safe_basename(name[:-len(PACKAGE_SUFFIX)] + '.fcad')
+    else:
+        _safe_basename(name)
     if name.startswith('.'):
         raise ValueError('The project copy name must not be hidden.')
     if not current() or not folder.unchanged():

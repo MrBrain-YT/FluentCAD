@@ -42,6 +42,7 @@ from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_A
 from UI.model.project_to_surface import live_spherical_section_source
 from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
 from UI.model.exact_sphere_pair_section import SPHERE_PAIR_ANCHOR, SPHERE_PAIR_SECTION
+from UI.model.exact_spherical_patch_pair_section import SPHERICAL_PATCH_PAIR_SECTION
 from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
 from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
 from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
@@ -87,6 +88,7 @@ from UI.model.sketch_spline_cylinder_rim import (
     SPLINE_CYLINDER_SECTOR_UPPER_RIM, SPLINE_CYLINDER_SECTOR_LOWER_RIM, SPLINE_CYLINDER_SIDE_CLAMP_RECIPES,
     SPLINE_CYLINDER_BOTH_SIDES_RECIPES,
 )
+from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
 from UI.model.project_to_surface import (
     EXACT_SKETCH_PAIR_MODES,
     AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, ECCENTRIC_CIRCLE_CYLINDER_CLOSEST,
@@ -206,6 +208,7 @@ class SketchSurfaceProjectionSession:
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
         self.original_mode = None
         self.original_round_recipe = None
+        self.original_tracked_sketch = None
         self.original_sphere_pair = None
         self.original_corner_roles = None
         self.original_polygon_topology = None
@@ -217,7 +220,9 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
-            if self.original_mode == SPHERE_PAIR_SECTION:
+            if self.original_mode == TRACKED_TWO_SKETCH_SECTION:
+                self.original_tracked_sketch = deepcopy((original['section_topology'], original['section_roles']))
+            if self.original_mode in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION):
                 self.original_sphere_pair = deepcopy({key: original[key] for key in (SPHERE_PAIR_ANCHOR, 'section_roles')})
             self.locked_section_index = live_spherical_section_source(graph, original)
             if self.locked_section_index is not None:
@@ -645,7 +650,8 @@ class SketchSurfaceProjectionSession:
                 exact_sphere_sector_arcs=mode == SPHERE_SECTOR_ARCS_SECTION,
                 exact_sphere_band_arcs=mode == SPHERE_BAND_ARCS_SECTION,
                 exact_sphere_pair=mode == SPHERE_PAIR_SECTION,
-                preserve_sphere_pair=self.original_sphere_pair if self.original_mode == SPHERE_PAIR_SECTION else None,
+                exact_spherical_patch_pair=mode == SPHERICAL_PATCH_PAIR_SECTION,
+                preserve_sphere_pair=self.original_sphere_pair,
                 exact_cylinder_plane=mode == CYLINDER_PLANE_SECTION,
                 exact_cone_ellipse=mode == CONE_PLANE_ELLIPSE_SECTION,
                 locked_sphere_plane_source=self.locked_section_source,
@@ -668,12 +674,18 @@ class SketchSurfaceProjectionSession:
                 raise ValueError('Relink must preserve the reviewed weighted spline axis routes.')
             return link, geometry
         if self.sketch_pair:
-            return make_sketch_curve_intersection(
+            tracked = mode == 'intersection_tracked_sketch' or self.original_mode == TRACKED_TWO_SKETCH_SECTION
+            link, geometry = make_sketch_curve_intersection(
                 self.source_id, graph.results[self.source_id], source,
                 self.target_id, graph.results[self.target_id], face, link_id=self.repair_id,
-                all_pieces=mode == 'intersection_group',
+                all_pieces=mode == 'intersection_group' or tracked,
                 exact_affine=mode == 'intersection_exact_affine_sketch',
-                preserve_exact_mode=self.original_mode if self.original_mode in EXACT_SKETCH_PAIR_MODES else None)
+                preserve_exact_mode=self.original_mode if self.original_mode in EXACT_SKETCH_PAIR_MODES else None,
+                tracked_boundaries=tracked)
+            if (self.original_tracked_sketch is not None
+                    and self.original_tracked_sketch != (link['section_topology'], link['section_roles'])):
+                raise ValueError('The replacement must retain the same authored sketch boundaries.')
+            return link, geometry
         target_id, face = self._face_feature(face)
         reference = None
         if mode == 'vector':
@@ -948,6 +960,7 @@ class SketchSurfaceProjectionSession:
                                                           source_number+1 if self.multiple_sources else None,
                                                           target_label, face_index+1 if target_label else None,
                                                           f'sphere-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERE_PAIR_SECTION
+                                                          else f'sphere-patch-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERICAL_PATCH_PAIR_SECTION
                                                           else roles[branch-1] if link['direction_mode'] in
                                                           (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION,
                                                            TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else None,

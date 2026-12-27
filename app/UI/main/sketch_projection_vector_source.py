@@ -14,11 +14,12 @@ class SketchProjectionVectorSource(QtWidgets.QWidget):
     pick_requested = QtCore.Signal(str, str)
     pick_cancelled = QtCore.Signal()
 
-    def __init__(self, choices, graph, translate=str, *, can_copy_xyz=True):
+    def __init__(self, choices, graph, translate=str, *, can_copy_xyz=True, can_pick_model=None):
         super().__init__()
         self.setObjectName('sketchProjectionVectorSource')
         self.translate = translate
         self.can_copy_xyz = can_copy_xyz
+        self.can_pick_model = can_copy_xyz if can_pick_model is None else can_pick_model
         self.graph = graph
         initial = graph()
         self.original_results = dict(initial.results)
@@ -117,7 +118,7 @@ class SketchProjectionVectorSource(QtWidgets.QWidget):
 
     def _request_pick(self):
         value = self.axis.currentData()
-        if self.can_copy_xyz and isinstance(value, (tuple, list)) and value[0] in ('model_face', 'model_edge'):
+        if self.can_pick_model and isinstance(value, (tuple, list)) and value[0] in ('model_face', 'model_edge'):
             self.pick_requested.emit(self.feature.currentData(), value[0])
 
     def set_pick_active(self, active):
@@ -158,6 +159,6 @@ class SketchProjectionVectorSource(QtWidgets.QWidget):
         self.copy_xyz.setEnabled(self.resolved is not None)
         value = self.axis.currentData()
         is_model = isinstance(value, (tuple, list)) and value[0] in ('model_face', 'model_edge')
-        self.layout.setRowVisible(self.pick, self.can_copy_xyz and is_model)
+        self.layout.setRowVisible(self.pick, self.can_pick_model and is_model)
         self.layout.setRowVisible(self.pick_cancel, self.pick_active)
         self.changed.emit()

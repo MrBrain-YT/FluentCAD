@@ -6,7 +6,7 @@ import build123d as cad
 
 from UI.model.sketch_elliptic_disk_closest import EllipticDisk, MAX_ELLIPTIC_OPENINGS
 from UI.model.sketch_planar_point_projection import (
-    _forward_planar_ray_point, _validate_point_ray, native_datum_source_point,
+    PlanarPointRayMiss, _forward_planar_ray_point, _validate_point_ray, native_datum_source_point,
 )
 
 PLANAR_ELLIPTIC_POINT_REGION = 'planar_elliptic_region'
@@ -108,7 +108,7 @@ def directed_planar_elliptic_point(source, unit, face, *, expected=None):
     eps = 2.e-12
     if (_level(disk, point) > 1. + eps
             or any(_level(opening, point) < 1. - eps for opening in disk.openings)):
-        raise ValueError('The forward projection ray misses the material of the selected ellipse.')
+        raise PlanarPointRayMiss('The forward projection ray misses the material of the selected ellipse.')
     if not _witness(face, point):
         raise ValueError('Could not verify the forward hit on the native elliptical face.')
     return point

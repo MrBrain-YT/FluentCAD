@@ -392,6 +392,107 @@ class ProjectDataPanelTest(unittest.TestCase):
             self.assertEqual(source.read_bytes(), contents)
             self.assertEqual(panel.projects.currentItem().toolTip(), str(target))
 
+    def test_shared_step_import_reviews_new_native_project_without_editing_active_document(self):
+        from build123d import Compound, Location, export_step
+        from UI.main.shell_language import ShellLanguage
+
+        owner = self.owner
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        source = self.directory / 'Крепление.STEP'
+        self.assertTrue(export_step(Compound([Box(1, 2, 3), Box(2, 2, 2).moved(Location((8,0,0)))]), source))
+        original = source.read_bytes()
+        folder = self.directory / 'Shared'
+        folder.mkdir()
+        owner.data_panel_toggle.click()
+        panel = owner.data_panel
+        panel.shared_path = str(folder)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+        owner.panel_inputs.getText.return_value = ('Копия STEP', True)
+        active = owner.documents.current
+        target = folder / 'Копия STEP.fcad'
+        review_tool = 'UI.main.project_data_panel.review_hosted_model_change'
+
+        with patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(source), '')) as choose:
+            with patch(review_tool, return_value=False) as review:
+                self.assertFalse(panel.import_shared_copy())
+                call = review.call_args.kwargs
+                self.assertEqual(call['action'], 'Import STEP Project')
+                self.assertIn('Найдено твёрдых тел: 2', call['details'][1])
+                self.assertIn('*.stp', choose.call_args.args[-1])
+            self.assertFalse(target.exists())
+
+            def switch_out_and_back(*args, **kwargs):
+                panel.workspace.setCurrentIndex(panel.workspace.findData('local'))
+                panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+                return True
+
+            with patch(review_tool, side_effect=switch_out_and_back), patch.object(panel, 'warn') as warn:
+                self.assertFalse(panel.import_shared_copy())
+                warn.assert_called_once()
+            self.assertFalse(target.exists())
+            with patch(review_tool, return_value=True):
+                self.assertTrue(panel.import_shared_copy())
+
+        graph = load_snapshot(target, include_feature_graph=True)[-1]
+        self.assertEqual(graph.features[0].name, 'STEP: Крепление')
+        self.assertEqual(len(graph.latest_solid.solids()), 2)
+        self.assertIs(owner.documents.current, active)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(panel.projects.currentItem().data(QtCore.Qt.UserRole), str(target))
+
+    def test_shared_mesh_import_respects_explicit_or_embedded_units_and_keeps_mesh_only_project(self):
+        from UI.main.shell_language import ShellLanguage
+        from test_document_mesh import _STL_ASCII
+        from test_mesh_3mf import _package, _xml
+
+        owner = self.owner
+        owner.shell_language = ShellLanguage(owner)
+        owner.shell_language.locale = 'Russian'
+        source = self.directory / 'Пластина.StL'
+        source.write_text(_STL_ASCII,encoding='ascii')
+        embedded = self.directory / 'Сборка.3MF'
+        _package(embedded,_xml(labels='unit="inch"'))
+        shared = self.directory / 'Shared'
+        shared.mkdir()
+        owner.data_panel_toggle.click()
+        panel = owner.data_panel
+        panel.shared_path = str(shared)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('shared'))
+        owner.panel_inputs.getText.return_value = ('Файл с сеткой', True)
+        active = owner.documents.current
+        dialog = 'UI.main.project_data_panel.review_hosted_model_change'
+
+        with patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(source), '')):
+            owner.panel_inputs.getItem.return_value = ('', False)
+            with patch(dialog) as review:
+                self.assertFalse(panel.import_shared_copy())
+                review.assert_not_called()
+            self.assertEqual(tuple(shared.iterdir()),())
+            owner.panel_inputs.getItem.return_value = ('Сантиметры (см)', True)
+            with patch(dialog,return_value=True) as review:
+                self.assertTrue(panel.import_shared_copy())
+                call=review.call_args.kwargs
+                self.assertEqual(call['action'],'Import Mesh Project')
+                self.assertIn('Единицы сетки: Сантиметры (см)',call['details'][1])
+                self.assertIn('Найдено треугольников: 1',call['details'][1])
+        anchored=load_snapshot(shared/'Файл с сеткой.fcad',include_meshes=True)
+        self.assertIsNone(anchored[0])
+        self.assertEqual(tuple(anchored[-1][0].geometry.points.min(axis=0)),(10.,20.,30.))
+
+        owner.panel_inputs.getItem.reset_mock()
+        owner.panel_inputs.getText.return_value=('Из 3MF',True)
+        with (patch.object(QtWidgets.QFileDialog,'getOpenFileName',return_value=(str(embedded),'')),
+              patch(dialog,return_value=True) as review):
+            self.assertTrue(panel.import_shared_copy())
+            self.assertIn('Единицы сетки: Из файла 3MF',review.call_args.kwargs['details'][1])
+        owner.panel_inputs.getItem.assert_not_called()
+        mesh=load_snapshot(shared/'Из 3MF.fcad',include_meshes=True)[-1][0]
+        self.assertAlmostEqual(mesh.geometry.points[:,2].min(),50.8)
+        self.assertIs(owner.documents.current,active)
+        self.assertEqual(source.read_text(encoding='ascii'),_STL_ASCII)
+        self.assertEqual(panel.projects.currentItem().data(QtCore.Qt.UserRole),str(shared/'Из 3MF.fcad'))
+
     def test_offline_copy_real_russian_review_cancels_then_opens_and_saves_locally(self):
         from UI.main.panel_inputs import PanelInputs
         from UI.main.shell_language import ShellLanguage

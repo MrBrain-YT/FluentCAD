@@ -117,8 +117,9 @@ class SharedFormCreaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'cubic crease'):
             crease_shared_loop(shared_box_arguments(spans=(1,MAX_SPANS,1)),5,2,1,'u_loop',.2)
         result=crease_shared_loop(base,5,2,1,'u_loop',-.12)
-        with self.assertRaisesRegex(ValueError,'no existing crease'):
-            crease_shared_loop(result,5,2,1,'u_loop',.2)
+        anchor=shared_crease_anchor(base,result,5,2,1,'u_loop')
+        with self.assertRaisesRegex(ValueError,'cubic crease'):
+            crease_shared_loop(result,5,*anchor,'u_loop',.2)
         with self.assertRaisesRegex(ValueError,'not supported'):
             extend_shared_box_face(result,3,2.)
         self.assertEqual(base,saved)

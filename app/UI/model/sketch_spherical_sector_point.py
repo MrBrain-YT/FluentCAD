@@ -20,7 +20,8 @@ _TRIM_ERROR = 'Choose a spherical sector bounded by two native meridians and no 
 _TIE = 'Closest Point is ambiguous on the selected spherical sector.'
 
 
-def spherical_sector_point_domain(face):
+def verified_spherical_sector(face):
+    """Return the authored pole-to-pole longitude chart and both meridian edges."""
     if (not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.SPHERE
             or not face.is_valid or len(face.edges()) > 4):
         raise ValueError(_TRIM_ERROR)
@@ -45,7 +46,12 @@ def spherical_sector_point_domain(face):
     area = 2.*radius*radius*(high-low)
     if not math.isclose(face.area, area, rel_tol=2.e-9, abs_tol=_FACE_TOLERANCE):
         raise ValueError(_TRIM_ERROR)
-    return chart, model, (low, high)
+    return chart, model, (low, high), {'u_min': meridians['l'], 'u_max': meridians['h']}
+
+
+def spherical_sector_point_domain(face):
+    chart, model, window, _ = verified_spherical_sector(face)
+    return chart, model, window
 
 
 def _best_on_meridian(coordinates, u, role, eps):

@@ -373,7 +373,10 @@ def intersect_two_sketch_curves(edge, source_normal, other, other_normal, *, all
 
     first = limited_curtain(edge, a, other, b)
     second = limited_curtain(other, b, edge, a)
-    section = _section_edge(first, second, all_pieces=all_pieces)
+    # Spline sweeps are native extrusion surfaces rather than spline
+    # faces; still require the freeform parameter and dense witnesses.
+    generated = any(curve.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE) for curve in (edge, other))
+    section = _section_edge(first, second, all_pieces=all_pieces, generated=generated)
     if all_pieces:
         return tuple(_orient_section(piece, edge, a) for piece in section)
     return _orient_section(section, edge, a)

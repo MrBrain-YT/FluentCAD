@@ -52,9 +52,9 @@ def _native_chart(face, domain_error):
     return chart
 
 
-def _check_boundaries(face, trim, domain_error):
+def _check_boundaries(face, trim, domain_error, *, wire=None):
     try:
-        _trim_edges(face, trim, _UV_EDGE)
+        _trim_edges(face, trim, _UV_EDGE, wire=wire)
     except (ValueError, Standard_Failure) as exc:
         raise ValueError(domain_error) from exc
 

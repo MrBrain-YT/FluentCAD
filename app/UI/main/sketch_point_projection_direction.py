@@ -5,8 +5,10 @@ import re
 from PySide6 import QtCore, QtWidgets
 
 
+from UI.main.sketch_projection_vector_source import SketchProjectionVectorSource
+from UI.model.sketch_point_ray_guide import PointRayGeometryGuide
 from UI.model.sketch_planar_point_projection import PlanarPointConstructionDirection
-from UI.model.sketch_projection_direction import make_projection_direction
+from UI.model.sketch_projection_direction import construction_projection_directions,make_projection_direction
 
 
 def point_axis_choices(graph, receiver):
@@ -22,13 +24,18 @@ def point_axis_choices(graph, receiver):
             yield feature.id, feature.name, axis
 
 
+def point_geometry_choices(graph,receiver):
+    return [(step,guides) for step,axes in construction_projection_directions(graph,receiver)
+            if (guides:=tuple(axis for axis in axes if isinstance(axis,tuple)))]
+
+
 _NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+-]?[0-9]+)?\Z')
 
 
 class PointProjectionDirection(QtWidgets.QWidget):
     changed = QtCore.Signal()
 
-    def __init__(self, translate, axes=()):
+    def __init__(self, translate, axes=(), guides=(), graph=None):
         super().__init__()
         self.translate = translate
         layout = QtWidgets.QVBoxLayout(self)
@@ -40,6 +47,11 @@ class PointProjectionDirection(QtWidgets.QWidget):
         self.mode.addItem(translate('Along Vector'), 'vector')
         if axes:
             self.mode.addItem(translate('Along Construction Direction'), 'axis')
+        self.geometry_source = None
+        if guides and graph is not None:
+            self.mode.addItem(translate('Along Model Geometry'), 'guide')
+            self.geometry_source = SketchProjectionVectorSource(guides,graph,translate,can_copy_xyz=False,can_pick_model=True)
+            self.geometry_source.feature.setItemText(0,translate('Choose a direction guide'))
         layout.addWidget(self.mode)
         self.world = QtWidgets.QWidget()
         self.world.setObjectName('pointSurfaceWorldDirection')
@@ -81,6 +93,9 @@ class PointProjectionDirection(QtWidgets.QWidget):
         self.axis_reverse.setObjectName('pointSurfaceAxisReverse')
         axis_layout.addWidget(self.axis_reverse)
         layout.addWidget(self.construction)
+        if self.geometry_source is not None:
+            layout.addWidget(self.geometry_source)
+            self.geometry_source.changed.connect(self._edited)
         self.axis_choice.currentIndexChanged.connect(self._edited)
         self.axis_reverse.toggled.connect(self._edited)
         self.mode.currentIndexChanged.connect(self._edited)
@@ -104,6 +119,11 @@ class PointProjectionDirection(QtWidgets.QWidget):
         return self._values() if self.mode.currentData() == 'vector' else None
 
     def input_for(self, graph):
+        if self.mode.currentData() == 'guide':
+            reference = self.geometry_source.reference()
+            if reference is None or self.geometry_source.choice_error:
+                raise ValueError(self.geometry_source.choice_error or 'Choose a direction guide.')
+            return PointRayGeometryGuide(reference,graph.results,graph.body_names)
         if self.mode.currentData() != 'axis':
             return self.vector()
         reference = self.axis_choice.currentData()
@@ -115,6 +135,8 @@ class PointProjectionDirection(QtWidgets.QWidget):
     def _edited(self):
         self.world.setVisible(self.mode.currentData() == 'vector')
         self.construction.setVisible(self.mode.currentData() == 'axis')
+        if self.geometry_source is not None:
+            self.geometry_source.setVisible(self.mode.currentData() == 'guide')
         try:
             self.flip.setEnabled(self.vector() is not None)
         except ValueError:
