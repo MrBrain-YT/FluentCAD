@@ -1,4 +1,5 @@
 """Exercise the hosted revision picker and the local desktop reopen path."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -10,18 +11,26 @@ from UI.model.feature_graph import Feature
 from UI.model.snapshot import load_snapshot
 import test_offline_linked_desktop_save as desktop_fixture
 import test_project_data_panel as project_fixture
+from test_offline_document_recovery import RecoveryTestViewport
 from test_offline_linked_copy import example
 from test_portable_project import save_box
 from test_project_offline_mode import no_foreign_access
 
 
 class OfflineLinkedDataPanelTest(TestCase):
-    build_shell = desktop_fixture.OfflineLinkedDesktopSaveTest.build_shell
     choose = desktop_fixture.OfflineLinkedDesktopSaveTest.choose
+
+    def build_shell(self, settings_path):
+        build = desktop_fixture.OfflineLinkedDesktopSaveTest.build_shell
+        if os.getenv('FLUENTCAD_NATIVE_DRAG_TEST') == 'isolated' and self.app.platformName() == 'xcb':
+            return build(self, settings_path)
+        # The genuine hosted dialog, Qt buttons and document paths do not
+        # require a native framebuffer or a physical desktop pointer.
+        with patch('UI.main.content.QtInteractor', RecoveryTestViewport):
+            return build(self, settings_path)
 
     def setUp(self):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        self.assertEqual(self.app.platformName(), 'xcb')
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
