@@ -166,6 +166,7 @@ class ExactTorusMeridianArcsTest(TestCase):
             session = SimpleNamespace(source=selection(g, source)[3], face_pair=True,
                                       source_id=source.id, target_id=target.id, repair_id=archived['id'],
                                       original_mode=TORUS_MERIDIAN_ARCS_SECTION, locked_section_source=None,
+                                      original_sphere_pair=None,
                                       original_round_recipe=(archived['section_topology'], archived['section_roles'], None))
             return SketchSurfaceProjectionSession._build_link(
                 session, selection(g, target, planar=True)[3], g, TORUS_MERIDIAN_ARCS_SECTION, None)
