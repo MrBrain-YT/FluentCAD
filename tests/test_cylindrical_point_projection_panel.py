@@ -1,12 +1,15 @@
 """Use the actual reviewed Point to Surface panel for a finite cylinder."""
+from math import cos, pi, sin
 from types import SimpleNamespace
 from unittest import TestCase
 
+import build123d as cad
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.shell_language import ShellLanguage
 from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM, planar_supports, point_projection_supports
 from UI.main.sketch_vertex_surface_session import VertexSurfaceSession
+from UI.model.sketch_rational_ray_recipes import CYLINDRICAL_RAY_RECIPE
 from UI.model.feature_graph import Feature
 from UI.model.sketch_cylindrical_point_projection import (
     CYLINDRICAL_DATUM_POINT_CLOSEST, CYLINDRICAL_NAMED_POINT_CLOSEST,
@@ -61,14 +64,23 @@ class CylindricalPointPanelTest(TestCase):
         self.assertEqual(session.review[1]['direction_mode'], CYLINDRICAL_DATUM_POINT_CLOSEST)
         self.assertEqual(len(session.markers), 3)
         self.assertTrue(all(not actor.GetPickable() for actor in session.markers))
-        for mode in ('vector', 'axis'):
+        direction = panel.direction
+        for mode, message in (('vector', 'Луч вдоль оси цилиндра'),
+                              ('axis', 'Выберите ранее созданное конструкционное направление')):
             with self.subTest(mode=mode):
-                panel.direction.mode.setCurrentIndex(panel.direction.mode.findData(mode))
+                direction.mode.setCurrentIndex(direction.mode.findData(mode))
                 self.assertFalse(panel.apply_button.isEnabled())
                 self.assertFalse(session.markers)
-                self.assertIn('вдоль вектора нужна плоская грань', panel.message.text())
+                self.assertIn(message, panel.message.text())
                 self.assertEqual(manager.history_edit_graph.to_data(), baseline)
-        panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('closest'))
+        direction.mode.setCurrentIndex(direction.mode.findData('vector'))
+        expected = cad.Vector(5. * cos(pi / 12.), 5. * sin(pi / 12.), 2.)
+        for field, value in zip(direction.components.values(), expected - cad.Vector(8., -3., -2.), strict=True):
+            field.setText(str(value))
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        self.assertEqual(session.review[1]['direction_mode'], CYLINDRICAL_RAY_RECIPE.mode(trimmed=True, named=False, axis=False))
+        self.assertLess((cad.Vector(session.review[3]) - expected).length, 2.e-8)
+        direction.mode.setCurrentIndex(direction.mode.findData('closest'))
         self.assertTrue(panel.apply_button.isEnabled())
         QtTest.QTest.mouseClick(panel.done_button, QtCore.Qt.LeftButton)
         self.assertFalse(session.markers)

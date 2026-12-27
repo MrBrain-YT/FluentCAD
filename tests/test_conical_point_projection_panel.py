@@ -6,6 +6,7 @@ import build123d as cad
 from PySide6 import QtCore, QtTest
 
 from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM, planar_supports, point_projection_supports
+from UI.model.sketch_rational_ray_recipes import CONICAL_RAY_RECIPE
 from UI.model.feature_graph import Feature
 from UI.model.sketch_conical_point_projection import CONICAL_DATUM_POINT_CLOSEST, CONICAL_NAMED_POINT_CLOSEST
 from UI.model.sketch_lost_projections import lost_projections
@@ -44,8 +45,16 @@ class ConicalPointPanelTest(TestCase):
         self.assertTrue(all(not actor.GetPickable() for actor in session.markers))
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('vector'))
         self.assertFalse(panel.apply_button.isEnabled())
-        self.assertIn('Для проекции точки на конус', panel.message.text())
+        self.assertIn('Луч не пересекает сохранённую часть боковой грани', panel.message.text())
         self.assertFalse(session.markers)
+        # Aim through the retained azimuth interval at a point on the sloped side.
+        radius = 4. + (5.4 - 4.) * 2. / 6.
+        expected = cad.Vector(radius * math.cos(math.pi / 12.), radius * math.sin(math.pi / 12.), 2.)
+        for field, value in zip(panel.direction.components.values(), expected - cad.Vector(8., -3., -2.), strict=True):
+            field.setText(str(value))
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        self.assertEqual(session.review[1]['direction_mode'], CONICAL_RAY_RECIPE.mode(trimmed=True, named=False, axis=False))
+        self.assertLess((cad.Vector(session.review[3]) - expected).length, 2.e-7)
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('closest'))
         self.choose(panel, datum.id, DATUM_PICK_ITEM, cylinder.id, cyl_index)
         self.assertIn('Ближайшая точка на цилиндре', panel.message.text())

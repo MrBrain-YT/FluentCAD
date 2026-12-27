@@ -6,6 +6,7 @@ import build123d as cad
 from PySide6 import QtCore, QtTest
 
 from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM, point_projection_supports
+from UI.model.sketch_rational_ray_recipes import SPHERICAL_RAY_RECIPE
 from UI.model.sketch_round_point_recipe import SPHERICAL_PATCH_POINT_RECIPE, SPHERICAL_POINT_RECIPE
 from UI.model.sketch_spherical_point_projection import SPHERICAL_DATUM_POINT_CLOSEST, SPHERICAL_NAMED_POINT_CLOSEST
 from test_cylindrical_point_projection_links import face_index
@@ -19,7 +20,7 @@ class SphericalPointPanelTest(TestCase):
     shell = panel_fixture.CylindricalPointPanelTest.shell
     choose = panel_fixture.CylindricalPointPanelTest.choose
 
-    def test_periodic_recipe_excludes_native_patch_and_blocks_vector_then_accepts_exact_named_point(self):
+    def test_periodic_recipe_excludes_native_patch_and_reviews_directed_and_closest_points(self):
         graph, sphere, band, sector, _, _, sketch, datum, _, receiver = design()
         index = face_index(graph, band, cad.GeomType.SPHERE)
         full = face_index(graph, sphere, cad.GeomType.SPHERE)
@@ -42,8 +43,13 @@ class SphericalPointPanelTest(TestCase):
         self.assertIn('Ближайшая точка на сфере', panel.message.text())
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('vector'))
         self.assertFalse(panel.apply_button.isEnabled())
-        self.assertIn('Для проекции точки на сферу', panel.message.text())
+        self.assertIn('Луч не пересекает сохранённую часть сферической грани', panel.message.text())
         self.assertFalse(session.markers)
+        for field, value in zip(panel.direction.components.values(), ('2', '3', '2'), strict=True):
+            field.setText(value)
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        self.assertEqual(session.review[1]['direction_mode'], SPHERICAL_RAY_RECIPE.mode(trimmed=False, named=False, axis=False))
+        self.assertLess((cad.Vector(session.review[3]) - cad.Vector(10., 0., 0.)).length, 2.e-8)
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('closest'))
         self.choose(panel, sketch.id, 'mark', sphere.id, full)
         self.assertTrue(panel.apply_button.isEnabled())
