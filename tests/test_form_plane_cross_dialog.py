@@ -8,9 +8,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import build123d as cad
+import pyvista as pv
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from UI.main.content import LayoutManager
+from UI.main.shell_language import ShellLanguage
+from UI.main.surface_body_scene import SurfaceBodyScene
+from UI.model.ActionManager import ActionManager
 from UI.main.sketch_precision_editor import viewport_position
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.form_plane import FORM_PLANE_KIND, form_chart
@@ -21,8 +25,10 @@ from UI.model.form_plane_cross_refinement import (
 )
 from UI.model.form_plane_repair import reduce_form_cross_movement_preserving
 from UI.model.snapshot import load_snapshot, save_snapshot
+from test_form_plane import host_viewport_forms
 from test_form_plane_cross_refinement import base_case, insert, set_pair
 from test_native_appearance_drag import LocalPointer
+from test_sketch_scene_constraints import dispose_viewport_test_widget
 
 
 class FormPlaneCrossRelativeTest(TestCase):
@@ -44,31 +50,77 @@ class FormPlaneCrossRelativeTest(TestCase):
                 insert_form_local_cross_edges(args, *invalid, .54, .62)
 
 
+class HostedFormViewport(QtWidgets.QWidget):
+    """Real Qt events, with a VTK renderer that is not embedded in the host window."""
+
+    def __init__(self, parent, scene):
+        super().__init__(parent)
+        self.scene = scene
+
+    def __getattr__(self, name):
+        return getattr(self.scene, name)
+
+    def render(self):
+        self.scene.render()
+
+    @property
+    def camera_position(self):
+        return self.scene.camera_position
+
+    @camera_position.setter
+    def camera_position(self, value):
+        self.scene.camera_position = value
+
+
 class FormPlaneCrossDialogTest(TestCase):
     def setUp(self):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        folder = Path(self.enterContext(TemporaryDirectory()))
-        self.folder = folder
-        settings = QtCore.QSettings(str(folder/'preferences.ini'), QtCore.QSettings.IniFormat)
-        window, central = QtWidgets.QMainWindow(), QtWidgets.QWidget()
-        self.window = window
-        with patch.object(QtCore, 'QSettings', return_value=settings):
-            self.owner = LayoutManager(window, central)
-        window.setCentralWidget(central)
-        self.owner.shell_language.configure('Russian', True)
-        self.owner.set_theme('dark')
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        window = self.window = QtWidgets.QMainWindow()
+        if self._testMethodName.startswith('test_native_pointer_'):
+            if os.getenv('FLUENTCAD_NATIVE_DRAG_TEST') != 'isolated':
+                self.skipTest('Needs an isolated X11 native pointer.')
+            settings = QtCore.QSettings(str(self.folder/'preferences.ini'), QtCore.QSettings.IniFormat)
+            central = QtWidgets.QWidget()
+            with patch.object(QtCore, 'QSettings', return_value=settings):
+                self.owner = LayoutManager(window, central)
+            window.setCentralWidget(central)
+            self.owner.shell_language.configure('Russian', True)
+            self.owner.set_theme('dark')
+            self.addCleanup(self.owner.plotter.close)
+            self.addCleanup(dispose_viewport_test_widget, window)
+            self.addCleanup(window.close)
+            self.addCleanup(self.owner.recovery.timer.stop)
+        else:
+            # Regular CI tests drive the real hosted controls and scene
+            # actors without switching from a standalone VTK context to a
+            # newly embedded QtInteractor in the same process.
+            scene = pv.Plotter(off_screen=True, window_size=(600, 450))
+            self.addCleanup(scene.close)
+            self.addCleanup(dispose_viewport_test_widget, window)
+            self.owner = LayoutManager.__new__(LayoutManager)
+            self.owner.window = window
+            host_viewport_forms(self.owner)
+            viewport = HostedFormViewport(self.owner.viewport, scene)
+            self.owner.plotter = viewport
+            manager = self.owner.action_manager = ActionManager(viewport)
+            surfaces = self.owner.surface_body_scene = SurfaceBodyScene(viewport)
+            manager.timeline_callback = lambda: surfaces.sync(manager.parametric_graph)
+            self.owner.shell_language = ShellLanguage(self.owner)
+            self.owner.shell_language.locale = 'Russian'
+            self.owner.update_tool_state = lambda: None
         window.resize(980, 660)
         window.show()
         self.manager = self.owner.action_manager
         self.host_dialog = self.owner.panel_inputs.exec_dialog
         self.plotter = self.owner.plotter
-        self.addCleanup(self.plotter.close)
-        self.addCleanup(window.close)
-        self.addCleanup(self.owner.recovery.timer.stop)
         plane = Feature.create('Support', 'datum_plane', {'origin': [7., 8., 9.], 'normal': [0., 1., 1.]})
         self.sheet = Feature.create('Наклонная плоскость Form', FORM_PLANE_KIND, base_case(), plane.id)
         self.graph = FeatureGraph([plane, self.sheet])
         self.manager.install_parametric_graph(self.graph, reset_history=True, allow_empty=True)
+        if isinstance(self.plotter, HostedFormViewport):
+            self.plotter.camera_position = [(26., -36., 43.), (8., 9., 10.), (0., 0., 1.)]
+            self.plotter.scene.show(auto_close=False)
         self.app.processEvents()
         self.failures = []
 
@@ -492,8 +544,6 @@ class FormPlaneCrossDialogTest(TestCase):
         self.assertEqual(sum(item.kind == FORM_PLANE_OUTPUT_KIND for item in self.manager.parametric_graph.features), 1)
 
     def test_native_pointer_arms_each_axis_and_selects_visible_coarse_edges_without_commit(self):
-        if os.getenv('FLUENTCAD_NATIVE_DRAG_TEST') != 'isolated':
-            self.skipTest('Needs an isolated X11 native pointer.')
         self.assertEqual(self.app.platformName(), 'xcb')
         self.assertAlmostEqual(self.window.devicePixelRatioF(), float(os.environ['QT_SCALE_FACTOR']))
         pointer = LocalPointer()
