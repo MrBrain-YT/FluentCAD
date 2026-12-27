@@ -49,7 +49,9 @@ class CylindricalPointPanelTest(TestCase):
         tr = owner.shell_language.text
         self.assertIn(index, point_projection_supports(graph, receiver.id)[stock.id][1])
         self.assertNotIn(index, planar_supports(graph, receiver.id)[stock.id][1])
-        self.assertNotIn(index, VertexSurfaceSession(manager, tr).targets[stock.id][1])
+        # Curved closest-point projection is also supported for solid vertices.
+        vertex_session = VertexSurfaceSession(manager, tr)
+        self.assertIn(index, vertex_session.targets[stock.id][1])
 
         self.assertTrue(owner.start_sketch_surface_projection())
         panel, session = owner.sketch_modifier_panel, manager.sketch_modifier
