@@ -30,7 +30,9 @@ class RecoveryTestViewport(QtInteractor):
         framebuffer = vtkGenericOpenGLRenderWindow()
         framebuffer.SetAlphaBitPlanes(options.pop('rw').GetAlphaBitPlanes())
         framebuffer.SetReadyForRendering(False)
-        super().__init__(parent, rw=framebuffer, auto_update=False, **options)
+        # Keep the interactor even under PYVISTA_OFF_SCREEN: that setting
+        # otherwise disables it, rather than only suppressing the draws.
+        super().__init__(parent, rw=framebuffer, off_screen=False, auto_update=False, **options)
         self.GetRenderWindow().GetInteractor().EnableRenderOff()
 
     def _render(self):
@@ -500,6 +502,51 @@ class DesktopOfflineRecoveryTest(TestCase):
             self.assertEqual(new_project[6], {'undo': [], 'redo': []})
             self.assertEqual(original.read_bytes(), source_bytes)
             self.assertEqual(len(workspace.review_package_export(original).sources), 2)
+
+    def test_going_online_keeps_original_bundle_and_historical_pin_readable(self):
+        workspace, original, pins = self._resident_linked()
+        source_bytes = original.read_bytes()
+        owner = self.owner
+        self.assertTrue(owner.data_panel.set_project_offline(True))
+        self.assertTrue(owner.documents.open_file(path=original))
+        self.assertEqual(len(owner.action_manager.graph_undo), 1)
+        plate = self._add_plate(owner, 3., 'Новая плита после очистки истории')
+        owner.action_manager.install_parametric_graph(owner.action_manager.parametric_graph, reset_history=True)
+        self.assertFalse(owner.action_manager.graph_undo)
+        self.assertTrue(owner.data_panel.set_project_offline(False))
+        self.assertFalse(owner.documents.project_offline())
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName') as no_dialog:
+            self.assertFalse(owner.documents.save())
+            no_dialog.assert_not_called()
+        self.assertIn('Набор связанных версий изменился', owner.window.statusBar().currentMessage())
+        self.assertTrue(owner.documents.current.dirty)
+        self.assertEqual(original.read_bytes(), source_bytes)
+        target = self.offline/'New package while online.fcad'
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')):
+            self.assertTrue(owner.documents.save(save_as=True), owner.window.statusBar().currentMessage())
+        new_path = Path(owner.documents.current.path)
+        self.assertNotEqual(new_path, target)
+        review = workspace.review_package_export(new_path)
+        pin, = review.revision.pins
+        self.assertEqual(workspace.read_pinned_source(new_path, pin, review.revision.stamp,
+                                                     maximum=len(pins[pin])).data, pins[pin])
+        reopened = self.make_desktop('go-online-original', start_offline=True)
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            self.assertTrue(reopened.documents.open_file(path=original))
+            warning.assert_not_called()
+        self.assertEqual(len(reopened.action_manager.graph_undo), 1)
+        self.assertEqual(original.read_bytes(), source_bytes)
+        source_review = workspace.review_package_export(original)
+        self.assertEqual(set(source_review.revision.pins), set(pins))
+        for pin, expected in pins.items():
+            self.assertEqual(workspace.read_pinned_source(original, pin, source_review.revision.stamp,
+                                                         maximum=len(expected)).data, expected)
+        fresh = self.make_desktop('go-online-direct-open')
+        self.assertFalse(fresh.documents.project_offline())
+        self.assertTrue(fresh.documents.open_file(path=new_path))
+        self.assertIn(plate.id, fresh.action_manager.parametric_graph.results)
+        self.assertTrue(fresh.documents.save())
+        self.assertEqual(workspace.review_package_export(new_path).revision.pins, review.revision.pins)
 
     def test_pinless_extracted_project_refuses_adding_reference_without_packaged_revision(self):
         from UI.model.offline_project_copy import OfflineWorkspace

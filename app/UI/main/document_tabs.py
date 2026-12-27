@@ -40,6 +40,7 @@ class Document:
     file_revision: tuple | None = None
     default_title: bool = True
     offline_copy_workspace: "OfflineWorkspace | None" = None
+    resident_bundle_workspace: "OfflineWorkspace | None" = None
     offline_recovery: "OfflineRecoveryState | None" = None
     linked_recovery_source: "LinkedOfflineRecoveryEntry | None" = None
 
@@ -835,8 +836,13 @@ class Documents:
                 self._project_status('The project changed. Open the file chooser again.')
                 return False
         selected = Path(path).absolute()
-        shared = self._shared_folder_path() if offline_workspace is None else None
         try:
+            if not recover and offline_workspace is None and panel is not None:
+                from UI.model.offline_project_copy import OfflineWorkspace
+
+                if OfflineWorkspace.package_candidate(getattr(panel, 'offline_path', ''), selected):
+                    offline_workspace = panel.offline_folder()
+            shared = self._shared_folder_path() if offline_workspace is None else None
             if offline_workspace is not None:
                 selected = offline_workspace.project_path(selected)
             if not recover and shared is not None and selected.parent.resolve() == shared:
@@ -846,6 +852,9 @@ class Documents:
                 source = folder.path / selected.name
                 return self.add_shared_project_copy(folder.open_copy(source), source)
             resolved = selected if offline_workspace is not None else selected.resolve()
+            if (not recover and offline_workspace is None and panel is not None
+                    and OfflineWorkspace.package_candidate(getattr(panel, 'offline_path', ''), resolved)):
+                raise ValueError('Select a regular local file, not a linked path.')
             if not recover and shared is not None and resolved.parent == shared:
                 raise ValueError('Open shared projects directly from their folder, not through an alias.')
         except (OSError, ValueError, RuntimeError) as exc:
@@ -870,15 +879,20 @@ class Documents:
                 raise ValueError('The project changed. Open the file chooser again.')
             if observed is not None and _tracked_revision(path) != observed:
                 raise ValueError('The project file changed while opening. Open it again.')
+            bundle_workspace = (offline_workspace
+                                if offline_workspace is not None and resolved.parent != offline_workspace.path
+                                else None)
             if offline_workspace is not None:
                 for index, document in enumerate(self.documents):
                     if document.path and Path(document.path) == resolved:
+                        document.resident_bundle_workspace = bundle_workspace
                         self.tabs.setCurrentIndex(index)
                         return True
             state = owner.document_state_from_snapshot(data)
             restored = recover or state['draft'] is not None
             document = Document(None if restored else path, Path(path).stem, state, dirty=restored,
-                                file_revision=None if restored else observed, default_title=False)
+                                file_revision=None if restored else observed, default_title=False,
+                                resident_bundle_workspace=None if restored else bundle_workspace)
             if not self.add(document):
                 return False
             if not restored:
@@ -910,6 +924,7 @@ class Documents:
         route = self._project_route()
         panel, _, offline = route
         copy_workspace = document.offline_copy_workspace
+        bundle_workspace = document.resident_bundle_workspace
         linked_recovery = document.linked_recovery_source
         if linked_recovery is not None and not offline:
             self._project_status('Use the original offline folder to save this recovered linked package.')
@@ -919,12 +934,13 @@ class Documents:
         try:
             if offline:
                 offline_workspace = route.workspace(owner)
-            if copy_workspace is not None:
+            durable_workspace = bundle_workspace if bundle_workspace is not None else copy_workspace
+            if durable_workspace is not None:
                 from UI.model.offline_project_copy import OfflineWorkspace
 
                 configured_share = getattr(panel, 'shared_path', '')
-                verified = OfflineWorkspace.from_path(copy_workspace.path, configured_share)
-                if (verified.folder != copy_workspace.folder
+                verified = OfflineWorkspace.from_path(durable_workspace.path, configured_share)
+                if (verified.folder != durable_workspace.folder
                         or (offline_workspace is not None and offline_workspace.folder != verified.folder)):
                     raise ValueError('The offline project folder changed. Open the project again.')
                 offline_workspace = verified
@@ -942,6 +958,7 @@ class Documents:
         def current():
             return (self.current is document and owner.action_manager is manager
                     and document.path == original_path and document.offline_copy_workspace is copy_workspace
+                    and document.resident_bundle_workspace is bundle_workspace
                     and document.linked_recovery_source is linked_recovery and self.can_switch()
                     and self._project_route() == route and owner.document_fingerprint() == fingerprint
                     and (offline_workspace is None or offline_workspace.folder.unchanged()))
@@ -1061,6 +1078,9 @@ class Documents:
         self.current.shared_source = None
         self.current.shared_output = path if shared_target else None
         self.current.offline_copy_workspace = None
+        self.current.resident_bundle_workspace = (
+            offline_workspace if offline_workspace is not None and Path(path).parent.parent == offline_workspace.path
+            else None)
         self.current.linked_recovery_source = None
         self.current.title = Path(path).stem
         owner.set_document_path(path)

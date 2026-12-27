@@ -204,6 +204,12 @@ class OfflineWorkspace:
             raise ValueError('The offline project folder is no longer available.')
         return tuple(sorted(result, key=lambda project: (project.name.casefold(), str(project))))
 
+    @staticmethod
+    def package_candidate(root, source):
+        """Recognize the reserved package path without reading outside the local root."""
+        return (isinstance(root, (str, Path)) and bool(root) and source.parent.parent == Path(root)
+                and _BUNDLE.fullmatch(source.parent.name) is not None)
+
     def project_path(self, source):
         source = Path(source)
         _safe_basename(source.name)
