@@ -152,7 +152,7 @@ class RationalBezierPointLinksTest(TestCase):
             with self.assertRaisesRegex(ValueError, 'Unsupported surface projection archive data'):
                 load_snapshot(downgraded, include_feature_graph=True, include_graph_history=True)
 
-    def test_russian_point_menu_lists_separate_routes_and_applies_only_closest_point(self):
+    def test_russian_point_menu_checks_trimmed_closest_and_forward_ray(self):
         graph, old, _, datum, _, receiver, full, trimmed, _, expected = design()
         options = point_projection_supports(graph, receiver.id)
         self.assertIn(top_cap(graph, full), options[full.id][1])
@@ -167,10 +167,21 @@ class RationalBezierPointLinksTest(TestCase):
         self.assertIn('Обрезанная рациональная грань Безье', panel.face.currentText())
         self.assertIn('Ближайшая точка на обрезанной рациональной грани Безье', panel.message.text())
         self.assertTrue(panel.apply_button.isEnabled())
-        for mode in ('vector', 'axis'):
-            panel.direction.mode.setCurrentIndex(panel.direction.mode.findData(mode))
-            self.assertFalse(panel.apply_button.isEnabled())
-            self.assertFalse(session.markers)
+        panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('vector'))
+        _, origin = normal_source((.37, .62))
+        for axis, component in zip('XYZ', expected-origin, strict=True):
+            panel.direction.components[axis].setText(format(component, '.16g'))
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        self.assertEqual(session.review[1]['direction_mode'], 'along_trimmed_rational_bezier_datum_point')
+        self.assert_point(session.review[3], expected)
+        QtTest.QTest.mouseClick(panel.direction.flip, QtCore.Qt.LeftButton)
+        self.assertFalse(panel.apply_button.isEnabled())
+        self.assertIn('Луч не пересекает', panel.message.text())
+        self.assertFalse(session.markers)
+        panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('axis'))
+        self.assertFalse(panel.apply_button.isEnabled())
+        self.assertFalse(session.markers)
+        self.assertEqual(manager.history_edit_graph.to_data(), baseline)
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('closest'))
         self.assertTrue(panel.apply_button.isEnabled())
         QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)

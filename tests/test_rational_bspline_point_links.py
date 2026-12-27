@@ -19,6 +19,7 @@ from UI.model.sketch_lost_projections import lost_projections
 from UI.model.sketch_rational_bspline_point_projection import (
     RATIONAL_BSPLINE_DATUM_POINT_CLOSEST, RATIONAL_BSPLINE_NAMED_POINT_CLOSEST, RATIONAL_BSPLINE_POINT_ARCHIVE,
 )
+from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_DATUM
 from UI.model.snapshot import load_snapshot, save_snapshot
 import test_cylindrical_point_projection_panel as controls
 from test_rational_bezier_point_links import design as earlier_design
@@ -145,8 +146,16 @@ class RationalBSplinePointLinksTest(TestCase):
         panel = owner.sketch_modifier_panel
         controls.CylindricalPointPanelTest.choose(self, panel, datum.id, DATUM_PICK_ITEM, full.id, top(graph, full))
         self.assertIn('Ближайшая точка на рациональной грани B-сплайна', panel.message.text())
-        self.assert_world(panel.session.review[3], surface.Value(2.7, -.3).Coord())
+        expected, origin = normal_query(surface, (2.7, -.3), .42)
+        self.assert_world(panel.session.review[3], expected)
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('vector'))
+        for axis, component in zip('XYZ', expected-origin, strict=True):
+            panel.direction.components[axis].setText(format(component, '.16g'))
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        self.assertEqual(panel.session.review[1]['direction_mode'], RATIONAL_BSPLINE_RAY_DATUM)
+        self.assert_world(panel.session.review[3], expected)
+        QtTest.QTest.mouseClick(panel.direction.flip, QtCore.Qt.LeftButton)
+        self.assertIn('Луч не пересекает', panel.message.text())
         self.assertFalse(panel.apply_button.isEnabled())
         self.assertFalse(panel.session.markers)
         self.assertEqual(manager.history_edit_graph.to_data(), graph.to_data())
