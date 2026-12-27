@@ -442,6 +442,13 @@ def open_form_plane(owner, *, edit_id=None):
     editing = graph.feature_step(edit_id) if edit_id is not None else None
     if edit_id is not None and (editing is None or editing.kind != FORM_PLANE_KIND or editing.suppressed):
         return False
+    if editing:
+        from UI.model.form_plane_cross_refinement import FORM_PLANE_LOCAL_CROSS
+
+        if FORM_PLANE_LOCAL_CROSS in editing.parameters:
+            from UI.main.form_plane_cross_dialog import open_form_plane_cross
+
+            return open_form_plane_cross(owner, edit_id=editing.id)
 
     original_data = original.to_data() if original is not None else None
     document = getattr(getattr(owner, 'documents', None), 'current', None)

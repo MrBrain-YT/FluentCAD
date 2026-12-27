@@ -38,7 +38,8 @@ def valid_owned_sphere_arc_roles(roles, topology, owner_pattern):
             and all(item == {'closed': False, 'types': ['CIRCLE']} for item in topology))
 
 
-def _meridians(sphere, frame, tolerance):
+def certified_spherical_meridians(sphere, tolerance):
+    """Read both native longitude edges independent of any section plane."""
     chart = BRepAdaptor_Surface(sphere.wrapped, True)
     low, high = chart.FirstUParameter(), chart.LastUParameter()
     if (not .1 <= high-low <= math.tau-.1 or abs(chart.FirstVParameter()+math.pi/2.) > 1.e-9
@@ -46,10 +47,6 @@ def _meridians(sphere, frame, tolerance):
         raise ValueError('Choose a spherical sector bounded by two native meridians and no other trims.')
     model = support_of(sphere)
     y_axis = model.axis.cross(model.x_axis).normalized()
-    for sign in (-1., 1.):
-        pole = model.center + model.axis*(sign*model.base_radius)
-        if abs((pole-frame.origin).dot(frame.z_dir)) <= 4.*tolerance:
-            raise ValueError('The split spherical curve must avoid the poles of its native support.')
     result = {}
     for edge in sphere.edges():
         if BRep_Tool.Degenerated_s(edge.wrapped):
@@ -72,6 +69,17 @@ def _meridians(sphere, frame, tolerance):
         result[matches[0]] = edge
     if set(result) != {'l','h'}:
         raise ValueError('The spherical sector must have two distinct meridian boundaries.')
+    return chart, model, (low, high), result
+
+
+def _meridians(sphere, frame, tolerance):
+    _, model, (low, high), result = certified_spherical_meridians(sphere, tolerance)
+    y_axis = model.axis.cross(model.x_axis).normalized()
+    for sign in (-1., 1.):
+        pole = model.center + model.axis*(sign*model.base_radius)
+        if abs((pole-frame.origin).dot(frame.z_dir)) <= 4.*tolerance:
+            raise ValueError('The split spherical curve must avoid the poles of its native support.')
+
     def sector_state(point):
         delta = point-model.center
         x, y = delta.dot(model.x_axis), delta.dot(y_axis)

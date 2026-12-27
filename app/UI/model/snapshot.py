@@ -64,6 +64,24 @@ from UI.model.sketch_intersection_groups import (
     has_native_planar_topology, has_nested_section_topology,
 )
 from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST, PLANAR_VERTEX_CLOSEST_ARCHIVE
+from UI.model.sketch_round_vertex_projection import (
+    BEZIER_VERTEX_CLOSEST, BEZIER_VERTEX_CLOSEST_ARCHIVE, ROUND_VERTEX_CLOSEST, ROUND_VERTEX_CLOSEST_ARCHIVE,
+)
+from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_CYLINDER_RAILS_ARCHIVE
+from UI.model.tracked_generic_spherical_arcs import TRACKED_GENERIC_SPHERICAL_ARCS, TRACKED_GENERIC_SPHERICAL_ARCS_ARCHIVE
+from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCHIVE
+from UI.model.sketch_bezier_point_projection import (
+    BEZIER_POINT_ARCHIVE, BEZIER_POINT_MODES, RECTANGULAR_BEZIER_POINT_ARCHIVE, RECTANGULAR_BEZIER_POINT_MODES,
+)
+from UI.model.sketch_conical_point_projection import CONICAL_POINT_ARCHIVE, CONICAL_POINT_MODES
+from UI.model.sketch_cylindrical_point_projection import CYLINDRICAL_POINT_ARCHIVE, CYLINDRICAL_POINT_MODES
+from UI.model.sketch_spherical_point_projection import SPHERICAL_POINT_ARCHIVE, SPHERICAL_POINT_MODES
+from UI.model.sketch_spherical_patch_point import SPHERICAL_PATCH_POINT_ARCHIVE, SPHERICAL_PATCH_POINT_MODES
+from UI.model.sketch_spherical_polar_patch_point import SPHERICAL_POLAR_PATCH_POINT_ARCHIVE, SPHERICAL_POLAR_PATCH_POINT_MODES
+from UI.model.sketch_spherical_sector_point import SPHERICAL_SECTOR_POINT_ARCHIVE, SPHERICAL_SECTOR_POINT_MODES
+from UI.model.sketch_toroidal_point_projection import TOROIDAL_POINT_ARCHIVE, TOROIDAL_POINT_MODES
+from UI.model.sketch_planar_elliptic_point import PLANAR_ELLIPTIC_POINT_ARCHIVE, PLANAR_ELLIPTIC_POINT_REGION
+from UI.model.sketch_planar_round_point import PLANAR_ROUND_POINT_ARCHIVE, PLANAR_ROUND_POINT_REGION
 from UI.model.sketch_planar_point_projection import (
     PLANAR_DATUM_POINT_CLOSEST, PLANAR_DATUM_POINT_CLOSEST_ARCHIVE, PLANAR_POINT_CLOSEST, PLANAR_POINT_CLOSEST_ARCHIVE,
     PLANAR_POINT_AXIS_VECTOR, PLANAR_POINT_AXIS_VECTOR_ARCHIVE, PLANAR_POINT_VECTOR, PLANAR_POINT_VECTOR_ARCHIVE,
@@ -1164,6 +1182,7 @@ from UI.model.exact_conic_rail_section import CONIC_RAIL_ARCHIVE, CONIC_RAIL_SEC
 from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_ARCHIVE, CONE_PLANE_ELLIPSE_SECTION
 from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_ARCHIVE, CYLINDER_PLANE_SECTION
 from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_ARCHIVE, SPHERE_BAND_ARCS_SECTION
+from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION, SPHERE_PAIR_SECTION_ARCHIVE
 from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_ARCHIVE, SPHERE_SECTOR_ARCS_SECTION
 from UI.model.exact_sphere_plane_section import (
     SPHERE_PLANE_ARCHIVE, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_ARCHIVE, SPHERE_PLANE_ARCS_SECTION,
@@ -1262,6 +1281,18 @@ _PROJECTION_ARCHIVE_MODES = (
     (CYLINDER_WEIGHTED_SPATIAL_SIDE_RIM_ARCHIVE, (CYLINDER_WEIGHTED_SPATIAL_SIDE_RIM,)),
     (CYLINDER_WEIGHTED_SPATIAL_CORNER_ARCHIVE, (CYLINDER_WEIGHTED_SPATIAL_CORNER,)),
     (CYLINDER_WEIGHTED_EXTENDED_CORNER_ARCHIVE, CYLINDER_WEIGHTED_EXTENDED_CORNER_MODES),
+    (CYLINDRICAL_POINT_ARCHIVE, CYLINDRICAL_POINT_MODES),
+    (CONICAL_POINT_ARCHIVE, CONICAL_POINT_MODES),
+    (SPHERICAL_POINT_ARCHIVE, SPHERICAL_POINT_MODES),
+    (SPHERICAL_SECTOR_POINT_ARCHIVE, SPHERICAL_SECTOR_POINT_MODES),
+    (SPHERICAL_PATCH_POINT_ARCHIVE, SPHERICAL_PATCH_POINT_MODES),
+    (SPHERICAL_POLAR_PATCH_POINT_ARCHIVE, SPHERICAL_POLAR_PATCH_POINT_MODES),
+    (TOROIDAL_POINT_ARCHIVE, TOROIDAL_POINT_MODES),
+    (BEZIER_POINT_ARCHIVE, BEZIER_POINT_MODES),
+    (RECTANGULAR_BEZIER_POINT_ARCHIVE, RECTANGULAR_BEZIER_POINT_MODES),
+    (TRACKED_GENERIC_CYLINDER_RAILS_ARCHIVE, (TRACKED_GENERIC_CYLINDER_RAILS,)),
+    (TRACKED_GENERIC_SPHERICAL_ARCS_ARCHIVE, (TRACKED_GENERIC_SPHERICAL_ARCS,)),
+    (SPHERICAL_SEAM_NORMALIZED_ARCHIVE, (SPHERICAL_SEAM_NORMALIZED_ARCS,)),
     (CYLINDER_WEIGHTED_SPATIAL_SIDE_ARCHIVE, (CYLINDER_WEIGHTED_SPATIAL_SIDE,)),
     (CYLINDER_WEIGHTED_SPATIAL_TWO_RIMS_ARCHIVE, (CYLINDER_WEIGHTED_SPATIAL_TWO_RIMS,)),
     (CYLINDER_SPATIAL_SPLINE_CLAMP_ARCHIVE, (CYLINDER_SPATIAL_SPLINE_CLAMP,)),
@@ -1283,6 +1314,8 @@ _PROJECTION_ARCHIVE_MODES = (
     (PLANAR_POINT_CLOSEST_ARCHIVE, (PLANAR_POINT_CLOSEST,)),
     (PLANAR_DATUM_POINT_CLOSEST_ARCHIVE, (PLANAR_DATUM_POINT_CLOSEST,)),
     (PLANAR_VERTEX_CLOSEST_ARCHIVE, (PLANAR_VERTEX_CLOSEST,)),
+    (ROUND_VERTEX_CLOSEST_ARCHIVE, (ROUND_VERTEX_CLOSEST,)),
+    (BEZIER_VERTEX_CLOSEST_ARCHIVE, (BEZIER_VERTEX_CLOSEST,)),
     (PLANAR_POINT_VECTOR_ARCHIVE, (PLANAR_POINT_VECTOR,)),
     (PLANAR_POINT_AXIS_VECTOR_ARCHIVE, (PLANAR_POINT_AXIS_VECTOR,)),
     (PARALLEL_SPLINE_ARCHIVE, PARALLEL_SPLINE_MODES),
@@ -1337,6 +1370,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (SPHERE_PLANE_ARCS_ARCHIVE, (SPHERE_PLANE_ARCS_SECTION,)),
     (SPHERE_SECTOR_ARCS_ARCHIVE, (SPHERE_SECTOR_ARCS_SECTION,)),
     (SPHERE_BAND_ARCS_ARCHIVE, (SPHERE_BAND_ARCS_SECTION,)),
+    (SPHERE_PAIR_SECTION_ARCHIVE, (SPHERE_PAIR_SECTION,)),
     (CYLINDER_PLANE_ARCHIVE, (CYLINDER_PLANE_SECTION,)),
     (CONE_PLANE_ELLIPSE_ARCHIVE, (CONE_PLANE_ELLIPSE_SECTION,)),
     (TORUS_MERIDIAN_ARCHIVE, (TORUS_MERIDIAN_SECTION,)),
@@ -1367,7 +1401,7 @@ _PROJECTION_ARCHIVE_MODES = (
 from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_ARCHIVE, PROJECTION_DIRECTION_REFERENCE
 
 
-_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, PROJECTION_DIRECTION_ARCHIVE, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
+_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, PLANAR_ROUND_POINT_ARCHIVE, PLANAR_ELLIPTIC_POINT_ARCHIVE, PROJECTION_DIRECTION_ARCHIVE, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
                                           *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
 
@@ -1463,6 +1497,13 @@ def _uses_embedded_pipe_path(manifest):
     return any(EMBEDDED_PIPE_PATH in args for args in _feature_records(manifest,'pipe'))
 
 
+def _uses_planar_point_region(manifest, region_field):
+    return any(isinstance(links := args.get('links'), list)
+               and any(isinstance(link, dict) and link.get('operation') == 'project_surface'
+                       and region_field in link for link in links)
+               for args in _feature_records(manifest, 'planar_sketch'))
+
+
 def _uses_projection_construction_direction(manifest):
     return any(isinstance(links := args.get('links'), list)
                and any(isinstance(link, dict) and link.get('operation') == 'project_surface'
@@ -1504,6 +1545,10 @@ def _advanced_projection_archive_version(manifest):
     native_pair_version = NESTED_NATIVE_SECTION_ARCHIVE if _uses_nested_intersection(manifest, has_native_planar_topology) else 0
     version = max(version, detached_group_version, occurrence_version, surface_support_version,
                   freeform_pair_version, generated_pair_version, nested_pair_version, native_pair_version)
+    for field, revision in ((PLANAR_ROUND_POINT_REGION, PLANAR_ROUND_POINT_ARCHIVE),
+                            (PLANAR_ELLIPTIC_POINT_REGION, PLANAR_ELLIPTIC_POINT_ARCHIVE)):
+        if _uses_planar_point_region(manifest, field):
+            version = max(version, revision)
     if _uses_projection_construction_direction(manifest):
         version = max(version, PROJECTION_DIRECTION_ARCHIVE)
     if _round_face_relink_present(manifest, ROUND_FACE_RELINK):
@@ -1703,6 +1748,8 @@ def _sketch_construction_archive_version(manifest):
 from UI.model.form_box import (FORM_BOX_INWARD_UV, FORM_BOX_INWARD_UV_ARCHIVE,
                                FORM_BOX_AXIS_KNOTS, FORM_BOX_AXIS_KNOTS_ARCHIVE)
 
+from UI.model.form_plane_cross_refinement import FORM_PLANE_LOCAL_CROSS, FORM_PLANE_LOCAL_CROSS_ARCHIVE
+from UI.model.form_plane_output import FORM_PLANE_OUTPUT_KIND, FORM_PLANE_OUTPUT_ARCHIVE
 from UI.model.form_plane import (
     FORM_PLANE_WEIGHTED_ARCHIVE, FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE, FORM_PLANE_WEIGHTED_POINT_ARCHIVE,
     FORM_PLANE_LOCAL_COLUMN, FORM_PLANE_LOCAL_COLUMN_ARCHIVE,
@@ -1721,7 +1768,7 @@ from UI.model.multi_rail_patch import (MULTI_RAILS, MULTI_RAIL_PATCH_ARCHIVE, RA
 
 _FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211, SHIFTED_INTERIOR_FORM_ARCHIVE, INDEPENDENT_FORM_POINT_ARCHIVE, DIRECTIONAL_FORM_POINT_ARCHIVE, POINT_PAIR_ARCHIVE, POINT_PAIR_AXIS_ARCHIVE, POINT_PAIR_OBLIQUE_ARCHIVE, POINT_PAIR_JOINT_ARCHIVE, FORM_BOX_INWARD_UV_ARCHIVE,
                            FORM_BOX_AXIS_KNOTS_ARCHIVE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE_ARCHIVE, SHARED_BOX_ARCHIVE, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAIL_PATCH_ARCHIVE, SHARED_EXTENDED_ARCHIVE, SHARED_CREASE_ARCHIVE, SHARED_WEIGHTED_ARCHIVE, FORM_PLANE_WEIGHTED_ARCHIVE, FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE, FORM_PLANE_WEIGHTED_POINT_ARCHIVE,
-                           FORM_PLANE_LOCAL_COLUMN_ARCHIVE)
+                           FORM_PLANE_LOCAL_COLUMN_ARCHIVE, FORM_PLANE_LOCAL_CROSS_ARCHIVE, FORM_PLANE_OUTPUT_ARCHIVE)
 
 
 def _form_archive_version(manifest):
@@ -1748,7 +1795,8 @@ def _form_archive_version(manifest):
                             FORM_BOX_AXIS_KNOTS_ARCHIVE if FORM_BOX_AXIS_KNOTS in args else
                             FORM_BOX_INWARD_UV_ARCHIVE if FORM_BOX_INWARD_UV in args else 151)
             elif kind == 'form_plane':
-                required = (FORM_PLANE_LOCAL_COLUMN_ARCHIVE if FORM_PLANE_LOCAL_COLUMN in args else
+                required = (FORM_PLANE_LOCAL_CROSS_ARCHIVE if FORM_PLANE_LOCAL_CROSS in args else
+                            FORM_PLANE_LOCAL_COLUMN_ARCHIVE if FORM_PLANE_LOCAL_COLUMN in args else
                             weighted_level if (weighted_level := weighted_form_plane_archive(args)) else
                             pair_axis_archive(args) if POINT_PAIR_AXIS in args else
                             POINT_PAIR_ARCHIVE if point_pair_used(args) else
@@ -1756,6 +1804,8 @@ def _form_archive_version(manifest):
                             INDEPENDENT_FORM_POINT_ARCHIVE if moved_interior_form_point(args) else
                             SHIFTED_INTERIOR_FORM_ARCHIVE if shifted_interior_form_point(args) else
                             211 if 'extension_side' in args else 193 if 'creases' in args else 151)
+            elif kind == FORM_PLANE_OUTPUT_KIND:
+                required = FORM_PLANE_OUTPUT_ARCHIVE
             elif kind == 'form_bridge':
                 required = (CURVATURE_BRIDGE_ARCHIVE if CURVATURE_BRIDGE in args else
                             WARPED_BRIDGE_ARCHIVE if WARPED_BRIDGE in args else
@@ -3814,6 +3864,10 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= SPLINE_SURFACE_REVOLVE_ARCHIVE
                     and _uses_spline_surface_revolve(manifest) != (version == SPLINE_SURFACE_REVOLVE_ARCHIVE)):
                 raise ValueError('Unsupported spline Surface Revolve archive.')
+            if version <= FORM_PLANE_LOCAL_CROSS_ARCHIVE and any(
+                    FORM_PLANE_LOCAL_CROSS in args for args in _feature_records(manifest, 'form_plane')
+            ) != (version == FORM_PLANE_LOCAL_CROSS_ARCHIVE):
+                raise ValueError('Unsupported local crossing Form Plane archive version.')
             if version <= FORM_PLANE_LOCAL_COLUMN_ARCHIVE and any(
                     FORM_PLANE_LOCAL_COLUMN in args for args in _feature_records(manifest, 'form_plane')
             ) != (version == FORM_PLANE_LOCAL_COLUMN_ARCHIVE):

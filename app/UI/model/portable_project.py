@@ -306,15 +306,27 @@ def unpack_package(review, folder, current=lambda: True):
                 raise ValueError(f'The packaged source {pin.name} does not match its saved revision.')
             load_snapshot(BytesIO(data))
             sources.append((pin, data))
+    return _publish_reviewed_bundle(parent, root.name, project, sources, current,
+                                    directory_state=directory_state)
+
+
+def _publish_reviewed_bundle(parent, name, project, sources, current, *, directory_state=None):
+    """Make a verified bundle visible only after its complete pin set is durable."""
+    _safe_basename(name)
+    parent = Path(parent)
+    if directory_state is None:
+        directory_state = parent.stat()
+
     def still_current():
         reviewed = parent.stat()
         return ((reviewed.st_dev, reviewed.st_ino) == (directory_state.st_dev, directory_state.st_ino)
-                and parent.resolve() == parent and current())
+                and parent.is_absolute() and parent.resolve() == parent and parent.is_dir()
+                and not os.fspath(parent).startswith(('//', chr(92) * 2)) and current())
 
     if not still_current():
         raise ValueError('The target folder changed. Review the package again.')
     # Exclusive random directory: never overwrite existing designs or pick
-    # a path supplied by a ZIP name. Only validated components are used.
+    # a directory name supplied by an archive. Publish the project last.
     output = Path(tempfile.mkdtemp(prefix='FluentCAD-', dir=parent))
     files, directories = [], [output]
 
@@ -328,8 +340,6 @@ def unpack_package(review, folder, current=lambda: True):
     try:
         if not still_current():
             raise ValueError('The target folder changed. Review the package again.')
-        project_path = output / root.name
-        write(project_path, project)
         if sources:
             container = output / 'Sources'
             container.mkdir()
@@ -340,8 +350,16 @@ def unpack_package(review, folder, current=lambda: True):
                     version.mkdir()
                     directories.append(version)
                 write(version / pin.name, data)
+        staging = output / '.project.pending'
+        write(staging, project)
         if not still_current():
             raise ValueError('The target folder changed. Review the package again.')
+        project_path = output / name
+        os.link(staging, project_path, follow_symlinks=False)
+        files.append(project_path)
+        if not still_current():
+            raise ValueError('The target folder changed. Review the package again.')
+        staging.unlink()
         return project_path
     except BaseException:
         for path in reversed(files):

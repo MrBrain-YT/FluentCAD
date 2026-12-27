@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from itertools import groupby
 import math
 
+from UI.model.form_plane_cross_refinement import FORM_PLANE_LOCAL_CROSS, LocalFormCross, refine_form_cross
 from UI.model.form_plane_point_pair import JointFormProjection, POINT_PAIR, POINT_PAIR_AXIS, build_point_pair
 from UI.model.form_weighted_metric import propose_cage_metric, validated_cage_metric, weighted_derivative_bounds
 
@@ -33,9 +34,10 @@ FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE = 751
 FORM_PLANE_WEIGHTED_POINT_ARCHIVE = 752
 FORM_PLANE_LOCAL_COLUMN = 'local_column'
 FORM_PLANE_LOCAL_COLUMN_ARCHIVE = 757
-_LOCAL_REFINEMENTS = {'local_row', FORM_PLANE_LOCAL_COLUMN}
-_COLUMN_CONFLICTS = {'local_row', 'global_knots', 'interior_point', POINT_PAIR, POINT_PAIR_AXIS,
+_LOCAL_REFINEMENTS = {'local_row', FORM_PLANE_LOCAL_COLUMN, FORM_PLANE_LOCAL_CROSS}
+_COLUMN_CONFLICTS = {'local_row', FORM_PLANE_LOCAL_CROSS, 'global_knots', 'interior_point', POINT_PAIR, POINT_PAIR_AXIS,
                      *CREASE_FIELDS, *FORM_EXTENSION_FIELDS}
+CROSS_REFINEMENT_CONFLICTS = (_COLUMN_CONFLICTS - {FORM_PLANE_LOCAL_CROSS}) | {FORM_PLANE_LOCAL_COLUMN}
 
 
 def _numbers(values, count, limit, label):
@@ -205,6 +207,7 @@ class FormChart:
     inserted_points: tuple = ()
     joint_projection: JointFormProjection | None = None
     local_column: LocalFormColumn | None = None
+    local_cross: LocalFormCross | None = None
 
 
 def form_crease_specs(args):
@@ -280,6 +283,8 @@ def form_chart(args):
         raise ValueError('Enter an origin, two spans and the Form Plane control heights.')
     if FORM_PLANE_LOCAL_COLUMN in args and _COLUMN_CONFLICTS & args.keys():
         raise ValueError('A local V column needs a regular, unextended Form Plane with no other refinement.')
+    if FORM_PLANE_LOCAL_CROSS in args and CROSS_REFINEMENT_CONFLICTS & args.keys():
+        raise ValueError('A local Form crossing needs a regular cage without any other refinement or crease.')
     metric = None
     if FORM_PLANE_WEIGHTED_METRIC in args:
         if not supports_weighted_form_plane(args):
@@ -346,11 +351,14 @@ def form_chart(args):
     column, column_recipe = None, args.get(FORM_PLANE_LOCAL_COLUMN)
     if FORM_PLANE_LOCAL_COLUMN in args:
         native, v, column = _refine_v_column(column_recipe, rows, u, v, (width, length), spans[1])
+    local_cross = None
+    if FORM_PLANE_LOCAL_CROSS in args:
+        native_u, v, native, local_cross = refine_form_cross(args[FORM_PLANE_LOCAL_CROSS], rows, u, v, (width, length))
     if any(not math.isfinite(p) or abs(p) > 100000. for row in native for pole in row for p in pole):
         raise ValueError('All control points must lie within ±100000 mm.')
     projection_bound = 0.
     shifted_interior = shifted_interior_form_point(args)
-    if not shifted_interior and (metric is not None or 'offsets_uv' in args
+    if not shifted_interior and (local_cross is not None or metric is not None or 'offsets_uv' in args
                                  or local is not None and 'offsets_uv' in local
                                  or column is not None and 'offsets_uv' in column_recipe):
         projection_bound = max(map(sum, _certify_projection(native, native_u, v, origin, (width, length), metric=metric)))
@@ -494,7 +502,7 @@ def form_chart(args):
         else:
             native, native_u = work, knots
     return FormChart(controls, control_parameters, native_u, v, native, support, crease_u, extension_rows,
-                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column)
+                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column, local_cross)
 
 
 def _refine_v_column(spec, rows, u, v, spans, span_count):

@@ -1,6 +1,7 @@
 """Render exact faces and open shells without making them solid targets."""
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.form_plane_output import FORM_PLANE_OUTPUT_KIND
 from UI.model.native_surface_selection import SurfaceDisplaySource
 from UI.model.surface_body import SewnSurfaceBody
 
@@ -15,12 +16,17 @@ class SurfaceBodyScene:
         self.results = {}
         self.rows = ()
         self.timeline_end = None
+        self.catalog = ()
+        self.form_outputs = {}
 
     def sync(self, graph, end=None):
         self.timeline_end = end
         bodies = graph.surface_body_steps() if graph is not None else ()
-        rows = tuple((identity, name, identity not in self.hidden)
-                     for index, identity, name, _ in bodies if end is None or index <= end)
+        self.catalog = tuple((identity, name) for index, identity, name, _ in bodies if end is None or index <= end)
+        self.form_outputs = {identity: step.input_id for index, identity, _, result in bodies
+                             if (end is None or index <= end) and result.operation == FORM_PLANE_OUTPUT_KIND
+                             and (step := graph.feature_step(identity)) is not None}
+        rows = self.visible_rows()
         active = {identity for identity, _, visible in rows if visible}
         desired = {identity: result for _, identity, _, result in bodies}
         changed = False
@@ -47,6 +53,11 @@ class SurfaceBodyScene:
         self.results, self.rows = desired, rows
         return changed
 
+    def visible_rows(self):
+        covered = {source for output, source in self.form_outputs.items() if output not in self.hidden}
+        return tuple((identity, name, identity not in self.hidden and identity not in covered)
+                     for identity, name in self.catalog)
+
     def selection_source(self, graph, identity):
         if graph is None or identity in self.hidden:
             return None
@@ -65,12 +76,18 @@ class SurfaceBodyScene:
                      if shown and (source := self.selection_source(graph, identity)) is not None)
 
     def set_visible(self, identity, visible):
-        if identity not in self.actors or (identity not in self.hidden) == visible:
+        previous = {key: shown for key, _, shown in self.rows}
+        if identity not in previous or previous[identity] == visible:
             return False
         if visible:
             self.hidden.discard(identity)
+            # Selecting the source eye swaps the representation, not the
+            # model. Both historical surfaces remain independently editable.
+            self.hidden.update(output for output, source in self.form_outputs.items() if source == identity)
         else:
             self.hidden.add(identity)
-        self.actors[identity].SetVisibility(visible)
-        self.rows = tuple((key, name, visible if key == identity else prior) for key, name, prior in self.rows)
+        self.rows = self.visible_rows()
+        for key, _, shown in self.rows:
+            if shown != previous[key]:
+                self.actors[key].SetVisibility(shown)
         return True

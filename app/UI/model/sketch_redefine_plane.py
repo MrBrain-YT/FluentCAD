@@ -104,6 +104,11 @@ class SketchRedefinition:
     fixed_live_points: tuple = ()
     fixed_detached_points: tuple = ()
     fixed_planar_projection_points: tuple = ()
+    fixed_cylindrical_projection_points: tuple = ()
+    fixed_conical_projection_points: tuple = ()
+    fixed_spherical_projection_points: tuple = ()
+    fixed_toroidal_projection_points: tuple = ()
+    fixed_bezier_projection_points: tuple = ()
 
 
 class SketchFrameChange:
@@ -128,9 +133,11 @@ class SketchFrameChange:
 
 
 def _stationary_point_kind(link):
-    from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
     from UI.model.sketch_planar_point_projection import PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
     from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
+    from UI.model.sketch_round_point_recipe import ROUND_POINT_RECIPE_BY_MODE
+    from UI.model.sketch_round_vertex_projection import CURVED_VERTEX_CLOSEST_MODES, curved_vertex_link_family
+    from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
     if link.get('operation') != 'project_surface' or not {'id', 'target_face'} <= link.keys():
         return None
@@ -139,6 +146,18 @@ def _stationary_point_kind(link):
         return 'conical_corner'
     if mode in (*PLANAR_POINT_MODES, *PLANAR_POINT_VECTOR_MODES, PLANAR_VERTEX_CLOSEST):
         return 'planar_projection'
+    if mode in CURVED_VERTEX_CLOSEST_MODES:
+        recipe = curved_vertex_link_family(link).recipe
+    else:
+        recipe = ROUND_POINT_RECIPE_BY_MODE.get(mode)
+    if recipe is not None:
+        return {
+            cad.GeomType.CYLINDER: 'cylindrical_projection',
+            cad.GeomType.CONE: 'conical_projection',
+            cad.GeomType.SPHERE: 'spherical_projection',
+            cad.GeomType.TORUS: 'toroidal_projection',
+            cad.GeomType.BEZIER: 'bezier_projection',
+        }.get(recipe.face_kind)
     return None
 
 
@@ -237,6 +256,24 @@ def _qualify_live_named_include_sources(graph, receiver):
             raise ValueError('Restore the original named included sketch curve before changing planes.')
 
 
+def _witnessed_stationary_face_pair(link):
+    from UI.model.exact_sphere_pair_section import (
+        SPHERE_PAIR_ANCHOR, SPHERE_PAIR_SECTION, valid_sphere_pair_anchor, valid_sphere_pair_roles,
+    )
+    from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS
+    from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS
+    from UI.model.tracked_generic_spherical_arcs import TRACKED_GENERIC_SPHERICAL_ARCS
+
+    fields = {'id', 'source_face', 'target_face', 'section_topology', 'section_roles'}
+    if not fields <= link.keys():
+        return False
+    mode = link.get('direction_mode')
+    if mode == SPHERE_PAIR_SECTION:
+        return (valid_sphere_pair_anchor(link.get(SPHERE_PAIR_ANCHOR))
+                and valid_sphere_pair_roles(link['section_roles'], link['section_topology']))
+    return mode in (TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS)
+
+
 def _live_stationary_reference(link, *, allow_direct_native=False):
     from UI.model.exact_closed_conic_sketch_section import EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_CLOSED_CONIC_SKETCH_SECTION
     from UI.model.exact_periodic_spline_line_section import (
@@ -255,7 +292,11 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
         # independently of the receiving sketch plane.
         return {'id', 'curve', 'target_sketch', 'section_topology'} <= link.keys()
     if allow_direct_native:
-        if _live_stationary_point(link):
+        from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION
+
+        if mode == SPHERE_PAIR_SECTION:
+            return _witnessed_stationary_face_pair(link)
+        if _live_stationary_point(link) or _witnessed_stationary_face_pair(link):
             return True
         if _live_stationary_single_curve(mode) is not None:
             return {'id', 'curve', 'target_face'} <= link.keys()
@@ -372,6 +413,15 @@ def _stationary_live_section(link, sketch):
     # This verifies names, order, native types and seam closure on the
     # actual live edges; cached fallback edges were excluded above.
     verify_cached_section(link, LinkedSketchGeometry(edges, (), spatial=True))
+    if _witnessed_stationary_face_pair(link):
+        from UI.model.sketch_curve_identity import same_native_planar_curve
+        from UI.model.sketch_links import restore_sketch_geometry
+
+        saved = restore_sketch_geometry(link.get('fallback', {}), sketch.plane, link['id'])
+        if (not saved.spatial or saved.points or len(saved.edges) != len(edges)
+                or any(name != saved_name or not same_native_planar_curve(edge, prior, cad.Plane.XY)
+                       for (name, edge), (saved_name, prior) in zip(edges, saved.edges, strict=True))):
+            raise ValueError('Restore the original directed section before changing the sketch plane.')
     return dict(edges)
 
 
@@ -433,15 +483,34 @@ def _stationary_live_point_records(graph, step, sketch):
         count = len(cached) if isinstance(cached, (list, tuple)) else 0
         if kind := _stationary_point_kind(link):
             conical = kind == 'conical_corner'
+            if conical:
+                restore_message = 'Restore the live conical corner point before changing the sketch plane.'
+                changed_message = 'The linked conical corner point no longer matches its saved world position.'
+            elif kind == 'cylindrical_projection':
+                restore_message = 'Restore the live cylindrical-face point projection before changing the sketch plane.'
+                changed_message = 'The linked cylindrical-face point no longer matches its saved world position.'
+            elif kind == 'conical_projection':
+                restore_message = 'Restore the live conical-face point projection before changing the sketch plane.'
+                changed_message = 'The linked conical-face point no longer matches its saved world position.'
+            elif kind == 'spherical_projection':
+                restore_message = 'Restore the live spherical-face point projection before changing the sketch plane.'
+                changed_message = 'The linked spherical-face point no longer matches its saved world position.'
+            elif kind == 'toroidal_projection':
+                restore_message = 'Restore the live toroidal-face point projection before changing the sketch plane.'
+                changed_message = 'The linked toroidal-face point no longer matches its saved world position.'
+            elif kind == 'bezier_projection':
+                restore_message = 'Restore the live Bézier-face point projection before changing the sketch plane.'
+                changed_message = 'The linked Bézier-face point no longer matches its saved world position.'
+            else:
+                restore_message = 'Restore the live planar-face point projection before changing the sketch plane.'
+                changed_message = 'The linked planar-face point no longer matches its saved world position.'
             if (link['id'] in issues or count != 1 or index >= len(sketch.linked_points)
                     or fallback.get('space') != 'model' or fallback.get('edges')):
-                raise ValueError('Restore the live conical corner point before changing the sketch plane.' if conical
-                                 else 'Restore the live planar-face point projection before changing the sketch plane.')
+                raise ValueError(restore_message)
             validate_surface_projection(link)
             witness = restore_sketch_geometry(fallback, sketch.plane, link['id'])
             if (witness.points[0]-sketch.linked_points[index]).length > _TOLERANCE:
-                raise ValueError('The linked conical corner point no longer matches its saved world position.' if conical
-                                 else 'The linked planar-face point no longer matches its saved world position.')
+                raise ValueError(changed_message)
             if not conical:
                 parent, target = link['source_id'], surface_projection_target_id(link)
                 live = rebuild_surface_projection(
@@ -450,7 +519,7 @@ def _stationary_live_point_records(graph, step, sketch):
                     direction_body_names=graph.body_names)
                 if (not live.spatial or live.edges or len(live.points) != 1
                         or (live.points[0]-witness.points[0]).length > _TOLERANCE):
-                    raise ValueError('The linked planar-face point no longer matches its saved world position.')
+                    raise ValueError(changed_message)
             points[index] = link['id']
         index += count
     if index != len(sketch.linked_points):
@@ -1887,6 +1956,21 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False, a
                               fixed_detached_points=tuple(detached_points.values()),
                               fixed_planar_projection_points=tuple(link['id'] for link in original_links
                                   if _stationary_point_kind(link) == 'planar_projection'
+                                  and link['id'] in fixed_points.values()),
+                              fixed_cylindrical_projection_points=tuple(link['id'] for link in original_links
+                                  if _stationary_point_kind(link) == 'cylindrical_projection'
+                                  and link['id'] in fixed_points.values()),
+                              fixed_conical_projection_points=tuple(link['id'] for link in original_links
+                                  if _stationary_point_kind(link) == 'conical_projection'
+                                  and link['id'] in fixed_points.values()),
+                              fixed_spherical_projection_points=tuple(link['id'] for link in original_links
+                                  if _stationary_point_kind(link) == 'spherical_projection'
+                                  and link['id'] in fixed_points.values()),
+                              fixed_toroidal_projection_points=tuple(link['id'] for link in original_links
+                                  if _stationary_point_kind(link) == 'toroidal_projection'
+                                  and link['id'] in fixed_points.values()),
+                              fixed_bezier_projection_points=tuple(link['id'] for link in original_links
+                                  if _stationary_point_kind(link) == 'bezier_projection'
                                   and link['id'] in fixed_points.values()),
                               fixed_pipes=tuple(step.name for step, _, _ in fixed_pipes),
                               fixed_pipe_move_ids=tuple(move.id for _, _, chain in fixed_pipes for move in chain))

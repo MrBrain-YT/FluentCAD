@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from math import cos, radians, sin
 
+from UI.model.form_plane_cross_refinement import form_cross_pair_displacement
 from UI.model.form_plane_point_pair import POINT_PAIR, POINT_PAIR_AXIS, POINT_PAIR_JOINT, oblique_pair_axis, require_oblique_offset
 from UI.model.form_plane import (
     CREASE_FIELDS, FORM_EXTENSION_FIELDS, FORM_PLANE_LOCAL_COLUMN, FormPlaneProjectionError,
@@ -252,6 +253,55 @@ def preview_weighted_form_movement(args, row, pole, mode, *, plane=None, **optio
     original = _form_pole_transform_draft(args,source,selected,**options)
     reviewed = verify_weighted_form_plane(original)
     return ReducedFormMovement(reviewed,1.,build_form_plane(reviewed,plane))
+
+
+
+def reduce_form_cross_pair_movement(args, *, row_pole, row_delta, column_pole, column_delta, plane=None):
+    """Preview one common fraction; never substitute new knots, directions or poles."""
+    source, draft = form_cross_pair_displacement(args, row_pole=row_pole, row_delta=row_delta,
+                                                column_pole=column_pole, column_delta=column_delta)
+    return _reduce_draft(source, draft, plane)
+
+@dataclass(frozen=True)
+class PreservedFormCrossMovement:
+    proposal: dict
+    protected: str
+    row_fraction: float
+    column_fraction: float
+    surface: object
+
+
+def reduce_form_cross_movement_preserving(args, *, protected, row_pole, row_delta, column_pole, column_delta, plane=None):
+    """Keep the selected row or column displacement in full; shorten only its partner."""
+    if protected not in ('row', 'column'):
+        raise ValueError('Choose which Form crossing movement must stay at its full length.')
+    _, draft = form_cross_pair_displacement(args, row_pole=row_pole, row_delta=row_delta,
+                                           column_pole=column_pole, column_delta=column_delta)
+    start = draft(0.)
+    on_row = draft(1., column_fraction=0.)
+    on_column = draft(0., column_fraction=1.)
+    if start == on_row or start == on_column:
+        raise ValueError('Enter nonzero movements for both Form crossing poles before preserving one of them.')
+
+    def slice_draft(fraction):
+        if protected == 'row':
+            return draft(1., column_fraction=fraction)
+        return draft(fraction, column_fraction=1.)
+
+    # Certification is over the actual two-axis final control net. The
+    # search starts from the protected edit alone, never from a rescaled
+    # version of it; only the partner's authored direction can vary.
+    try:
+        protected_start = form_chart(slice_draft(0.))
+    except FormPlaneProjectionError as error:
+        raise ValueError('The retained Form crossing movement could not be certified on its own.') from error
+    candidate = _reduce_draft(protected_start, slice_draft, plane)
+    return PreservedFormCrossMovement(
+        candidate.proposal, protected,
+        1. if protected == 'row' else candidate.fraction,
+        1. if protected == 'column' else candidate.fraction,
+        candidate.surface,
+    )
 
 
 def _reduce_draft(source, draft, plane):

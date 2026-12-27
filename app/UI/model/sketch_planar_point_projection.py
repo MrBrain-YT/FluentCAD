@@ -88,22 +88,22 @@ def closest_planar_point(source, face):
     return region.point(region.nearest(uv, ambiguity_message='The planar face has more than one nearest point.'))
 
 
-def directed_planar_point(source, unit, face):
-    """Intersect the forward ray once; never snap a missed hit to a trim."""
+def _validate_point_ray(source, unit):
     if native_datum_source_point(source) is None:
         raise ValueError('Choose a finite point for projection along a vector.')
     if (not isinstance(unit, cad.Vector) or not math.isclose(unit.length, 1., rel_tol=0., abs_tol=1.e-10)):
         raise ValueError('Enter a nonzero world XYZ direction vector.')
-    region = PolygonRegion.from_face(face)
-    normal = region.x_axis.cross(region.y_axis)
+
+
+def _forward_planar_ray_point(source, unit, origin, normal):
     cosine = unit.dot(normal)
     if abs(cosine) <= 1.e-8:
         raise ValueError('The projection vector is parallel or nearly parallel to the planar face.')
-    station = (region.origin - source).dot(normal) / cosine
+    station = (origin - source).dot(normal) / cosine
     # Round-off in an OCCT rigid placement can give a point authored on
     # the face a tiny negative station. Keep the actual ray origin only
     # when the deviation is at floating-point scale, never a trim snap.
-    scale = max(1., *(abs(value) for value in (*source, *region.origin)))
+    scale = max(1., *(abs(value) for value in (*source, *origin)))
     origin_error = min(1.e-9, 32. * math.ulp(scale) / abs(cosine))
     if -origin_error <= station < 0.:
         station = 0.
@@ -112,6 +112,14 @@ def directed_planar_point(source, unit, face):
     point = source + station * unit
     if native_datum_source_point(point) is None:
         raise ValueError('The projected point is outside the supported coordinate range.')
+    return point
+
+
+def directed_planar_point(source, unit, face):
+    """Intersect the forward ray once; never snap a missed hit to a trim."""
+    _validate_point_ray(source, unit)
+    region = PolygonRegion.from_face(face)
+    point = _forward_planar_ray_point(source, unit, region.origin, region.x_axis.cross(region.y_axis))
     uv = region.coordinates(point)
     if not region.in_material(uv):
         # The ray is allowed to land exactly on a boundary, including the

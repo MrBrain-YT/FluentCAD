@@ -1,9 +1,13 @@
-"""Reviewed selection of a stable single-solid vertex for a planar projection."""
-from UI.main.sketch_point_surface_panel import PointSurfaceSession
+"""Reviewed selection of a stable single-solid vertex for exact point projection."""
+import build123d as cad
+
+from UI.main.sketch_point_surface_panel import PointSurfaceSession, planar_supports, point_projection_supports
 from UI.model.project_to_surface import (
-    make_planar_vertex_projection_on_face_reference, make_referenced_planar_vertex_projection, resolve_projection_face,
+    make_planar_vertex_projection_on_face_reference, make_referenced_planar_vertex_projection,
+    make_referenced_round_vertex_projection, make_round_vertex_projection_on_face_reference, resolve_projection_face,
 )
 from UI.model.sketch_lost_projections import lost_vertex_projection_repair
+from UI.model.sketch_round_vertex_projection import ROUND_VERTEX_FAMILY, round_vertex_family, round_vertex_family_for_face
 from UI.model.sketch_projection_support import projection_support_faces
 from UI.model.sketch_planar_vertex_projection import (
     pin_projection_vertex, resolve_projection_vertex, resolve_projection_vertex_index,
@@ -14,18 +18,21 @@ MAX_VERTICES = 64
 
 
 class VertexSurfaceSession(PointSurfaceSession):
-    empty_catalog_message = 'No earlier single solid with supported vertices and planar target faces.'
+    empty_catalog_message = 'No earlier single solid with vertices and supported target faces.'
+    selection_prompt = 'Choose a solid vertex and a supported planar or curved face.'
     overlap_message = 'Several solid vertices overlap here. Choose a vertex from the list or rotate the view.'
 
     def __init__(self, manager, translate, *, repair_id=None):
         self.vertices = {}
         self.locked_vertex = self.locked_face = None
+        self.original_round_family = None
         self.source_locked = self.target_locked = False
         if repair_id is not None:
             if manager.history_edit_id is None:
                 raise ValueError('The selected point projection is no longer available to relink.')
             role, original = lost_vertex_projection_repair(
                 manager.history_edit_graph, manager.history_edit_id, repair_id)
+            self.original_round_family = original.get(ROUND_VERTEX_FAMILY)
             if role == 'target_face':
                 self.source_locked = True
                 self.locked_vertex = original['source_id'], original['source_vertex']
@@ -53,7 +60,15 @@ class VertexSurfaceSession(PointSurfaceSession):
 
     def catalog_targets(self, graph, receiver):
         if self.locked_face is None:
-            return super().catalog_targets(graph, receiver)
+            if self.original_round_family is not None:
+                recipe = round_vertex_family(self.original_round_family).recipe
+                return point_projection_supports(graph, receiver, kinds=(recipe.face_kind.name,),
+                                                 round_recipe=recipe, torus_region=self.original_torus_region)
+            if self.repair_id is None:
+                return point_projection_supports(graph, receiver)
+            return planar_supports(graph, receiver, match_planar_region=True,
+                                   planar_region=self.original_planar_region,
+                                   elliptic_region=self.original_elliptic_region)
         target = self.locked_face['feature_id']
         shape = graph.results.get(target)
         resolved = resolve_projection_face(self.locked_face, shape, graph.body_names.get(target))
@@ -119,14 +134,39 @@ class VertexSurfaceSession(PointSurfaceSession):
         source, vertex_index, target, face_index = choice
         reference, _ = self._reference(source, vertex_index)
         identifier = self.repair_id if link_id is None else link_id
+        source_info = source, graph.results.get(source), graph.body_names.get(source), reference
+        target_shape, target_names = graph.results.get(target), graph.body_names.get(target)
         if self.locked_face is not None:
             if target != self.locked_face['feature_id'] or face_index not in self.targets[target][1]:
                 raise ValueError('Relink only the lost vertex and retain the original target face.')
+            if self.original_round_family:
+                return make_round_vertex_projection_on_face_reference(
+                    *source_info, self.locked_face, target_shape, target_names,
+                    family=self.original_round_family, link_id=identifier)
             return make_planar_vertex_projection_on_face_reference(
-                source, graph.results.get(source), graph.body_names.get(source), reference, self.locked_face,
-                graph.results.get(target), graph.body_names.get(target), link_id=identifier)
-        vector = self.panel.vector(graph) if self.panel is not None else None
-        return make_referenced_planar_vertex_projection(
-            source, graph.results.get(source), graph.body_names.get(source), reference, target,
-            graph.results.get(target), face_index, graph.body_names.get(target),
-            link_id=identifier, vector=vector)
+                *source_info, self.locked_face, target_shape, target_names, link_id=identifier)
+
+        faces = projection_support_faces(target_shape)
+        if not 0 <= face_index < len(faces):
+            raise ValueError('The selected projection face is unavailable.')
+        face = faces[face_index]
+        if face.geom_type == cad.GeomType.PLANE and self.original_round_family is None:
+            vector = self.panel.vector(graph) if self.panel is not None else None
+            return make_referenced_planar_vertex_projection(
+                *source_info, target, target_shape, face_index, target_names, link_id=identifier, vector=vector)
+        if self.repair_id is not None:
+            family = self.original_round_family
+            if family is None:
+                raise ValueError('Relink must keep the original planar point boundary type.')
+            round_vertex_family(family).validate_face(face, self.original_torus_region)
+        else:
+            family = round_vertex_family_for_face(face)
+            if family is None:
+                raise ValueError('The selected face does not match the reviewed round vertex projection.')
+        direction = self.panel.direction if self.panel is not None else None
+        if direction is not None and direction.mode.currentData() != 'closest':
+            if face.geom_type == cad.GeomType.BEZIER:
+                raise ValueError('Bézier point projection requires Closest Point. Vector modes need a planar face.')
+            raise ValueError('Vertex projection on a round face requires Closest Point. Vector modes need a planar face.')
+        return make_referenced_round_vertex_projection(
+            *source_info, target, target_shape, face_index, target_names, family=family, link_id=identifier)

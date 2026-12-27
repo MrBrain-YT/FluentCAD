@@ -13,6 +13,8 @@ from UI.main.project_access_mode import project_access
 from UI.model.snapshot import load_snapshot
 
 if TYPE_CHECKING:
+    from UI.main.offline_document_recovery import OfflineRecoveryState
+    from UI.model.offline_linked_recovery import LinkedOfflineRecoveryEntry
     from UI.model.offline_project_copy import OfflineWorkspace
 
 
@@ -38,6 +40,8 @@ class Document:
     file_revision: tuple | None = None
     default_title: bool = True
     offline_copy_workspace: "OfflineWorkspace | None" = None
+    offline_recovery: "OfflineRecoveryState | None" = None
+    linked_recovery_source: "LinkedOfflineRecoveryEntry | None" = None
 
 
 class StartPanel(QtWidgets.QFrame):
@@ -104,10 +108,15 @@ class StartPanel(QtWidgets.QFrame):
     def refresh(self):
         self.recent.clear()
         owner = self.documents.owner
-        directory = None if self.documents.project_offline() else owner.recovery.directory
-        self.recovery_notice.setVisible(owner.preferences['recovery_on_start'] and directory is not None
-                                        and directory.is_dir() and next(directory.glob('*.fcad'), None) is not None)
         offline = self.documents.project_offline()
+        available = False
+        if owner.preferences['recovery_on_start']:
+            if offline:
+                available = self.documents.has_offline_recovery()
+            else:
+                directory = owner.recovery.directory
+                available = directory is not None and directory.is_dir() and next(directory.glob('*.fcad'), None) is not None
+        self.recovery_notice.setVisible(available)
         pinned = () if offline else self.documents.read_paths('pinned')
         paths = () if offline else dict.fromkeys([*pinned, *self.documents.read_paths('recent')])
         for path in paths:
@@ -674,10 +683,83 @@ class Documents:
         self.refresh()
         return True
 
+    def has_offline_recovery(self):
+        from UI.main.offline_document_recovery import desktop_offline_recovery
+        from UI.model.offline_linked_recovery import LinkedOfflineRecoveryStore
+
+        # The start panel is first refreshed while Documents is being built.
+        if getattr(self.owner, 'documents', None) is not self:
+            return False
+        try:
+            route = desktop_offline_recovery(self.owner)
+            store = route.store() if route is not None else None
+            return store is not None and (bool(store.entries(limit=1))
+                                          or bool(LinkedOfflineRecoveryStore(store).candidates(current=route.current)))
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    def open_offline_recovery(self, path=None):
+        from UI.main.offline_document_recovery import OfflineRecoveryState, desktop_offline_recovery
+        from UI.model.offline_linked_recovery import LinkedOfflineRecoveryEntry, LinkedOfflineRecoveryStore
+
+        if not self.can_switch():
+            self._project_status('Finish or cancel the open operation first.')
+            return False
+        owner = self.owner
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        route = desktop_offline_recovery(owner)
+        if route is None:
+            return False
+        fingerprint = owner.document_fingerprint()
+
+        def current():
+            return route.current() and self.can_switch() and owner.document_fingerprint() == fingerprint
+
+        try:
+            store = route.store()
+            if store is None:
+                self._project_status('No recovery snapshots in the offline folder.')
+                return False
+            if path is None:
+                entries = route.entries(store)
+                if not entries:
+                    self._project_status('No recovery snapshots in the offline folder.')
+                    return False
+                labels = [tr('Linked recovery — {name}').format(name=entry.title)
+                          if isinstance(entry, LinkedOfflineRecoveryEntry) else entry.title for entry in entries]
+                label, accepted = owner.panel_inputs.getItem(owner.window, tr('Recover Offline Project'),
+                                                            tr('Saved recovery snapshot'), labels, 0, False)
+                if not accepted or label not in labels:
+                    return False
+                selected = entries[labels.index(label)]
+            else:
+                selected = route.select(store, path)
+            linked = selected if isinstance(selected, LinkedOfflineRecoveryEntry) else None
+            if linked is not None and current():
+                # Do not open the same backing recovery into a second editable tab.
+                for index, document in enumerate(self.documents):
+                    if document.linked_recovery_source == linked:
+                        self.tabs.setCurrentIndex(index)
+                        return self.current is document
+            backend = store if linked is None else LinkedOfflineRecoveryStore(store)
+            state = owner.document_state_from_snapshot(backend.load(selected, current=current))
+            if not current():
+                raise ValueError('The offline recovery folder or snapshot changed. Open the recovery list again.')
+            document = Document(title=selected.title, state=state, dirty=True, default_title=False,
+                                linked_recovery_source=linked)
+            if not self.add(document):
+                return False
+            document.offline_recovery = OfflineRecoveryState(route.access.offline, owner.document_fingerprint(), selected)
+            self._project_status('Unfinished sketch recovered.' if state['draft'] is not None else
+                                 'Offline recovery opened as an unsaved project.')
+            return True
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._project_status(str(exc))
+            return False
+
     def open_recovery(self):
         if self.project_offline():
-            self._project_status('Open a saved project from the offline folder.')
-            return False
+            return self.open_offline_recovery()
         directory = self.owner.recovery.directory
         if directory is not None and directory.is_dir():
             paths = [item for item in directory.glob('*.fcad') if item.is_file()]
@@ -730,9 +812,9 @@ class Documents:
         route = self._project_route()
         panel, _, offline = route
         if offline:
+            if recover:
+                return self.open_offline_recovery(path)
             try:
-                if recover:
-                    raise ValueError('Open a saved project from the offline folder.')
                 reviewed = panel.offline_folder()
                 if offline_workspace is not None and offline_workspace != reviewed:
                     raise ValueError('The offline project folder changed. Open the project again.')
@@ -756,8 +838,6 @@ class Documents:
         shared = self._shared_folder_path() if offline_workspace is None else None
         try:
             if offline_workspace is not None:
-                if recover:
-                    raise ValueError('Open a saved project from the offline folder.')
                 selected = offline_workspace.project_path(selected)
             if not recover and shared is not None and selected.parent.resolve() == shared:
                 from UI.model.shared_project_folder import SharedProjectFolder
@@ -830,7 +910,12 @@ class Documents:
         route = self._project_route()
         panel, _, offline = route
         copy_workspace = document.offline_copy_workspace
+        linked_recovery = document.linked_recovery_source
+        if linked_recovery is not None and not offline:
+            self._project_status('Use the original offline folder to save this recovered linked package.')
+            return False
         offline_workspace = None
+        resident_review = None
         try:
             if offline:
                 offline_workspace = route.workspace(owner)
@@ -843,6 +928,13 @@ class Documents:
                         or (offline_workspace is not None and offline_workspace.folder != verified.folder)):
                     raise ValueError('The offline project folder changed. Open the project again.')
                 offline_workspace = verified
+            if (linked_recovery is None and offline_workspace is not None and original_path
+                    and Path(original_path).parent.parent == offline_workspace.path):
+                resident_review = offline_workspace.review_package_export(Path(original_path))
+                if resident_review.revision.stamp != document.file_revision:
+                    if selecting_target:
+                        raise ValueError('The offline project changed on disk. Reopen it before making a linked copy.')
+                    raise ValueError('The offline project or its sources changed. Reopen it before saving.')
         except (OSError, ValueError, RuntimeError) as exc:
             self._project_status(str(exc))
             return False
@@ -850,7 +942,7 @@ class Documents:
         def current():
             return (self.current is document and owner.action_manager is manager
                     and document.path == original_path and document.offline_copy_workspace is copy_workspace
-                    and self.can_switch()
+                    and document.linked_recovery_source is linked_recovery and self.can_switch()
                     and self._project_route() == route and owner.document_fingerprint() == fingerprint
                     and (offline_workspace is None or offline_workspace.folder.unchanged()))
 
@@ -868,8 +960,11 @@ class Documents:
                 except (OSError, ValueError):
                     # An unavailable Example folder shouldn't block saving elsewhere.
                     pass
+            tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+            title = tr('Save Recovered Linked Package') if (
+                linked_recovery is not None or resident_review is not None) else 'Save Project'
             path, _ = QtWidgets.QFileDialog.getSaveFileName(
-                owner.window, 'Save Project', start, 'FluentCAD model (*.fcad)',
+                owner.window, title, start, 'FluentCAD model (*.fcad)',
                 options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
             if not path:
                 return False
@@ -904,7 +999,28 @@ class Documents:
             owner.report_status('That project is open in another tab. Choose a different path.')
             return False
         try:
-            if shared_target:
+            if linked_recovery is not None:
+                from UI.main.offline_document_recovery import desktop_offline_recovery
+                from UI.model.offline_linked_recovery import LinkedOfflineRecoveryStore
+
+                recovery = desktop_offline_recovery(owner, route)
+                store = recovery.store()
+                if store is None or target.exists():
+                    raise ValueError('Choose a new filename in the offline folder for the recovered linked package.')
+                target = LinkedOfflineRecoveryStore(store).publish_copy(
+                    linked_recovery, target.name, write_snapshot=owner.write_document_snapshot, current=current)
+                path = str(target)
+            elif resident_review is not None:
+                if selecting_target:
+                    from UI.model.offline_linked_recovery import save_resident_linked_copy
+
+                    target = save_resident_linked_copy(resident_review, target.name,
+                                                       owner.write_document_snapshot, current)
+                else:
+                    target = offline_workspace.save_reviewed_bundle(resident_review, owner.write_document_snapshot,
+                                                                   current)
+                path = str(target)
+            elif shared_target:
                 from UI.model.shared_project_folder import SharedProjectFolder, save_shared_snapshot
 
                 folder = SharedProjectFolder.from_path(shared)
@@ -945,6 +1061,7 @@ class Documents:
         self.current.shared_source = None
         self.current.shared_output = path if shared_target else None
         self.current.offline_copy_workspace = None
+        self.current.linked_recovery_source = None
         self.current.title = Path(path).stem
         owner.set_document_path(path)
         self.current.baseline = owner.document_fingerprint()

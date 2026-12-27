@@ -6,13 +6,17 @@ from unicodedata import normalize
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
+from UI.main.linked_offline_copy_dialog import choose_linked_offline_copy
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 from UI.main.portable_project_dialog import _review as review_portable_package
 from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
 from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, project_filename, rename_project_file, trash_project_file
-from UI.model.offline_project_copy import OfflineWorkspace, review_offline_project, write_offline_project
+from UI.model.offline_linked_copy import review_linked_offline_copy, write_linked_offline_copy
+from UI.model.offline_project_copy import (
+    LinkedOfflineCopyRequired, OfflineWorkspace, review_offline_project, write_offline_project,
+)
 from UI.model.portable_project import PACKAGE_SUFFIX
 from UI.model.shared_project_folder import SharedProjectFolder, publish_shared_copy, review_shared_import
 
@@ -763,18 +767,21 @@ class ProjectDataPanel(QtWidgets.QFrame):
         documents, shared_path, local_path = owner.documents, self.shared_path, self.local_path
         offline_path = self.offline_path
         document, fingerprint = documents.current, owner.document_fingerprint()
-        workspace = self.workspace.currentData()
+        workspace, epoch = self.workspace.currentData(), self.workspace_epoch
         selected = self.projects.currentItem()
         selection = selected.data(QtCore.Qt.UserRole) if selected is not None else None
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         title = 'Keep Local Copy for Offline Use'
 
-        def current():
+        def current(review_dialog=None):
             item = self.projects.currentItem()
             now = item.data(QtCore.Qt.UserRole) if item is not None else None
+            switching_safe = documents.can_switch() if review_dialog is None else (
+                owner.panel_inputs.active_dialog in (None, review_dialog)
+                and not owner.action_manager.interaction_locked)
             return (not self.project_offline and owner.documents is documents and documents.current is document
-                    and documents.can_switch() and owner.document_fingerprint() == fingerprint
-                    and self.workspace.currentData() == workspace
+                    and switching_safe and owner.document_fingerprint() == fingerprint
+                    and self.workspace.currentData() == workspace and self.workspace_epoch == epoch
                     and self.shared_path == shared_path and self.local_path == local_path
                     and self.offline_path == offline_path and now == selection)
 
@@ -795,7 +802,10 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 destination = SharedProjectFolder.from_path(Path(folder).absolute())
             if not current() or self._project_stamp(source) != stamp:
                 raise ValueError('The shared project or local folder changed. Review the offline copy again.')
-            review = review_offline_project(source, origin, destination)
+            try:
+                review = review_offline_project(source, origin, destination)
+            except LinkedOfflineCopyRequired:
+                return self._keep_linked_offline_copy(source, origin, destination, stamp, current, tr)
             name, ok = owner.panel_inputs.getText(
                 owner.window, tr(title), tr('Name the local copy:'), text=source.stem)
             if not ok:
@@ -818,6 +828,26 @@ class ProjectDataPanel(QtWidgets.QFrame):
         except (ValueError, OSError, RuntimeError) as exc:
             self.warn(tr(title), tr(str(exc)))
             return False
+
+    def _keep_linked_offline_copy(self, source, origin, destination, stamp, current, tr):
+        workspace = OfflineWorkspace.from_path(destination.path, self.shared_path)
+
+        def unchanged(review_dialog=None):
+            try:
+                return current(review_dialog) and self._project_stamp(source) == stamp and workspace.folder.unchanged()
+            except (OSError, ValueError, RuntimeError):
+                return False
+
+        if not unchanged():
+            raise ValueError('The shared project or local folder changed. Review the offline copy again.')
+        review = review_linked_offline_copy(origin, workspace, source)
+        choice = choose_linked_offline_copy(self.owner, review, unchanged)
+        if choice is None:
+            return False
+        name, selections = choice
+        result = write_linked_offline_copy(review, selections, name, unchanged)
+        self.owner.report_status(tr('Offline copy saved: {path}').format(path=result))
+        return True
 
     def open_listed_project(self, path):
         if self.showing_offline_folder():

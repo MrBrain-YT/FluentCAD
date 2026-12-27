@@ -23,6 +23,8 @@ class DocumentRecovery(QtCore.QObject):
         self.path = None
         self.limit = 0
         self.protected_paths = lambda: ()
+        self.offline_route = lambda: None
+        self.translate = str
         path = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.AppLocalDataLocation)
         self.directory = Path(path) / 'FluentCAD' / 'recovery' if path else None
         self._clock = clock
@@ -94,6 +96,18 @@ class DocumentRecovery(QtCore.QObject):
     def capture(self, *, force=False):
         try:
             fingerprint = self.fingerprint()
+            if (offline := self.offline_route()) is not None:
+                if fingerprint is None:
+                    if force:
+                        self.report(self.translate('No recoverable model is available right now.'))
+                    return None
+                try:
+                    return offline.capture(fingerprint, self.save, force=force)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    if force:
+                        self.report(self.translate('Could not write an offline recovery snapshot: {reason}').format(
+                            reason=self.translate(str(exc))))
+                    return None
             if self.directory is None or fingerprint is None:
                 if force:
                     self.report('No recoverable model is available right now.')
@@ -116,11 +130,14 @@ class DocumentRecovery(QtCore.QObject):
     def save_now(self):
         path = self.capture(force=True)
         if path is not None:
-            self.report('Recovery snapshot saved. Use File → Recover model to open it.')
+            if self.offline_route() is not None:
+                self.report(self.translate('Offline recovery snapshot saved. Use Recover to open it.'))
+            else:
+                self.report('Recovery snapshot saved. Use File → Recover model to open it.')
         return path
 
     def prune(self):
-        if self.limit <= 0 or self.directory is None:
+        if self.offline_route() is not None or self.limit <= 0 or self.directory is None:
             return
         files = sorted(self.directory.glob('Recovery_*.fcad'), key=lambda path: path.stat().st_mtime, reverse=True)
         protected = {self.path, *self.protected_paths()}
@@ -133,6 +150,9 @@ class DocumentRecovery(QtCore.QObject):
         self.last = None
 
     def saved(self):
+        if (offline := self.offline_route()) is not None:
+            offline.mark_saved(self.fingerprint())
+            return
         if self.path is not None:
             try:
                 self.path.unlink(missing_ok=True)

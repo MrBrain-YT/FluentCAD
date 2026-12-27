@@ -141,11 +141,32 @@ from UI.model.sketch_spline_round_closest import (PLANAR_SPLINE_ROUND_MODES,PLAN
 from UI.model.sketch_planar_vertex_projection import (
     PLANAR_VERTEX_CLOSEST, pin_projection_vertex, resolve_projection_vertex, valid_projection_vertex,
 )
+from UI.model.sketch_round_vertex_projection import (
+    BEZIER_VERTEX_CLOSEST, CURVED_VERTEX_CLOSEST_MODES, ROUND_VERTEX_FAMILY, VERTEX_CLOSEST_MODES,
+    curved_vertex_link_family, round_vertex_family,
+)
+from UI.model.sketch_round_point_recipe import (
+    BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CYLINDRICAL_POINT_RECIPE, RECTANGULAR_BEZIER_POINT_RECIPE,
+    ROUND_POINT_MODES, ROUND_POINT_RECIPE_BY_MODE,
+    SPHERICAL_PATCH_POINT_RECIPE, SPHERICAL_POINT_RECIPE, SPHERICAL_POLAR_PATCH_POINT_RECIPE,
+    SPHERICAL_SECTOR_POINT_RECIPE, TOROIDAL_POINT_RECIPE,
+)
 from UI.model.sketch_planar_point_projection import (
     DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_CLOSEST, PLANAR_POINT_MODES,
     PLANAR_POINT_AXIS_VECTOR, PLANAR_POINT_VECTOR, PLANAR_POINT_VECTOR_MODES, POINT_KIND,
     PlanarPointConstructionDirection, closest_planar_point, directed_planar_point, named_planar_source_point,
     native_datum_source_point, valid_point_name, validate_planar_point_direction,
+)
+from UI.model.sketch_toroidal_point_projection import (
+    TOROIDAL_POINT_REGION, TOROIDAL_POINT_REGIONS, toroidal_point_region,
+)
+from UI.model.sketch_planar_round_point import (
+    PLANAR_ROUND_POINT_REGION, PLANAR_ROUND_POINT_REGIONS, closest_planar_round_point,
+    directed_planar_round_point, planar_round_point_kind,
+)
+from UI.model.sketch_planar_elliptic_point import (
+    PLANAR_ELLIPTIC_POINT_REGION, closest_planar_elliptic_point, directed_planar_elliptic_point,
+    planar_elliptic_point_region, valid_elliptic_point_region,
 )
 from UI.model.sketch_polygon_closest import PLANAR_POLYGON_CLOSEST, nearest_segment_on_polygon_region
 from UI.model.sketch_annulus_closest import PLANAR_ANNULUS_CLOSEST, nearest_segment_on_annulus
@@ -218,6 +239,17 @@ from UI.model.exact_spline_line_sketch_section import (
 SKETCH_PAIR = 'curtain_sketch'
 SKETCH_PAIR_GROUP = 'curtain_sketch_group'
 FACE_PAIR_GROUP = 'section_face_pair'
+from UI.model.tracked_generic_cylinder_rails import (
+    TRACKED_GENERIC_CYLINDER_RAILS, TOPOLOGY as TRACKED_GENERIC_CYLINDER_TOPOLOGY,
+    tracked_generic_rail_geometry, valid_tracked_rail_order,
+)
+from UI.model.tracked_generic_spherical_arcs import (
+    SPHERICAL_ARC_MISMATCH, TRACKED_GENERIC_SPHERICAL_ARCS, tracked_spherical_arc_geometry,
+    tracked_spherical_topology, valid_tracked_spherical_order,
+)
+from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS, normalized_spherical_arc_geometry
+
+_GENERIC_FACE_PAIR_MODES = (FACE_PAIR_GROUP, TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS)
 from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION, exact_cylinder_rails, valid_rail_roles
 from UI.model.exact_coaxial_round_section import (
     COAXIAL_ROUND_SECTION, exact_coaxial_round_sections, valid_circular_section_roles,
@@ -231,6 +263,9 @@ from UI.model.exact_cone_plane_ellipse import (
 )
 from UI.model.exact_cylinder_plane_section import (
     CYLINDER_PLANE_SECTION, exact_cylinder_plane_sections, valid_cylinder_plane_roles,
+)
+from UI.model.exact_sphere_pair_section import (
+    SPHERE_PAIR_ANCHOR, SPHERE_PAIR_SECTION, ordered_sphere_pair_section, valid_sphere_pair_anchor, valid_sphere_pair_roles,
 )
 from UI.model.exact_sphere_band_arcs import (
     SPHERE_BAND_ARCS_SECTION, exact_sphere_band_arcs, valid_sphere_band_arc_roles,
@@ -300,10 +335,11 @@ from UI.model.sketch_conic_sphere_band import (
 
 
 EXACT_ANALYTIC_FACE_PAIR_MODES = (
+    SPHERE_PAIR_SECTION,
     CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES,
     CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION,
 )
-FACE_PAIR_MODES = (FACE_PAIR_GROUP, *EXACT_ANALYTIC_FACE_PAIR_MODES, *EXACT_SPLINE_FACE_PAIR_MODES,
+FACE_PAIR_MODES = (*_GENERIC_FACE_PAIR_MODES, SPHERICAL_SEAM_NORMALIZED_ARCS, *EXACT_ANALYTIC_FACE_PAIR_MODES, *EXACT_SPLINE_FACE_PAIR_MODES,
                    *EXACT_STATION_EXTRUDED_MODES, *SPLINE_SPLINE_SECTION_MODES)
 EXACT_SKETCH_PAIR_MODES = (*EXACT_STATION_SKETCH_MODES, EXACT_CLOSED_CONIC_SKETCH_SECTION,
                           EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_SPLINE_LINE_SKETCH_SECTION,
@@ -985,15 +1021,40 @@ def _exact_face_reference(target):
 
 def validate_surface_projection(link):
     mode = link.get('direction_mode')
-    if mode in (*PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES):
+    if SPHERE_PAIR_ANCHOR in link and mode != SPHERE_PAIR_SECTION:
+        raise ValueError('Only an exact spherical pair can store its circle frame anchor.')
+    if mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES):
         target = link.get('target_face')
         kind = link.get('kind')
-        expected_kind = {PLANAR_POINT_CLOSEST: POINT_KIND, PLANAR_DATUM_POINT_CLOSEST: DATUM_POINT_KIND,
-                         PLANAR_VERTEX_CLOSEST: 'vertex'}.get(mode)
+        vertex_family = curved_vertex_link_family(link) if mode in CURVED_VERTEX_CLOSEST_MODES else None
+        recipe = vertex_family.recipe if vertex_family else ROUND_POINT_RECIPE_BY_MODE.get(mode)
+        expected_kind = ('vertex' if vertex_family else recipe.source_kind(mode) if recipe else
+                         {PLANAR_POINT_CLOSEST: POINT_KIND, PLANAR_DATUM_POINT_CLOSEST: DATUM_POINT_KIND,
+                          PLANAR_VERTEX_CLOSEST: 'vertex'}.get(mode))
         if ((expected_kind is not None and kind != expected_kind)
                 or kind not in (POINT_KIND, DATUM_POINT_KIND, 'vertex')
                 or not _exact_face_reference(target)
                 or (kind != 'vertex' and target['feature_id'] == link.get('source_id'))):
+            if mode == BEZIER_VERTEX_CLOSEST:
+                raise ValueError('Closest Vertex requires a stable solid vertex and a stable Bézier face.')
+            if vertex_family:
+                raise ValueError('Closest Vertex requires a stable solid vertex and a stable round face.')
+            if recipe is RECTANGULAR_BEZIER_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a stable trimmed Bézier face.')
+            if recipe is BEZIER_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a stable Bézier face.')
+            if recipe and recipe.face_kind == cad.GeomType.CYLINDER:
+                raise ValueError('Closest Point requires a point source and a stable cylindrical face.')
+            if recipe and recipe.face_kind == cad.GeomType.CONE:
+                raise ValueError('Closest Point requires a point source and a stable conical face.')
+            if recipe is TOROIDAL_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a stable toroidal face.')
+            if recipe is SPHERICAL_POLAR_PATCH_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a stable polar spherical patch.')
+            if recipe is SPHERICAL_PATCH_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a stable spherical patch.')
+            if recipe is SPHERICAL_SECTOR_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a stable spherical sector.')
             raise ValueError('Closest Point requires a point source and a stable planar face.')
         fields = {'id', 'source_id', 'kind', 'operation', 'direction_mode', 'target_face', 'fallback'}
         if kind == POINT_KIND:
@@ -1002,8 +1063,13 @@ def validate_surface_projection(link):
             fields.add('point_name')
         elif kind == 'vertex':
             if not valid_projection_vertex(link.get('source_vertex'), link.get('source_id')):
-                raise ValueError('Closest Vertex requires a stable solid vertex and a stable planar face.')
+                if mode == BEZIER_VERTEX_CLOSEST:
+                    raise ValueError('Closest Vertex requires a stable solid vertex and a stable Bézier face.')
+                raise ValueError('Closest Vertex requires a stable solid vertex and a stable round face.' if vertex_family
+                                 else 'Closest Vertex requires a stable solid vertex and a stable planar face.')
             fields.add('source_vertex')
+        if vertex_family:
+            fields.add(ROUND_VERTEX_FAMILY)
         if mode in PLANAR_POINT_VECTOR_MODES:
             _direction(link.get('vector'))
             fields.add('vector')
@@ -1012,6 +1078,19 @@ def validate_surface_projection(link):
             if link[PROJECTION_DIRECTION_REFERENCE]['feature_id'] == target['feature_id']:
                 raise ValueError('The construction direction must be a separate feature from the target face.')
             fields.add(PROJECTION_DIRECTION_REFERENCE)
+        if PLANAR_ROUND_POINT_REGION in link:
+            if recipe is not None or link[PLANAR_ROUND_POINT_REGION] not in PLANAR_ROUND_POINT_REGIONS:
+                raise ValueError('Choose a valid fixed disk or ring for the planar point projection.')
+            fields.add(PLANAR_ROUND_POINT_REGION)
+        if PLANAR_ELLIPTIC_POINT_REGION in link:
+            if (recipe is not None or PLANAR_ROUND_POINT_REGION in link
+                    or not valid_elliptic_point_region(link[PLANAR_ELLIPTIC_POINT_REGION])):
+                raise ValueError('Choose a valid fixed ellipse and reviewed openings for the planar point projection.')
+            fields.add(PLANAR_ELLIPTIC_POINT_REGION)
+        if recipe is TOROIDAL_POINT_RECIPE:
+            if link.get(TOROIDAL_POINT_REGION) not in TOROIDAL_POINT_REGIONS:
+                raise ValueError('Choose a valid fixed trim family for the toroidal point projection.')
+            fields.add(TOROIDAL_POINT_REGION)
         if set(link) - fields:
             raise ValueError('Unexpected fields in a point projection recipe.')
         return
@@ -1092,6 +1171,10 @@ def validate_surface_projection(link):
         if (not valid_cylinder_plane_roles(link.get('section_roles')) or len(topology) != 1
                 or topology[0]['types'] != ['ELLIPSE']):
             raise ValueError('The exact inclined cylinder section needs one native ellipse or elliptical arc.')
+    elif mode == SPHERE_PAIR_SECTION:
+        if (not valid_sphere_pair_anchor(link.get(SPHERE_PAIR_ANCHOR))
+                or not valid_sphere_pair_roles(link.get('section_roles'), topology)):
+            raise ValueError('The exact spherical pair needs a frame anchor and ordered latitude branch identities.')
     elif mode == SPHERE_BAND_ARCS_SECTION:
         if not valid_sphere_band_arc_roles(link.get('section_roles'), topology):
             raise ValueError('The split spherical band must keep distinct sectors and endpoint owners.')
@@ -1375,6 +1458,12 @@ def validate_surface_projection(link):
                        or any(a==b for a,b in zip(route,route[1:])) for route in routes)
                 or routes!=sorted(routes) or not any(len(route)>1 for route in routes)):
             raise ValueError('The weighted spline section needs its ordered native axis routes.')
+    elif mode == TRACKED_GENERIC_CYLINDER_RAILS:
+        if topology != TRACKED_GENERIC_CYLINDER_TOPOLOGY or not valid_tracked_rail_order(link.get('section_roles')):
+            raise ValueError('The tracked cylinder intersection needs two distinct directed rail identities.')
+    elif mode in (TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS):
+        if not valid_tracked_spherical_order(link.get('section_roles'), topology):
+            raise ValueError('The tracked sphere intersection needs distinct directed open arc identities.')
     elif mode not in ELLIPTIC_CLOSEST_MODES and 'section_roles' in link:
         raise ValueError('Only a finite round closest path has authored boundary roles.')
     if 'section_corner_roles' in link and mode not in (*CYLINDER_CORNER_MODES, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST, TILTED_ELLIPSE_CONE_SECTOR_CORNERS, *TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES):
@@ -1427,6 +1516,7 @@ def same_surface_projection(first, second):
         return False
     a_mode, b_mode = first['direction_mode'], second['direction_mode']
     if (a_mode == b_mode and a_mode in FACE_PAIR_MODES
+            or a_mode in _GENERIC_FACE_PAIR_MODES and b_mode in _GENERIC_FACE_PAIR_MODES
             or a_mode in SPLINE_SPLINE_SECTION_MODES and b_mode in SPLINE_SPLINE_SECTION_MODES):
         a, b = first['source_face'], first['target_face']
         c, d = second['source_face'], second['target_face']
@@ -1437,7 +1527,8 @@ def same_surface_projection(first, second):
             return {(link['source_id'], link['curve']), (target['feature_id'], target['curve'])}
 
         return sources(first) == sources(second)
-    fields = ('source_id', 'curve', 'point_name', 'source_vertex', 'target_face', 'direction_mode')
+    fields = ('source_id', 'curve', 'point_name', 'source_vertex', 'target_face', 'direction_mode',
+              PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION, TOROIDAL_POINT_REGION, ROUND_VERTEX_FAMILY)
     if not all(first.get(key) == second.get(key) for key in fields):
         return False
     a_ref, b_ref = (link.get(PROJECTION_DIRECTION_REFERENCE) for link in (first, second))
@@ -1458,6 +1549,17 @@ def _section_geometry(link, pieces, plane, *, creating=False):
 
 def _analytic_round_pair_geometry(link, first, second, *, creating):
     from UI.model.sketch_links import LinkedSketchGeometry
+
+    if link['direction_mode'] == SPHERE_PAIR_SECTION:
+        anchor, roles, edges = ordered_sphere_pair_section(
+            first, second, anchor=link.get(SPHERE_PAIR_ANCHOR), roles=link.get('section_roles'))
+        topology = [{'closed': edge.is_closed, 'types': ['CIRCLE']} for edge in edges]
+        if creating:
+            link.update({SPHERE_PAIR_ANCHOR: anchor, 'section_roles': roles, 'section_topology': topology})
+        elif link['section_topology'] != topology:
+            raise SurfaceProjectionReferenceLost('The exact spherical pair changed its native branch topology.')
+        named = tuple((f"{link['id']}:section:{index}:1", edge) for index, edge in enumerate(edges, 1))
+        return LinkedSketchGeometry(named, (), spatial=True)
 
     project = {
         CYLINDER_RAIL_SECTION: exact_cylinder_rails,
@@ -1902,7 +2004,7 @@ def _resolve_section_face(reference, shape, names):
 
 def live_spherical_section_source(graph, link):
     """Return the unique archived first-face index if that support still exists."""
-    if link.get('direction_mode') not in (SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION):
+    if link.get('direction_mode') not in (SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, SPHERE_PAIR_SECTION):
         return None
     source = link['source_id']
     step, shape = graph.feature_step(source), graph.results.get(source)
@@ -1919,7 +2021,8 @@ def live_spherical_section_source(graph, link):
     return matches[0] if len(matches) == 1 else None
 
 
-def _two_face_group(link, source_shape, source_names, target_shape, target_names, *, creating=False):
+def _two_face_group(link, source_shape, source_names, target_shape, target_names, *, creating=False,
+                    track_new_generic=False):
     first, first_body = _resolve_section_face(link['source_face'], source_shape, source_names)
     second, second_body = _resolve_section_face(link['target_face'], target_shape, target_names)
     try:
@@ -1966,12 +2069,76 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
                                                    planar_region=mode in EXACT_SPLINE_REGION_PAIR_MODES)
         else:
             pieces = intersect_trimmed_faces(first, second)
-        return _section_geometry(link, pieces, plane, creating=creating)
+        if mode == SPHERICAL_SEAM_NORMALIZED_ARCS:
+            try:
+                roles, geometry, _proof = normalized_spherical_arc_geometry(
+                    link['id'], pieces, first, second, roles=link.get('section_roles'))
+                if creating:
+                    link.update(section_roles=roles, section_topology=tracked_spherical_topology(len(roles)))
+                return geometry
+            except (ValueError, RuntimeError) as exc:
+                if creating:
+                    raise
+                raise SurfaceProjectionReferenceLost(str(exc)) from exc
+        if mode == TRACKED_GENERIC_SPHERICAL_ARCS:
+            try:
+                roles, geometry = tracked_spherical_arc_geometry(link['id'], pieces, first, second,
+                                                                  roles=link['section_roles'])
+                if creating:
+                    link['section_topology'] = tracked_spherical_topology(len(roles))
+                return geometry
+            except (ValueError, RuntimeError) as exc:
+                if creating:
+                    raise
+                raise SurfaceProjectionReferenceLost(SPHERICAL_ARC_MISMATCH) from exc
+        track_sphere = (creating and track_new_generic and mode == FACE_PAIR_GROUP
+                        and {first.geom_type, second.geom_type} == {cad.GeomType.SPHERE, cad.GeomType.PLANE})
+        try:
+            geometry = _section_geometry(link, pieces, plane, creating=creating)
+        except ValueError as ambiguous:
+            if not track_sphere or str(ambiguous) != 'Separate intersection curves cannot be distinguished on the source plane.':
+                raise
+            try:
+                roles, geometry = tracked_spherical_arc_geometry(link['id'], pieces, first, second, canonical=True)
+            except (ValueError, RuntimeError):
+                raise ambiguous from None
+            link.update(direction_mode=TRACKED_GENERIC_SPHERICAL_ARCS, section_roles=roles,
+                        section_topology=tracked_spherical_topology(len(roles)))
+            return geometry
+        if track_sphere and link['section_topology'] == tracked_spherical_topology(len(geometry.edges)):
+            try:
+                roles, geometry = tracked_spherical_arc_geometry(
+                    link['id'], (edge for _, edge in geometry.edges), first, second)
+            except (ValueError, RuntimeError):
+                pass
+            else:
+                link.update(direction_mode=TRACKED_GENERIC_SPHERICAL_ARCS, section_roles=roles)
+        if mode == TRACKED_GENERIC_CYLINDER_RAILS:
+            try:
+                _, geometry = tracked_generic_rail_geometry(geometry, first, second, roles=link['section_roles'])
+            except (ValueError, RuntimeError) as exc:
+                if creating:
+                    raise
+                raise SurfaceProjectionReferenceLost('The crossing no longer matches both identified cylindrical rails.') from exc
+        elif (creating and track_new_generic and mode == FACE_PAIR_GROUP
+              and link['section_topology'] == TRACKED_GENERIC_CYLINDER_TOPOLOGY
+              and first.geom_type == second.geom_type == cad.GeomType.CYLINDER):
+            try:
+                roles, geometry = tracked_generic_rail_geometry(geometry, first, second)
+            except (ValueError, RuntimeError):
+                # The generic result stays available for unsupported trims;
+                # only successful independent native witnesses change authoring.
+                pass
+            else:
+                link.update(direction_mode=TRACKED_GENERIC_CYLINDER_RAILS, section_roles=roles)
+        return geometry
     except SurfaceProjectionReferenceLost:
         raise
     except (ValueError, RuntimeError) as exc:
         if creating:
             raise
+        if link['direction_mode'] == SPHERE_PAIR_SECTION:
+            raise SurfaceProjectionReferenceLost(str(exc)) from exc
         raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
 
 
@@ -2059,13 +2226,36 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
                                 exact_conic=False, exact_open_cone=False, exact_inclined_torus=False, exact_inclined_torus_crossing=False, exact_inclined_torus_one_contact=False, exact_inclined_torus_two_open_contacts=False, exact_inclined_torus_mixed_contacts=False, exact_sphere_plane=False, exact_sphere_plane_arcs=False, exact_sphere_sector_arcs=False, exact_sphere_band_arcs=False,
                                 locked_sphere_plane_source=None, exact_cylinder_plane=False, exact_cone_ellipse=False,
                                 exact_torus_meridian=False, exact_torus_axial=False, exact_torus_axial_arcs=False,
-                                exact_torus_meridian_arcs=False):
+                                exact_torus_meridian_arcs=False, preserve_tracked_rail_order=None, preserve_tracked_spherical_order=None,
+                                normalize_spherical_seams=False, preserve_normalized_spherical_order=None,
+                                exact_sphere_pair=False, preserve_sphere_pair=None):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
-    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs)
+    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair)
     if (any(type(flag) is not bool for flag in options) or sum(options) > 1
             or preserve_exact_pair is not None and any(options[1:])):
         raise ValueError('Choose one exact face section mode.')
+    if preserve_sphere_pair is not None and (
+            not exact_sphere_pair or link_id is None or not isinstance(preserve_sphere_pair, dict)
+            or set(preserve_sphere_pair) != {SPHERE_PAIR_ANCHOR, 'section_roles'}
+            or not valid_sphere_pair_anchor(preserve_sphere_pair.get(SPHERE_PAIR_ANCHOR))
+            or not valid_sphere_pair_roles(preserve_sphere_pair.get('section_roles'))):
+        raise ValueError('Relink must retain the saved spherical pair anchor and latitude branches.')
+    if exact_sphere_pair and link_id is not None and preserve_sphere_pair is None:
+        raise ValueError('Relink must retain the saved spherical pair anchor and latitude branches.')
+    if preserve_tracked_rail_order is not None and (
+            any(options) or link_id is None or not valid_tracked_rail_order(preserve_tracked_rail_order)):
+        raise ValueError('Relink must retain the saved directed cylindrical rail identities.')
+    if preserve_tracked_spherical_order is not None and (
+            any(options) or link_id is None or preserve_tracked_rail_order is not None
+            or not valid_tracked_spherical_order(preserve_tracked_spherical_order)):
+        raise ValueError('Relink must retain the saved directed spherical arc identities.')
+    if preserve_normalized_spherical_order is not None and (
+            not normalize_spherical_seams or link_id is None
+            or not valid_tracked_spherical_order(preserve_normalized_spherical_order)):
+        raise ValueError('Relink must keep the original normalized spherical arc sectors and directions.')
+    if normalize_spherical_seams and link_id is not None and preserve_normalized_spherical_order is None:
+        raise ValueError('Choose the previously reviewed spherical arc order before relinking.')
     if (type(exact_spline) is not bool or preserve_exact_pair is not None
             and (not exact_spline or preserve_exact_pair not in EXACT_SPLINE_FACE_PAIR_MODES)):
         raise ValueError('Relink must keep the original exact face section mode.')
@@ -2077,7 +2267,7 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
         raise ValueError('Relink must keep the original exact extruded face intersection mode.')
     source_ref = _pin_section_face(source_id, source_shape, source_names, face_index)
     if locked_sphere_plane_source is not None:
-        if not (exact_sphere_plane or exact_sphere_plane_arcs or exact_sphere_sector_arcs or exact_sphere_band_arcs):
+        if not (exact_sphere_plane or exact_sphere_plane_arcs or exact_sphere_sector_arcs or exact_sphere_band_arcs or exact_sphere_pair):
             raise ValueError('A locked sphere-plane source requires the exact spherical section mode.')
         if locked_sphere_plane_source.get('feature_id') != source_id:
             raise ValueError('Keep the original live face of the spherical section.')
@@ -2100,6 +2290,8 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
             INCLINED_TORUS_ONE_CONTACT if exact_inclined_torus_one_contact else
             INCLINED_TORUS_TWO_OPEN_CONTACTS if exact_inclined_torus_two_open_contacts else
             INCLINED_TORUS_MIXED_CONTACTS if exact_inclined_torus_mixed_contacts else
+            SPHERE_PAIR_SECTION if exact_sphere_pair else
+            SPHERICAL_SEAM_NORMALIZED_ARCS if normalize_spherical_seams else
             SPHERE_PLANE_SECTION if exact_sphere_plane else
             SPHERE_PLANE_ARCS_SECTION if exact_sphere_plane_arcs else
             SPHERE_SECTOR_ARCS_SECTION if exact_sphere_sector_arcs else
@@ -2114,13 +2306,26 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
         first = projection_support_faces(source_shape)[face_index]
         second = projection_support_faces(target_shape)[target_index]
         mode = preserve_exact_pair or exact_spline_pair_mode(first, second)
+    if preserve_tracked_rail_order is not None:
+        mode = TRACKED_GENERIC_CYLINDER_RAILS
+    if preserve_tracked_spherical_order is not None:
+        mode = TRACKED_GENERIC_SPHERICAL_ARCS
     link = {'id': uuid4().hex if link_id is None else link_id, 'operation': PROJECT_SURFACE, 'kind': 'face',
             'source_id': source_id, 'direction_mode': mode, 'source_face': source_ref, 'target_face': target_ref}
+    if preserve_sphere_pair is not None:
+        link.update(deepcopy(preserve_sphere_pair))
+    if preserve_tracked_rail_order is not None:
+        link['section_roles'] = list(preserve_tracked_rail_order)
+    if preserve_tracked_spherical_order is not None:
+        link['section_roles'] = list(preserve_tracked_spherical_order)
+    if preserve_normalized_spherical_order is not None:
+        link['section_roles'] = list(preserve_normalized_spherical_order)
     if exact_spline_spline and preserve_spline_spline is None:
         geometry = _new_exact_spline_pair_group(link, source_shape, source_names, target_shape, target_names)
     else:
         try:
-            geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names, creating=True)
+            geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names,
+                                       creating=True, track_new_generic=link_id is None)
         except SketchNativeChartRequired:
             if mode != EXACT_EXTRUDED_FACE_SECTION or preserve_exact_extruded is not None:
                 raise
@@ -2183,7 +2388,7 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
     mode = link['direction_mode']
     if mode in FACE_PAIR_MODES:
         return _two_face_group(link, sketch, source_names, target_shape, target_names)
-    if mode in (*PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES):
+    if mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES):
         if link['kind'] == 'vertex':
             try:
                 source = resolve_projection_vertex(link['source_vertex'], link['source_id'], sketch, source_names)
@@ -2197,8 +2402,31 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
                                                     else 'The selected construction point is no longer available.')
         face = resolve_projection_face(link['target_face'], target_shape, target_names)
         try:
-            point = (directed_planar_point(source, cad.Vector(_direction(link['vector'])), face)
-                     if mode in PLANAR_POINT_VECTOR_MODES else closest_planar_point(source, face))
+            if mode in CURVED_VERTEX_CLOSEST_MODES:
+                recipe = curved_vertex_link_family(link).recipe
+            else:
+                recipe = ROUND_POINT_RECIPE_BY_MODE.get(mode)
+            if recipe is not None:
+                if recipe is TOROIDAL_POINT_RECIPE:
+                    point = recipe.foot(source, face, expected=link[TOROIDAL_POINT_REGION]).point
+                else:
+                    point = recipe.foot(source, face).point
+            elif region := link.get(PLANAR_ROUND_POINT_REGION):
+                if mode in PLANAR_POINT_VECTOR_MODES:
+                    point = directed_planar_round_point(source, cad.Vector(_direction(link['vector'])), face,
+                                                        expected=region)
+                else:
+                    point = closest_planar_round_point(source, face, expected=region).point
+            elif (ellipse := link.get(PLANAR_ELLIPTIC_POINT_REGION)) is not None:
+                if mode in PLANAR_POINT_VECTOR_MODES:
+                    point = directed_planar_elliptic_point(source, cad.Vector(_direction(link['vector'])), face,
+                                                           expected=ellipse)
+                else:
+                    point = closest_planar_elliptic_point(source, face, expected=ellipse).point
+            elif mode in PLANAR_POINT_VECTOR_MODES:
+                point = directed_planar_point(source, cad.Vector(_direction(link['vector'])), face)
+            else:
+                point = closest_planar_point(source, face)
         except ValueError as exc:
             raise SurfaceProjectionReferenceLost(str(exc)) from exc
         return LinkedSketchGeometry((), (point,), spatial=True)
@@ -2409,7 +2637,7 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
     return LinkedSketchGeometry(((f"{link['id']}:{suffix}", result),), (), spatial=True, cylinder_spline_rim=witness)
 
 
-def _make_planar_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id):
+def _make_exact_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id):
     if not isinstance(source_id, str) or not source_id or not isinstance(target_id, str) or not target_id:
         raise ValueError('Select an earlier point source and a target face.')
     return {'id': uuid4().hex if link_id is None else link_id, 'source_id': source_id, 'operation': PROJECT_SURFACE,
@@ -2424,21 +2652,96 @@ def _finish_planar_point_projection(link, source, target, target_names, vector, 
         results = vector.results
     elif vector is not None:
         link.update(direction_mode=PLANAR_POINT_VECTOR, vector=_direction(vector).tolist())
+    face = resolve_projection_face(link['target_face'], target, target_names)
+    if region := planar_round_point_kind(face):
+        link[PLANAR_ROUND_POINT_REGION] = region
+    elif (ellipse := planar_elliptic_point_region(face)) is not None:
+        link[PLANAR_ELLIPTIC_POINT_REGION] = ellipse
     return link, rebuild_surface_projection(link, source, target, target_names, source_names=source_names,
                                             direction_results=results)
 
 
 def make_planar_point_projection(source_id, sketch, name, target_id, target_shape, face_index, target_names,
                                  *, link_id=None, vector=None):
-    link = _make_planar_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id)
+    link = _make_exact_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id)
     link.update(kind=POINT_KIND, direction_mode=PLANAR_POINT_CLOSEST, point_name=name)
     return _finish_planar_point_projection(link, sketch, target_shape, target_names, vector)
 
 
 def make_planar_datum_projection(source_id, point, target_id, target_shape, face_index, target_names, *, link_id=None, vector=None):
-    link = _make_planar_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id)
+    link = _make_exact_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id)
     link.update(kind=DATUM_POINT_KIND, direction_mode=PLANAR_DATUM_POINT_CLOSEST)
     return _finish_planar_point_projection(link, point, target_shape, target_names, vector)
+
+
+def _make_round_point_projection(recipe, source_id, source, target_id, target_shape, face_index, target_names,
+                                 *, point_name=None, link_id=None):
+    link = _make_exact_point_recipe(source_id, target_id, target_shape, face_index, target_names, link_id)
+    mode = recipe.mode_for_name(point_name)
+    link.update(kind=recipe.source_kind(mode), direction_mode=mode)
+    if point_name is not None:
+        link['point_name'] = point_name
+    if recipe is TOROIDAL_POINT_RECIPE:
+        face = resolve_projection_face(link['target_face'], target_shape, target_names)
+        try:
+            link[TOROIDAL_POINT_REGION] = toroidal_point_region(face)
+        except ValueError as exc:
+            raise SurfaceProjectionReferenceLost(str(exc)) from exc
+    return link, rebuild_surface_projection(link, source, target_shape, target_names)
+
+
+def make_cylindrical_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                     *, point_name=None, link_id=None):
+    return _make_round_point_projection(CYLINDRICAL_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_conical_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                 *, point_name=None, link_id=None):
+    return _make_round_point_projection(CONICAL_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_spherical_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                    *, point_name=None, link_id=None):
+    return _make_round_point_projection(SPHERICAL_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_spherical_sector_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                            *, point_name=None, link_id=None):
+    return _make_round_point_projection(SPHERICAL_SECTOR_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_spherical_patch_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                           *, point_name=None, link_id=None):
+    return _make_round_point_projection(SPHERICAL_PATCH_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_spherical_polar_patch_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                                 *, point_name=None, link_id=None):
+    return _make_round_point_projection(SPHERICAL_POLAR_PATCH_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_bezier_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                 *, point_name=None, link_id=None):
+    return _make_round_point_projection(BEZIER_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_rectangular_bezier_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                             *, point_name=None, link_id=None):
+    return _make_round_point_projection(RECTANGULAR_BEZIER_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_toroidal_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                   *, point_name=None, link_id=None):
+    return _make_round_point_projection(TOROIDAL_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
 
 
 def make_planar_vertex_projection(source_id, source_shape, source_names, vertex_index, target_id,
@@ -2461,6 +2764,38 @@ def make_planar_vertex_projection_on_face_reference(source_id, source_shape, sou
             'kind': 'vertex', 'direction_mode': PLANAR_VERTEX_CLOSEST,
             'source_vertex': reference, 'target_face': target}
     return _finish_planar_point_projection(link, source_shape, target_shape, target_names, vector, source_names=source_names)
+
+
+def make_round_vertex_projection(source_id, source_shape, source_names, vertex_index, target_id, target_shape,
+                                 face_index, target_names, *, family, link_id=None):
+    reference = pin_projection_vertex(source_id, source_shape, source_names, vertex_index)
+    return make_referenced_round_vertex_projection(
+        source_id, source_shape, source_names, reference, target_id, target_shape, face_index, target_names,
+        family=family, link_id=link_id)
+
+
+def make_referenced_round_vertex_projection(source_id, source_shape, source_names, reference, target_id,
+                                            target_shape, face_index, target_names, *, family, link_id=None):
+    target = _pin_projection_face(target_id, target_shape, target_names, face_index)
+    return make_round_vertex_projection_on_face_reference(
+        source_id, source_shape, source_names, reference, target, target_shape, target_names, family=family,
+        link_id=link_id)
+
+
+def make_round_vertex_projection_on_face_reference(source_id, source_shape, source_names, reference, target,
+                                                    target_shape, target_names, *, family, link_id=None):
+    supported = round_vertex_family(family)
+    face = resolve_projection_face(target, target_shape, target_names)
+    try:
+        domain = supported.validate_face(face)
+    except ValueError as exc:
+        raise SurfaceProjectionReferenceLost(str(exc)) from exc
+    link = {'id': uuid4().hex if link_id is None else link_id, 'source_id': source_id, 'operation': PROJECT_SURFACE,
+            'kind': 'vertex', 'direction_mode': supported.mode, ROUND_VERTEX_FAMILY: family,
+            'source_vertex': reference, 'target_face': target}
+    if supported.recipe is TOROIDAL_POINT_RECIPE:
+        link[TOROIDAL_POINT_REGION] = domain
+    return link, rebuild_surface_projection(link, source_shape, target_shape, target_names, source_names=source_names)
 
 
 def make_surface_projection(source_id, sketch, key, target_id, target_shape, face_index, target_names, vector=None,

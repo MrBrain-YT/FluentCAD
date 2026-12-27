@@ -7,14 +7,15 @@ from pathlib import Path
 import os
 import stat
 import re
+from tempfile import TemporaryDirectory
 
 from UI.model.named_project_versions import _identity
 from UI.model.portable_project import (
     MAX_PACKAGE_BYTES, MAX_PIN_BYTES, MAX_PROJECT_BYTES, PACKAGE_SUFFIX, ExportReview, ImportReview, Pin,
-    _read_local, _references, _safe_basename, export_package, review_import, unpack_package,
+    _read_local, _references, _references_in_manifest, _safe_basename, export_package, review_import, unpack_package,
 )
 from UI.model.shared_project_folder import MAX_LIST, SharedImport, SharedProjectFolder, _load, publish_shared_copy
-from UI.model.snapshot import load_snapshot
+from UI.model.snapshot import _snapshot_archive, load_snapshot
 
 
 _OFFLINE_REVIEW_STALE = 'The shared project or local folder changed. Review the offline copy again.'
@@ -33,6 +34,11 @@ _LOCAL_ARCHIVE = 'Choose a resident local package outside the shared folder.'
 _EXPORT_CHANGED = 'The offline project or its pinned revisions changed. Review the export again.'
 _OFFLINE_DESTINATION = 'Choose a new package filename directly in the offline folder.'
 _PACKAGE_EXISTS = 'The package file already exists. Choose a new filename.'
+
+
+def _recovery_references(data):
+    with _snapshot_archive(BytesIO(data)) as (manifest, _, _):
+        return _references_in_manifest(manifest)
 
 
 def _directory_stamp(path):
@@ -267,16 +273,21 @@ class OfflineWorkspace:
         except (OSError, ValueError, RuntimeError) as exc:
             raise ValueError(_BAD_REVISION) from exc
 
-    def _checked_project(self, source, *, require_bundle=False):
+    def _checked_project(self, source, *, require_bundle=False, recovery_draft=False):
+        # The recovery vault helper is the only caller that permits drafts.
+        # Their exact source inventory is checked with the same bundle rules.
         project = self.project_path(source)
         bundle = project.parent if project.parent != self.path else None
-        if require_bundle and bundle is None:
+        if (require_bundle or recovery_draft) and bundle is None:
             raise ValueError(_BAD_BUNDLE)
         directories = {bundle: _directory_stamp(bundle)} if bundle else {}
         data, stamp = _read_local(project, MAX_PROJECT_BYTES, self._resident_project(project))
-        pins = _references(data)
+        if recovery_draft:
+            pins = _recovery_references(data)
+        else:
+            pins = _references(data)
         if pins and bundle is None:
-            raise ValueError('This project has linked source files. Use a portable project package for offline work.')
+            raise LinkedOfflineCopyRequired('This project has linked source files. Use a portable project package for offline work.')
         files = {}
         if bundle:
             observed_dirs, files = self._verify_package_sources(bundle, pins, len(data))
@@ -307,6 +318,38 @@ class OfflineWorkspace:
             raise ValueError(_EXPORT_CHANGED)
         return review
 
+    def _require_resident_save_review(self, review, current):
+        if (not isinstance(review, OfflineExport) or review.workspace != self
+                or review.revision.project.parent.parent != self.path
+                or not current() or not self._unchanged_export(review)):
+            raise ValueError('The offline project or its sources changed. Reopen it before saving.')
+
+    def save_reviewed_bundle(self, review, write_snapshot, current):
+        """Replace only the native model; the reviewed pin inventory must stay exact."""
+        self._require_resident_save_review(review, current)
+        target = review.revision.project
+        # A staging file must not masquerade as a second project inside the
+        # bundle. A temporary sibling still permits an atomic replacement.
+        with TemporaryDirectory(prefix='.linked-offline-save-', dir=self.path) as staging:
+            pending = Path(staging)/target.name
+            write_snapshot(pending)
+            observed = self._resident_project(pending)
+            data, _ = _read_local(pending, MAX_PROJECT_BYTES, observed)
+            required = _references(data)
+            if set(required) - set(review.revision.pins):
+                raise ValueError('The edited project needs a source revision that is not in this offline package.')
+            if required != review.revision.pins:
+                raise ValueError('The set of linked versions changed. Use Save As to create a new offline package.')
+            if len(data) + sum(stamp[2] for _, _, stamp in review.sources) > MAX_PACKAGE_BYTES:
+                raise ValueError('The project and its sources exceed the offline package limit.')
+            # Parsing also verifies graph/history, not merely the pin names.
+            _load(data)
+            self._require_resident_save_review(review, current)
+            if self._resident_project(pending) != observed:
+                raise ValueError('The offline project or its sources changed. Reopen it before saving.')
+            os.replace(pending, target)
+        return target
+
     def read_pinned_source(self, project, pin, expected, *, maximum):
         """Read an immutable source from the current resident bundle, not from its original location."""
         if not isinstance(pin, Pin) or expected is None:
@@ -319,6 +362,11 @@ class OfflineWorkspace:
         reviewed = self.review_package_export(path)
         if reviewed.revision.stamp != expected:
             raise ValueError(_BUNDLE_CHANGED)
+        return self._read_reviewed_pin(reviewed, pin, maximum=maximum)
+
+    def _read_reviewed_pin(self, reviewed, pin, *, maximum):
+        if reviewed.workspace != self or not isinstance(pin, Pin):
+            raise ValueError(_BAD_REVISION)
         match = next(((source, stamp) for candidate, source, stamp in reviewed.sources if candidate == pin), None)
         if match is None:
             raise ValueError('The active source revision is not pinned in this saved offline package.')
@@ -374,6 +422,10 @@ def _require_distinct_folders(origin, destination):
         raise ValueError('Choose a local folder separate from the shared workspace.')
 
 
+class LinkedOfflineCopyRequired(ValueError):
+    """The selected project needs its reviewed linked revisions."""
+
+
 def review_offline_project(source, origin, destination):
     if not isinstance(origin, SharedProjectFolder) or not isinstance(destination, SharedProjectFolder):
         raise ValueError('Choose both a shared project folder and a separate local folder.')
@@ -387,7 +439,7 @@ def review_offline_project(source, origin, destination):
     _resident_source(source)
     data, stamp = _read_local(source, MAX_PROJECT_BYTES)
     if _references(data):
-        raise ValueError('This project has linked source files. Use a portable project package for offline work.')
+        raise LinkedOfflineCopyRequired('This project has linked source files. Use a portable project package for offline work.')
     _load(data)
     if not origin.unchanged() or not destination.unchanged():
         raise ValueError(_OFFLINE_REVIEW_STALE)

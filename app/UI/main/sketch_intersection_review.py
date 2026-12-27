@@ -186,6 +186,21 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         else:
                             label = tr('Inclined arc {branch}, crossing at {side}').format(
                                 branch=branch, side='−U' if contact == 'minus' else '+U')
+                    elif side.startswith('sphere-pair/'):
+                        if row.closed:
+                            label = tr('Circle shared by both spheres')
+                        else:
+                            start, _, end = side.removeprefix('sphere-pair/').partition('>')
+                            boundaries = {
+                                'first-lower': 'Lower latitude of first sphere',
+                                'first-upper': 'Upper latitude of first sphere',
+                                'second-lower': 'Lower latitude of second sphere',
+                                'second-upper': 'Upper latitude of second sphere',
+                            }
+                            label = tr('Spherical intersection arc {index}: {start} → {end}').format(
+                                index=row.branch,
+                                start=tr(boundaries[start.rpartition('-')[0]]),
+                                end=tr(boundaries[end.rpartition('-')[0]]))
                     elif side.startswith('sphere-band-trim-'):
                         owners, sector = side.removeprefix('sphere-band-trim-').split('-sector-')
                         ends = {'p': tr('Plate edge'), 'l': tr('Lower latitude'), 'h': tr('Upper latitude')}
@@ -197,7 +212,14 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         label = tr('Spherical sector arc {sector}: {start} → {end}').format(
                             sector=sector, start=ends[owners[0]], end=ends[owners[1]])
                     elif side.startswith('sphere-plane-sector-'):
-                        label = tr('Spherical section arc, sector {sector}').format(sector=side.rsplit('-', 1)[-1])
+                        sector = side.rsplit('-', 1)[-1]
+                        _, _, orientation = index.partition('|')
+                        if orientation in ('forward', 'reverse'):
+                            direction = tr('Forward arc direction' if orientation == 'forward' else 'Reverse arc direction')
+                            label = tr('Tracked spherical arc, sector {sector} · {direction}').format(
+                                sector=sector, direction=direction)
+                        else:
+                            label = tr('Spherical section arc, sector {sector}').format(sector=sector)
                     elif side.startswith(('tube-negative-sector-', 'tube-positive-sector-')):
                         heading = ('Negative tube arc, sector {sector}' if side.startswith('tube-negative-')
                                    else 'Positive tube arc, sector {sector}')

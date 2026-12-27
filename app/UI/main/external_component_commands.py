@@ -636,26 +636,45 @@ def _open_offline_external_source(owner, saved, context, prior):
 
     documents = owner.documents
     document = context.model[0]
-    if document is None or not document.path or document.file_revision is None:
+    if document is None:
         raise ValueError('Open the saved offline package before inspecting its pinned source.')
+    linked = document.linked_recovery_source
     path, stamp = document.path, document.file_revision
+    if linked is None and (not path or stamp is None):
+        raise ValueError('Open the saved offline package before inspecting its pinned source.')
 
     def current():
         return (owner.documents is documents and documents.current is document
                 and document.path == path and document.file_revision == stamp and documents.can_switch()
-                and _unchanged(owner, context, prior))
+                and document.linked_recovery_source is linked and _unchanged(owner, context, prior))
 
     if not current():
         return False
     workspace = context.access.workspace(owner)
     pin = Pin(saved.parameters['basename'], saved.parameters['revision'])
-    payload = workspace.read_pinned_source(path, pin, stamp, maximum=_MAX_SOURCE_BYTES)
+    if linked is None:
+        payload = workspace.read_pinned_source(path, pin, stamp, maximum=_MAX_SOURCE_BYTES)
+
+        def pin_is_current():
+            return workspace.pinned_source_current(payload)
+    else:
+        from UI.model.offline_linked_recovery import LinkedOfflineRecoveryStore
+        from UI.model.offline_recovery import OfflineRecoveryStore
+
+        recovery = OfflineRecoveryStore.open(workspace)
+        if recovery is None:
+            raise ValueError('No recovery snapshots in the offline folder.')
+        backend = LinkedOfflineRecoveryStore(recovery)
+        payload = backend.read_pinned_source(linked, pin, maximum=_MAX_SOURCE_BYTES, current=current)
+
+        def pin_is_current():
+            return backend.pinned_source_current(linked, payload, current=current)
     revision = revision_from_bytes(pin.name, payload.data)
     require_same_source(saved, revision)
     if revision.revision != saved.parameters['revision']:
         raise ValueError('The active source revision is not pinned in this saved offline package.')
     state = owner.document_state_from_snapshot(payload.snapshot())
-    if not current() or not workspace.pinned_source_current(payload):
+    if not current() or not pin_is_current():
         raise ValueError('The assembly or its pinned source changed. Open the source again.')
     tr = _translate(owner)
     copy = Document(title=tr('Offline source copy — {name}').format(name=Path(pin.name).stem),

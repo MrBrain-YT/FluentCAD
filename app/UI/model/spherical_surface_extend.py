@@ -23,7 +23,8 @@ def _samples(adaptor, limits):
     return dict(zip(SIDES, groups, strict=True))
 
 
-def _verified(face):
+def verified_spherical_rectangle(face):
+    """Read the chart and its four distinct, unpierced native boundaries."""
     if not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.SPHERE or not face.is_valid:
         raise ValueError(_PATCH_ERROR)
     adaptor = BRepAdaptor_Surface(face.wrapped, True)
@@ -49,7 +50,7 @@ def _verified(face):
 def spherical_extend_edges(surface):
     if not isinstance(surface, SurfaceBody):
         raise ValueError(_PATCH_ERROR)
-    return _verified(surface.face)[2]
+    return verified_spherical_rectangle(surface.face)[2]
 
 
 def _make(adaptor, limits, orient_at, normal):
@@ -57,7 +58,7 @@ def _make(adaptor, limits, orient_at, normal):
     if not built.IsDone():
         raise ValueError('Could not construct the exact spherical extension.')
     face = cad.Face(built.Face())
-    _verified(face)
+    verified_spherical_rectangle(face)
     return -face if face.normal_at(orient_at).dot(normal) < 0. else face
 
 
@@ -65,7 +66,7 @@ def extend_spherical_surface(surface, side, distance):
     if not isinstance(surface, SurfaceBody):
         raise ValueError(_PATCH_ERROR)
     source = surface.face
-    adaptor, limits, _ = _verified(source)
+    adaptor, limits, _ = verified_spherical_rectangle(source)
     if side not in SIDES:
         raise ValueError('Choose an actual open edge of the spherical patch.')
     if type(distance) not in (int, float) or not 10 * _TOLERANCE < distance <= _MAX_OFFSET_MM:
@@ -89,8 +90,8 @@ def extend_spherical_surface(surface, side, distance):
 
 
 def spherical_extension_band(source, extended, side):
-    old, limits, _ = _verified(source.face)
-    new, _, _ = _verified(extended.face)
+    old, limits, _ = verified_spherical_rectangle(source.face)
+    new, _, _ = verified_spherical_rectangle(extended.face)
     i = SIDES.index(side)
     # Recover the unwrapped longitude from the new *width*, not the periodic origin.
     widths = (new.LastUParameter() - new.FirstUParameter(), new.LastVParameter() - new.FirstVParameter())

@@ -13,15 +13,22 @@ from UI.model.project_to_surface import (
 )
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import LinkedSketchGeometry, restore_sketch_geometry, validate_sketch_links
+from UI.model.sketch_round_point_recipe import ROUND_DATUM_POINT_MODES, ROUND_POINT_MODES
 from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_AXIS_VECTOR, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
-from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST, resolve_projection_vertex
+from UI.model.sketch_planar_vertex_projection import resolve_projection_vertex
+from UI.model.sketch_round_vertex_projection import (
+    CURVED_VERTEX_CLOSEST_MODES, ROUND_VERTEX_FAMILY, VERTEX_CLOSEST_MODES, validate_round_vertex_face,
+)
+from UI.model.sketch_planar_elliptic_point import PLANAR_ELLIPTIC_POINT_REGION
+from UI.model.sketch_toroidal_point_projection import TOROIDAL_POINT_REGION
+from UI.model.sketch_planar_round_point import PLANAR_ROUND_POINT_REGION
 from UI.model.sketch_face_relink import reviewed_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.sketch_projection_direction import PROJECTION_DIRECTION_REFERENCE, resolve_projection_direction
 from UI.model.sketch_component_origin import KIND as ORIGIN_KIND, ORIGIN_PLACEMENT_REVIEW
 
 
-_EXACT_POINT_RELINK_MODES = (*PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST)
+_EXACT_POINT_RELINK_MODES = (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES)
 
 
 @dataclass(frozen=True)
@@ -53,7 +60,7 @@ _MAX_GROUP_GEOMETRY = 256
 def _allows_exact_surface_point(link):
     from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
-    return link.get('direction_mode') in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES)
+    return link.get('direction_mode') in (*TILTED_CONE_CORNER_POINT_MODES, *_EXACT_POINT_RELINK_MODES, *PLANAR_POINT_VECTOR_MODES)
 
 
 def _saved_planar_projection_point(link):
@@ -84,8 +91,12 @@ def _vertex_repair_role(graph, link):
         vertex_live = False
     try:
         face = resolve_projection_face(link['target_face'], graph.results.get(target), graph.body_names.get(target))
-        face_live = face.geom_type == cad.GeomType.PLANE
-    except SurfaceProjectionReferenceLost:
+        if link['direction_mode'] in CURVED_VERTEX_CLOSEST_MODES:
+            validate_round_vertex_face(link, face)
+            face_live = True
+        else:
+            face_live = face.geom_type == cad.GeomType.PLANE
+    except (ValueError, RuntimeError):
         face_live = False
     if vertex_live == face_live:
         return None
@@ -94,7 +105,7 @@ def _vertex_repair_role(graph, link):
 
 def lost_vertex_projection_repair(graph, sketch_id, identifier):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
-    if row.direction_mode != PLANAR_VERTEX_CLOSEST or not row.can_relink:
+    if row.direction_mode not in VERTEX_CLOSEST_MODES or not row.can_relink:
         raise ValueError('Choose a projection with exactly one lost vertex or face reference.')
     original = params['links'][index]
     return _vertex_repair_role(graph, original), original
@@ -183,13 +194,13 @@ def lost_projections(graph, sketch_id):
             continue
         fallback = link.get('fallback', {})
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
-        relink = (single and link.get('direction_mode') not in (PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES)
+        relink = (single and link.get('direction_mode') not in (*VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES)
                   and link['kind'] in ('edge', 'vertex', 'sketch_curve')
                   or single and link['kind'] == ORIGIN_KIND and link.get(ORIGIN_PLACEMENT_REVIEW) is True
                   or surface_projection and link['direction_mode'] in SECTION_GROUP_MODES
-                  or surface_projection and link['direction_mode'] in PLANAR_POINT_MODES
+                  or surface_projection and link['direction_mode'] in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES)
                   and _saved_planar_projection_point(link) is not None
-                  or surface_projection and link['direction_mode'] == PLANAR_VERTEX_CLOSEST
+                  or surface_projection and link['direction_mode'] in VERTEX_CLOSEST_MODES
                   and _saved_planar_projection_point(link) is not None and _vertex_repair_role(graph, link) is not None
                   or not surface_projection and link['kind'] == 'face'
                   and reviewed_face_relink_available(link, graph.results[sketch_id].plane))
@@ -296,6 +307,17 @@ def _review_replacement(row, original, replacement, geometry, sketch):
             'direction_mode', 'vector', 'section_topology')
         if any(replacement.get(key) != original.get(key) for key in fields):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
+        if any(replacement.get(field) != original.get(field)
+               for field in (PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION)):
+            raise ValueError('Relink must keep the original planar point boundary type.')
+        if replacement.get(ROUND_VERTEX_FAMILY) != original.get(ROUND_VERTEX_FAMILY):
+            raise ValueError('Relink must keep the original round vertex face family.')
+        if replacement.get(TOROIDAL_POINT_REGION) != original.get(TOROIDAL_POINT_REGION):
+            raise ValueError('Relink must keep the original toroidal trim family.')
+        from UI.model.exact_sphere_pair_section import SPHERE_PAIR_ANCHOR
+
+        if replacement.get(SPHERE_PAIR_ANCHOR) != original.get(SPHERE_PAIR_ANCHOR):
+            raise ValueError('Relink must retain the saved spherical pair anchor and latitude branches.')
         if replacement.get('section_roles') != original.get('section_roles'):
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
         if replacement.get('section_corner_roles') != original.get('section_corner_roles'):
@@ -337,11 +359,11 @@ def _review_point_replacement(graph, params, index, replacement, geometry):
     if any(i != index and _is_same_replacement(item, replacement) for i, item in enumerate(params['links'])):
         raise ValueError('That replacement is already projected into the sketch.')
     parent, support = replacement['source_id'], surface_projection_target_id(replacement)
-    if replacement['direction_mode'] == PLANAR_DATUM_POINT_CLOSEST:
+    if replacement['direction_mode'] in (PLANAR_DATUM_POINT_CLOSEST, *ROUND_DATUM_POINT_MODES):
         step = graph.feature_step(parent)
         if step is None or step.kind != DATUM_POINT_KIND:
             raise ValueError('Select a construction point from the Timeline.')
-    elif replacement['direction_mode'] == PLANAR_VERTEX_CLOSEST:
+    elif replacement['direction_mode'] in VERTEX_CLOSEST_MODES:
         old = params['links'][index]
         role = _vertex_repair_role(graph, old)
         if role == 'target_face':

@@ -31,6 +31,9 @@ from UI.model.sketch_central_spline_sphere import (
     CENTRAL_SPLINE_SPHERE_MIXED, CENTRAL_SPLINE_SPHERE_SECTOR_MIXED, CENTRAL_SPLINE_SPHERE_MIXED_MODES,
 )
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION
+from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS
+from UI.model.tracked_generic_spherical_arcs import TRACKED_GENERIC_SPHERICAL_ARCS
+from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS
 from UI.model.exact_inclined_torus_section import (
     INCLINED_TORUS_SECTION, INCLINED_TORUS_CROSSING, INCLINED_TORUS_ONE_CONTACT, INCLINED_TORUS_TWO_OPEN_CONTACTS, INCLINED_TORUS_MIXED_CONTACTS, INCLINED_TORUS_MODES,
 )
@@ -38,6 +41,7 @@ from UI.model.exact_torus_meridian_section import TORUS_MERIDIAN_ARCS_SECTION, T
 from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
 from UI.model.project_to_surface import live_spherical_section_source
 from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
+from UI.model.exact_sphere_pair_section import SPHERE_PAIR_ANCHOR, SPHERE_PAIR_SECTION
 from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
 from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
 from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
@@ -202,6 +206,7 @@ class SketchSurfaceProjectionSession:
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
         self.original_mode = None
         self.original_round_recipe = None
+        self.original_sphere_pair = None
         self.original_corner_roles = None
         self.original_polygon_topology = None
         self.locked_section_source = None
@@ -212,6 +217,8 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
+            if self.original_mode == SPHERE_PAIR_SECTION:
+                self.original_sphere_pair = deepcopy({key: original[key] for key in (SPHERE_PAIR_ANCHOR, 'section_roles')})
             self.locked_section_index = live_spherical_section_source(graph, original)
             if self.locked_section_index is not None:
                 if source_id != original['source_id']:
@@ -219,7 +226,7 @@ class SketchSurfaceProjectionSession:
                 self.locked_section_source = original['source_face']
             self.original_corner_roles = deepcopy(original.get('section_corner_roles'))
             self.fixed_direction_reference = original.get(PROJECTION_DIRECTION_REFERENCE)
-            if self.original_mode in (WEIGHTED_SPLINE_AXIS_SWITCH, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
+            if self.original_mode in (TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS, WEIGHTED_SPLINE_AXIS_SWITCH, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *PIECEWISE_ROUND_CLOSEST_MODES,
                                        *CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES,
                                        *SECTOR_SPLINE_MODES, *EQUATORIAL_SECTOR_MODES, *MERIDIAN_RIM_SPLINE_ROLES):
                 self.original_round_recipe = deepcopy((original['section_topology'], original['section_roles'],
@@ -637,13 +644,22 @@ class SketchSurfaceProjectionSession:
                 exact_sphere_plane_arcs=mode == SPHERE_PLANE_ARCS_SECTION,
                 exact_sphere_sector_arcs=mode == SPHERE_SECTOR_ARCS_SECTION,
                 exact_sphere_band_arcs=mode == SPHERE_BAND_ARCS_SECTION,
+                exact_sphere_pair=mode == SPHERE_PAIR_SECTION,
+                preserve_sphere_pair=self.original_sphere_pair if self.original_mode == SPHERE_PAIR_SECTION else None,
                 exact_cylinder_plane=mode == CYLINDER_PLANE_SECTION,
                 exact_cone_ellipse=mode == CONE_PLANE_ELLIPSE_SECTION,
                 locked_sphere_plane_source=self.locked_section_source,
                 preserve_exact_extruded=self.original_mode if self.original_mode in EXACT_STATION_EXTRUDED_MODES else None,
                 exact_spline_spline=mode in SPLINE_SPLINE_SECTION_MODES,
                 preserve_spline_spline=self.original_mode if self.original_mode in SPLINE_SPLINE_SECTION_MODES else None,
-                preserve_exact_pair=self.original_mode if self.original_mode in EXACT_SPLINE_FACE_PAIR_MODES else None)
+                preserve_exact_pair=self.original_mode if self.original_mode in EXACT_SPLINE_FACE_PAIR_MODES else None,
+                preserve_tracked_rail_order=(self.original_round_recipe[1]
+                                            if self.original_mode == TRACKED_GENERIC_CYLINDER_RAILS else None),
+                preserve_tracked_spherical_order=(self.original_round_recipe[1]
+                    if self.original_mode == TRACKED_GENERIC_SPHERICAL_ARCS else None),
+                normalize_spherical_seams=mode == SPHERICAL_SEAM_NORMALIZED_ARCS,
+                preserve_normalized_spherical_order=(self.original_round_recipe[1]
+                    if self.original_mode == SPHERICAL_SEAM_NORMALIZED_ARCS else None))
             if (self.original_mode in (SPHERE_BAND_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_PLANE_ARCS_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION)
                     and self.original_round_recipe != (link.get('section_topology'), link.get('section_roles'), None)):
                 raise ValueError('Relink must preserve the split circular section sectors.')
@@ -931,9 +947,10 @@ class SketchSurfaceProjectionSession:
                                                           certificate.get('nesting_depth'), details,
                                                           source_number+1 if self.multiple_sources else None,
                                                           target_label, face_index+1 if target_label else None,
-                                                          roles[branch-1] if link['direction_mode'] in
+                                                          f'sphere-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERE_PAIR_SECTION
+                                                          else roles[branch-1] if link['direction_mode'] in
                                                           (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION,
-                                                           TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else None,
+                                                           TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else None,
                                                           tuple(map(tuple, link['section_corner_roles']))
                                                           if link['direction_mode'] in CYLINDER_CORNER_MODES
                                                           else ()))

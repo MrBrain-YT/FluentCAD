@@ -1,0 +1,88 @@
+"""Checked surface families for nearest projection of an exact solid vertex."""
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Callable
+
+from UI.model.conical_surface_offset import conical_sector
+from UI.model.cylindrical_surface_offset import cylindrical_rectangle
+from UI.model.sketch_bezier_point_projection import bezier_point_domain, rectangular_bezier_point_domain
+from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
+from UI.model.sketch_round_point_recipe import (
+    BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CYLINDRICAL_POINT_RECIPE, RECTANGULAR_BEZIER_POINT_RECIPE,
+    SPHERICAL_PATCH_POINT_RECIPE,
+    SPHERICAL_POINT_RECIPE, SPHERICAL_POLAR_PATCH_POINT_RECIPE, SPHERICAL_SECTOR_POINT_RECIPE,
+    TOROIDAL_POINT_RECIPE, RoundPointRecipe,
+)
+from UI.model.sketch_spherical_patch_point import spherical_patch_point_domain
+from UI.model.sketch_spherical_point_projection import spherical_point_domain
+from UI.model.sketch_spherical_polar_patch_point import spherical_polar_patch_point_domain
+from UI.model.sketch_spherical_sector_point import spherical_sector_point_domain
+from UI.model.sketch_toroidal_point_projection import TOROIDAL_POINT_REGION, toroidal_point_region
+
+ROUND_VERTEX_CLOSEST = 'closest_round_solid_vertex'
+ROUND_VERTEX_CLOSEST_ARCHIVE = 775
+ROUND_VERTEX_FAMILY = 'round_vertex_family'
+BEZIER_VERTEX_CLOSEST = 'closest_bezier_solid_vertex'
+BEZIER_VERTEX_CLOSEST_ARCHIVE = 778
+CURVED_VERTEX_CLOSEST_MODES = (ROUND_VERTEX_CLOSEST, BEZIER_VERTEX_CLOSEST)
+VERTEX_CLOSEST_MODES = (PLANAR_VERTEX_CLOSEST, *CURVED_VERTEX_CLOSEST_MODES)
+
+
+@dataclass(frozen=True)
+class RoundVertexFamily:
+    recipe: RoundPointRecipe
+    prove_face: Callable
+    mode: str = ROUND_VERTEX_CLOSEST
+
+    def validate_face(self, face, expected=None):
+        if face.geom_type != self.recipe.face_kind:
+            raise ValueError('The selected face does not match the reviewed round vertex projection.')
+        domain = self.prove_face(face)
+        if self.recipe is TOROIDAL_POINT_RECIPE and expected is not None and domain != expected:
+            raise ValueError('The linked toroidal point no longer has the original trim family.')
+        return domain
+
+
+ROUND_VERTEX_FAMILIES = MappingProxyType({
+    'cylinder': RoundVertexFamily(CYLINDRICAL_POINT_RECIPE, cylindrical_rectangle),
+    'cone': RoundVertexFamily(CONICAL_POINT_RECIPE, conical_sector),
+    'sphere-periodic': RoundVertexFamily(SPHERICAL_POINT_RECIPE, spherical_point_domain),
+    'sphere-sector': RoundVertexFamily(SPHERICAL_SECTOR_POINT_RECIPE, spherical_sector_point_domain),
+    'sphere-patch': RoundVertexFamily(SPHERICAL_PATCH_POINT_RECIPE, spherical_patch_point_domain),
+    'sphere-polar-patch': RoundVertexFamily(SPHERICAL_POLAR_PATCH_POINT_RECIPE, spherical_polar_patch_point_domain),
+    'torus': RoundVertexFamily(TOROIDAL_POINT_RECIPE, toroidal_point_region),
+    'bezier-whole': RoundVertexFamily(BEZIER_POINT_RECIPE, bezier_point_domain, BEZIER_VERTEX_CLOSEST),
+    'bezier-subtrim': RoundVertexFamily(RECTANGULAR_BEZIER_POINT_RECIPE, rectangular_bezier_point_domain,
+                                       BEZIER_VERTEX_CLOSEST),
+})
+
+
+def round_vertex_family(name):
+    if not isinstance(name, str) or name not in ROUND_VERTEX_FAMILIES:
+        raise ValueError('Choose a supported round face family for the solid vertex projection.')
+    return ROUND_VERTEX_FAMILIES[name]
+
+
+def round_vertex_family_for_face(face):
+    matches = []
+    for name, family in ROUND_VERTEX_FAMILIES.items():
+        if family.recipe.face_kind != face.geom_type:
+            continue
+        try:
+            family.validate_face(face)
+        except (ValueError, RuntimeError):
+            continue
+        matches.append(name)
+    return matches[0] if len(matches) == 1 else None
+
+
+def curved_vertex_link_family(link):
+    family = round_vertex_family(link.get(ROUND_VERTEX_FAMILY))
+    if link.get('direction_mode') != family.mode:
+        raise ValueError('The solid vertex projection does not match the saved surface family.')
+    return family
+
+
+def validate_round_vertex_face(link, face):
+    family = curved_vertex_link_family(link)
+    return family.validate_face(face, link.get(TOROIDAL_POINT_REGION))

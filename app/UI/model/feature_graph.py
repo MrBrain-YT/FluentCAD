@@ -1444,6 +1444,13 @@ class FeatureGraph:
                         # the seam incompatible, but never publish stale geometry.
                         blocked[feature.id] = str(error)
                         continue
+                elif feature.kind == 'form_plane_surface_result':
+                    from UI.model.form_plane_output import build_form_plane_output
+
+                    if not any(item.id == feature.input_id and item.kind == 'form_plane'
+                               for item in features[:index]):
+                        raise ValueError('Choose an earlier editable Form Plane for the surface result.')
+                    result = build_form_plane_output(source, args)
                 elif feature.kind == 'form_plane':
                     from UI.model.form_plane import build_form_plane
 
@@ -2227,8 +2234,9 @@ class FeatureGraph:
                         SurfaceProjectionReferenceLost, rebuild_surface_projection,
                         surface_projection_target_id,
                     )
+                    from UI.model.sketch_round_point_recipe import ROUND_POINT_MODES
                     from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR_MODES
-                    from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
+                    from UI.model.sketch_round_vertex_projection import VERTEX_CLOSEST_MODES
 
                     links = validate_sketch_links(args.get('links', []))
                     dependencies = {link['source_id'] for link in links}
@@ -2275,7 +2283,8 @@ class FeatureGraph:
                                 geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
                                 from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
 
-                                point_mode = link['direction_mode'] in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, PLANAR_VERTEX_CLOSEST, *PLANAR_POINT_VECTOR_MODES)
+                                point_mode = link['direction_mode'] in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, *ROUND_POINT_MODES,
+                                                                          *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES)
                                 valid_cache = (not geometry.edges and len(geometry.points) == 1 if point_mode
                                                else bool(geometry.edges) and not geometry.points)
                                 if not geometry.spatial or not valid_cache:

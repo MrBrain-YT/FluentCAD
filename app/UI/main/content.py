@@ -313,6 +313,12 @@ class LayoutManager:
         self.default_font_size = max(8., self.window.font().pointSizeF())
         self.shell_language = ShellLanguage(self)
         self.documents = Documents(self, self.document_tabs)
+        from UI.main.offline_document_recovery import desktop_offline_recovery
+
+        self.recovery.offline_route = lambda: desktop_offline_recovery(self)
+        self.recovery.translate = lambda message: self.shell_language.text(message)
+        if self.documents.project_offline():
+            self.documents.start.refresh()
         self.view_controls.bind_viewport_layout()
         find_feature = self.register_shortcut('Find Feature in Timeline', 'Ctrl+F',
                                               self.find_timeline_feature, parent=self.timeline_widget)
@@ -3710,8 +3716,9 @@ class LayoutManager:
     def set_surface_body_visibility(self, identity, visible):
         if not self.surface_body_scene.set_visible(identity, visible):
             return False
+        QtCore.QTimer.singleShot(0, self.refresh_surface_visibility_rows)
         if isinstance(dialog := getattr(self,'active_operation_dialog',None),SweepDialog):
-            dialog.update_surface_visibility(self.surface_body_scene.hidden)
+            dialog.update_surface_visibility({key for key, _, shown in self.surface_body_scene.rows if not shown})
         self.action_manager.project_selection.prune_surface_selection()
         if (spatial := getattr(self.action_manager, 'inline_spatial_session', None)) is not None:
             spatial.refresh()
@@ -3719,6 +3726,9 @@ class LayoutManager:
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         return True
+
+    def refresh_surface_visibility_rows(self):
+        self.model_browser.set_surface_body_rows(self.surface_body_scene.rows)
 
     def open_extrude_surface(self, *, edit_id=None):
         from UI.model.surface_extrude_chain import SURFACE_EXTRUDE_CHAIN, prepare_surface_extrusion_chain
@@ -4503,6 +4513,31 @@ class LayoutManager:
         from UI.main.form_plane_dialog import open_form_plane
 
         return open_form_plane(self, edit_id=edit_id)
+
+    def choose_form_plane_cross(self):
+        from UI.main.form_plane_cross_dialog import FORM_CROSS_TITLE, open_form_plane_cross
+        from UI.model.form_plane_cross_refinement import supports_form_local_cross
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        if manager.active_component_occurrence is not None:
+            self.report_status(tr('Activate Root to use this command.'))
+            return False
+        choices = {f'{i}. {feature.name}': feature.id for i, feature in enumerate(graph.features if graph else (), 1)
+                   if feature.kind == 'form_plane' and feature.id in graph.results and not feature.suppressed
+                   and supports_form_local_cross(feature.parameters)}
+        if not choices:
+            self.report_status(tr('Choose an editable regular Form Plane with local U and V support.'))
+            return False
+        stable = self._model_edit_baseline(manager, graph)
+        value, accepted = self.panel_inputs.getItem(self.window, tr(FORM_CROSS_TITLE), tr('Form feature'),
+                                                     list(choices), 0, False)
+        if not accepted or value not in choices or not stable() or not self._direct_model_allowed():
+            return False
+        return open_form_plane_cross(self, edit_id=choices[value])
 
     def open_form_bridge(self, *, edit_id=None):
         from UI.main.form_bridge_dialog import open_form_bridge
@@ -8384,12 +8419,13 @@ class LayoutManager:
         self.ribbon_group(layout, 'modify', 'Modify', [
             ('form_edit', 'Edit Form Feature…', self.open_form_feature_picker),
             ('form_bridge', 'Bridge Form Planes…', self.open_form_bridge),
+            ('form_cross_edges', 'Cross Local Form Edges…', self.choose_form_plane_cross),
         ], {'form_edit', 'form_bridge'})
         self.ribbon_group(layout, 'workspace', 'Workspace', [
             ('form_return', 'Return to Design', self.leave_form_workspace),
         ], {'form_return'})
         icon_keys = {'form_plane': 'form_plane', 'form_box': 'form_box', 'form_shared_box': 'form_box',
-                     'form_edit': 'surface_bezier', 'form_bridge': 'form_bridge',
+                     'form_edit': 'surface_bezier', 'form_bridge': 'form_bridge', 'form_cross_edges': 'surface_bezier',
                      'form_return': 'patch_surface'}
         for group in ribbon.findChildren(RibbonGroup):
             for key, action in group.commands.items():
@@ -10824,8 +10860,15 @@ class LayoutManager:
         if any(kind in ('point', 'entity') for kind, _ in manager.history_selection_items):
             menu.addAction('Move / Copy', self.start_sketch_move_command)
         if manager.selected_sketch_links():
+            from UI.model.legacy_cylinder_rail_review import legacy_cylinder_rail_candidates
             from UI.model.sketch_lost_projections import lost_projections
             chosen = set(manager.selected_sketch_links())
+            if len(chosen) == 1 and chosen <= set(legacy_cylinder_rail_candidates(
+                    manager.history_edit_graph, manager.history_edit_id)):
+                identifier, = chosen
+                tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+                menu.addAction(tr('Lock Current Intersection Branches…'),
+                               lambda key=identifier: self.review_legacy_cylinder_rail_upgrade(key))
             lost = [row for row in lost_projections(manager.history_edit_graph, manager.history_edit_id)
                     if row.identifier in chosen]
             if lost:
@@ -12854,6 +12897,46 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
 
+    def review_legacy_cylinder_rail_upgrade(self, identifier):
+        from UI.main.legacy_cylinder_rail_dialog import LegacyCylinderRailDialog
+        from UI.model.legacy_cylinder_rail_review import review_legacy_cylinder_rails
+
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if not manager.sketch_editing or graph is None or sketch_id is None:
+            return False
+
+        def current():
+            return (self.action_manager is manager and manager.sketch_editing and manager.history_edit_graph is graph
+                    and manager.history_edit_id == sketch_id)
+
+        try:
+            self.disable_active_tool()
+            if not current() or manager.merged_history_graph().to_data() != graph.to_data():
+                raise ValueError('Finish the pending sketch edits before locking the intersection branches.')
+            review = review_legacy_cylinder_rails(graph, sketch_id, identifier)
+            dialog = LegacyCylinderRailDialog(review, manager, self.window, translate=translate)
+            try:
+                accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
+            finally:
+                dialog.clear_preview()
+                dialog.deleteLater()
+            if not accepted:
+                return False
+            if not current() or manager.merged_history_graph().to_data() != graph.to_data():
+                raise ValueError('The sketch changed. Review the current cylinder branches again.')
+            candidate = review.apply(graph)
+            manager.record_sketch_constraint_change(candidate)
+            manager.history_edit_graph = candidate
+            manager.history_selection = None
+            manager.render_history_sketch()
+            self.report_status(translate('Current cylinder branches locked. Their geometry and attached pipes were kept.'))
+            return True
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
     def manage_lost_projections(self, initial_id=None):
         from UI.main.lost_projection_dialog import LostProjectionDialog
         from UI.model.sketch_lost_projections import break_lost_projections, lost_projections, remove_lost_projections
@@ -13147,6 +13230,9 @@ class LayoutManager:
 
     def start_sketch_surface_projection(self, *, intersection=False, repair_id=None, sketch_pair=False, face_pair=False):
         from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION
+        from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS
+        from UI.model.tracked_generic_spherical_arcs import TRACKED_GENERIC_SPHERICAL_ARCS
+        from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS
         from UI.model.exact_coaxial_round_section import COAXIAL_ROUND_SECTION
         from UI.model.exact_toroidal_round_section import TOROIDAL_ROUND_SECTION
         from UI.model.sketch_conic_sphere_band import CONIC_SPHERE_BAND_CLOSEST, SPHERE_CONIC_RIM_COVERAGE_MODES
@@ -13165,6 +13251,7 @@ class LayoutManager:
         from UI.model.exact_torus_meridian_section import TORUS_MERIDIAN_ARCS_SECTION, TORUS_MERIDIAN_SECTION
         from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_AXIAL_SECTION
         from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
+        from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION
         from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
         from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
         from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
@@ -13213,13 +13300,14 @@ class LayoutManager:
                 feature = next(step for step in graph.features if step.id == edit_id)
                 original = next(link for link in feature.parameters['links'] if link['id'] == repair_id)
                 original_mode = original['direction_mode']
+                from UI.model.sketch_round_point_recipe import ROUND_POINT_MODES
                 from UI.model.sketch_planar_point_projection import PLANAR_POINT_MODES
 
-                from UI.model.sketch_planar_vertex_projection import PLANAR_VERTEX_CLOSEST
+                from UI.model.sketch_round_vertex_projection import VERTEX_CLOSEST_MODES
 
-                if original_mode == PLANAR_VERTEX_CLOSEST:
+                if original_mode in VERTEX_CLOSEST_MODES:
                     return self.show_point_surface_projection(tr, repair_id=repair_id, vertex=True)
-                if original_mode in PLANAR_POINT_MODES:
+                if original_mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES):
                     return self.show_point_surface_projection(tr, repair_id=repair_id)
                 intersection = original_mode in INTERSECTION_MODES
                 sketch_pair = original_mode in SKETCH_PAIR_MODES
@@ -13233,11 +13321,12 @@ class LayoutManager:
                         else 'SPHERE' if original_mode.endswith('sphere') or original_mode in VECTOR_SPHERE_MODES
                         else 'CONE' if original_mode in TILTED_ELLIPSE_CONE_MODES or original_mode.endswith('_cone')
                         else 'TORUS' if original_mode.endswith('_torus') else 'PLANE')
-                types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, *CROSS_CYLINDER_MODES) else
+                types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, TRACKED_GENERIC_CYLINDER_RAILS, *CROSS_CYLINDER_MODES) else
+                         ('SPHERE',) if original_mode == SPHERE_PAIR_SECTION else
                          ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
                          ('CONE', 'PLANE') if original_mode in (OPEN_CONE_SECTION, CONE_PLANE_ELLIPSE_SECTION) else
                          ('TORUS', 'PLANE') if original_mode in (*INCLINED_TORUS_MODES, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else
-                         ('SPHERE', 'PLANE') if original_mode in (SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION) else
+                         ('SPHERE', 'PLANE') if original_mode in (TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION) else
                          ('CYLINDER', 'PLANE') if original_mode == CYLINDER_PLANE_SECTION else
                          ('TORUS', 'CYLINDER', 'CONE', 'SPHERE') if original_mode == TOROIDAL_ROUND_SECTION else
                          ('CYLINDER', 'CONE', 'SPHERE') if original_mode == COAXIAL_ROUND_SECTION else
@@ -13285,10 +13374,10 @@ class LayoutManager:
                 valid_sources = {key for key, n in normals.items()
                                  if any(n.cross(other).length >= .01 for other in normals.values())}
             if not (intersection or repair_id is not None or sketch_pair or face_pair):
-                from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM, planar_supports, point_sources
+                from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM, point_projection_supports, point_sources
 
                 point_catalog = point_sources(graph, edit_id)
-                if point_catalog and planar_supports(graph, edit_id):
+                if point_catalog and point_projection_supports(graph, edit_id):
                     if not valid_sources:
                         return self.show_point_surface_projection(tr)
                     point_label = ('Sketch or construction point' if any(
@@ -13354,7 +13443,8 @@ class LayoutManager:
                     for key in (source_id, target_id))
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
-                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
+                exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = normalized_spherical_seams = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
+                exact_sphere_pair = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -13470,6 +13560,12 @@ class LayoutManager:
                     exact_torus_meridian_arcs.setToolTip(tr('Keep separate native arcs on either signed tube circle in the meridian plane.'))
                     panel.form.addRow(exact_torus_meridian_arcs)
 
+                if original is None and 'SPHERE' in first_types and 'SPHERE' in second_types:
+                    exact_sphere_pair = QtWidgets.QCheckBox(tr('Exact intersection of two spherical faces'))
+                    exact_sphere_pair.setObjectName('sketchFacePairExactSpherePair')
+                    exact_sphere_pair.setToolTip(tr('Keep the native circle or arcs inside both spherical faces.'))
+                    panel.form.addRow(exact_sphere_pair)
+
                 if (original is None and (('SPHERE' in first_types and 'PLANE' in second_types)
                         or ('PLANE' in first_types and 'SPHERE' in second_types))):
                     exact_sphere_plane = QtWidgets.QCheckBox(tr('Exact circular section of a sphere'))
@@ -13480,6 +13576,10 @@ class LayoutManager:
                     exact_sphere_plane_arcs.setObjectName('sketchFacePairExactSpherePlaneArcs')
                     exact_sphere_plane_arcs.setToolTip(tr('Keep two to four exact circular arcs cut by the planar face.'))
                     panel.form.addRow(exact_sphere_plane_arcs)
+                    normalized_spherical_seams = QtWidgets.QCheckBox(tr('Join verified spherical seams'))
+                    normalized_spherical_seams.setObjectName('sketchFacePairNormalizeSphericalSeams')
+                    normalized_spherical_seams.setToolTip(tr('Keep each circular arc continuous across a sphere seam, but not across a real opening.'))
+                    panel.form.addRow(normalized_spherical_seams)
                     exact_sphere_sector_arcs = QtWidgets.QCheckBox(tr('Exact split arcs of a spherical sector'))
                     exact_sphere_sector_arcs.setObjectName('sketchFacePairExactSphereSectorArcs')
                     exact_sphere_sector_arcs.setToolTip(tr('Keep separate native arcs ending at the plate or a spherical meridian.'))
@@ -13496,7 +13596,7 @@ class LayoutManager:
                     exact_cylinder_plane.setToolTip(tr('Keep one native ellipse or elliptical arc within the two face trims.'))
                     panel.form.addRow(exact_cylinder_plane)
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs)
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13515,6 +13615,8 @@ class LayoutManager:
                     item.toggled.connect(sync_round_choices)
 
                 def settings():
+                    if original_mode == SPHERE_PAIR_SECTION or exact_sphere_pair is not None and exact_sphere_pair.isChecked():
+                        return SPHERE_PAIR_SECTION, None
                     if original_mode == CYLINDER_RAIL_SECTION or exact_rails is not None and exact_rails.isChecked():
                         return CYLINDER_RAIL_SECTION, None
                     if original_mode == COAXIAL_ROUND_SECTION or exact_circular is not None and exact_circular.isChecked():
@@ -13554,6 +13656,9 @@ class LayoutManager:
                     if (original_mode == SPHERE_PLANE_ARCS_SECTION
                             or exact_sphere_plane_arcs is not None and exact_sphere_plane_arcs.isChecked()):
                         return SPHERE_PLANE_ARCS_SECTION, None
+                    if (original_mode == SPHERICAL_SEAM_NORMALIZED_ARCS
+                            or normalized_spherical_seams is not None and normalized_spherical_seams.isChecked()):
+                        return SPHERICAL_SEAM_NORMALIZED_ARCS, None
                     if (original_mode == SPHERE_SECTOR_ARCS_SECTION
                             or exact_sphere_sector_arcs is not None and exact_sphere_sector_arcs.isChecked()):
                         return SPHERE_SECTOR_ARCS_SECTION, None
