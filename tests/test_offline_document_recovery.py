@@ -1,4 +1,5 @@
 """Desktop recovery routes do not leave the selected offline workspace."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -6,6 +7,8 @@ from unittest.mock import patch
 
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
+from pyvistaqt import QtInteractor
+from vtkmodules.vtkRenderingOpenGL2 import vtkGenericOpenGLRenderWindow
 
 from UI.main.content import LayoutManager
 from UI.model.feature_graph import Feature
@@ -16,6 +19,25 @@ from UI.model.snapshot import save_snapshot
 from test_offline_document_recovery_store import pending_sketch
 from test_offline_linked_copy import example as linked_example
 from test_project_offline_mode import no_foreign_access
+
+
+class RecoveryTestViewport(QtInteractor):
+    """Keep the live VTK scene and Qt widget without requiring framebuffer draws."""
+
+    def __init__(self, parent, **options):
+        # Recovery checks actions, geometry and files, not pixels. A hosted
+        # Windows runner cannot always create WGL after an offscreen VTK test.
+        framebuffer = vtkGenericOpenGLRenderWindow()
+        framebuffer.SetAlphaBitPlanes(options.pop('rw').GetAlphaBitPlanes())
+        framebuffer.SetReadyForRendering(False)
+        super().__init__(parent, rw=framebuffer, auto_update=False, **options)
+        self.GetRenderWindow().GetInteractor().EnableRenderOff()
+
+    def _render(self):
+        pass
+
+    def paintEvent(self, _event):
+        pass
 
 
 class DesktopOfflineRecoveryTest(TestCase):
@@ -45,7 +67,11 @@ class DesktopOfflineRecoveryTest(TestCase):
             settings.setValue('data_panel/offline_folder', str(self.offline))
             settings.setValue('data_panel/shared_folder', str(self.shared))
         window, central = QtWidgets.QMainWindow(), QtWidgets.QWidget()
-        with patch.object(QtCore, 'QSettings', return_value=settings):
+        native = (os.getenv('FLUENTCAD_NATIVE_DRAG_TEST') == 'isolated'
+                  and self.app.platformName() == 'xcb')
+        interactor = QtInteractor if native else RecoveryTestViewport
+        with patch.object(QtCore, 'QSettings', return_value=settings), patch(
+                'UI.main.content.QtInteractor', interactor):
             owner = LayoutManager(window, central)
         window.setCentralWidget(central)
         self.addCleanup(owner.plotter.close)
