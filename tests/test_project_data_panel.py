@@ -617,9 +617,11 @@ class ProjectDataPanelTest(unittest.TestCase):
             item = panel.projects.item(0)
             self.assertEqual(item.data(QtCore.Qt.UserRole), str(copy))
             menu = panel.menu_for(str(copy))
-            open_offline, publish = menu.actions()
+            open_offline, compare, publish = menu.actions()
             self.assertEqual(open_offline.text(), 'Открыть офлайн-проект')
+            self.assertEqual(compare.text(), 'Сравнить локальные и общие правки…')
             self.assertEqual(publish.text(), 'Сохранить локальную правку в общую папку…')
+            self.assertFalse(compare.isEnabled())
             self.assertFalse(publish.isEnabled())
             open_offline.trigger()
             self.assertEqual(owner.documents.current.path, str(copy))
@@ -627,7 +629,9 @@ class ProjectDataPanelTest(unittest.TestCase):
             self.assertFalse(owner.documents.current.shared_source)
             self.assertFalse(owner.documents.current.dirty)
             reopened_menu = panel.menu_for(str(copy))
-            self.assertTrue(reopened_menu.actions()[1].isEnabled())
+            self.assertEqual([action.text() for action in reopened_menu.actions()],
+                             [open_offline.text(), compare.text(), publish.text()])
+            self.assertTrue(all(action.isEnabled() for action in reopened_menu.actions()))
             with patch.object(panel, 'warn'):
                 self.assertFalse(panel.open_listed_project(str(unrelated)))
             offline.rename(self.directory / 'Removed offline folder')
