@@ -14,7 +14,12 @@ from UI.model.project_to_surface import (
 from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import LinkedSketchGeometry, restore_sketch_geometry, validate_sketch_links
 from UI.model.sketch_round_point_recipe import ROUND_DATUM_POINT_MODES, ROUND_POINT_MODES
-from UI.model.sketch_rational_ray_recipes import RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE
+from UI.model.sketch_conical_opening_point import conical_opening_support, conical_two_opening_support
+from UI.model.sketch_cylindrical_opening_point import cylindrical_opening_support
+from UI.model.sketch_rational_ray_recipes import (
+    CONICAL_OPENING_RAY_RECIPE, CONICAL_TWO_OPENING_RAY_RECIPE, CYLINDRICAL_OPENING_RAY_RECIPE,
+    RATIONAL_SURFACE_RAY_MODES, RAY_RECIPE_BY_MODE,
+)
 from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS
 from UI.model.sketch_planar_point_projection import named_planar_source_point,native_datum_source_point
 from UI.model.sketch_planar_point_projection import DATUM_POINT_KIND, PLANAR_DATUM_POINT_CLOSEST, PLANAR_POINT_AXIS_VECTOR, PLANAR_GEOMETRY_VECTOR_MODES, PLANAR_POINT_MODES, PLANAR_POINT_VECTOR, PLANAR_POINT_VECTOR_MODES
@@ -121,6 +126,17 @@ def _lost_ray_support(graph,link):
         return True
     if PLANAR_NATIVE_RAY_REGION in link:
         return not native_planar_ray_support_matches(face, link[PLANAR_NATIVE_RAY_REGION])
+    mode = link.get('direction_mode')
+    for recipe, validate in ((CYLINDRICAL_OPENING_RAY_RECIPE, cylindrical_opening_support),
+                             (CONICAL_OPENING_RAY_RECIPE, conical_opening_support),
+                             (CONICAL_TWO_OPENING_RAY_RECIPE, conical_two_opening_support)):
+        if mode not in recipe.modes:
+            continue
+        try:
+            full = validate(face)[3]
+        except (ValueError, RuntimeError):
+            return True
+        return full == recipe.is_trimmed(mode)
     return False
 
 
@@ -458,6 +474,9 @@ def _review_point_replacement(graph, params, index, replacement, geometry):
 
 def _require_locked_section_source(graph, original, replacement):
     from UI.model.project_to_surface import live_spherical_section_source
+    from UI.model.plate_clipped_section_links import check_plate_section_repair
+
+    check_plate_section_repair(graph, original, replacement)
 
     if (live_spherical_section_source(graph, original) is not None
             and (replacement['source_id'] != original['source_id']

@@ -2,6 +2,7 @@
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.section_review_table import SectionReviewTable
 from UI.model.sketch_surface_projection_session import ordered_opening_roles
 
 
@@ -98,26 +99,18 @@ class SketchIntersectionReview(QtWidgets.QWidget):
         super().__init__(parent)
         self.translate = translate
         self.setObjectName('sketchIntersectionReview')
-        self.rows = QtWidgets.QTreeWidget()
-        self.rows.setObjectName('sketchIntersectionCurves')
-        self.rows.setAccessibleName(translate('Projected curves' if projected else 'Intersection curves'))
-        self.rows.setHeaderLabels([translate('Curve'), translate('Length (mm)')])
-        self.rows.setRootIsDecorated(False)
-        self.rows.setItemsExpandable(False)
-        self.rows.setUniformRowHeights(True)
-        self.rows.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.rows.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
-        self.rows.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
-        self.rows.setMinimumHeight(78)
-        self.rows.setMaximumHeight(160)
-        self.rows.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+        self.rows = SectionReviewTable(translate, projected=projected)
 
         self.base_note = translate('Choose a row to highlight a curve. Apply keeps every listed curve.')
         self.details_note = translate('Expand a path to highlight individual pieces. Apply keeps the whole path.')
         self.circle_note = translate('Circular openings used: {count}. Select a piece to highlight its edge.')
         self.outer_note = translate('Outer circular boundary used. Select a piece to highlight its edge.')
+        self._idle_note = self.base_note
         self.note = QtWidgets.QLabel(self.base_note)
+        self.note.setObjectName('sketchIntersectionSelectionDetail')
         self.note.setWordWrap(True)
+        self.note.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.note.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Minimum)
         self.note.setTextFormat(QtCore.Qt.PlainText)
         self.clear = QtWidgets.QPushButton(translate('Show All Curves'))
         self.clear.clicked.connect(self.rows.clearSelection)
@@ -126,8 +119,9 @@ class SketchIntersectionReview(QtWidgets.QWidget):
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 3, 0, 0)
-        layout.addWidget(self.rows)
+        # Keep the complete selected path above any scrolling curve list.
         layout.addWidget(self.note)
+        layout.addWidget(self.rows)
         layout.addWidget(self.clear)
         self.session = None
         self._data = ()
@@ -168,12 +162,30 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         'tube-positive': ('Positive tube circle' if row.closed else 'Positive tube arc {index}'),
                         'cone-plane': ('Cone section ellipse' if row.closed else 'Cone section, elliptical arc {index}'),
                         'cylinder-plane': ('Cylinder section ellipse' if row.closed else 'Cylinder section, elliptical arc {index}'),
+                        'cylinder-sector-window/sector-start-to-bottom': 'Sector start side to lower window rim',
+                        'cylinder-sector-window/sector-start-to-top': 'Sector start side to upper window rim',
+                        'cylinder-sector-window/top-island': 'Middle arc at upper window rim',
+                        'cylinder-sector-window/bottom-island': 'Middle arc at lower window rim',
+                        'cylinder-sector-window/bottom-to-sector-end': 'Lower window rim to sector end side',
+                        'cylinder-sector-window/top-to-sector-end': 'Upper window rim to sector end side',
+                        'cylinder-window/top-island': 'Window ellipse, inner arc at the upper rim',
+                        'cylinder-window/bottom-island': 'Window ellipse, inner arc at the lower rim',
+                        'cylinder-window/top-around': 'Window ellipse, outer arc at the upper rim',
+                        'cylinder-window/bottom-around': 'Window ellipse, outer arc at the lower rim',
                         'sphere-plane': ('Spherical section circle' if row.closed else 'Spherical section, arc {index}'),
                         'villarceau-positive': ('Second complete inclined circle' if row.closed else 'Second inclined circle, arc {index}'),
                         'parabola': 'Parabola arc {index}', 'hyperbola': 'Hyperbola arc {index}',
                         'sum': 'Second elliptical branch, arc {index}',
                     }
-                    if side in analytic_names:
+                    if row.plate_cut_end:
+                        labels = {
+                            ('start', True): 'Plate edge → lower window rim',
+                            ('start', False): 'Plate edge → upper window rim',
+                            ('end', True): 'Lower window rim → plate edge',
+                            ('end', False): 'Upper window rim → plate edge',
+                        }
+                        label = tr(labels[row.plate_cut_end, 'bottom' in side])
+                    elif side in analytic_names:
                         label = tr(analytic_names[side]).format(index=index)
                     elif side.startswith('villarceau-') and '-contact-' in side:
                         circle, contact = side.removeprefix('villarceau-').split('-contact-')
@@ -265,40 +277,40 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                     label = ' · '.join((label, *corner_notes))
                 locale = self.locale()
                 length = locale.toString(row.length, 'f', 3)
-                item = QtWidgets.QTreeWidgetItem([label, length])
-                item.setData(0, QtCore.Qt.UserRole, row.key)
-                item.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 edges_tip = tr('Native edge count: {count}').format(count=row.pieces)
-                item.setToolTip(0, '\n'.join((edges_tip, *corner_notes)))
-                item.setToolTip(1, tr('{length} mm').format(length=length))
+                item = self.rows.review_item(title=label, detail=label, length=length, key=row.key,
+                                             tooltip_lines=(edges_tip,))
                 self.rows.addTopLevelItem(item)
                 opening_roles = ordered_opening_roles(piece.role for piece in row.details)
                 openings = {role: i for i, role in enumerate(opening_roles, 1)}
                 for i, piece in enumerate(row.details, 1):
                     text, detail = _piece_labels(tr, i, piece, openings)
-                    length_text = locale.toString(piece.length, 'f', 3)
-                    units_text = tr('{length} mm').format(length=length_text)
-                    child = QtWidgets.QTreeWidgetItem([text, length_text])
-                    child.setData(0, QtCore.Qt.UserRole, piece.key)
-                    child.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                    child.setToolTip(0, detail)
-                    child.setToolTip(1, units_text)
-                    child.setData(0, QtCore.Qt.AccessibleTextRole, detail)
-                    child.setData(1, QtCore.Qt.AccessibleTextRole, units_text)
+                    child = self.rows.review_item(title=text, detail=detail, key=piece.key,
+                                                  length=locale.toString(piece.length, 'f', 3))
                     item.addChild(child)
                 if row.details and expansion.get(row.key, len(rows) == 1 and _shows_boundary_by_default(row)):
                     item.setExpanded(True)
         count = _reviewed_openings(rows)
         if count:
-            self.note.setText(self.circle_note.format(count=count))
+            self._idle_note = self.circle_note.format(count=count)
         elif any(_has_circular_boundary(row) for row in rows):
-            self.note.setText(self.outer_note)
+            self._idle_note = self.outer_note
         else:
-            self.note.setText(self.details_note if details_visible else self.base_note)
+            self._idle_note = self.details_note if details_visible else self.base_note
+        self._refresh_selection_note()
         self.clear.setEnabled(False)
         self.setVisible(bool(rows))
 
+    def _refresh_selection_note(self):
+        details = self.rows.selected_details()
+        if details is None:
+            self.note.setText(self._idle_note)
+            return
+        path, measure = details
+        self.note.setText(self.translate('{curve} · {length}').format(curve=path, length=measure))
+
     def _selection_changed(self):
+        self._refresh_selection_note()
         items = self.rows.selectedItems()
         self.clear.setEnabled(bool(items))
         if self.session is not None:

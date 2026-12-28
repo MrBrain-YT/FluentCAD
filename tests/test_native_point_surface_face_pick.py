@@ -35,7 +35,7 @@ def height_witness():
 
 
 class NativePointSurfaceFacePickTest(TestCase):
-    def setUp(self):
+    def setup_native_window(self):
         if os.getenv('FLUENTCAD_NATIVE_DRAG_TEST') != 'isolated':
             self.skipTest('Requires a dedicated X11 pointer and native Qt.')
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -60,6 +60,9 @@ class NativePointSurfaceFacePickTest(TestCase):
         self.pointer = LocalPointer()
         self.addCleanup(self.pointer.close)
         self.assertAlmostEqual(self.window.devicePixelRatioF(), float(os.environ['QT_SCALE_FACTOR']))
+
+    def setUp(self):
+        self.setup_native_window()
         graph, self.high, self.low, self.source, self.receiver = height_witness()
         self.manager.install_parametric_graph(graph, allow_empty=True, reset_history=True)
         self.view.edit_project_sketch(self.receiver)

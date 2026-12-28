@@ -13,6 +13,10 @@ from UI.model.exact_torus_axial_section import TORUS_AXIAL_ARCS_SECTION, TORUS_A
 from UI.model.exact_sphere_band_arcs import SPHERE_BAND_ARCS_SECTION
 from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
 from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
+from UI.model.exact_cylinder_opening_plane_section import (
+    CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION,
+)
+from UI.model.plate_clipped_section_links import PLATE_CLIPPED_SECTOR_SECTION
 from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
 from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
 from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
@@ -68,7 +72,7 @@ class GroupSurfaceRepairPlan:
         mode = self.mode
         if mode in SPLINE_SPLINE_SECTION_MODES:
             fixed = 'intersection_exact_spline_spline'
-        elif mode in (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION):
+        elif mode in (CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES, CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION):
             fixed = mode
         elif mode in EXACT_STATION_EXTRUDED_MODES:
             fixed = 'intersection_exact_extruded_pair'
@@ -96,6 +100,8 @@ class GroupSurfaceRepairPlan:
         result = graph.results[step.id]
         native_type = self.face_kinds[target]
         if native_type is not None:
+            if self.mode == PLATE_CLIPPED_SECTOR_SECTION and native_type == 'PLANE' and not graph.body_names.get(step.id):
+                return False
             return any(face.geom_type.name == native_type for face in projection_support_faces(result))
         if self.sketch_pair and getattr(result, 'plane', None) is None:
             return False

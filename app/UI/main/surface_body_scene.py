@@ -1,6 +1,8 @@
 """Render exact faces and open shells without making them solid targets."""
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.form_bridge_output import FORM_BRIDGE_OUTPUT_KIND
+from UI.model.form_bridge_quilt import FORM_BRIDGE_QUILT_KIND
 from UI.model.form_plane_output import FORM_PLANE_OUTPUT_KIND
 from UI.model.native_surface_selection import SurfaceDisplaySource
 from UI.model.surface_body import SewnSurfaceBody
@@ -23,9 +25,18 @@ class SurfaceBodyScene:
         self.timeline_end = end
         bodies = graph.surface_body_steps() if graph is not None else ()
         self.catalog = tuple((identity, name) for index, identity, name, _ in bodies if end is None or index <= end)
-        self.form_outputs = {identity: step.input_id for index, identity, _, result in bodies
-                             if (end is None or index <= end) and result.operation == FORM_PLANE_OUTPUT_KIND
-                             and (step := graph.feature_step(identity)) is not None}
+        visible_history = tuple((identity, result) for index, identity, _, result in bodies
+                                if end is None or index <= end)
+        face_copies = {identity: step.input_id for identity, result in visible_history
+                       if result.operation in (FORM_PLANE_OUTPUT_KIND, FORM_BRIDGE_OUTPUT_KIND)
+                       and (step := graph.feature_step(identity)) is not None}
+        self.form_outputs = {identity: (source,) for identity, source in face_copies.items()}
+        for identity, result in visible_history:
+            if isinstance(result, SewnSurfaceBody) and result.operation == FORM_BRIDGE_QUILT_KIND:
+                # A quilt replaces its coincident sources and exact standalone
+                # copies in the scene only. Derived trims remain independent.
+                aliases = tuple(key for key, source in face_copies.items() if source in result.source_ids)
+                self.form_outputs[identity] = (*result.source_ids, *aliases)
         rows = self.visible_rows()
         active = {identity for identity, _, visible in rows if visible}
         desired = {identity: result for _, identity, _, result in bodies}
@@ -54,7 +65,8 @@ class SurfaceBodyScene:
         return changed
 
     def visible_rows(self):
-        covered = {source for output, source in self.form_outputs.items() if output not in self.hidden}
+        covered = {source for output, sources in self.form_outputs.items() if output not in self.hidden
+                   for source in sources}
         return tuple((identity, name, identity not in self.hidden and identity not in covered)
                      for identity, name in self.catalog)
 
@@ -83,7 +95,7 @@ class SurfaceBodyScene:
             self.hidden.discard(identity)
             # Selecting the source eye swaps the representation, not the
             # model. Both historical surfaces remain independently editable.
-            self.hidden.update(output for output, source in self.form_outputs.items() if source == identity)
+            self.hidden.update(output for output, sources in self.form_outputs.items() if identity in sources)
         else:
             self.hidden.add(identity)
         self.rows = self.visible_rows()

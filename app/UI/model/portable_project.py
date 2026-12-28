@@ -32,6 +32,7 @@ MAX_PROJECT_BYTES = 128 * 1024 * 1024
 MAX_PIN_BYTES = 16 * 1024 * 1024
 MAX_PACKAGE_BYTES = 256 * 1024 * 1024
 MAX_PINS = 16
+PINNED_FEATURE_KINDS = frozenset((EXTERNAL_KIND, DERIVE_KIND, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND, FLAT_DRAWING_KIND))
 _MANIFEST_LIMIT = 16384
 _SHA = re.compile(r'[0-9a-f]{64}', re.ASCII)
 _DEVICES = re.compile(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])', re.IGNORECASE)
@@ -75,12 +76,11 @@ def _references(data):
 
 def _references_in_manifest(manifest):
     pins = set()
-    generic = (EXTERNAL_KIND, DERIVE_KIND, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND, FLAT_DRAWING_KIND)
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             continue
         for step in graph['features']:
-            if not isinstance(step, dict) or step.get('kind') not in generic:
+            if not isinstance(step, dict) or step.get('kind') not in PINNED_FEATURE_KINDS:
                 continue
             args = step.get('parameters')
             if not isinstance(args, dict):

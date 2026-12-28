@@ -2158,6 +2158,30 @@ _RU = {
     'The original surface is kept. The mirror stays linked.':
         'Исходная поверхность сохранится. Отражение будет повторять её изменения.',
     'Mirrored surface updated. The original was kept.': 'Отражение обновлено. Исходная поверхность сохранена.',
+    'Round Slot on Extrusion': 'Скруглённый паз на поверхности выдавливания',
+    'Round Slot on Extrusion…': 'Скруглённый паз на поверхности выдавливания…',
+    'Edit Round Slot on Extrusion…': 'Изменить скруглённый паз…',
+    'Center U': 'Центр U',
+    'Center V': 'Центр V',
+    'Angle in UV (degrees)': 'Угол в UV (градусы)',
+    'Distance between arc centers (UV)': 'Расстояние между центрами дуг (UV)',
+    'End radius (UV)': 'Радиус закругления (UV)',
+    'U and V are native surface coordinates, not distances in millimeters.':
+        'U и V заданы в координатах поверхности, а не в миллиметрах.',
+    'Show the selected surface in the Browser before editing its slot.':
+        'Покажите выбранную поверхность в браузере модели перед редактированием паза.',
+    'Choose a valid native extrusion face without openings.':
+        'Выберите корректную поверхность выдавливания без отверстий.',
+    'Specify a finite UV center, direction, center distance, and positive slot radius.':
+        'Задайте допустимый центр UV, угол и положительные расстояние между центрами и радиус.',
+    'The entire round slot must stay strictly inside the native extrusion trim.':
+        'Паз должен целиком находиться строго внутри границ поверхности выдавливания.',
+    'Could not construct an exact round-slot boundary.': 'Не удалось построить точный контур паза.',
+    'The rounded slot did not preserve a valid finite extrusion face.':
+        'Не удалось сохранить корректную ограниченную поверхность выдавливания.',
+    'Could not verify both exact rails and semicircles of the round slot.':
+        'Не удалось подтвердить точность обеих прямых и обеих полуокружностей паза.',
+    'Round slot updated. The source surface was kept.': 'Паз обновлён. Исходная поверхность сохранена.',
     'Trim Surface with Solid': 'Обрезать поверхность телом',
     'Trim Surface with Solid…': 'Обрезать поверхность телом…',
     'Edit Surface Trim by Solid…': 'Изменить обрезку поверхности телом…',
@@ -2243,6 +2267,41 @@ _RU = {
     'Closest Point is ambiguous on the cone axis.': 'На оси конуса ближайшая точка неоднозначна.',
     'The selected point is outside the certified conical projection range.': 'Выбранная точка вне допустимого диапазона проекции на конус.',
     'The closest point cannot be verified on the native conical face.': 'Не удалось подтвердить ближайшую точку на исходной конической грани.',
+    'Conical side with two rectangular openings {number}': 'Боковая грань конуса с двумя прямоугольными вырезами {number}',
+    'Closest point on cone with two openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на конусе с двумя вырезами: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Directed point on cone with two openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль луча на конусе с двумя вырезами: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Choose a conical side with two separate internal native rectangular UV openings.':
+        'Выберите боковую грань конуса с двумя раздельными внутренними прямоугольными вырезами в координатах UV.',
+    'The conical openings require a positive native material separator.':
+        'Между вырезами на конусе должен быть участок исходной поверхности.',
+    'The conical openings do not account for the actual removed face area.':
+        'Не удалось подтвердить, что площадь вырезов совпадает с удалённой частью грани.',
+    'Conical side with rectangular opening {number}': 'Боковая грань конуса с прямоугольным вырезом {number}',
+    'Choose Closest Point or a supported ray direction for this conical side.':
+        'Выберите «Ближайшая точка» или поддерживаемое направление луча для этой грани конуса.',
+    'Directed point on cone with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль луча на конусе с вырезом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Closest point on cone with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на конусе с вырезом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Choose a conical side with one strictly internal native rectangular UV opening.':
+        'Выберите боковую грань конуса с одним внутренним прямоугольным вырезом в координатах UV.',
+    'Closest Point is ambiguous between distinct conical opening boundaries.':
+        'Две границы выреза на конусе равноудалены. Ближайшую точку нельзя выбрать однозначно.',
+    'Could not verify the metric foot on the original conical opening face.':
+        'Не удалось проверить расстояние до ближайшей точки на исходной грани конуса с вырезом.',
+    'Cylindrical side with rectangular opening {number}': 'Боковая грань цилиндра с прямоугольным вырезом {number}',
+    'Choose Closest Point or a supported ray direction for this cylindrical side.':
+        'Для боковой грани цилиндра выберите ближайшую точку или допустимое направление луча.',
+    'Directed point on cylinder with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль луча на цилиндре с вырезом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Closest point on cylinder with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на цилиндре с вырезом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Closest Point is ambiguous between distinct cylindrical opening boundaries.':
+        'Ближайшая точка неоднозначна: разные кромки выреза равноудалены.',
+    'Could not verify the metric foot on the original cylindrical opening face.':
+        'Не удалось подтвердить ближайшую точку на исходной грани цилиндра с вырезом.',
     'Cylindrical side {number}': 'Боковая грань цилиндра {number}',
     'Circular planar face {number}': 'Плоский диск {number}',
     'Planar ring face {number}': 'Плоское кольцо {number}',
@@ -3538,6 +3597,14 @@ _RU = {
         'Точное пересечение сплайнов с разными весами: кривых {chains}, рёбер {pieces}. Нажмите «Применить пересечение».',
     'Exact section with distinct spline weights: {chains} curves, {pieces} native edges. Click to select.':
         'Точное пересечение сплайнов с разными весами: кривых {chains}, рёбер {pieces}. Нажмите для выбора.',
+    'Exact section along a round slot: {chains} curves. Click Apply Intersection.':
+        'Точное пересечение с учётом скруглённого паза: кривых — {chains}. Нажмите «Применить пересечение».',
+    'Exact section along a round slot: {chains} curves. Click to select.':
+        'Точное пересечение с учётом скруглённого паза: кривых — {chains}. Нажмите для выбора.',
+    'Relink must preserve the reviewed round-slot crossing curves.':
+        'При восстановлении связи должны сохраниться проверенные кривые пересечения у скруглённого паза.',
+    'The selected extrusions have no certified native UV round slot.':
+        'На выбранных поверхностях выдавливания не найден подтверждённый скруглённый паз.',
     'Exact synchronized section. Native edges: {pieces}. Click Apply Intersection.':
         'Точное пересечение по общим станциям. Рёбер: {pieces}. Нажмите «Применить пересечение».',
     'Exact synchronized section. Native edges: {pieces}. Click to select.':
@@ -3796,6 +3863,39 @@ _RU = {
     'Start Form Plane': 'Начальная плоскость формы',
     'End Form Plane': 'Конечная плоскость формы',
     'Bridge direction': 'Направление моста',
+    'combined support': 'общей проекции',
+    'local support': 'локальной проекции',
+    'Highlighted cage edges contribute to the {domain} bound ({bounds}; limit 0.85). The check did not certify this draft; the highlights do not mark actual folds.':
+        'Выделенные рёбра каркаса влияют на оценку {domain} ({bounds}; предел 0,85). Проверка не подтвердила форму, но выделение не означает, что на ней есть складки.',
+    'Preview tangent-only alternative': 'Предпросмотр варианта с касательностью',
+    'Curvature matching was not verified at the {region}. A tangent-only alternative is available.':
+        'Совпадение кривизны не подтверждено. Участок: {region}. Доступен вариант с касательностью.',
+    'start surface': 'начальная поверхность',
+    'bridge': 'мост',
+    'end surface': 'конечная поверхность',
+    'Finish Bridge as Open Quilt': 'Завершить мост открытой оболочкой',
+    'Finish both Form Planes and bridge as an open quilt':
+        'Сшить обе Form-плоскости и мост в открытую оболочку',
+    'Create one open shell with the two original seams. The three source faces remain editable.':
+        'Создать открытую оболочку с двумя исходными швами. Три исходные грани останутся редактируемыми.',
+    'Exact open quilt: three native faces and two complete seams.':
+        'Точная открытая оболочка: три исходные грани и два полных шва.',
+    'Open quilt from {name}': 'Открытая оболочка из {name}',
+    'Linked open quilt created. The three Form faces remain editable.':
+        'Создана связанная открытая оболочка. Три исходные грани Form можно редактировать.',
+    'Finish Bridge as Surface': 'Завершить мост как поверхность',
+    'Create a linked exact surface for the bridge': 'Создать связанную точную поверхность моста',
+    'The bridge and both Form Planes remain editable in history.':
+        'Мост и обе плоскости формы остаются редактируемыми в истории.',
+    'The Form Bridge surface result does not take extra settings.':
+        'Для поверхности моста не требуются дополнительные параметры.',
+    'Choose an earlier editable Form Bridge for the surface result.':
+        'Выберите редактируемый мост формы из истории.',
+    'Choose an earlier editable Form Bridge with one valid native spline face.':
+        'Выберите редактируемый мост формы с одной корректной сплайновой гранью.',
+    'Could not copy the exact Form Bridge face.': 'Не удалось скопировать точную грань моста формы.',
+    'Could not certify that the finished surface matches the Form Bridge.':
+        'Не удалось подтвердить совпадение итоговой поверхности с мостом формы.',
     'Finish Bridge': 'Создать мост',
     'Match different transverse station counts exactly': 'Точно согласовать разные поперечные сетки',
     'Bridge the end of one Form Plane to the start of another along +U or +V. Both source planes stay unchanged.': 'Соедините конец первой плоскости формы с началом второй вдоль +U или +V. Исходные поверхности не изменятся.',
@@ -3817,6 +3917,19 @@ _RU = {
         'Выбор в 3D доступен для поддерживаемых видов с одними поверхностями. Здесь воспользуйтесь списками.',
     'Cyan: start {start}. Violet: end {end}. Arrows show matching direction along the seams.':
         'Голубая линия: начало {start}. Фиолетовая: конец {end}. Стрелки показывают направление вдоль границ.',
+    'The completed Form quilt is not a valid open three-face shell.': 'Результат не образует корректную открытую оболочку из трёх граней.',
+    'A selected Form face no longer matches its authored native chart.': 'Выбранная грань больше не совпадает с исходной сплайновой поверхностью.',
+    'Could not copy the native Form quilt face.': 'Не удалось скопировать исходную грань оболочки.',
+    'A native Form quilt face changed during exact copy.': 'Исходная грань оболочки изменилась при точном копировании.',
+    'Could not sew only the two reviewed Form seams into one open shell.': 'Не удалось соединить ровно два проверенных стыка в одну открытую оболочку.',
+    'The completed quilt changed a native Form spline basis, frame or trim.': 'При построении оболочки изменилась сплайновая поверхность, её положение или границы.',
+    'The exact Form quilt model could not be certified.': 'Не удалось подтвердить точность открытой оболочки.',
+    'Faces to check: {faces}.': 'Грани для проверки: {faces}.',
+    'Highlighted original sides: {sides}.': 'Подсвечены исходные границы: {sides}.',
+    'The completed quilt changed which Form faces own its two seams.': 'У двух стыков оболочки изменились исходные грани.',
+    'The completed Form quilt merged distinct seams.': 'При построении оболочки разные стыки объединились.',
+    'The completed quilt has an unreviewed shared edge or excessive tolerance.': 'В оболочке есть непроверенное общее ребро или превышен допуск.',
+    'The completed quilt changed its open perimeter.': 'При построении оболочки изменился открытый периметр.',
     'Form Bridge requires a complete native cubic source boundary.': 'Для моста нужна полная граница исходной кубической поверхности.',
     'The Bridge no longer matches the complete selected source boundary.': 'Мост больше не совпадает с полной выбранной границей источника.',
     'The Bridge seam has no definite transverse direction.': 'Не удалось определить направление вдоль границы моста.',
@@ -4361,6 +4474,8 @@ _RU = {
         'Перенос эскиза компонента не меняет внешние связи и последующие размещения.',
     'Use an earlier independent planar surface': 'Использовать более раннюю независимую плоскую поверхность',
     'Choose an earlier independent planar Patch for the included model edges.': 'Для включённых рёбер модели выберите созданную раньше независимую плоскую заплатку.',
+    'Choose an earlier independent planar Patch for the linked sketch sections.':
+        'Для связанных пересечений эскизов выберите созданную раньше независимую плоскую заплатку.',
     'The sketch remains linked to this named surface and follows later edits.':
         'Эскиз останется связанным с выбранной поверхностью и будет следовать за её изменениями.',
     'Choose an earlier planar surface…': 'Выберите более раннюю плоскую поверхность…',
@@ -5206,11 +5321,29 @@ _RU = {
     'Sketch Palette': 'Палитра эскиза', 'Look at sketch plane': 'Взгляд на плоскость эскиза',
     'Allow shifting within the same plane': 'Разрешить сдвиг в той же плоскости',
     'Keep local sketch coordinates and move the geometry to a different origin on the same plane.': 'Сохранить локальные координаты эскиза и перенести геометрию к другому началу координат в той же плоскости.',
+    'The offset anchor cannot be inside a protected Timeline group.':
+        'Опорная плоскость смещения не может находиться в защищённой группе истории.',
+    'A linked sketch offset needs one active fixed root plane already before the sketch.':
+        'Для плоскости со смещением нужна одна активная независимая плоскость, созданная до связанного эскиза.',
     'Move an independent later datum before this sketch': 'Переместить независимую позднюю плоскость перед эскизом',
     'Preview one explicit Timeline move. The selected datum keeps its existing identity.': 'Предпросмотр одного перемещения в истории. Выбранная плоскость сохранит свой идентификатор.',
     'Choose an independent later datum…': 'Выберите независимую позднюю плоскость…',
     'Timeline: move {name} from step {old} to step {new}, directly before the sketch.': 'История: переместить «{name}» с шага {old} на шаг {new}, сразу перед эскизом.',
     'The datum stays in place until Redefine.': 'Плоскость останется на месте до подтверждения.',
+    'Choose the independent Patch immediately after the sketch with linked sections.':
+        'Выберите независимую заплатку сразу после эскиза со связанными пересечениями.',
+    'Choose the independent datum immediately after the sketch with linked sections.':
+        'Выберите независимую плоскость сразу после эскиза со связанными пересечениями.',
+    'Choose an independent Patch within the next eight Timeline steps of the linked sketch.':
+        'Выберите независимую поверхность Patch среди восьми следующих шагов после связанного эскиза.',
+    'Redefining the linked sketch would change the reviewed Patch or a crossed datum plane.':
+        'Перенос связанного эскиза изменил бы выбранную поверхность или промежуточную рабочую плоскость.',
+    'Choose an independent datum within the next eight Timeline steps of the linked sketch.':
+        'Выберите независимую плоскость среди восьми следующих шагов после связанного эскиза.',
+    'A sketch with linked sections can cross only active independent datum planes.':
+        'Между связанным эскизом и выбранной плоскостью допустимы только активные независимые рабочие плоскости.',
+    'Redefining the linked sketch would change a crossed datum plane.':
+        'Перенос связанного эскиза изменил бы одну из промежуточных рабочих плоскостей.',
     'The later datum cannot move through a Timeline group.': 'Нельзя переместить позднюю плоскость через группу в истории.',
     'The Timeline changed while reviewing the later datum.': 'История изменилась во время предпросмотра плоскости.',
     'The conic meets a polar nearest point on the spherical side.': 'Ближайшая точка к кривой на границе сферы достигает полюса.',
@@ -5251,6 +5384,7 @@ _RU = {
     'The selected sketch support must be a nondegenerate planar face.': 'Опора эскиза должна быть невырожденной плоской гранью.',
     'Choose a different face plane or allow rotated or tilted supports.': 'Выберите другую грань или разрешите повёрнутые и наклонные опоры.',
     'Redefine Sketch Plane': 'Переопределить плоскость эскиза',
+    'Redefine Sketch Plane…': 'Переопределить плоскость эскиза…',
     'Current support': 'Текущая опора',
     'Sketch datum plane': 'Опорная плоскость эскиза',
     'Allow rotated or tilted planes': 'Разрешить повёрнутые и наклонные плоскости',
@@ -5704,6 +5838,84 @@ _RU = {
     'Exact inclined section of a cylinder': 'Точное наклонное сечение цилиндра',
     'Keep one native ellipse or elliptical arc within the two face trims.': 'Сохраняет один точный эллипс или его дугу между границами граней.',
     'Cylinder section ellipse': 'Эллипс сечения цилиндра',
+    'For plate clipping, select the windowed sector side and a straight-edged face of the solid plate.':
+        'Выберите боковую грань сектора с вырезом и грань твёрдой пластины с прямыми рёбрами.',
+    'Three exact arcs inside the plate': 'Три дуги внутри пластины',
+    'Three exact arcs to the plate edges': 'Три дуги до краёв пластины',
+    'Three exact arcs clipped by a plate edge': 'Три точные дуги, обрезанные краем пластины',
+    'Keep three exact ellipse arcs and attach the cut ends to straight edges of the solid plate.':
+        'Сохранить три точные дуги эллипса и привязать обрезанные концы к прямым рёбрам пластины.',
+    'Plate edge → lower window rim': 'Край пластины → нижняя кромка выреза',
+    'Plate edge → upper window rim': 'Край пластины → верхняя кромка выреза',
+    'Lower window rim → plate edge': 'Нижняя кромка выреза → край пластины',
+    'Upper window rim → plate edge': 'Верхняя кромка выреза → край пластины',
+    'The plate-clipped section needs a cylindrical side and a planar plate.':
+        'Выберите боковую грань цилиндрического сектора и плоскую грань пластины.',
+    'A plate cut needs a planar face on a named solid body.':
+        'Для обрезки выберите плоскую грань твёрдого тела с именем.',
+    'The original native edge of the cutting plate is unresolved.':
+        'Не удалось найти исходное ребро режущей пластины.',
+    'A different native plate edge would replace the reviewed cut endpoint.':
+        'Конец дуги перешёл бы на другое ребро пластины. Выберите исходное ребро.',
+    'This mode requires the plate to trim at least one outer sector arc.':
+        'Край пластины должен обрезать хотя бы одну из двух крайних дуг.',
+    'The plate must leave both window crossings and the middle sector arc intact.':
+        'Пластина не должна обрезать среднюю дугу или пересечения с кромками выреза.',
+    'An untrimmed sector arc must stay clear of all plate edges.':
+        'Необрезанная дуга не должна касаться краёв пластины.',
+    'The trimmed end must cross only one straight edge of the cutting plate.':
+        'Обрезаемый конец дуги должен пересекать только одно прямое ребро пластины.',
+    'A plate corner cannot own the trimmed end of a sector arc.':
+        'Конец дуги не может быть привязан к углу пластины.',
+    'The plate cut must cross the selected sector arc transversely.':
+        'Край пластины должен пересекать дугу, а не касаться её.',
+    'The plate no longer owns the same directed endpoints of the three section arcs.':
+        'Те же концы дуг больше не лежат на краях пластины.',
+    'Relink must retain the same plate-owned endpoint slots.':
+        'При повторной привязке те же концы дуг должны остаться на рёбрах пластины.',
+    'Exact three-arc section at a cylindrical sector window':
+        'Точное сечение цилиндрического сектора с вырезом',
+    'Keep the three separate native ellipse arcs between the sector sides and window rims.':
+        'Сохранить три отдельные точные дуги эллипса между границами сектора и кромками выреза.',
+    'Relink must preserve the original sector sides and window rims for all three arcs.':
+        'При повторном связывании все три дуги должны остаться на исходных границах сектора и кромках выреза.',
+    'The three-arc split requires a finite cylindrical sector with a window.':
+        'Для сечения из трёх дуг нужен ограниченный цилиндрический сектор с вырезом.',
+    'The finite planar plate must strictly contain all three retained sector arcs.':
+        'Все три сохраняемые дуги должны лежать строго внутри выбранной плоской грани.',
+    'The retained section must lie strictly between the sector rims.':
+        'Сечение должно лежать строго между торцевыми кромками сектора.',
+    'The opening section cannot change or touch a cylindrical sector side.':
+        'Сечение выреза не должно пересекать или касаться боковой границы сектора.',
+    'The three ellipse arcs could not be verified against the actual sector trim.':
+        'Не удалось подтвердить три дуги эллипса по фактическим границам сектора.',
+    'Sector start side to lower window rim':
+        'Начальная грань сектора → нижняя кромка выреза',
+    'Sector start side to upper window rim':
+        'Начальная грань сектора → верхняя кромка выреза',
+    'Middle arc at upper window rim':
+        'Средняя дуга у верхней кромки выреза',
+    'Middle arc at lower window rim':
+        'Средняя дуга у нижней кромки выреза',
+    'Lower window rim to sector end side':
+        'Нижняя кромка выреза → конечная грань сектора',
+    'Upper window rim to sector end side':
+        'Верхняя кромка выреза → конечная грань сектора',
+    'Exact split ellipse at a cylindrical window': 'Точное сечение цилиндра с вырезом',
+    'Keep the two native ellipse arcs on a full cylindrical band with one rectangular window.':
+        'Сохранить две точные дуги эллипса на стенке полного цилиндра с одним прямоугольным вырезом.',
+    'Window ellipse, inner arc at the upper rim': 'Эллипс сечения: внутренняя дуга у верхней кромки выреза',
+    'Window ellipse, inner arc at the lower rim': 'Эллипс сечения: внутренняя дуга у нижней кромки выреза',
+    'Window ellipse, outer arc at the upper rim': 'Эллипс сечения: внешняя дуга у верхней кромки выреза',
+    'Window ellipse, outer arc at the lower rim': 'Эллипс сечения: внешняя дуга у нижней кромки выреза',
+    'Relink must retain the original cylinder window rim ownership.':
+        'При повторном связывании обе дуги должны остаться на своих кромках выреза.',
+    'The cylindrical opening must remove two separate transverse runs from the exact ellipse.':
+        'Вырез должен пересекать точный эллипс в четырёх точках и разделять его на две дуги.',
+    'The finite planar plate must strictly contain the complete section ellipse.':
+        'Полный эллипс сечения должен лежать строго внутри выбранной плоской грани.',
+    'The section ellipse must lie strictly between the outer cylindrical rims.':
+        'Эллипс сечения должен лежать строго между торцевыми кромками цилиндра.',
     'Cylinder section, elliptical arc {index}': 'Сечение цилиндра, эллиптическая дуга {index}',
     'Exact circular section of a sphere': 'Точное круговое сечение сферы',
     'Keep one native circle or arc within both face boundaries.': 'Сохраняет одну точную окружность или дугу в границах обеих граней.',
@@ -10758,6 +10970,64 @@ _RU = {
     'The shared package or offline folder changed. Review the package again.': 'Общий пакет или локальная папка изменились. Проверьте пакет заново.',
     'Choose a visible FluentCAD package directly in the shared folder.': 'Выберите видимый пакет FluentCAD непосредственно в общей папке.',
     'From the 3MF file': 'Из файла 3MF',
+    'Compare Offline and Shared Edits': 'Сравнение локальных и общих правок',
+    'Compare Offline and Shared Edits…': 'Сравнить локальные и общие правки…',
+    'Choose the saved starting version:': 'Выберите сохранённую исходную версию:',
+    'Open and save an offline project or a verified offline package before comparing edits.':
+        'Откройте и сохраните локальный проект или проверенный локальный пакет перед сравнением правок.',
+    'Compare linked offline edits from a verified local project package.':
+        'Сравнивайте локальные правки со ссылками из проверенного локального пакета проекта.',
+    'Compare saved project history and recorded source pins. No files are merged, written or published.':
+        'Сравниваются сохранённая история и закреплённые версии источников. Файлы не объединяются, не изменяются и не публикуются.',
+    'Offline package pins verified: {count}, including Undo and Redo. Shared and starting pins are recorded values only.':
+        'В локальном пакете проверено закреплённых версий: {count}, включая историю отмены и повтора. Для общего и исходного файлов показаны только записанные версии.',
+    'Source pins are recorded revision identifiers, not a check of the source files.':
+        'Показаны записанные идентификаторы версий, а не результат проверки файлов-источников.',
+    'Pinned source revision': 'Закреплённая версия источника',
+    'Pinned revisions differ': 'Закреплённые версии различаются',
+    'No source pin': 'Версия не закреплена',
+    'Starting pin: {pin}': 'Исходная версия: {pin}',
+    'Offline pin: {pin}': 'Локальная версия: {pin}',
+    'Shared pin: {pin}': 'Общая версия: {pin}',
+    'Offline edit depends on a shared pinned source change':
+        'Локальная правка зависит от изменённой версии общего источника',
+    'Shared edit depends on an offline pinned source change':
+        'Общая правка зависит от изменённой версии локального источника',
+    'The selected shared project has no named starting version to compare.':
+        'У выбранного общего проекта нет сохранённой именованной версии для сравнения.',
+    'Choose a named starting version of the selected shared project.':
+        'Выберите именованную исходную версию выбранного общего проекта.',
+    'Starting version: {base}\nOffline: {offline}\nShared: {shared}':
+        'Исходная версия: {base}\nЛокальный файл: {offline}\nОбщий файл: {shared}',
+    'Compared with the starting version you selected. Only Timeline, project parameters and graph settings are compared. No files are merged, written or published.':
+        'Сравнение с выбранной исходной версией охватывает только историю операций, параметры проекта и настройки графа. Файлы не объединяются, не изменяются и не публикуются.',
+    'Offline changes': 'Локальные правки',
+    'Shared changes': 'Общие правки',
+    'Finding': 'Результат',
+    'Timeline operation': 'Операция истории',
+    'Project parameter': 'Параметр проекта',
+    'Graph setting': 'Настройка графа',
+    'Different changes on both sides': 'Разные изменения с двух сторон',
+    'Same change on both sides': 'Одинаковое изменение с двух сторон',
+    'Shared numeric inputs may affect the offline edit: {names}':
+        'Общие числовые параметры могут повлиять на локальную правку: {names}',
+    'Offline numeric inputs may affect the shared edit: {names}':
+        'Локальные числовые параметры могут повлиять на общую правку: {names}',
+    'Offline edit: these numeric inputs may become unresolved: {names}':
+        'Локальная правка: эти числовые параметры могут перестать вычисляться: {names}',
+    'Shared edit: these numeric inputs may become unresolved: {names}':
+        'Общая правка: эти числовые параметры могут перестать вычисляться: {names}',
+    'Numeric warnings cover reviewed fields and their feature dependencies only.':
+        'Предупреждения о параметрах охватывают только проверенные поля и их зависимости в истории.',
+    'Offline edit depends on a shared change': 'Локальная правка зависит от общей',
+    'Shared edit depends on an offline change': 'Общая правка зависит от локальной',
+    'Only differences that need review': 'Только различия, требующие внимания',
+    'Both sides reordered the Timeline differently.': 'Порядок операций изменён по-разному.',
+    'Both sides changed the Timeline order.': 'Порядок операций изменён с двух сторон.',
+    'The offline Timeline order changed.': 'Изменён локальный порядок операций.',
+    'The shared Timeline order changed.': 'Изменён общий порядок операций.',
+    'No changes found in the compared project history.': 'В сравниваемой истории проекта изменений нет.',
+    'Different edits on both sides: {count}.': 'Разных изменений с двух сторон: {count}.',
     'Publish Offline Revision…': 'Сохранить локальную правку в общую папку…',
     'Open and save this offline project before publishing a revision.': 'Откройте и сохраните этот локальный проект перед публикацией версии.',
     'Choose the related shared project': 'Выберите связанный проект в общей папке',

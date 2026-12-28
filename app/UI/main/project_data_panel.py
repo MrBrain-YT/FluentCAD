@@ -713,6 +713,74 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self.warn(title, tr(str(exc)))
             return False
 
+    def compare_offline_revision(self, path):
+        from UI.main.offline_revision_review_dialog import OfflineRevisionReviewDialog
+        from UI.model.named_project_versions import list_named_versions, project_revision
+        from UI.model.offline_revision_comparison import review_offline_revision_comparison
+
+        if (not path or not self.offline_path or not self.shared_path or self.project_offline
+                or not self.showing_offline_folder() or not self.can_manage()):
+            return False
+        owner=self.owner
+        documents=owner.documents
+        documents.refresh()
+        document=documents.current
+        tr=getattr(getattr(owner,'shell_language',None),'text',str)
+        title=tr('Compare Offline and Shared Edits')
+        source=Path(path)
+        fingerprint=owner.document_fingerprint()
+        configuration=self.workspace_epoch,self.offline_path,self.shared_path
+        revision=document.file_revision
+        stale='The offline project, shared revision or workspace changed. Review the new copy again.'
+
+        def current():
+            return (not self.project_offline and self.showing_offline_folder()
+                    and (self.workspace_epoch,self.offline_path,self.shared_path)==configuration
+                    and owner.documents is documents and documents.current is document and not document.dirty
+                    and document.path is not None and Path(document.path)==source and documents.can_switch()
+                    and document.file_revision==revision and owner.document_fingerprint()==fingerprint)
+
+        if (not current() or source.parent != Path(self.offline_path)
+                and not OfflineWorkspace.package_candidate(self.offline_path, source)):
+            owner.report_status(tr('Open and save an offline project or a verified offline package before comparing edits.'))
+            return False
+        try:
+            workspace,folder=self.offline_folder(),self.shared_folder()
+            selected,_=QtWidgets.QFileDialog.getOpenFileName(
+                owner.window,tr('Choose the related shared project'),str(folder.path),tr('FluentCAD model (*.fcad)'))
+            if not selected:
+                return False
+            shared=Path(selected)
+            if not current() or not folder.unchanged():
+                raise ValueError(stale)
+            if shared.parent!=folder.path or shared.name.startswith('.') or shared.suffix.casefold()!='.fcad':
+                raise ValueError('Choose a visible project directly in the shared folder.')
+            shared_revision=project_revision(shared)
+            versions=list_named_versions(shared)
+            if not versions:
+                raise ValueError('The selected shared project has no named starting version to compare.')
+            name,ok=owner.panel_inputs.getItem(owner.window,title,tr('Choose the saved starting version:'),
+                                                   [version.name for version in versions],0,False)
+            if not ok:
+                return False
+            base=next((version for version in versions if version.name==name),None)
+            if base is None or not current() or project_revision(shared)!=shared_revision:
+                raise ValueError(stale)
+            review=review_offline_revision_comparison(workspace,source,folder,shared,base,current=current)
+            if review.offline_stamp!=revision or review.shared_stamp!=shared_revision:
+                raise ValueError(stale)
+            review.require_current(current)
+            dialog=OfflineRevisionReviewDialog(owner.window,review,tr)
+            try:
+                run_viewport_tool(owner,dialog)
+                review.require_current(current)
+            finally:
+                dialog.deleteLater()
+            return True
+        except (ValueError,OSError,RuntimeError) as error:
+            self.warn(title,tr(str(error)))
+            return False
+
     def publish_offline_revision(self, path):
         if not path or self.project_offline or not self.showing_offline_folder() or not self.can_manage():
             return False
@@ -1401,6 +1469,9 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 or OfflineWorkspace.package_candidate(self.offline_path, local_path))
             if not self.project_offline and self.shared_path and separately_publishable:
                 active = documents.current
+                compare = menu.addAction(tr('Compare Offline and Shared Edits…'),
+                                         lambda: self.compare_offline_revision(path))
+                compare.setEnabled(bool(active.path and Path(active.path) == local_path and not active.dirty))
                 action = menu.addAction(tr('Publish Offline Revision…'),lambda: self.publish_offline_revision(path))
                 action.setEnabled(bool(active.path and Path(active.path) == Path(path) and not active.dirty))
             return menu

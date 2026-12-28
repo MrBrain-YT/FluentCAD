@@ -12,6 +12,10 @@ from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.plate_clipped_section_links import (
+    PLATE_CLIPPED_SECTOR_SECTION, PLATE_END_OWNERS, plate_clipped_link_geometry,
+    validate_plate_end_owners,
+)
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_projection_curves import sketch_curve_name
 from UI.model.sketch_cylinder_closest import CLOSEST_SPATIAL_CYLINDER, closest_projection_of_oblique_segment
@@ -145,7 +149,8 @@ from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS,v
 from UI.model.sketch_point_ray_guide import PointRayGeometryGuide, validate_point_geometry_guide
 from UI.model.sketch_rational_ray_recipes import (
     BEZIER_RAY_RECIPE,BSPLINE_RAY_RECIPE,RATIONAL_SURFACE_RAY_AXIS_MODES,RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE,
-    SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CONICAL_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
+    SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CYLINDRICAL_OPENING_RAY_RECIPE,
+    CONICAL_RAY_RECIPE,CONICAL_OPENING_RAY_RECIPE,CONICAL_TWO_OPENING_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
 )
 from UI.model.sketch_round_vertex_projection import (
     BEZIER_VERTEX_CLOSEST, CURVED_VERTEX_CLOSEST_MODES, ROUND_VERTEX_FAMILY, VERTEX_CLOSEST_MODES,
@@ -154,6 +159,7 @@ from UI.model.sketch_round_vertex_projection import (
     curved_vertex_link_family, round_vertex_family,
 )
 from UI.model.sketch_round_point_recipe import (
+    CONICAL_OPENING_POINT_RECIPE, CONICAL_TWO_OPENING_POINT_RECIPE, CYLINDRICAL_OPENING_POINT_RECIPE,
     BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CYLINDRICAL_POINT_RECIPE, RECTANGULAR_BEZIER_POINT_RECIPE,
     RATIONAL_BEZIER_POINT_RECIPE, RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE, RATIONAL_BSPLINE_POINT_RECIPE,
     RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
@@ -228,7 +234,7 @@ CURTAIN_MODES = tuple(_CURTAIN_TARGET_MODES.values())
 from UI.model.exact_affine_sketch_section import (
     EXACT_AFFINE_SKETCH_SECTION, EXACT_COMPOSED_SKETCH_SECTION, EXACT_REDUCED_SKETCH_SECTION, EXACT_EXTRUDED_FACE_SECTION,
     EXACT_COMPOSED_EXTRUDED_SECTION, EXACT_NATIVE_CHART_EXTRUDED_SECTION, EXACT_REDUCED_EXTRUDED_SECTION,
-    EXACT_STATION_EXTRUDED_MODES,
+    EXACT_ROUND_SLOT_EXTRUDED_SECTION, EXACT_STATION_EXTRUDED_MODES, SketchRoundSlotRequired,
     EXACT_STATION_SKETCH_MODES, SketchNativeChartRequired, SketchStationAdvanceError, SketchStationLawMismatch,
     exact_affine_sketch_intersection,
     exact_extruded_face_intersection,
@@ -296,6 +302,11 @@ from UI.model.exact_toroidal_round_section import (
 from UI.model.exact_conic_rail_section import CONIC_RAIL_SECTION, exact_conic_rails, valid_conic_rail_roles
 from UI.model.exact_cone_plane_ellipse import (
     CONE_PLANE_ELLIPSE_SECTION, exact_cone_plane_ellipses, valid_cone_plane_ellipse_roles,
+)
+from UI.model.exact_cylinder_opening_plane_section import (
+    CYLINDER_OPENING_PLANE_SECTION, exact_cylinder_opening_plane_sections, valid_cylinder_opening_plane_roles,
+    CYLINDER_SECTOR_OPENING_PLANE_SECTION, CylinderSectorPlateClearance, exact_cylinder_sector_opening_plane_sections,
+    valid_cylinder_sector_opening_plane_roles,
 )
 from UI.model.exact_cylinder_plane_section import (
     CYLINDER_PLANE_SECTION, exact_cylinder_plane_sections, valid_cylinder_plane_roles,
@@ -376,7 +387,7 @@ from UI.model.sketch_conic_sphere_band import (
 EXACT_ANALYTIC_FACE_PAIR_MODES = (
     SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION,
     CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES,
-    CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION,
+    CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION,
 )
 FACE_PAIR_MODES = (*_GENERIC_FACE_PAIR_MODES, SPHERICAL_SEAM_NORMALIZED_ARCS, *EXACT_ANALYTIC_FACE_PAIR_MODES, *EXACT_SPLINE_FACE_PAIR_MODES,
                    *EXACT_STATION_EXTRUDED_MODES, *SPLINE_SPLINE_SECTION_MODES)
@@ -1063,6 +1074,8 @@ def _exact_face_reference(target):
 
 def validate_surface_projection(link):
     mode = link.get('direction_mode')
+    if PLATE_END_OWNERS in link and mode != PLATE_CLIPPED_SECTOR_SECTION:
+        raise ValueError('Only a plate-clipped sector section can store plate edge owners.')
     if SPHERE_PAIR_ANCHOR in link and mode not in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION):
         raise ValueError('Only an exact spherical pair can store its circle frame anchor.')
     if mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES,
@@ -1296,6 +1309,12 @@ def validate_surface_projection(link):
         if (not valid_cone_plane_ellipse_roles(link.get('section_roles')) or len(topology) != 1
                 or topology[0]['types'] != ['ELLIPSE']):
             raise ValueError('The exact inclined cone section needs one native ellipse or elliptical arc.')
+    elif mode in (CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION):
+        if not valid_cylinder_sector_opening_plane_roles(link.get('section_roles'), topology):
+            raise ValueError('The cylinder sector window section requires three oriented ellipse arcs with ordered side and rim ownership.')
+    elif mode == CYLINDER_OPENING_PLANE_SECTION:
+        if not valid_cylinder_opening_plane_roles(link.get('section_roles'), topology):
+            raise ValueError('The cylinder window section requires two oriented ellipse arcs with distinct rim ownership.')
     elif mode == CYLINDER_PLANE_SECTION:
         if (not valid_cylinder_plane_roles(link.get('section_roles')) or len(topology) != 1
                 or topology[0]['types'] != ['ELLIPSE']):
@@ -1610,6 +1629,8 @@ def validate_surface_projection(link):
                 or reference_support_identity(first) == reference_support_identity(second)
                 or any(field in link for field in ('curve', 'vector', 'target_sketch'))):
             raise ValueError('Face section needs two exact faces from different body features.')
+        if mode == PLATE_CLIPPED_SECTOR_SECTION:
+            validate_plate_end_owners(link)
         return
     if link.get('kind') != 'sketch_curve' or 'source_face' in link:
         raise ValueError('Project to Surface requires a named sketch curve.')
@@ -1722,6 +1743,8 @@ def _analytic_round_pair_geometry(link, first, second, *, creating):
         SPHERE_SECTOR_ARCS_SECTION: exact_sphere_sector_arcs,
         SPHERE_BAND_ARCS_SECTION: exact_sphere_band_arcs,
         CYLINDER_PLANE_SECTION: exact_cylinder_plane_sections,
+        CYLINDER_OPENING_PLANE_SECTION: exact_cylinder_opening_plane_sections,
+        CYLINDER_SECTOR_OPENING_PLANE_SECTION: exact_cylinder_sector_opening_plane_sections,
         CONE_PLANE_ELLIPSE_SECTION: exact_cone_plane_ellipses,
     }[link['direction_mode']]
     parts = project(first, second)
@@ -2216,7 +2239,7 @@ def live_spherical_section_source(graph, link):
 
 
 def _two_face_group(link, source_shape, source_names, target_shape, target_names, *, creating=False,
-                    track_new_generic=False):
+                    track_new_generic=False, recognize_round_slots=False):
     first, first_body = _resolve_section_face(link['source_face'], source_shape, source_names)
     second, second_body = _resolve_section_face(link['target_face'], target_shape, target_names)
     try:
@@ -2225,6 +2248,10 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
         mode = link['direction_mode']
+        if mode == PLATE_CLIPPED_SECTOR_SECTION:
+            return plate_clipped_link_geometry(link, (first, second),
+                                               ((source_shape, source_names), (target_shape, target_names)),
+                                               creating=creating)
         if mode in EXACT_ANALYTIC_FACE_PAIR_MODES:
             return _analytic_round_pair_geometry(link, first, second, creating=creating)
         if mode in WEIGHTED_SPLINE_SEAM_MODES:
@@ -2257,6 +2284,8 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
                 first, second, allow_composed=mode == EXACT_COMPOSED_EXTRUDED_SECTION,
                 allow_native_chart=mode == EXACT_NATIVE_CHART_EXTRUDED_SECTION,
                 allow_station_reduction=mode == EXACT_REDUCED_EXTRUDED_SECTION,
+                allow_round_slots=mode == EXACT_ROUND_SLOT_EXTRUDED_SECTION,
+                recognize_round_slots=recognize_round_slots,
             )
         elif mode in EXACT_SPLINE_FACE_PAIR_MODES:
             pieces = exact_plane_spline_face_pair(first, second, weighted=mode in EXACT_WEIGHTED_PAIR_MODES,
@@ -2326,12 +2355,16 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             else:
                 link.update(direction_mode=TRACKED_GENERIC_CYLINDER_RAILS, section_roles=roles)
         return geometry
+    except CylinderSectorPlateClearance as exc:
+        if creating:
+            raise
+        raise SurfaceProjectionReferenceLost(str(exc)) from exc
     except SurfaceProjectionReferenceLost:
         raise
     except (ValueError, RuntimeError) as exc:
         if creating:
             raise
-        if link['direction_mode'] in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION):
+        if link['direction_mode'] in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION, PLATE_CLIPPED_SECTOR_SECTION):
             raise SurfaceProjectionReferenceLost(str(exc)) from exc
         raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
 
@@ -2416,16 +2449,18 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
                                 target_id, target_shape, target_names, target_index, *, link_id=None,
                                 exact_spline=False, preserve_exact_pair=None, exact_extruded=False,
                                 exact_spline_spline=False, preserve_spline_spline=None, preserve_exact_extruded=None,
+                                preserve_round_slot_topology=None,
                                 exact_cylinder=False, exact_coaxial=False, exact_toroidal=False, exact_cross=False, exact_oblique_cross=False,
                                 exact_conic=False, exact_open_cone=False, exact_inclined_torus=False, exact_inclined_torus_crossing=False, exact_inclined_torus_one_contact=False, exact_inclined_torus_two_open_contacts=False, exact_inclined_torus_mixed_contacts=False, exact_sphere_plane=False, exact_sphere_plane_arcs=False, exact_sphere_sector_arcs=False, exact_sphere_band_arcs=False,
-                                locked_sphere_plane_source=None, exact_cylinder_plane=False, exact_cone_ellipse=False,
+                                locked_sphere_plane_source=None, exact_cylinder_plane=False, exact_cylinder_opening_plane=False,
+                                exact_cylinder_sector_opening_plane=False, exact_plate_clipped_sector=False, exact_cone_ellipse=False,
                                 exact_torus_meridian=False, exact_torus_axial=False, exact_torus_axial_arcs=False,
                                 exact_torus_meridian_arcs=False, preserve_tracked_rail_order=None, preserve_tracked_spherical_order=None,
                                 normalize_spherical_seams=False, preserve_normalized_spherical_order=None,
                                 exact_sphere_pair=False, exact_spherical_patch_pair=False, preserve_sphere_pair=None):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
-    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair, exact_spherical_patch_pair)
+    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair, exact_spherical_patch_pair)
     if (any(type(flag) is not bool for flag in options) or sum(options) > 1
             or preserve_exact_pair is not None and any(options[1:])):
         raise ValueError('Choose one exact face section mode.')
@@ -2461,6 +2496,12 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
     if preserve_exact_extruded is not None and (
             not exact_extruded or preserve_exact_extruded not in EXACT_STATION_EXTRUDED_MODES):
         raise ValueError('Relink must keep the original exact extruded face intersection mode.')
+    if (preserve_round_slot_topology is not None or
+            preserve_exact_extruded == EXACT_ROUND_SLOT_EXTRUDED_SECTION):
+        if (preserve_exact_extruded != EXACT_ROUND_SLOT_EXTRUDED_SECTION or link_id is None
+                or preserve_round_slot_topology is None):
+            raise ValueError('Relink must preserve the reviewed round-slot crossing curves.')
+        validate_section_topology(preserve_round_slot_topology)
     source_ref = _pin_section_face(source_id, source_shape, source_names, face_index)
     if locked_sphere_plane_source is not None:
         if not (exact_sphere_plane or exact_sphere_plane_arcs or exact_sphere_sector_arcs or exact_sphere_band_arcs or spherical_pair):
@@ -2494,6 +2535,9 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
             SPHERE_SECTOR_ARCS_SECTION if exact_sphere_sector_arcs else
             SPHERE_BAND_ARCS_SECTION if exact_sphere_band_arcs else
             CYLINDER_PLANE_SECTION if exact_cylinder_plane else
+            CYLINDER_OPENING_PLANE_SECTION if exact_cylinder_opening_plane else
+            PLATE_CLIPPED_SECTOR_SECTION if exact_plate_clipped_sector else
+            CYLINDER_SECTOR_OPENING_PLANE_SECTION if exact_cylinder_sector_opening_plane else
             CONE_PLANE_ELLIPSE_SECTION if exact_cone_ellipse else
             TORUS_MERIDIAN_SECTION if exact_torus_meridian else
             TORUS_AXIAL_SECTION if exact_torus_axial else
@@ -2519,24 +2563,30 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
         link['section_roles'] = list(preserve_normalized_spherical_order)
     if exact_spline_spline and preserve_spline_spline is None:
         geometry = _new_exact_spline_pair_group(link, source_shape, source_names, target_shape, target_names)
-    else:
+    elif exact_extruded and preserve_exact_extruded is None:
+        args = link, source_shape, source_names, target_shape, target_names
         try:
-            geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names,
-                                       creating=True, track_new_generic=link_id is None)
-        except SketchNativeChartRequired:
-            if mode != EXACT_EXTRUDED_FACE_SECTION or preserve_exact_extruded is not None:
-                raise
-            link['direction_mode'] = EXACT_NATIVE_CHART_EXTRUDED_SECTION
-            geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names, creating=True)
-        except SketchStationLawMismatch:
-            if mode != EXACT_EXTRUDED_FACE_SECTION or preserve_exact_extruded is not None:
-                raise
-            link['direction_mode'] = EXACT_COMPOSED_EXTRUDED_SECTION
             try:
-                geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names, creating=True)
+                geometry = _two_face_group(*args, creating=True, recognize_round_slots=True)
+            except SketchNativeChartRequired:
+                link['direction_mode'] = EXACT_NATIVE_CHART_EXTRUDED_SECTION
+                geometry = _two_face_group(*args, creating=True, recognize_round_slots=True)
             except SketchStationLawMismatch:
-                link['direction_mode'] = EXACT_REDUCED_EXTRUDED_SECTION
-                geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names, creating=True)
+                link['direction_mode'] = EXACT_COMPOSED_EXTRUDED_SECTION
+                try:
+                    geometry = _two_face_group(*args, creating=True, recognize_round_slots=True)
+                except SketchStationLawMismatch:
+                    link['direction_mode'] = EXACT_REDUCED_EXTRUDED_SECTION
+                    geometry = _two_face_group(*args, creating=True, recognize_round_slots=True)
+        except SketchRoundSlotRequired:
+            link['direction_mode'] = EXACT_ROUND_SLOT_EXTRUDED_SECTION
+            geometry = _two_face_group(*args, creating=True)
+    else:
+        geometry = _two_face_group(link, source_shape, source_names, target_shape, target_names,
+                                   creating=True, track_new_generic=link_id is None)
+    if (preserve_round_slot_topology is not None
+            and preserve_round_slot_topology != link['section_topology']):
+        raise ValueError('Relink must preserve the reviewed round-slot crossing curves.')
     validate_surface_projection(link)
     return link, geometry
 
@@ -2921,6 +2971,27 @@ def make_axial_ray_projection(source_id,source,target_id,target_shape,face_index
                                          vector=vector,subtrim=sector,point_name=point_name,link_id=link_id)
 
 
+def make_cylindrical_opening_ray_projection(source_id,source,target_id,target_shape,face_index,target_names,
+                                            *,vector,sector=False,point_name=None,link_id=None):
+    return _make_certified_point_ray_projection(
+        CYLINDRICAL_OPENING_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
+        vector=vector,subtrim=sector,point_name=point_name,link_id=link_id)
+
+
+def make_conical_opening_ray_projection(source_id,source,target_id,target_shape,face_index,target_names,
+                                         *,vector,sector=False,point_name=None,link_id=None):
+    return _make_certified_point_ray_projection(
+        CONICAL_OPENING_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
+        vector=vector,subtrim=sector,point_name=point_name,link_id=link_id)
+
+
+def make_conical_two_opening_ray_projection(source_id,source,target_id,target_shape,face_index,target_names,
+                                             *,vector,sector=False,point_name=None,link_id=None):
+    return _make_certified_point_ray_projection(
+        CONICAL_TWO_OPENING_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
+        vector=vector,subtrim=sector,point_name=point_name,link_id=link_id)
+
+
 def make_toroidal_ray_projection(source_id,source,target_id,target_shape,face_index,target_names,
                                   *,vector,point_name=None,link_id=None):
     faces = projection_support_faces(target_shape)
@@ -2978,9 +3049,27 @@ def make_cylindrical_point_projection(source_id, source, target_id, target_shape
                                         face_index, target_names, point_name=point_name, link_id=link_id)
 
 
+def make_cylindrical_opening_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                             *, point_name=None, link_id=None):
+    return _make_round_point_projection(CYLINDRICAL_OPENING_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
 def make_conical_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
                                  *, point_name=None, link_id=None):
     return _make_round_point_projection(CONICAL_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_conical_opening_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                          *, point_name=None, link_id=None):
+    return _make_round_point_projection(CONICAL_OPENING_POINT_RECIPE, source_id, source, target_id, target_shape,
+                                        face_index, target_names, point_name=point_name, link_id=link_id)
+
+
+def make_conical_two_opening_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
+                                              *, point_name=None, link_id=None):
+    return _make_round_point_projection(CONICAL_TWO_OPENING_POINT_RECIPE, source_id, source, target_id, target_shape,
                                         face_index, target_names, point_name=point_name, link_id=link_id)
 
 

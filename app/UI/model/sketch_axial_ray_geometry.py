@@ -40,7 +40,7 @@ def axial_ray_frame(source,direction,position,*,limit_values):
     return unit,contacts,components,max(1.e-10,128.*math.ulp(world))
 
 
-def axial_root_at_face(face,source,unit,native,*,coords,direction,stations,full,roots,slope_cos,radial_at,tolerance,labels):
+def axial_root_at_face(face,source,unit,native,*,coords,direction,stations,full,roots,slope_cos,radial_at,tolerance,labels,trim_contact=None):
     lo_u,hi_u,lo_v,hi_v=stations
     for distance in sorted(roots):
         if not math.isfinite(distance) or distance<=tolerance or distance>4.*_LIMIT_MM:
@@ -69,8 +69,14 @@ def axial_root_at_face(face,source,unit,native,*,coords,direction,stations,full,
             elif abs(offset-width)<=eps_u:
                 angular='end-side'
         axial=labels[0] if abs(v-lo_v)<=tolerance else labels[2] if abs(v-hi_v)<=tolerance else labels[1]
+        u=lo_u+offset
+        if trim_contact is not None:
+            contact=trim_contact(u,v,eps_u,tolerance,(angular,axial))
+            if contact is None:
+                continue
+            angular,axial=contact
         point=source+unit*distance
-        native_point=cad.Vector(native.Value(lo_u+offset,v).Coord())
+        native_point=cad.Vector(native.Value(u,v).Coord())
         report=face.distance_to(cad.Vertex(*point))
         if (not math.isfinite(report) or report>_FACE_TOLERANCE
                 or (point-native_point).length>_FACE_TOLERANCE*.2):

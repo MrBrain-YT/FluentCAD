@@ -12,6 +12,7 @@ from UI.model.sketch_origin_support import ORIGIN_NORMALS, origin_support_parame
 _TOLERANCE = 2.e-7
 _MAX_REDEFINE_SUPPORT_FACES = 96
 _MAX_ADVANCE_STEPS = 64
+_MAX_PAIRED_DATUM_ADVANCE_STEPS = 8
 _AXES = ('x_dir', 'y_dir', 'z_dir')
 _NATIVE_TYPES = {'line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'}
 
@@ -33,6 +34,7 @@ class AdvancedDatum:
     old_position: int
     new_position: int
     affected_ids: tuple
+    stationary_datum_ids: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -285,6 +287,21 @@ def _witnessed_stationary_face_pair(link):
     return mode in (TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS)
 
 
+def _reviewed_independent_sketch_pair(link):
+    from UI.model.exact_affine_sketch_section import EXACT_STATION_SKETCH_MODES
+    from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
+
+    if link.get('operation') != 'project_surface' or link.get('kind') != 'sketch_curve':
+        return False
+    # These world-space sections depend only on their two authored sources.
+    # A fitted group qualifies only with its explicit saved boundary identities.
+    mode = link.get('direction_mode')
+    fields = {'id', 'curve', 'target_sketch', 'section_topology'}
+    if mode == TRACKED_TWO_SKETCH_SECTION:
+        return (fields | {'section_roles'}) <= link.keys()
+    return mode in EXACT_STATION_SKETCH_MODES and fields <= link.keys()
+
+
 def _live_stationary_reference(link, *, allow_direct_native=False):
     from UI.model.exact_closed_conic_sketch_section import EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_CLOSED_CONIC_SKETCH_SECTION
     from UI.model.exact_matched_conic_sketch_section import (
@@ -304,9 +321,9 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
         return False
     mode = link.get('direction_mode')
     if mode in (EXACT_PERIODIC_SPLINE_LINE_SECTION, EXACT_PERIODIC_SPLINE_RAIL_SECTION):
-        # The two earlier sketches determine the curve and finite topology,
-        # independently of the receiving sketch plane.
         return {'id', 'curve', 'target_sketch', 'section_topology'} <= link.keys()
+    if allow_direct_native and _reviewed_independent_sketch_pair(link):
+        return True
     if allow_direct_native:
         from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION
         from UI.model.exact_spherical_patch_pair_section import SPHERICAL_PATCH_PAIR_SECTION
@@ -644,8 +661,20 @@ def _eligible_frame_change(old, new, allow_reorient, allow_coplanar=False):
     return transform if allow_reorient else None
 
 
-def _face_support_context(graph, sketch_id):
-    steps, position, _, old = _named_sketch(graph, sketch_id)
+def _has_only_reviewed_sketch_pairs(graph, sketch_id):
+    from UI.model.component_sketch_scope import read_sketch_scope
+
+    step = graph.feature_step(sketch_id)
+    if step is None or step.kind != 'planar_sketch' or read_sketch_scope(step.parameters) is not None:
+        return False
+    links = step.parameters.get('links', ())
+    # Do not widen the direct-datum allowance for mixed links or detached data.
+    return bool(links) and not step.parameters.get('detached_links') and all(
+        _reviewed_independent_sketch_pair(link) for link in links)
+
+
+def _face_support_context(graph, sketch_id, *, keep_pairs=False):
+    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=keep_pairs)
     source_id = graph.solid_id_at(position)
     if source_id is None:
         return position, old, None, None, ()
@@ -665,9 +694,11 @@ def _planar_face_frame(face):
 
 def compatible_redefine_face_supports(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False):
     """Offer faces from the solid evaluated just before the sketch, not the current solid."""
-    if _requires_direct_datum(graph, sketch_id):
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    if (_requires_direct_datum(graph, sketch_id) and not keep_pairs
+            or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
-    _, old, source, _, faces = _face_support_context(graph, sketch_id)
+    _, old, source, _, faces = _face_support_context(graph, sketch_id, keep_pairs=keep_pairs)
     choices = []
     for index, face in enumerate(faces):
         if (plane := _planar_face_frame(face)) is not None:
@@ -682,7 +713,8 @@ def redefine_sketch_plane_from_face(graph, sketch_id, body_id, face_index, *, al
     """Pin one earlier native face, then use the same checked sketch transaction as for datums."""
     from UI.model.geometry_references import make_reference, resolve_reference
 
-    position, old, source, body, faces = _face_support_context(graph, sketch_id)
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    position, old, source, body, faces = _face_support_context(graph, sketch_id, keep_pairs=keep_pairs)
     if source is None or body_id != source.id or type(face_index) is not int or not 0 <= face_index < len(faces):
         raise ValueError('Choose a face on the solid evaluated before this sketch.')
     face = faces[face_index]
@@ -702,7 +734,7 @@ def redefine_sketch_plane_from_face(graph, sketch_id, body_id, face_index, *, al
     staging = _stage_support(graph, position, datum, frame)
     plan = redefine_sketch_plane(staging, sketch_id, datum.id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
-                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=False)
+                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=keep_pairs)
     support = PlaneFaceChoice(source.id, source.name, face_index, change.rotation, change.in_plane_shift)
     return replace(plan, support_face=support)
 
@@ -817,14 +849,16 @@ def _independent_root_patch(graph, steps, surface):
 
 
 def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow_reorient=False, allow_coplanar=False):
-    include_edges = _permits_earlier_patch_with_model_edges(graph, sketch_id)
-    if _requires_direct_datum(graph, sketch_id) and not include_edges:
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
+    if (_requires_direct_datum(graph, sketch_id) and not restricted_patch
+            or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
-    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=include_edges)
+    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=restricted_patch)
     visible = set(visible_ids)
     choices = []
     for order, source in enumerate(steps[:position], 1):
-        if source.id not in visible or include_edges and not _independent_root_patch(
+        if source.id not in visible or restricted_patch and not _independent_root_patch(
                 graph, steps[:order-1], source):
             continue
         frame, _ = _surface_support_frame(graph, source.id)
@@ -838,13 +872,15 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
                                       support_name='Sketch surface support'):
     from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
 
-    include_edges = _permits_earlier_patch_with_model_edges(graph, sketch_id)
-    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=include_edges)
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
+    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=restricted_patch)
     source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
     if source is None:
         raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
-    if include_edges and not _independent_root_patch(graph, steps[:source[0]-1], source[1]):
-        raise ValueError('Choose an earlier independent planar Patch for the included model edges.')
+    if restricted_patch and not _independent_root_patch(graph, steps[:source[0]-1], source[1]):
+        raise ValueError('Choose an earlier independent planar Patch for the linked sketch sections.' if keep_pairs else
+                         'Choose an earlier independent planar Patch for the included model edges.')
     frame, reference = _surface_support_frame(graph, surface_id)
     if frame is None:
         raise ValueError('The selected sketch support must be a nondegenerate planar surface.')
@@ -855,7 +891,7 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
     staged = _stage_support(graph, position, datum, frame)
     plan = redefine_sketch_plane(staged, sketch_id, datum.id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
-                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=include_edges)
+                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=restricted_patch)
     order, step = source
     direct_extrusions = tuple(item.id for item in steps if item.kind == 'extrude' and item.input_id == sketch_id
                               and item.name in plan.extrusions and item.id in graph.results
@@ -884,9 +920,11 @@ def _stage_support(graph, position, datum, frame):
 
 def compatible_redefine_origin_supports(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False):
     """Offer the same directed coordinate frames as creating a new origin sketch."""
-    if _requires_direct_datum(graph, sketch_id):
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    if (_requires_direct_datum(graph, sketch_id) and not keep_pairs
+            or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
-    _, _, _, old = _named_sketch(graph, sketch_id)
+    _, _, _, old = _named_sketch(graph, sketch_id, allow_direct_native=keep_pairs)
     choices = []
     for name, normal in ORIGIN_NORMALS.items():
         frame = cad.Plane(origin=(0., 0., 0.), z_dir=normal)
@@ -898,7 +936,8 @@ def compatible_redefine_origin_supports(graph, sketch_id, *, allow_reorient=Fals
 
 def redefine_sketch_plane_from_origin(graph, sketch_id, plane, *, allow_reorient=False, allow_reproject=False,
                                       allow_placements=False, allow_coplanar=False, support_name=None):
-    steps, position, _, old = _named_sketch(graph, sketch_id)
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=keep_pairs)
     parameters = origin_support_parameters(plane)
     frame = cad.Plane(origin=(0., 0., 0.), z_dir=parameters['normal'])
     if _eligible_frame_change(old, frame, allow_reorient, allow_coplanar) is None:
@@ -915,7 +954,7 @@ def redefine_sketch_plane_from_origin(graph, sketch_id, plane, *, allow_reorient
         staging = graph
     plan = redefine_sketch_plane(staging, sketch_id, datum.id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
-                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=False)
+                                 allow_coplanar=allow_coplanar, _direct_earlier_datum=keep_pairs)
     return replace(plan, origin_plane=plane)
 
 
@@ -956,7 +995,7 @@ def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False, allow_
     return tuple(choices)
 
 
-def _advance_context(graph, sketch_id):
+def _advance_context(graph, sketch_id, *, keep_pairs=False):
     from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS
     from UI.model.mesh_component_motion import MESH_COMPONENT_POSE
     from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
@@ -964,7 +1003,7 @@ def _advance_context(graph, sketch_id):
     from UI.model.direct_document_mode import direct_document_root
     from UI.model.text_user_parameters import split_user_parameters
 
-    steps, position, sketch, old = _named_sketch(graph, sketch_id)
+    steps, position, sketch, old = _named_sketch(graph, sketch_id, allow_direct_native=keep_pairs)
     numeric, _ = split_user_parameters(graph.parameters)
     local_values = {name for table in (graph.measurements, graph.model_dimension_values)
                     for exported in table.values() for name in exported}
@@ -976,9 +1015,16 @@ def _advance_context(graph, sketch_id):
     return steps, position, old, allowed_values, barriers
 
 
-def _check_datum_to_advance(step, affected, allowed_values, barriers, protected_ids):
+def _check_independent_datum_value(scalar, allowed_values):
     from UI.model.expressions import expression_dependencies
 
+    if type(scalar) in (int, float) and math.isfinite(scalar):
+        return
+    if not isinstance(scalar, str) or expression_dependencies(scalar) - allowed_values:
+        raise ValueError('The later datum may use only numeric document parameters, not local measurements.')
+
+
+def _check_fixed_root_datum(step, allowed_values):
     if (step.kind != 'datum_plane' or step.suppressed or step.input_id is not None
             or set(step.parameters) - {'origin', 'normal', 'x_dir'}
             or feature_dependencies(step)):
@@ -987,15 +1033,70 @@ def _check_datum_to_advance(step, affected, allowed_values, barriers, protected_
         if not isinstance(vector, (list, tuple)) or len(vector) != 3:
             raise ValueError('The later datum has an unsupported coordinate recipe.')
         for scalar in vector:
-            if type(scalar) in (int, float) and math.isfinite(scalar):
-                continue
-            if not isinstance(scalar, str) or expression_dependencies(scalar) - allowed_values:
-                raise ValueError('The later datum may use only numeric document parameters, not local measurements.')
+            _check_independent_datum_value(scalar, allowed_values)
+
+
+def _pair_offset_anchor(graph, step, earlier, allowed_values, protected_ids):
+    """Recognize only a native offset directly attached to one earlier fixed root plane."""
+    args = step.parameters
+    refs = args.get('references')
+    error = 'A linked sketch offset needs one active fixed root plane already before the sketch.'
+    if (step.kind != 'datum_plane' or step.suppressed or step.input_id is not None
+            or set(args) != {'method', 'offset', 'references'} or args['method'] != 'offset'
+            or not isinstance(refs, (list, tuple)) or len(refs) != 1):
+        raise ValueError(error)
+    ref = refs[0]
+    if (not isinstance(ref, dict) or set(ref) != {'kind', 'feature_id'} or ref['kind'] != 'plane'
+            or not isinstance(ref['feature_id'], str)):
+        raise ValueError(error)
+    source = earlier.get(ref['feature_id'])
+    if (source is None or feature_dependencies(step) != {source.id} or source.id in graph.blocked
+            or not isinstance(graph.results.get(source.id), cad.Plane)):
+        raise ValueError(error)
+    if source.id in protected_ids:
+        raise ValueError('The offset anchor cannot be inside a protected Timeline group.')
+    try:
+        _check_fixed_root_datum(source, allowed_values)
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    _check_independent_datum_value(args['offset'], allowed_values)
+    return source.id
+
+
+def _check_datum_to_advance(step, affected, allowed_values, barriers, protected_ids, *, pair_anchors=None):
+    if pair_anchors is not None and step.parameters.get('method') == 'offset':
+        graph, earlier = pair_anchors
+        _pair_offset_anchor(graph, step, earlier, allowed_values, protected_ids)
+    else:
+        _check_fixed_root_datum(step, allowed_values)
     if any(item.id in protected_ids for item in affected):
         raise ValueError('The later datum cannot move through a Timeline group.')
     if any(item.kind in barriers or item.kind.startswith(('component_', 'joint_')) for item in affected):
         raise ValueError('The later datum cannot move through assembly or component history.')
     return tuple(item.id for item in affected)
+
+
+def _review_crossed_pair_datums(graph, affected, allowed_values, barriers, protected_ids, *, earlier):
+    """Review a short run of fixed root or earlier-anchored offset planes."""
+    if len(affected) - 1 > _MAX_PAIRED_DATUM_ADVANCE_STEPS:
+        if affected[-1].kind == 'datum_plane':
+            raise ValueError('Choose an independent datum within the next eight Timeline steps of the linked sketch.')
+        raise ValueError('Choose an independent Patch within the next eight Timeline steps of the linked sketch.')
+    crossed = affected[1:-1]
+    anchors = []
+    for plane in crossed:
+        try:
+            _check_datum_to_advance(plane, (plane,), allowed_values, barriers, protected_ids,
+                                    pair_anchors=(graph, earlier))
+            if plane.parameters.get('method') == 'offset':
+                anchors.append(_pair_offset_anchor(graph, plane, earlier, allowed_values, protected_ids))
+        except ValueError as error:
+            raise ValueError('A sketch with linked sections can cross only active independent datum planes.') from error
+        if plane.id in graph.blocked or not isinstance(graph.results.get(plane.id), cad.Plane):
+            raise ValueError('A sketch with linked sections can cross only active independent datum planes.')
+    if affected[-1].kind == 'datum_plane' and affected[-1].parameters.get('method') == 'offset':
+        anchors.append(_pair_offset_anchor(graph, affected[-1], earlier, allowed_values, protected_ids))
+    return tuple(dict.fromkeys([*(plane.id for plane in crossed), *anchors]))
 
 
 def _check_component_later_datum(graph, position, index, scope, allowed_values, protected_ids):
@@ -1034,9 +1135,11 @@ def _same_active_plane(before, after):
 def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False,
                                      protected_ids=(), component_occurrence=None):
     """Offer explicitly reorderable later planes without mutating their timeline."""
-    if _requires_direct_datum(graph, sketch_id):
+    keep_pairs = component_occurrence is None and _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    if (_requires_direct_datum(graph, sketch_id) and not keep_pairs
+            or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
-    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id)
+    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id, keep_pairs=keep_pairs)
     scope = (_redefine_component_scope(graph, steps[position], component_occurrence)
              if component_occurrence is not None else None)
     if scope is not None:
@@ -1045,15 +1148,21 @@ def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, 
         if direct_document_root(graph) is not None:
             return ()
     protected = set(protected_ids)
+    earlier = {step.id: step for step in steps[:position]} if keep_pairs else None
     choices = []
-    for i in range(position + 1, min(len(steps), position + _MAX_ADVANCE_STEPS + 1)):
+    advance_steps = _MAX_PAIRED_DATUM_ADVANCE_STEPS if keep_pairs else _MAX_ADVANCE_STEPS
+    for i in range(position + 1, min(len(steps), position + advance_steps + 1)):
         step = steps[i]
         target = graph.results.get(step.id)
         if not isinstance(target, cad.Plane):
             continue
         try:
             if scope is None:
-                _check_datum_to_advance(step, steps[position:i+1], allowed_values, barriers, protected)
+                affected = steps[position:i+1]
+                _check_datum_to_advance(step, affected, allowed_values, barriers, protected,
+                                        pair_anchors=(graph, earlier) if keep_pairs else None)
+                if keep_pairs:
+                    _review_crossed_pair_datums(graph, affected, allowed_values, barriers, protected, earlier=earlier)
             else:
                 _check_component_later_datum(graph, position, i, scope, allowed_values, protected)
         except (ValueError, OverflowError):
@@ -1065,12 +1174,28 @@ def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, 
     return tuple(choices)
 
 
+def _same_reordered_pair_receiver(graph, staging, step):
+    original, staged = graph.results[step.id], staging.results[step.id]
+    if staging.feature_step(step.id) != step or not _same_active_plane(original.plane, staged.plane):
+        return False
+    fixed, live = _stationary_spatial_curves(step.parameters, original,
+                                             allow_live=True, allow_direct_native=True)
+    transform = SketchFrameChange(original.plane, staged.plane)
+    return _same_local_sketch(original, staged, transform, {**fixed, **live}, fixed_live=live)
+
+
+def _same_crossed_datums(graph, candidate, keys):
+    return all(candidate.feature_step(key) == graph.feature_step(key)
+               and _same_active_plane(graph.results[key], candidate.results.get(key)) for key in keys)
+
+
 def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), component_occurrence=None):
     """Reorder exactly one existing datum and verify the unaffected graph before editing."""
     from UI.model.component_graph import component_occurrence_projection
     from UI.model.direct_document_mode import direct_document_root
 
-    steps, position, _, allowed_values, barriers = _advance_context(graph, sketch_id)
+    keep_pairs = component_occurrence is None and _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    steps, position, _, allowed_values, barriers = _advance_context(graph, sketch_id, keep_pairs=keep_pairs)
     scope = (_redefine_component_scope(graph, steps[position], component_occurrence)
              if component_occurrence is not None else None)
     index = next((i for i, step in enumerate(steps) if step.id == datum_id), None)
@@ -1079,8 +1204,15 @@ def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), componen
     datum = steps[index]
     protected = set(protected_ids)
     crosses_assigned_body = False
+    crossed_pair_datums = ()
     if scope is None:
-        affected_ids = _check_datum_to_advance(datum, steps[position:index+1], allowed_values, barriers, protected)
+        affected = steps[position:index+1]
+        earlier = {step.id: step for step in steps[:position]} if keep_pairs else None
+        affected_ids = _check_datum_to_advance(datum, affected, allowed_values, barriers, protected,
+                                               pair_anchors=(graph, earlier) if keep_pairs else None)
+        if keep_pairs:
+            crossed_pair_datums = _review_crossed_pair_datums(
+                graph, affected, allowed_values, barriers, protected, earlier=earlier)
     else:
         if direct_document_root(graph) is not None:
             raise ValueError('Only independent local datums of this occurrence can move across its sketch.')
@@ -1104,6 +1236,9 @@ def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), componen
             or staging.measurements != graph.measurements or staging.model_dimension_values != graph.model_dimension_values
             or staging.blocked != graph.blocked or staging.link_issues != graph.link_issues):
         raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
+    if keep_pairs and (not _same_reordered_pair_receiver(graph, staging, steps[position])
+                       or not _same_crossed_datums(graph, staging, crossed_pair_datums)):
+        raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
     if scope is not None:
         # Nothing outside the moved datum may acquire a new frame or geometry
         # merely because the Timeline changes. Scoped recipes are replayed.
@@ -1122,7 +1257,7 @@ def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), componen
                 or any(not _same_active_plane(graph.results[key], staging.results[key])
                        for key in affected_ids[1:] if graph.feature_step(key).kind == 'datum_plane')):
             raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
-    return staging, AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids)
+    return staging, AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids, crossed_pair_datums)
 
 
 def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_reorient=False,
@@ -1135,10 +1270,13 @@ def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_
     target = staging.results[datum_id]
     if _eligible_frame_change(original, target, allow_reorient, allow_coplanar) is None:
         raise ValueError('The selected later datum is inactive or its change of frame is not allowed.')
+    keep_pairs = component_occurrence is None and _has_only_reviewed_sketch_pairs(graph, sketch_id)
     plan = redefine_sketch_plane(staging, sketch_id, datum_id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
                                  allow_coplanar=allow_coplanar, component_occurrence=component_occurrence,
-                                 _direct_earlier_datum=False)
+                                 _direct_earlier_datum=keep_pairs)
+    if keep_pairs and not _same_crossed_datums(graph, plan.graph, (*advanced.stationary_datum_ids, datum_id)):
+        raise ValueError('Redefining the linked sketch would change a crossed datum plane.')
     return replace(plan, advanced_datum=advanced)
 
 
@@ -1181,17 +1319,24 @@ def _check_surface_to_advance(graph, steps, position, index, barriers, protected
 
 def compatible_redefine_later_surfaces(graph, sketch_id, *, visible_ids, allow_reorient=False,
                                        allow_coplanar=False, protected_ids=()):
-    if _requires_direct_datum(graph, sketch_id):
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    if (_requires_direct_datum(graph, sketch_id) and not keep_pairs
+            or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
-    steps, position, old, _, barriers = _advance_context(graph, sketch_id)
+    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id, keep_pairs=keep_pairs)
     visible, protected = set(visible_ids), set(protected_ids)
     choices = []
-    for index in range(position + 1, min(len(steps), position + _MAX_ADVANCE_STEPS + 1)):
+    advance_steps = _MAX_PAIRED_DATUM_ADVANCE_STEPS if keep_pairs else _MAX_ADVANCE_STEPS
+    for index in range(position + 1, min(len(steps), position + advance_steps + 1)):
         surface = steps[index]
-        if surface.id not in visible:
+        if surface.id not in visible or keep_pairs and not _independent_root_patch(
+                graph, steps[:position], surface):
             continue
         try:
             frame, _ = _check_surface_to_advance(graph, steps, position, index, barriers, protected)
+            if keep_pairs:
+                _review_crossed_pair_datums(graph, steps[position:index+1], allowed_values, barriers, protected,
+                                           earlier={step.id: step for step in steps[:position]})
         except (ValueError, OverflowError):
             continue
         change = _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)
@@ -1220,11 +1365,19 @@ def redefine_sketch_plane_from_later_surface(graph, sketch_id, surface_id, *, al
                                             allow_reproject=False, allow_placements=False, allow_coplanar=False,
                                             protected_ids=(), support_name='Sketch surface support'):
     """Advance exactly one existing Patch, then stage the ordinary linked sketch datum."""
-    steps, position, old, _, barriers = _advance_context(graph, sketch_id)
+    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id, keep_pairs=keep_pairs)
     index = next((i for i, step in enumerate(steps) if step.id == surface_id), None)
     if index is None or not position < index <= position + _MAX_ADVANCE_STEPS:
         raise ValueError('Choose an active independent surface within the next 64 Timeline steps.')
-    frame, affected_ids = _check_surface_to_advance(graph, steps, position, index, barriers, set(protected_ids))
+    protected = set(protected_ids)
+    frame, affected_ids = _check_surface_to_advance(graph, steps, position, index, barriers, protected)
+    crossed = ()
+    if keep_pairs:
+        if not _independent_root_patch(graph, steps[:position], steps[index]):
+            raise ValueError('The later surface has an active dependency that cannot move across the sketch.')
+        crossed = _review_crossed_pair_datums(graph, steps[position:index+1], allowed_values, barriers, protected,
+                                           earlier={step.id: step for step in steps[:position]})
     if _eligible_frame_change(old, frame, allow_reorient, allow_coplanar) is None:
         raise ValueError('The selected later surface frame change is not allowed.')
     staged = graph.reordered_range(index, index, position)
@@ -1236,11 +1389,19 @@ def redefine_sketch_plane_from_later_surface(graph, sketch_id, surface_id, *, al
             or staged.results.keys() != graph.results.keys()
             or staged.latest_solid_id != graph.latest_solid_id or staged.body_names != graph.body_names
             or staged.measurements != graph.measurements or staged.model_dimension_values != graph.model_dimension_values
-            or staged.blocked != graph.blocked or staged.link_issues != graph.link_issues):
+            or staged.blocked != graph.blocked or staged.link_issues != graph.link_issues
+            or keep_pairs and (not _same_reordered_pair_receiver(graph, staged, steps[position])
+                               or not _same_crossed_datums(graph, staged, crossed))):
         raise ValueError('Moving the later surface would change existing history before redefining the sketch.')
     plan = redefine_sketch_plane_from_surface(staged, sketch_id, surface_id, allow_reorient=allow_reorient,
                                               allow_reproject=allow_reproject, allow_placements=allow_placements,
                                               allow_coplanar=allow_coplanar, support_name=support_name)
+    if keep_pairs:
+        final_face = getattr(plan.graph.results.get(surface_id), 'face', None)
+        if (not _same_crossed_datums(graph, plan.graph, crossed)
+                or plan.graph.feature_step(surface_id) != steps[index] or final_face is None
+                or not final_face.is_same(old_face) and _native_surface_exchange(final_face) != _native_surface_exchange(old_face)):
+            raise ValueError('Redefining the linked sketch would change the reviewed Patch or a crossed datum plane.')
     return replace(plan, advanced_surface=AdvancedDatum(
         surface_id, steps[index].name, index + 1, position + 1, affected_ids))
 

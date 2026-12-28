@@ -49,6 +49,21 @@ def _copy_matches(original, result):
     return True
 
 
+def copy_exact_form_face(original, *, copy_error, match_error):
+    """Copy OCCT topology and certify the exact spline basis and placement."""
+    try:
+        _exact_spline(original)
+        builder = BRepBuilderAPI_Copy(original.wrapped, True, False)
+        if not builder.IsDone() or builder.Shape().IsNull():
+            raise ValueError(copy_error)
+        face = cad.Face(TopoDS.Face_s(builder.Shape()))
+        if original.is_same(face) or not _copy_matches(original, face):
+            raise ValueError(match_error)
+    except Standard_Failure as error:
+        raise ValueError(copy_error) from error
+    return face
+
+
 def build_form_plane_output(source, args):
     """Leave source history intact, with its own face and exact B-rep copy."""
     from UI.model.surface_body import SurfaceBody
@@ -57,14 +72,6 @@ def build_form_plane_output(source, args):
         raise ValueError('The Form Plane surface result does not take extra settings.')
     if type(source) is not SurfaceBody or source.operation != FORM_PLANE_KIND:
         raise ValueError('Choose an earlier editable Form Plane for the surface result.')
-    try:
-        _exact_spline(source.face)
-        builder = BRepBuilderAPI_Copy(source.face.wrapped, True, False)
-        if not builder.IsDone() or builder.Shape().IsNull():
-            raise ValueError('Could not copy the exact Form Plane face.')
-        face = cad.Face(TopoDS.Face_s(builder.Shape()))
-        if source.face.is_same(face) or not _copy_matches(source.face, face):
-            raise ValueError('Could not certify that the finished surface matches the Form Plane.')
-    except Standard_Failure as error:
-        raise ValueError('Could not copy the exact Form Plane face.') from error
+    face = copy_exact_form_face(source.face,copy_error='Could not copy the exact Form Plane face.',
+                                match_error='Could not certify that the finished surface matches the Form Plane.')
     return SurfaceBody(face, FORM_PLANE_OUTPUT_KIND)

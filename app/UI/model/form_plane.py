@@ -91,7 +91,7 @@ class FormPlaneProjectionError(ValueError):
         self.metric = metric
 
 
-def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False, metric=None):
+def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False, metric=None, with_witnesses=False):
     # The normalized support projection equals (u,v)+d(u,v), where
     # Greville coordinates reproduce (u,v) exactly. Derivative coefficient
     # bounds for both coordinates prove a uniform contraction for d.
@@ -123,8 +123,9 @@ def _certify_projection(rows, u, v, origin, span, *, inserted_refinement=False, 
         raise FormPlaneProjectionError(rejected, inserted_refinement=inserted_refinement,
                                        envelope=tuple(bounds), metric=metric)
     if metric is not None:
-        return tuple((bound,0.) for bound in row_bounds)
-    return tuple(bounds)
+        bounds = tuple((bound,0.) for bound in row_bounds)
+    envelope = tuple(bounds)
+    return (envelope,tuple(witnesses)) if with_witnesses else envelope
 
 
 def _certify_inserted_direction(rows, u, v, index, shift, span):

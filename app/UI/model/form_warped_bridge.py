@@ -8,18 +8,29 @@ source--bridge--source support projection must satisfy one global
 contraction bound, proving no fold or overlap between the three patches.
 """
 from bisect import bisect_right
+from dataclasses import replace
 
 import numpy as np
 
 from UI.model.form_plane import (
     CREASE_FIELDS, FORM_EXTENSION_FIELDS, DEGREE, MAX_SPANS, MIN_KNOT_GAP,
-    _certify_projection, _greville, _insert_row, _knots, form_chart,
+    FormPlaneProjectionError, _certify_projection, _greville, _insert_row, _knots, form_chart,
 )
 
 WARPED_BRIDGE = 'warped_bridge'
 WARPED_BRIDGE_ARCHIVE = 346
 CURVATURE_BRIDGE = 'curvature_bridge'
 CURVATURE_BRIDGE_ARCHIVE = 347
+
+
+class BridgeProjectionRisk(ValueError):
+    """The composed bridge did not pass the native support certificate."""
+
+    def __init__(self, message, piece, witnesses=(), *, global_domain=False):
+        super().__init__(message)
+        self.piece=piece
+        self.witnesses=tuple(witnesses)
+        self.global_domain=global_domain
 
 
 def _common_knots(first,second):
@@ -79,15 +90,25 @@ def _certify_combined_projection(charts,arguments,global_span):
     Continuity at each exact seam then gives a global Lipschitz bound by
     integrating a segment through any of the adjacent chart pieces.
     """
-    for chart,args in zip(charts,arguments,strict=True):
+    for piece,chart,args in zip(('start','bridge','end'),charts,arguments,strict=True):
         local=args['span']
-        bounds=_certify_projection(chart.native_rows,chart.u_knots,chart.v_knots,
-                                   args['origin'],local)
-        for i,row in enumerate(bounds):
-            scaled=sum(value*local[i]/global_span[i]*global_span[j]/local[j]
-                       for j,value in enumerate(row))
-            if scaled>.85:
-                raise ValueError('The combined warped Form Bridge may overlap a source. Reduce the cage shift or increase the gap.')
+        try:
+            _,witnesses=_certify_projection(chart.native_rows,chart.u_knots,chart.v_knots,args['origin'],local,
+                                               with_witnesses=True)
+        except FormPlaneProjectionError as exc:
+            raise BridgeProjectionRisk(str(exc),piece,exc.witnesses) from exc
+        rejected=[]
+        for i,record in enumerate(witnesses):
+            def normalized(edge,j):
+                return replace(edge,derivative=edge.derivative*local[i]/global_span[i]*global_span[j]/local[j])
+
+            scaled=replace(record,u=normalized(record.u,0),v=normalized(record.v,1))
+            if scaled.bound>.85:
+                rejected.append(scaled)
+        if rejected:
+            raise BridgeProjectionRisk(
+                'The combined warped Form Bridge may overlap a source. Reduce the cage shift or increase the gap.',
+                piece,rejected,global_domain=True)
 
 
 def warped_form_bridge_arguments(start,end,*,axis='u',curvature=False):
@@ -144,7 +165,10 @@ def warped_form_bridge_arguments(start,end,*,axis='u',curvature=False):
             'global_knots':{'u':list(ku[4:-4]),'v':list(kv[4:-4])}}
     if any(component for pair in offsets for component in pair):
         result['offsets_uv']=offsets
-    chart=form_chart(result)
+    try:
+        chart=form_chart(result)
+    except FormPlaneProjectionError as exc:
+        raise BridgeProjectionRisk(str(exc),'bridge',exc.witnesses) from exc
     global_span=(wa+gap+wb,width) if axis=='u' else (width,wa+gap+wb)
     _certify_combined_projection((first,chart,second),(start,result,end),global_span)
     return result

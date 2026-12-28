@@ -126,6 +126,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
+from UI.model.trim_extrusion_round_slot import TRIM_EXTRUSION_ROUND_SLOT_KIND
 from UI.model.parametric_surface_extension import EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND
 from UI.model.polygonal_spline_range import POLYGON_SPLINE_SIDE_KIND
 from UI.model.bezier_polygon_continuation import BEZIER_POLYGON_CONTINUE_KIND
@@ -1444,6 +1445,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
         if feature.kind in (POLYGON_SPLINE_SIDE_KIND,BEZIER_POLYGON_CONTINUE_KIND):
             return None if from_preview else lambda: self.open_polygonal_spline_range(edit_id=feature.id)
+        if feature.kind == TRIM_EXTRUSION_ROUND_SLOT_KIND:
+            return None if from_preview else lambda: self.open_extrusion_round_slot(edit_id=feature.id)
         if feature.kind in (EXTEND_PARAMETRIC_SURFACE_KIND, TRIM_PARAMETRIC_SURFACE_KIND):
             return None if from_preview else lambda: self.open_parametric_surface_range(edit_id=feature.id)
         if feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND):
@@ -2255,7 +2258,8 @@ class LayoutManager:
             group_actions.append(grouping.addAction('Ungroup', lambda: self.expand_timeline_group(
                 group, graph, group_document)))
         sketch_action = menu.addAction('Edit sketch in scene') if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') else None
-        redefine_plane_action = (menu.addAction('Redefine Sketch Plane…')
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        redefine_plane_action = (menu.addAction(translate('Redefine Sketch Plane…'))
                                  if feature.kind == 'planar_sketch' and feature.id in graph.results else None)
         if redefine_plane_action is not None:
             redefine_plane_action.setEnabled(self._direct_model_allowed())
@@ -5346,6 +5350,11 @@ class LayoutManager:
             self.plotter.render()
         self.report_status(translate('Both opposite edges extended. The original surface was kept.'))
         return True
+
+    def open_extrusion_round_slot(self, *, surface_id=None, edit_id=None):
+        from UI.main.extrusion_round_slot_dialog import open_extrusion_round_slot
+
+        return open_extrusion_round_slot(self,surface_id=surface_id,edit_id=edit_id)
 
     def open_trim_spline_range(self, *, surface_id=None):
         return self.open_parametric_surface_range(surface_id=surface_id, trim=True)
@@ -9352,6 +9361,10 @@ class LayoutManager:
             return self.open_polygonal_spline_range(source_id=identity)
         if separator and verb == 'surface_body_edit_polygonal_spline_range':
             return self.open_polygonal_spline_range(edit_id=identity)
+        if separator and verb == 'surface_body_trim_extrusion_round_slot':
+            return self.open_extrusion_round_slot(surface_id=identity)
+        if separator and verb == 'surface_body_edit_extrusion_round_slot':
+            return self.open_extrusion_round_slot(edit_id=identity)
         if verb in ('surface_body_trim_parametric_range','surface_body_extend_parametric_range') and separator:
             return self.open_parametric_surface_range(surface_id=identity,trim=verb=='surface_body_trim_parametric_range')
         if command.startswith('surface_body_isocurve:'):
@@ -13257,6 +13270,11 @@ class LayoutManager:
         )
         from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
         from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
+        from UI.model.exact_cylinder_opening_plane_section import (
+            CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION,
+        )
+        from UI.model.plate_clipped_section_links import PLATE_CLIPPED_SECTOR_SECTION
+        from UI.model.sketch_cylindrical_opening_point import cylindrical_opening_support
         from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
         from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
         from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
@@ -13332,7 +13350,7 @@ class LayoutManager:
                          ('CONE', 'PLANE') if original_mode in (OPEN_CONE_SECTION, CONE_PLANE_ELLIPSE_SECTION) else
                          ('TORUS', 'PLANE') if original_mode in (*INCLINED_TORUS_MODES, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else
                          ('SPHERE', 'PLANE') if original_mode in (TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION) else
-                         ('CYLINDER', 'PLANE') if original_mode == CYLINDER_PLANE_SECTION else
+                         ('CYLINDER', 'PLANE') if original_mode in (CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION) else
                          ('TORUS', 'CYLINDER', 'CONE', 'SPHERE') if original_mode == TOROIDAL_ROUND_SECTION else
                          ('CYLINDER', 'CONE', 'SPHERE') if original_mode == COAXIAL_ROUND_SECTION else
                          ('BEZIER', 'BSPLINE') if original_mode in SPLINE_SPLINE_SECTION_MODES else section_types if face_pair else ('BEZIER', 'BSPLINE')
@@ -13366,13 +13384,20 @@ class LayoutManager:
             valid_sources = {item.id for item in manager.sketch_link_sources(source_kind)
                              if (any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))
                                  if face_pair else usable_sources(graph.results[item.id]))}
+            plate_repair_plan = None
+            if original_mode == PLATE_CLIPPED_SECTOR_SECTION:
+                from UI.model.sketch_group_relink_plan import GroupSurfaceRepairPlan
+
+                plate_repair_plan = GroupSurfaceRepairPlan(original)
+                valid_sources = {key for key in valid_sources
+                                 if plate_repair_plan.allowed(graph, graph.feature_step(key), target=False)}
             exact_roles = {}
             if original_mode in EXACT_SPLINE_FACE_PAIR_MODES:
                 exact_roles = {key: section_support_roles(projection_support_faces(graph.results[key]), original_mode)
                                for key in valid_sources}
                 valid_sources = {key for key, roles in exact_roles.items() if any(
                     key != other and roles_can_pair(roles, candidates) for other, candidates in exact_roles.items())}
-            if face_pair and len(valid_sources) < 2:
+            if face_pair and len(valid_sources) < (1 if plate_repair_plan is not None else 2):
                 raise ValueError('Choose two different solid or surface features earlier in the Timeline.')
             if sketch_pair:
                 normals = {key: graph.results[key].plane.z_dir for key in valid_sources}
@@ -13421,6 +13446,9 @@ class LayoutManager:
                 valid_targets = {item.id for item in manager.sketch_link_sources('projection_face')
                                  if item.id != source_id
                                  and any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))}
+                if plate_repair_plan is not None:
+                    valid_targets = {key for key in valid_targets
+                                     if plate_repair_plan.allowed(graph, graph.feature_step(key), target=True)}
                 if exact_roles:
                     valid_targets = {key for key in valid_targets
                                      if roles_can_pair(exact_roles[source_id], exact_roles.get(key, ()))}
@@ -13449,7 +13477,8 @@ class LayoutManager:
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
                 exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = normalized_spherical_seams = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
-                exact_sphere_pair = exact_spherical_patch_pair = None
+                exact_sphere_pair = exact_spherical_patch_pair = exact_cylinder_opening_plane = None
+                exact_cylinder_sector_opening_plane = exact_plate_clipped_sector = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -13607,8 +13636,48 @@ class LayoutManager:
                     exact_cylinder_plane.setObjectName('sketchFacePairExactCylinderPlane')
                     exact_cylinder_plane.setToolTip(tr('Keep one native ellipse or elliptical arc within the two face trims.'))
                     panel.form.addRow(exact_cylinder_plane)
+                    window_types = set()
+                    sector_with_solid_plate = False
+                    for key, other_id, other in ((source_id, target_id, second_types),
+                                                 (target_id, source_id, first_types)):
+                        if 'PLANE' not in other:
+                            continue
+                        for candidate in projection_support_faces(graph.results[key]):
+                            if candidate.geom_type.name != 'CYLINDER' or len(candidate.inner_wires()) != 1:
+                                continue
+                            try:
+                                _, _, _, full, _ = cylindrical_opening_support(candidate)
+                            except ValueError:
+                                continue
+                            window_types.add(full)
+                            if not full and graph.body_names.get(other_id):
+                                sector_with_solid_plate = True
+                    if True in window_types:
+                        exact_cylinder_opening_plane = QtWidgets.QCheckBox(tr('Exact split ellipse at a cylindrical window'))
+                        exact_cylinder_opening_plane.setObjectName('sketchFacePairExactCylinderOpeningPlane')
+                        exact_cylinder_opening_plane.setToolTip(tr(
+                            'Keep the two native ellipse arcs on a full cylindrical band with one rectangular window.'))
+                        panel.form.addRow(exact_cylinder_opening_plane)
+                    if False in window_types:
+                        exact_cylinder_sector_opening_plane = QtWidgets.QCheckBox(
+                            tr('Three exact arcs inside the plate'))
+                        exact_cylinder_sector_opening_plane.setAccessibleName(
+                            tr('Exact three-arc section at a cylindrical sector window'))
+                        exact_cylinder_sector_opening_plane.setObjectName('sketchFacePairExactCylinderSectorOpeningPlane')
+                        exact_cylinder_sector_opening_plane.setToolTip(tr(
+                            'Keep the three separate native ellipse arcs between the sector sides and window rims.'))
+                        panel.form.addRow(exact_cylinder_sector_opening_plane)
+                    if sector_with_solid_plate:
+                        exact_plate_clipped_sector = QtWidgets.QCheckBox(
+                            tr('Three exact arcs to the plate edges'))
+                        exact_plate_clipped_sector.setAccessibleName(tr('Three exact arcs clipped by a plate edge'))
+                        exact_plate_clipped_sector.setObjectName('sketchFacePairPlateClippedSector')
+                        exact_plate_clipped_sector.setToolTip(tr(
+                            'Keep three exact ellipse arcs and attach the cut ends to straight edges of the solid plate.'))
+                        panel.form.addRow(exact_plate_clipped_sector)
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair)
+
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13680,6 +13749,15 @@ class LayoutManager:
                     if (original_mode == SPHERE_BAND_ARCS_SECTION
                             or exact_sphere_band_arcs is not None and exact_sphere_band_arcs.isChecked()):
                         return SPHERE_BAND_ARCS_SECTION, None
+                    if (original_mode == CYLINDER_OPENING_PLANE_SECTION
+                            or exact_cylinder_opening_plane is not None and exact_cylinder_opening_plane.isChecked()):
+                        return CYLINDER_OPENING_PLANE_SECTION, None
+                    if (original_mode == PLATE_CLIPPED_SECTOR_SECTION
+                            or exact_plate_clipped_sector is not None and exact_plate_clipped_sector.isChecked()):
+                        return PLATE_CLIPPED_SECTOR_SECTION, None
+                    if (original_mode == CYLINDER_SECTOR_OPENING_PLANE_SECTION
+                            or exact_cylinder_sector_opening_plane is not None and exact_cylinder_sector_opening_plane.isChecked()):
+                        return CYLINDER_SECTOR_OPENING_PLANE_SECTION, None
                     if (original_mode == CYLINDER_PLANE_SECTION
                             or exact_cylinder_plane is not None and exact_cylinder_plane.isChecked()):
                         return CYLINDER_PLANE_SECTION, None
@@ -13918,17 +13996,23 @@ class LayoutManager:
             if pair_review is not None:
                 pair_review.attach(manager.sketch_modifier)
             review.attach(manager.sketch_modifier)
-            if face_pair and (original_mode == SPHERICAL_PATCH_PAIR_SECTION or exact_spherical_patch_pair is not None):
+            exact_pair_review_modes = (SPHERICAL_PATCH_PAIR_SECTION, CYLINDER_OPENING_PLANE_SECTION,
+                                       CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION)
+            exact_pair_review_choices = (exact_spherical_patch_pair, exact_cylinder_opening_plane,
+                                         exact_cylinder_sector_opening_plane, exact_plate_clipped_sector) if face_pair else ()
+            if face_pair and (original_mode in exact_pair_review_modes or any(choice is not None
+                                                                              for choice in exact_pair_review_choices)):
                 session = manager.sketch_modifier
 
-                def sync_spherical_patch_review(rows):
+                def sync_exact_pair_review(rows):
                     review.set_rows(rows)
-                    patch_mode = settings()[0] == SPHERICAL_PATCH_PAIR_SECTION
-                    panel.apply_button.setEnabled(not patch_mode or bool(rows and session.face is not None))
+                    requires_review = settings()[0] in exact_pair_review_modes
+                    panel.apply_button.setEnabled(not requires_review or bool(rows and session.face is not None))
 
-                session.set_review_callback(sync_spherical_patch_review)
-                if exact_spherical_patch_pair is not None:
-                    exact_spherical_patch_pair.toggled.connect(lambda _on: sync_spherical_patch_review(session.review_rows))
+                session.set_review_callback(sync_exact_pair_review)
+                for choice in exact_pair_review_choices:
+                    if choice is not None:
+                        choice.toggled.connect(lambda _on: sync_exact_pair_review(session.review_rows))
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))
             return False

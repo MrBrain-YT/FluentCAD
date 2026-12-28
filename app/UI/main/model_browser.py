@@ -35,6 +35,7 @@ from UI.model.split_projected_spline import SPLIT_PROJECTED_SPLINE_INNER, SPLIT_
 from UI.model.trim_polynomial_spline_concave import CONCAVE_SPLINE_TRIM_KIND, can_trim_concave_stock
 from UI.model.trim_polynomial_spline_conic import CONIC_SPLINE_TRIM_KIND
 from UI.model.trim_polynomial_spline_polygon import TRIM_POLYNOMIAL_POLYGON_KIND, can_trim_polynomial_with_sketch
+from UI.model.trim_extrusion_round_slot import TRIM_EXTRUSION_ROUND_SLOT_KIND, extrusion_round_slot_trim
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, SPHERE_OFFSET_KIND, TORUS_OFFSET_KIND, TORUS_EXTEND_KIND, TORUS_SECTOR_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_HINGED_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
@@ -67,6 +68,7 @@ _SURFACE_EDIT_COMMANDS = {
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
     'ruled_surface_loft': ('Edit Ruled Surface Loft…', 'edit_ruled_loft'),
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
+    TRIM_EXTRUSION_ROUND_SLOT_KIND: ('Edit Round Slot on Extrusion…', 'edit_extrusion_round_slot'),
     SOLID_TRIM_SURFACE_KIND: ('Edit Surface Trim by Solid…', 'edit_trim_by_solid'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
     TRIM_POLYNOMIAL_POLYGON_KIND: ('Edit Spline Sketch Trim…', 'edit_trim'),
@@ -796,6 +798,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         pass
                     else:
                         entries.append(('Extend Native Surface Trim Edge…' if native else 'Extend Spline Trim Edge…','extend_parametric_range'))
+            if face is not None and face.geom_type == GeomType.EXTRUSION and not face.inner_wires():
+                try:
+                    extrusion_round_slot_trim(surface)
+                except (ValueError,RuntimeError):
+                    pass
+                else:
+                    entries.append(('Round Slot on Extrusion…','trim_extrusion_round_slot'))
             if face is not None and face.geom_type in (GeomType.PLANE, GeomType.CONE, GeomType.SPHERE, GeomType.TORUS):
                 if not any(key == 'isocurve' for _, key in entries):
                     entries.append(('Isocurve Analysis…', 'isocurve'))
@@ -926,7 +935,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             command('Edit Sketch', 'edit_sketch', 'sketch', feature is not None and feature.id in graph.results
                     and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
             if feature is not None and feature.kind == 'planar_sketch' and feature.id in graph.results:
-                command('Redefine Sketch Plane…', 'redefine_sketch_plane')
+                command(self._translate('Redefine Sketch Plane…'), 'redefine_sketch_plane')
             if feature is not None and feature.kind == DERIVE_SKETCH_KIND and feature.id in graph.results:
                 for label, op, icon in (('Update Derived Sketch from File…', 'update', 'derive_sketch'),
                                         ('Break Derived Sketch Link…', 'detach', 'break_link')):

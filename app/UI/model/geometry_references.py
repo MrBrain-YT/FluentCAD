@@ -100,7 +100,8 @@ def _descriptor(frame, item, kind):
     return result
 
 
-def make_reference(feature_id, shape, kind, index, body_names=None, *, body_frame=False, anchor=None):
+def make_reference(feature_id, shape, kind, index, body_names=None, *, body_frame=False, anchor=None,
+                   tolerance=0.05):
     if not isinstance(feature_id, str) or not feature_id:
         raise ValueError('A source feature ID is required.')
     candidates = _entities(shape, kind)
@@ -121,11 +122,12 @@ def make_reference(feature_id, shape, kind, index, body_names=None, *, body_fram
                     local_shape = body.located(cad.Location()) if body_frame else body
                     local_anchor = None if body_frame else anchor
                     reference = {'version': 3, 'feature_id': feature_id, 'kind': kind, 'body_id': name,
-                                 'local': make_reference(feature_id, local_shape, kind, matches[0], anchor=local_anchor),
+                                 'local': make_reference(feature_id, local_shape, kind, matches[0],
+                                                         anchor=local_anchor, tolerance=tolerance),
                                  'track_survivors': True}
                     if body_frame:
                         reference['body_frame'] = True
-                    if resolve_reference(reference, shape, feature_id, body_names=body_names) == index:
+                    if resolve_reference(reference, shape, feature_id, tolerance, body_names=body_names) == index:
                         return reference
     frame = _frame(shape)
     reference = {'version': 2, 'feature_id': feature_id, 'kind': kind,
@@ -133,7 +135,7 @@ def make_reference(feature_id, shape, kind, index, body_names=None, *, body_fram
     witness = _witness(frame, candidates[index], kind, anchor)
     if witness:
         reference['witnesses'] = witness
-    if resolve_reference(reference, shape, feature_id) != index:
+    if resolve_reference(reference, shape, feature_id, tolerance) != index:
         raise ValueError('Geometry cannot be referenced unambiguously.')
     return reference
 

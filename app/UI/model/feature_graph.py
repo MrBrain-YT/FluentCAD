@@ -1311,6 +1311,9 @@ class FeatureGraph:
                         blocked[feature.id] = 'The split trim sketch is suppressed or blocked.'
                         continue
                     result = split_remove_strip(source, feature.input_id, results[sketch_id], args)
+                elif feature.kind == 'trim_extrusion_native_round_slot':
+                    from UI.model.trim_extrusion_round_slot import trim_extrusion_round_slot
+                    result = trim_extrusion_round_slot(source, args)
                 elif feature.kind == 'trim_surface_with_solid':
                     from UI.model.solid_surface_trim import solid_trim_arguments, trim_surface_with_solid
                     tool_id, _ = solid_trim_arguments(args)
@@ -1444,6 +1447,28 @@ class FeatureGraph:
                         # the seam incompatible, but never publish stale geometry.
                         blocked[feature.id] = str(error)
                         continue
+                elif feature.kind == 'form_bridge_quilt_result':
+                    from UI.model.form_bridge_quilt import build_form_bridge_quilt
+
+                    prefix = features[:index]
+                    bridge_step = next((item for item in prefix if item.id == feature.input_id
+                                        and item.kind == 'form_bridge'), None)
+                    if args or bridge_step is None:
+                        raise ValueError('An open Form quilt requires only an earlier editable Form Bridge.')
+                    if any(item.kind == feature.kind and item.input_id == feature.input_id for item in prefix):
+                        raise ValueError('This Form Bridge already has an open quilt result.')
+                    try:
+                        result = build_form_bridge_quilt(bridge_step, prefix, results)
+                    except ValueError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'form_bridge_surface_result':
+                    from UI.model.form_bridge_output import build_form_bridge_output
+
+                    if not any(item.id == feature.input_id and item.kind == 'form_bridge'
+                               for item in features[:index]):
+                        raise ValueError('Choose an earlier editable Form Bridge for the surface result.')
+                    result = build_form_bridge_output(source, args)
                 elif feature.kind == 'form_plane_surface_result':
                     from UI.model.form_plane_output import build_form_plane_output
 

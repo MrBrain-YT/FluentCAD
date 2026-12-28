@@ -18,6 +18,7 @@ import build123d as cad
 import numpy as np
 from OCP.BRep import BRep_Tool
 
+from UI.model.extrusion_round_slot import RoundSlotOpening, native_round_slot
 from UI.model.parallel_sweep_native import BezierSpan, _span_controls, _spans, certify_monotone_projection
 from UI.model.bernstein_section_clipping import finite_extrusion_intervals, restrict_controls
 from UI.model.variable_ring_loft import bernstein_product
@@ -37,8 +38,11 @@ EXACT_NATIVE_CHART_EXTRUDED_SECTION = 'exact_native_chart_extruded_face_pair'
 EXACT_NATIVE_CHART_EXTRUDED_ARCHIVE = 569
 EXACT_REDUCED_EXTRUDED_SECTION = 'exact_station_reduced_extruded_face_pair'
 EXACT_REDUCED_EXTRUDED_SECTION_ARCHIVE = 571
+EXACT_ROUND_SLOT_EXTRUDED_SECTION = 'exact_round_slot_extruded_face_pair'
+EXACT_ROUND_SLOT_EXTRUDED_ARCHIVE = 816
 EXACT_STATION_EXTRUDED_MODES = (EXACT_EXTRUDED_FACE_SECTION, EXACT_COMPOSED_EXTRUDED_SECTION,
-                              EXACT_NATIVE_CHART_EXTRUDED_SECTION, EXACT_REDUCED_EXTRUDED_SECTION)
+                              EXACT_NATIVE_CHART_EXTRUDED_SECTION, EXACT_REDUCED_EXTRUDED_SECTION,
+                              EXACT_ROUND_SLOT_EXTRUDED_SECTION)
 _TOL = 1.e-7
 _MIN_STATION_RUN = 1.e-6
 _MAX_PIECES = 16
@@ -59,6 +63,10 @@ class SketchStationAdvanceError(ValueError):
 
 class SketchNativeChartRequired(ValueError):
     """The original native U parameter cannot be replaced by linear world station."""
+
+
+class SketchRoundSlotRequired(ValueError):
+    """New authoring can select the separate native round-slot recipe."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,6 +389,10 @@ def exact_affine_sketch_intersection(first, first_normal, second, second_normal,
             def clip_opening(u, v, opening):
                 if isinstance(opening,_ConcaveUVOpening):
                     concave.append(opening.inequalities(u,v,weights))
+                elif isinstance(opening,RoundSlotOpening):
+                    strip,disks = opening.inequalities(u,v,weights)
+                    windows.append(strip)
+                    ellipses.extend(disks)
                 elif hasattr(opening,'planes'):
                     windows.append(tuple((u-x*weights)*nu+(v-y*weights)*nv for x,y,nu,nv in opening.planes))
                 else:
@@ -543,13 +555,15 @@ def _native_chart_curve(support, edge):
 
 
 def exact_extruded_face_intersection(first, second, *, allow_composed=False, allow_native_chart=False,
-                                    allow_station_reduction=False):
-    """Section of two complete rectangular spline-extrusion faces.
+                                    allow_station_reduction=False, allow_round_slots=False,
+                                    recognize_round_slots=False):
+    """Section of two native spline-extrusion faces with rectangular outer trims.
 
     Each selected face must be regular and its actual trim must be the
     certified native U/V rectangle. The two selected lower edges define
     the exact finite generator curves. All surviving native segments are
-    trimmed against both axial ranges, including disconnected branches.
+    trimmed against both axial ranges and certified inner openings.
+    The separate round-slot opt-in leaves existing saved recipes unchanged.
     """
     from OCP.GeomAbs import GeomAbs_Line
     from UI.model.parametric_surface_extension import _support
@@ -559,6 +573,8 @@ def exact_extruded_face_intersection(first, second, *, allow_composed=False, all
         _oriented_uv_polygon, native_opening_wires,
     )
     from UI.model.surface_body import SurfaceBody
+
+    allow_native_chart = allow_native_chart or allow_round_slots
 
     def native(face, owner):
         if not isinstance(face,cad.Face) or face.geom_type != cad.GeomType.EXTRUSION or not face.is_valid:
@@ -591,6 +607,12 @@ def exact_extruded_face_intersection(first, second, *, allow_composed=False, all
                                      for value in (u0,u1)]
                         openings.append((owner,*endpoints,v0-low,v1-low))
                         continue
+                slot = native_round_slot(adaptors,padding) if allow_round_slots or recognize_round_slots else None
+                if slot is not None:
+                    if not allow_round_slots:
+                        raise SketchRoundSlotRequired('The selected opening requires the exact native round-slot section.')
+                    charts.append(slot)
+                    continue
                 ellipse = _native_closed_ellipse(adaptors[0],bounds,padding) if len(adaptors) == 1 else None
                 if ellipse is not None:
                     charts.append(ellipse)
@@ -614,6 +636,8 @@ def exact_extruded_face_intersection(first, second, *, allow_composed=False, all
     a,n1,l1,holes1,support1,charts1 = native(first,0)
     b,n2,l2,holes2,support2,charts2 = native(second,1)
     charts, native_openings, native_charts = [], [], [None, None]
+    if allow_round_slots and not any(isinstance(chart,RoundSlotOpening) for chart in (*charts1,*charts2)):
+        raise ValueError('The selected extrusions have no certified native UV round slot.')
     if allow_native_chart and not (charts1 or charts2):
         raise ValueError('The original native U section needs an oblique or conic opening.')
     if charts1 or charts2:

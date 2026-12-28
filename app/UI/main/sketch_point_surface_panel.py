@@ -14,6 +14,7 @@ from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.project_to_surface import (
     make_bezier_point_projection, make_conical_point_projection, make_cylindrical_point_projection, make_planar_datum_projection,
+    make_conical_opening_point_projection, make_conical_two_opening_point_projection, make_cylindrical_opening_point_projection,
     make_planar_point_projection, make_rectangular_bezier_point_projection,
     make_rational_bezier_point_projection, make_rectangular_rational_bezier_point_projection,
     make_rational_bspline_point_projection, make_rectangular_rational_bspline_point_projection,
@@ -23,13 +24,18 @@ from UI.model.project_to_surface import (
     make_spherical_polar_patch_point_projection, make_spherical_sector_point_projection,
     make_toroidal_point_projection,
     make_rational_bspline_ray_projection,make_rational_bezier_ray_projection,make_spherical_ray_projection,
-    make_axial_ray_projection,make_toroidal_ray_projection,
+    make_axial_ray_projection,make_conical_opening_ray_projection,make_conical_two_opening_ray_projection,
+    make_cylindrical_opening_ray_projection,
+    make_toroidal_ray_projection,
     same_surface_projection,
 )
 from UI.model.sketch_rational_ray_recipes import (
-    BEZIER_RAY_RECIPE,SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CONICAL_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
+    BEZIER_RAY_RECIPE,SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CYLINDRICAL_OPENING_RAY_RECIPE,
+    CONICAL_RAY_RECIPE,CONICAL_OPENING_RAY_RECIPE,CONICAL_TWO_OPENING_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
     RATIONAL_SURFACE_RAY_AXIS_MODES,RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE,
 )
+from UI.model.sketch_conical_opening_point import conical_opening_support, conical_two_opening_support
+from UI.model.sketch_cylindrical_opening_point import cylindrical_opening_support
 from UI.model.sketch_round_vertex_projection import CURVED_VERTEX_CLOSEST_MODES, curved_vertex_link_family
 from UI.model.sketch_bezier_point_projection import bezier_point_domain, rectangular_bezier_point_domain
 from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS
@@ -42,7 +48,9 @@ from UI.model.sketch_rational_bezier_point_projection import (
     rational_bezier_point_domain, rectangular_rational_bezier_point_domain,
 )
 from UI.model.sketch_round_point_recipe import (
-    BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CYLINDRICAL_POINT_RECIPE, RECTANGULAR_BEZIER_POINT_RECIPE,
+    BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CONICAL_OPENING_POINT_RECIPE, CONICAL_TWO_OPENING_POINT_RECIPE,
+    CYLINDRICAL_POINT_RECIPE, CYLINDRICAL_OPENING_POINT_RECIPE,
+    RECTANGULAR_BEZIER_POINT_RECIPE,
     ROUND_POINT_RECIPE_BY_MODE, ROUND_POINT_RECIPES, RATIONAL_BEZIER_POINT_RECIPE, RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE,
     RATIONAL_BSPLINE_POINT_RECIPE, RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
     DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
@@ -90,9 +98,24 @@ _ROUND_FACE_OPTIONS = {
     CYLINDRICAL_POINT_RECIPE: _RoundFaceOptions(cylindrical_rectangle, make_cylindrical_point_projection, 'Cylindrical side {number}',
                  'Cylindrical point projection requires Closest Point. Vector modes need a planar face.',
                  'Closest point on cylinder: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    CYLINDRICAL_OPENING_POINT_RECIPE: _RoundFaceOptions(
+        cylindrical_opening_support, make_cylindrical_opening_point_projection,
+        'Cylindrical side with rectangular opening {number}',
+        'Choose Closest Point or a supported ray direction for this cylindrical side.',
+        'Closest point on cylinder with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
     CONICAL_POINT_RECIPE: _RoundFaceOptions(conical_sector, make_conical_point_projection, 'Conical side {number}',
              'Conical point projection requires Closest Point. Vector modes need a planar face.',
              'Closest point on cone: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    CONICAL_OPENING_POINT_RECIPE: _RoundFaceOptions(
+        conical_opening_support, make_conical_opening_point_projection,
+        'Conical side with rectangular opening {number}',
+        'Choose Closest Point or a supported ray direction for this conical side.',
+        'Closest point on cone with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    CONICAL_TWO_OPENING_POINT_RECIPE: _RoundFaceOptions(
+        conical_two_opening_support, make_conical_two_opening_point_projection,
+        'Conical side with two rectangular openings {number}',
+        'Choose Closest Point or a supported ray direction for this conical side.',
+        'Closest point on cone with two openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
     SPHERICAL_POINT_RECIPE: _RoundFaceOptions(spherical_point_domain, make_spherical_point_projection, 'Spherical face {number}',
                'Spherical point projection requires Closest Point. Vector modes need a planar face.',
                'Closest point on sphere: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
@@ -161,6 +184,19 @@ _ROUND_FACE_OPTIONS = {
         'Closest point on trimmed weighted B-spline face with openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
 }
 _ROUND_FACE_KINDS = tuple(dict.fromkeys(recipe.face_kind.name for recipe in _ROUND_FACE_OPTIONS))
+
+
+# Keep the mode, its topology witness and the authoring path in the same row
+# so the review and the lost-support picker cannot disagree on opening counts.
+_OPENED_AXIAL_RAYS = {
+    CYLINDRICAL_OPENING_RAY_RECIPE: (cylindrical_opening_support, make_cylindrical_opening_ray_projection,
+                                    'Directed point on cylinder with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    CONICAL_OPENING_RAY_RECIPE: (conical_opening_support, make_conical_opening_ray_projection,
+                                 'Directed point on cone with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    CONICAL_TWO_OPENING_RAY_RECIPE: (conical_two_opening_support, make_conical_two_opening_ray_projection,
+                                     'Directed point on cone with two openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+}
+_OPENED_AXIAL_AUTHOR = {validate: make for validate, make, _ in _OPENED_AXIAL_RAYS.values()}
 
 
 def point_sources(graph, receiver, modes=PLANAR_POINT_MODES):
@@ -347,7 +383,12 @@ class PointSurfaceSession:
             return validate is (rectangular_rational_bezier_point_domain if trimmed else rational_bezier_point_domain)
         if recipe.family=='spherical':
             return validate is (spherical_sector_point_domain if trimmed else spherical_point_domain)
+        if recipe in _OPENED_AXIAL_RAYS:
+            opening, _, _ = _OPENED_AXIAL_RAYS[recipe]
+            return validate is opening and trimmed != opening(face)[3]
         if recipe.family in ('cylindrical','conical'):
+            if validate is not (conical_sector if recipe.family == 'conical' else cylindrical_rectangle):
+                return False
             domain = validate(face)
             return trimmed != domain[4 if recipe.family=='conical' else 2]
         return validate is toroidal_point_region
@@ -676,6 +717,10 @@ class PointSurfaceSession:
                 return make_toroidal_ray_projection(
                     source,result,target,*support,vector=direction.input_for(graph),
                     point_name=point_name,link_id=identifier)
+            if mode in ('vector','axis','guide') and (make_opening_ray := _OPENED_AXIAL_AUTHOR.get(options.validate)):
+                return make_opening_ray(source,result,target,*support,vector=direction.input_for(graph),
+                                        sector=not options.validate(faces[index])[3],
+                                        point_name=point_name,link_id=identifier)
             if mode in ('vector','axis','guide') and options.validate in (cylindrical_rectangle,conical_sector):
                 conical = options.validate is conical_sector
                 domain = options.validate(faces[index])
@@ -739,6 +784,8 @@ class PointSurfaceSession:
                 panel.apply_button.setEnabled(True)
                 if self.last_point is not None:
                     template = 'Replacement point: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                elif (opening := _OPENED_AXIAL_RAYS.get(RAY_RECIPE_BY_MODE.get(link['direction_mode']))) is not None:
+                    template = opening[2]
                 elif link['direction_mode'] in RATIONAL_SURFACE_RAY_AXIS_MODES:
                     if link['direction_mode'] in TOROIDAL_RAY_RECIPE.modes:
                         template = 'Point along construction direction on torus: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
