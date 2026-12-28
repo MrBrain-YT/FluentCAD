@@ -117,7 +117,8 @@ class TrackedGenericSphericalArcsTest(TestCase):
                                   source_id=sphere.id, target_id=replacement_plate.id, repair_id=old['id'],
                                   original_mode=TRACKED_GENERIC_SPHERICAL_ARCS, locked_section_source=None,
                                   original_sphere_pair=None, original_round_slot_topology=None,
-                                  original_plate_section=None,
+                                  original_plate_section=None, original_cone_window_section=None,
+                                  original_bounded_spline=False,
                                   original_round_recipe=(old['section_topology'], old['section_roles'], None))
         replacement, proof = SketchSurfaceProjectionSession._build_link(
             session, selection(graph, replacement_plate, planar=True)[3], graph,

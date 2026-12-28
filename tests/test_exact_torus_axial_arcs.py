@@ -179,7 +179,8 @@ class ExactTorusAxialArcsTest(TestCase):
                 source_id=source.id, target_id=target.id, repair_id=archived['id'],
                 original_mode=TORUS_AXIAL_ARCS_SECTION, locked_section_source=None,
                 original_sphere_pair=None, original_round_slot_topology=None,
-                original_plate_section=None,
+                original_plate_section=None, original_cone_window_section=None,
+                original_bounded_spline=False,
                 original_round_recipe=(archived['section_topology'], archived['section_roles'], None))
         restored, _ = SketchSurfaceProjectionSession._build_link(
             controller(graph, first, second), selection(graph, second, planar=True)[3],

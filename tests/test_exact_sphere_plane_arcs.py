@@ -188,7 +188,8 @@ class ExactSpherePlaneArcsTest(TestCase):
                                       source_id=one.id, target_id=two.id, repair_id=saved['id'],
                                       original_mode=SPHERE_PLANE_ARCS_SECTION, locked_section_source=None,
                                       original_sphere_pair=None, original_round_slot_topology=None,
-                                      original_plate_section=None,
+                                      original_plate_section=None, original_cone_window_section=None,
+                                      original_bounded_spline=False,
                                       original_round_recipe=(saved['section_topology'], saved['section_roles'], None))
             return SketchSurfaceProjectionSession._build_link(
                 session, selection(graph, two, planar=True)[3], graph, SPHERE_PLANE_ARCS_SECTION, None)
