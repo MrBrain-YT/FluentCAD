@@ -15,13 +15,15 @@ class SharedStepImportTest(TestCase):
     def setUp(self):
         root=TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.root=Path(root.name)
+        self.root=Path(root.name).resolve(strict=True)
         self.shared=self.root/'shared'
         self.shared.mkdir()
         self.folder=SharedProjectFolder.from_path(self.shared)
         self.source=self.root/'Корпус.STP'
         bodies=[cad.Box(2,3,4),cad.Box(1,2,3).moved(cad.Location((10,0,0)))]
-        self.assertTrue(cad.export_step(cad.Compound(bodies),self.source))
+        generated=self.root/'fixture.step'
+        self.assertTrue(cad.export_step(cad.Compound(bodies),generated))
+        generated.rename(self.source)
 
     def test_exact_new_native_project_keeps_source_and_neighbor_bytes(self):
         source_data=self.source.read_bytes()
@@ -49,6 +51,7 @@ class SharedStepImportTest(TestCase):
         review=review_shared_step(self.source,self.folder)
         fresh=self.source.with_name('fresh.step')
         self.assertTrue(cad.export_step(cad.Box(5,4,3),fresh))
+        replacement=fresh.read_bytes()
 
         def race(*args,**kwargs):
             save_snapshot(*args,**kwargs)
@@ -58,7 +61,7 @@ class SharedStepImportTest(TestCase):
             with self.assertRaises((OSError,ValueError)):
                 publish_shared_step(review,'Не публиковать.fcad')
         self.assertEqual(tuple(self.shared.iterdir()),())
-        self.assertAlmostEqual(cad.import_step(self.source).solids()[0].volume,60.)
+        self.assertEqual(self.source.read_bytes(),replacement)
 
     def test_cancel_and_bad_geometry_leave_shared_workspace_clean(self):
         review=review_shared_step(self.source,self.folder)
