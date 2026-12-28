@@ -47,15 +47,19 @@ class _PlateSide:
 
 
 def _plate_sides(plate, frame, cylinder, height):
-    _, boundary, vertices = convex_planar_boundary(SurfaceBody(plate))
-    centroid = sum(vertices, cad.Vector()) / len(vertices)
-    actual_edges = tuple(plate.edges())
     position = cylinder.Position()
     loc, x, y, z = (cad.Vector(item.Coord()) for item in
                     (position.Location(), position.XDirection(), position.YDirection(), position.Direction()))
     center = loc + z * height.center
     cosine = x*cylinder.Radius() + z*height.cosine
     sine = y*cylinder.Radius() + z*height.sine
+    return _elliptic_plate_sides(plate,frame,center,cosine,sine)
+
+
+def _elliptic_plate_sides(plate, frame, center, cosine, sine):
+    _, boundary, vertices = convex_planar_boundary(SurfaceBody(plate))
+    centroid = sum(vertices, cad.Vector()) / len(vertices)
+    actual_edges = tuple(plate.edges())
     for edge, anchor in zip(boundary, vertices, strict=True):
         candidates = tuple(actual for actual in actual_edges if edge.is_same(actual))
         if len(candidates) != 1:
@@ -67,6 +71,11 @@ def _plate_sides(plate, frame, cylinder, height):
 
 
 def _trim_outer_arc(sides, native, height, lo, hi, *, start, tolerance, eps_u):
+    return _trim_outer_ellipse(sides,lambda u:cad.Vector(native.Value(u,height.at(u)).Coord()),
+                               lo,hi,start=start,tolerance=tolerance,eps_u=eps_u)
+
+
+def _trim_outer_ellipse(sides, point_at, lo, hi, *, start, tolerance, eps_u):
     outside, inside = (lo,hi) if start else (hi,lo)
     candidates = []
     for side in sides:
@@ -83,7 +92,7 @@ def _trim_outer_arc(sides, native, height, lo, hi, *, start, tolerance, eps_u):
     if len(candidates) != 1:
         raise ValueError('The trimmed end must cross only one straight edge of the cutting plate.')
     side, u = candidates[0]
-    point = cad.Vector(native.Value(u,height.at(u)).Coord())
+    point = point_at(u)
     vertex = cad.Vertex(*point)
     if side.edge.distance_to(vertex) > tolerance:
         raise ValueError('Could not verify the cut on the actual finite plate edge.')

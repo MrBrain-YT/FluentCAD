@@ -8,7 +8,9 @@ from UI.model.project_to_surface import (
 )
 from UI.model.sketch_lost_projections import lost_vertex_projection_repair
 from UI.model.sketch_round_vertex_projection import (
-    ROUND_VERTEX_FAMILIES, ROUND_VERTEX_FAMILY, round_vertex_family, round_vertex_family_for_face,
+    ROUND_VERTEX_FAMILIES, ROUND_VERTEX_FAMILY, CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST,
+    OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST,
+    round_vertex_family, round_vertex_family_for_face,
 )
 from UI.model.sketch_projection_support import projection_support_faces
 from UI.model.sketch_planar_vertex_projection import (
@@ -66,7 +68,9 @@ class VertexSurfaceSession(PointSurfaceSession):
             if self.original_round_family is not None:
                 recipe = round_vertex_family(self.original_round_family).recipe
                 return point_projection_supports(graph, receiver, kinds=(recipe.face_kind.name,),
-                                                 round_recipe=recipe, torus_region=self.original_torus_region)
+                                                 round_recipe=recipe, torus_region=self.original_torus_region,
+                                                 trimmed_spline_openings=self.original_trimmed_spline_openings,
+                                                 chamfered_spline_trim=self.original_chamfered_spline_trim)
             if self.repair_id is None:
                 recipes = frozenset(family.recipe for family in ROUND_VERTEX_FAMILIES.values())
                 kinds = ('PLANE', *dict.fromkeys(recipe.face_kind.name for recipe in recipes))
@@ -165,7 +169,11 @@ class VertexSurfaceSession(PointSurfaceSession):
             family = self.original_round_family
             if family is None:
                 raise ValueError('Relink must keep the original planar point boundary type.')
-            round_vertex_family(family).validate_face(face, self.original_torus_region)
+            reviewed = round_vertex_family(family)
+            expected = (self.original_chamfered_spline_trim
+                        if reviewed.mode in (CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST,OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST)
+                        else self.original_torus_region)
+            reviewed.validate_face(face, expected)
         else:
             family = round_vertex_family_for_face(face)
             if family is None:

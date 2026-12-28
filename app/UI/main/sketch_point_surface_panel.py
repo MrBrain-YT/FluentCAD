@@ -20,6 +20,10 @@ from UI.model.project_to_surface import (
     make_rational_bspline_point_projection, make_rectangular_rational_bspline_point_projection,
     make_opened_rational_bspline_point_projection, make_double_opened_rational_bspline_point_projection,
     make_multi_opened_rational_bspline_point_projection, make_opened_rectangular_rational_bspline_point_projection,
+    make_multi_opened_rectangular_rational_bspline_point_projection,
+    make_chamfered_rational_bspline_point_projection, make_chamfered_rational_bspline_ray_projection,
+    make_opened_chamfered_bspline_point_projection, make_opened_chamfered_bspline_ray_projection,
+    make_multi_opened_rectangular_rational_bspline_ray_projection,
     make_spherical_patch_point_projection, make_spherical_point_projection,
     make_spherical_polar_patch_point_projection, make_spherical_sector_point_projection,
     make_toroidal_point_projection,
@@ -30,7 +34,8 @@ from UI.model.project_to_surface import (
     same_surface_projection,
 )
 from UI.model.sketch_rational_ray_recipes import (
-    BEZIER_RAY_RECIPE,SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CYLINDRICAL_OPENING_RAY_RECIPE,
+    CHAMFERED_BSPLINE_RAY_RECIPE, OPENED_CHAMFERED_BSPLINE_RAY_RECIPE, BEZIER_RAY_RECIPE,SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CYLINDRICAL_OPENING_RAY_RECIPE,
+    MULTI_RECTANGULAR_BSPLINE_RAY_RECIPE,
     CONICAL_RAY_RECIPE,CONICAL_OPENING_RAY_RECIPE,CONICAL_TWO_OPENING_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
     RATIONAL_SURFACE_RAY_AXIS_MODES,RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE,
 )
@@ -42,19 +47,25 @@ from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS
 from UI.model.sketch_rational_bspline_point_projection import (
     rational_bspline_point_domain, rectangular_rational_bspline_point_domain, opened_rational_bspline_point_domain,
     double_opened_rational_bspline_point_domain, multi_opened_rational_bspline_point_domain,
-    opened_rectangular_rational_bspline_point_domain,
+    opened_rectangular_rational_bspline_point_domain, multi_opened_rectangular_rational_bspline_point_domain,
+    MULTI_RECTANGULAR_BSPLINE_OPENINGS,
 )
 from UI.model.sketch_rational_bezier_point_projection import (
     rational_bezier_point_domain, rectangular_rational_bezier_point_domain,
 )
+from UI.model.sketch_chamfered_bspline_point_projection import (
+    CHAMFERED_BSPLINE_POINT_TRIM, chamfered_rational_bspline_point_trim,
+    OPENED_CHAMFERED_BSPLINE_TRIM, opened_chamfered_bspline_trim,
+)
 from UI.model.sketch_round_point_recipe import (
+    CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_CHAMFERED_BSPLINE_POINT_RECIPE,
     BEZIER_POINT_RECIPE, CONICAL_POINT_RECIPE, CONICAL_OPENING_POINT_RECIPE, CONICAL_TWO_OPENING_POINT_RECIPE,
     CYLINDRICAL_POINT_RECIPE, CYLINDRICAL_OPENING_POINT_RECIPE,
     RECTANGULAR_BEZIER_POINT_RECIPE,
     ROUND_POINT_RECIPE_BY_MODE, ROUND_POINT_RECIPES, RATIONAL_BEZIER_POINT_RECIPE, RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE,
     RATIONAL_BSPLINE_POINT_RECIPE, RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
     DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
-    OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
+    OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
     SPHERICAL_PATCH_POINT_RECIPE, SPHERICAL_POINT_RECIPE, SPHERICAL_POLAR_PATCH_POINT_RECIPE,
     SPHERICAL_SECTOR_POINT_RECIPE, TOROIDAL_POINT_RECIPE,
 )
@@ -182,6 +193,22 @@ _ROUND_FACE_OPTIONS = {
         'Trimmed weighted B-spline face with openings {number}',
         'Weighted B-spline point projection requires Closest Point. Vector modes need a planar face.',
         'Closest point on trimmed weighted B-spline face with openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        multi_opened_rectangular_rational_bspline_point_domain,
+        make_multi_opened_rectangular_rational_bspline_point_projection,
+        'Trimmed weighted B-spline face with four openings {number}',
+        'Choose Closest Point, Along Vector, or a construction direction for this trimmed B-spline face.',
+        'Closest point on trimmed weighted B-spline with multiple openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        chamfered_rational_bspline_point_trim, make_chamfered_rational_bspline_point_projection,
+        'Chamfered weighted B-spline face {number}',
+        'Choose Closest Point or a forward direction for the chamfered B-spline face.',
+        'Closest point on chamfered B-spline face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
+    OPENED_CHAMFERED_BSPLINE_POINT_RECIPE: _RoundFaceOptions(
+        opened_chamfered_bspline_trim, make_opened_chamfered_bspline_point_projection,
+        'Chamfered weighted B-spline face with opening {number}',
+        'Choose Closest Point or a forward direction for the chamfered B-spline face.',
+        'Closest point on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'),
 }
 _ROUND_FACE_KINDS = tuple(dict.fromkeys(recipe.face_kind.name for recipe in _ROUND_FACE_OPTIONS))
 
@@ -222,7 +249,8 @@ def point_sources(graph, receiver, modes=PLANAR_POINT_MODES):
     return sources
 
 
-def _round_face_options(face, required_recipe=None, torus_region=None, allowed_recipes=None):
+def _round_face_options(face, required_recipe=None, torus_region=None, allowed_recipes=None, *,
+                        trimmed_spline_openings=None, chamfered_spline_trim=None):
     for recipe, options in _ROUND_FACE_OPTIONS.items():
         if (recipe.face_kind != face.geom_type or (required_recipe is not None and recipe != required_recipe)
                 or (allowed_recipes is not None and recipe not in allowed_recipes)):
@@ -231,21 +259,32 @@ def _round_face_options(face, required_recipe=None, torus_region=None, allowed_r
             domain = options.validate(face)
             if torus_region is not None and (recipe is not TOROIDAL_POINT_RECIPE or torus_region != domain):
                 continue
+            if (trimmed_spline_openings is not None
+                    and (recipe is not MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE
+                         or len(domain[2]) != trimmed_spline_openings)):
+                continue
+            if (chamfered_spline_trim is not None
+                    and (recipe not in (CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE,OPENED_CHAMFERED_BSPLINE_POINT_RECIPE)
+                         or domain != chamfered_spline_trim)):
+                continue
         except (ValueError, RuntimeError):
             continue
         return options
     return None
 
 
-def _supported_point_face(face, kinds, round_recipe, torus_region, allowed_recipes):
+def _supported_point_face(face, kinds, round_recipe, torus_region, allowed_recipes, trimmed_spline_openings,
+                          chamfered_spline_trim):
     kind = face.geom_type.name
     return kind in kinds and (
-        kind == 'PLANE' or _round_face_options(face, round_recipe, torus_region, allowed_recipes) is not None)
+        kind == 'PLANE' or _round_face_options(face,round_recipe,torus_region,allowed_recipes,
+                                              trimmed_spline_openings=trimmed_spline_openings,
+                                              chamfered_spline_trim=chamfered_spline_trim) is not None)
 
 
 def point_projection_supports(graph, receiver, *, kinds=('PLANE', *_ROUND_FACE_KINDS),
                               match_planar_region=False, planar_region=None, elliptic_region=None,
-                              round_recipe=None, torus_region=None, allowed_recipes=None):
+                              round_recipe=None, torus_region=None, allowed_recipes=None, trimmed_spline_openings=None, chamfered_spline_trim=None):
     targets = {}
     if graph is None:
         return targets
@@ -254,7 +293,8 @@ def point_projection_supports(graph, receiver, *, kinds=('PLANE', *_ROUND_FACE_K
             break
         result = graph.results.get(feature.id)
         faces = tuple(i for i, face in enumerate(projection_support_faces(result))
-                      if _supported_point_face(face, kinds, round_recipe, torus_region, allowed_recipes) and (
+                      if _supported_point_face(face,kinds,round_recipe,torus_region,allowed_recipes,
+                                               trimmed_spline_openings,chamfered_spline_trim) and (
                           not match_planar_region or face.geom_type.name != 'PLANE'
                           or (planar_round_point_kind(face) == planar_region
                               and planar_elliptic_point_region(face) == elliptic_region)))
@@ -293,6 +333,8 @@ class PointSurfaceSession:
             raise ValueError('The selected point projection is no longer available to relink.')
         self.original_mode = self.original_planar_region = self.original_elliptic_region = None
         self.original_torus_region = None
+        self.original_trimmed_spline_openings = None
+        self.original_chamfered_spline_trim = None
         self.original_native_closest = None
         self.original_ray = None
         if repair_id is not None:
@@ -303,6 +345,9 @@ class PointSurfaceSession:
             self.original_elliptic_region = original.get(PLANAR_ELLIPTIC_POINT_REGION)
             self.original_native_closest = original.get(PLANAR_NATIVE_CLOSEST_REGION)
             self.original_torus_region = original.get(TOROIDAL_POINT_REGION)
+            self.original_trimmed_spline_openings = original.get(MULTI_RECTANGULAR_BSPLINE_OPENINGS)
+            self.original_chamfered_spline_trim = original.get(
+                OPENED_CHAMFERED_BSPLINE_TRIM,original.get(CHAMFERED_BSPLINE_POINT_TRIM))
             if is_reviewed_point_ray(original):
                 self.original_ray = original
                 self.source_locked = True
@@ -353,7 +398,9 @@ class PointSurfaceSession:
             recipe = RAY_RECIPE_BY_MODE[self.original_mode]
             kind = {'bspline':'BSPLINE','bezier':'BEZIER','spherical':'SPHERE','cylindrical':'CYLINDER',
                     'conical':'CONE','toroidal':'TORUS'}[recipe.family]
-            targets = point_projection_supports(graph,receiver,kinds=(kind,),torus_region=self.original_torus_region)
+            targets = point_projection_supports(
+                graph,receiver,kinds=(kind,),torus_region=self.original_torus_region,
+                chamfered_spline_trim=self.original_chamfered_spline_trim)
             result = {}
             for identifier,(name,indices) in targets.items():
                 faces = projection_support_faces(graph.results.get(identifier))
@@ -364,7 +411,9 @@ class PointSurfaceSession:
         recipe = ROUND_POINT_RECIPE_BY_MODE.get(self.original_mode)
         if recipe is not None:
             return point_projection_supports(graph, receiver, kinds=(recipe.face_kind.name,), round_recipe=recipe,
-                                             torus_region=self.original_torus_region)
+                                             torus_region=self.original_torus_region,
+                                             trimmed_spline_openings=self.original_trimmed_spline_openings,
+                                             chamfered_spline_trim=self.original_chamfered_spline_trim)
         if self.original_native_closest is not None:
             return self._native_trim_targets(graph, receiver, self.original_native_closest)
         return planar_supports(graph, receiver, match_planar_region=True, planar_region=self.original_planar_region,
@@ -377,8 +426,21 @@ class PointSurfaceSession:
         validate = options.validate
         trimmed = recipe.is_trimmed(self.original_mode)
         if recipe.family=='bspline':
+            if recipe is CHAMFERED_BSPLINE_RAY_RECIPE:
+                return (validate is chamfered_rational_bspline_point_trim
+                        and options.validate(face) == self.original_chamfered_spline_trim)
+            if recipe is OPENED_CHAMFERED_BSPLINE_RAY_RECIPE:
+                return (validate is opened_chamfered_bspline_trim
+                        and options.validate(face) == self.original_chamfered_spline_trim)
+            if validate in (chamfered_rational_bspline_point_trim,opened_chamfered_bspline_trim):
+                return False
+            count = self.original_ray[RATIONAL_BSPLINE_RAY_OPENINGS]
+            if recipe is MULTI_RECTANGULAR_BSPLINE_RAY_RECIPE:
+                return validate is multi_opened_rectangular_rational_bspline_point_domain and len(face.inner_wires()) == count
+            if validate is multi_opened_rectangular_rational_bspline_point_domain:
+                return False
             proper = validate in (rectangular_rational_bspline_point_domain,opened_rectangular_rational_bspline_point_domain)
-            return (proper==trimmed and len(face.inner_wires())==self.original_ray[RATIONAL_BSPLINE_RAY_OPENINGS])
+            return proper == trimmed and len(face.inner_wires()) == count
         if recipe.family=='bezier':
             return validate is (rectangular_rational_bezier_point_domain if trimmed else rational_bezier_point_domain)
         if recipe.family=='spherical':
@@ -396,9 +458,13 @@ class PointSurfaceSession:
     def label_face(self, target, index):
         face = projection_support_faces(self.graph.results.get(target))[index]
         options = _round_face_options(face, ROUND_POINT_RECIPE_BY_MODE.get(self.original_mode),
-                                      self.original_torus_region)
+                                      self.original_torus_region,
+                                      trimmed_spline_openings=self.original_trimmed_spline_openings,
+                                             chamfered_spline_trim=self.original_chamfered_spline_trim)
         if options is not None:
             label = options.face_label
+            if options.validate is multi_opened_rectangular_rational_bspline_point_domain and len(face.inner_wires()) == 3:
+                label = 'Trimmed weighted B-spline face with three openings {number}'
         elif (region := planar_elliptic_point_region(face)) is not None:
             label = ('Elliptical face with openings {number}' if sum(region.values())
                      else 'Elliptical planar face {number}')
@@ -704,7 +770,15 @@ class PointSurfaceSession:
         original_recipe = ROUND_POINT_RECIPE_BY_MODE.get(self.original_mode)
         if self.original_mode is not None and kind != (original_recipe.face_kind.name if original_recipe else 'PLANE'):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
-        options = _round_face_options(faces[index], original_recipe, self.original_torus_region)
+        options = _round_face_options(faces[index],original_recipe,self.original_torus_region,
+                                      trimmed_spline_openings=self.original_trimmed_spline_openings,
+                                             chamfered_spline_trim=self.original_chamfered_spline_trim)
+        if options is None and self.original_chamfered_spline_trim is not None:
+            if original_recipe is OPENED_CHAMFERED_BSPLINE_POINT_RECIPE:
+                raise ValueError('Keep the original outer chamfer and rectangular opening of the weighted B-spline face.')
+            raise ValueError('Relink must retain the original outer chamfer of the weighted B-spline face.')
+        if options is None and self.original_trimmed_spline_openings is not None:
+            raise ValueError('Keep the original opening count of the trimmed weighted B-spline face.')
         if kind != 'PLANE' and options is None:
             raise ValueError('The selected face does not match the reviewed round point projection.')
         if options is not None:
@@ -713,6 +787,18 @@ class PointSurfaceSession:
             point_name = None if name == DATUM_PICK_ITEM else name
             direction = self.panel.direction if self.panel is not None else None
             mode = direction.mode.currentData() if direction is not None else 'closest'
+            if mode in ('vector','axis','guide') and options.validate is opened_chamfered_bspline_trim:
+                return make_opened_chamfered_bspline_ray_projection(
+                    source,result,target,*support,vector=direction.input_for(graph),
+                    point_name=point_name,link_id=identifier)
+            if mode in ('vector','axis','guide') and options.validate is chamfered_rational_bspline_point_trim:
+                return make_chamfered_rational_bspline_ray_projection(
+                    source,result,target,*support,vector=direction.input_for(graph),
+                    point_name=point_name,link_id=identifier)
+            if mode in ('vector','axis','guide') and options.validate is multi_opened_rectangular_rational_bspline_point_domain:
+                return make_multi_opened_rectangular_rational_bspline_ray_projection(
+                    source,result,target,*support,vector=direction.input_for(graph),
+                    point_name=point_name,link_id=identifier)
             if mode in ('vector','axis','guide') and options.validate is toroidal_point_region:
                 return make_toroidal_ray_projection(
                     source,result,target,*support,vector=direction.input_for(graph),
@@ -784,6 +870,18 @@ class PointSurfaceSession:
                 panel.apply_button.setEnabled(True)
                 if self.last_point is not None:
                     template = 'Replacement point: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                elif link['direction_mode'] in OPENED_CHAMFERED_BSPLINE_RAY_RECIPE.modes:
+                    template = ('Point along construction direction on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                                if OPENED_CHAMFERED_BSPLINE_RAY_RECIPE.is_axis(link['direction_mode']) else
+                                'Directed point on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.')
+                elif link['direction_mode'] in CHAMFERED_BSPLINE_RAY_RECIPE.modes:
+                    template = ('Point along construction direction on chamfered B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                                if CHAMFERED_BSPLINE_RAY_RECIPE.is_axis(link['direction_mode']) else
+                                'Directed point on chamfered B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.')
+                elif link['direction_mode'] in MULTI_RECTANGULAR_BSPLINE_RAY_RECIPE.modes:
+                    template = ('Point along construction direction on trimmed B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
+                                if MULTI_RECTANGULAR_BSPLINE_RAY_RECIPE.is_axis(link['direction_mode']) else
+                                'Point along vector on trimmed B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.')
                 elif (opening := _OPENED_AXIAL_RAYS.get(RAY_RECIPE_BY_MODE.get(link['direction_mode']))) is not None:
                     template = opening[2]
                 elif link['direction_mode'] in RATIONAL_SURFACE_RAY_AXIS_MODES:

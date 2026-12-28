@@ -61,6 +61,15 @@ class OperationPanel(QtWidgets.QFrame):
         super().hideEvent(event)
         self.visibility_changed.emit()
 
+    def _active_width_preference(self):
+        layout = self.content.layout()
+        if layout is not None:
+            for index in range(layout.count() - 1, -1, -1):
+                widget = layout.itemAt(index).widget()
+                if widget is not None and not widget.isHidden():
+                    return getattr(widget, 'operation_panel_preferred_width', None)
+        return None
+
     def reposition(self):
         if not self.title or not self.content or not self.scroll:
             return
@@ -72,9 +81,20 @@ class OperationPanel(QtWidgets.QFrame):
         chrome = header + footer_height + margins.top() + margins.bottom()
         desired = chrome + content_height + (22 if expanded else 0)
         row_height = max(24, self.content.fontMetrics().height() + 8)
+        content_minimum = self.content.minimumSizeHint().width()
+        width_preference = self._active_width_preference()
+        if width_preference is None:
+            width = self.preferred_width
+            scrollbar = QtCore.Qt.ScrollBarAlwaysOff
+        else:
+            width = max(width_preference, content_minimum + margins.left() + margins.right()
+                        + self.scroll.verticalScrollBar().sizeHint().width())
+            scrollbar = QtCore.Qt.ScrollBarAsNeeded
+        if self.scroll.horizontalScrollBarPolicy() != scrollbar:
+            self.scroll.setHorizontalScrollBarPolicy(scrollbar)
         geometry = viewport_panel_geometry(
-            self.parentWidget(), self.navigation_size(), self.preferred_width, desired,
-            max(240, self.content.minimumSizeHint().width()), chrome, min(desired, chrome + 3 * row_height))
+            self.parentWidget(), self.navigation_size(), width, desired,
+            max(240, content_minimum), chrome, min(desired, chrome + 3 * row_height))
         if self.geometry() != geometry:
             self.setGeometry(geometry)
         self.raise_()

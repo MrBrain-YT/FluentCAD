@@ -30,7 +30,12 @@ from UI.model.sketch_round_vertex_projection import (
 from UI.model.sketch_planar_elliptic_point import PLANAR_ELLIPTIC_POINT_REGION
 from UI.model.sketch_planar_native_ray import PLANAR_NATIVE_RAY_REGION, native_planar_ray_support_matches
 from UI.model.sketch_planar_native_closest import PLANAR_NATIVE_CLOSEST_REGION
+from UI.model.sketch_chamfered_bspline_point_projection import (
+    CHAMFERED_BSPLINE_POINT_TRIM, chamfered_rational_bspline_point_trim,
+    OPENED_CHAMFERED_BSPLINE_TRIM, opened_chamfered_bspline_trim,
+)
 from UI.model.sketch_toroidal_point_projection import TOROIDAL_POINT_REGION
+from UI.model.sketch_rational_bspline_point_projection import MULTI_RECTANGULAR_BSPLINE_OPENINGS
 from UI.model.sketch_planar_round_point import PLANAR_ROUND_POINT_REGION
 from UI.model.sketch_face_relink import reviewed_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
@@ -126,6 +131,16 @@ def _lost_ray_support(graph,link):
         return True
     if PLANAR_NATIVE_RAY_REGION in link:
         return not native_planar_ray_support_matches(face, link[PLANAR_NATIVE_RAY_REGION])
+    if CHAMFERED_BSPLINE_POINT_TRIM in link:
+        try:
+            return chamfered_rational_bspline_point_trim(face) != link[CHAMFERED_BSPLINE_POINT_TRIM]
+        except (ValueError,RuntimeError):
+            return True
+    if OPENED_CHAMFERED_BSPLINE_TRIM in link:
+        try:
+            return opened_chamfered_bspline_trim(face) != link[OPENED_CHAMFERED_BSPLINE_TRIM]
+        except (ValueError,RuntimeError):
+            return True
     mode = link.get('direction_mode')
     for recipe, validate in ((CYLINDRICAL_OPENING_RAY_RECIPE, cylindrical_opening_support),
                              (CONICAL_OPENING_RAY_RECIPE, conical_opening_support),
@@ -389,12 +404,31 @@ def _review_replacement(row, original, replacement, geometry, sketch):
             raise ValueError('Relink must keep the original planar point boundary type.')
         if replacement.get(ROUND_VERTEX_FAMILY) != original.get(ROUND_VERTEX_FAMILY):
             raise ValueError('Relink must keep the original round vertex face family.')
+        if replacement.get(MULTI_RECTANGULAR_BSPLINE_OPENINGS) != original.get(MULTI_RECTANGULAR_BSPLINE_OPENINGS):
+            raise ValueError('Keep the original opening count of the trimmed weighted B-spline face.')
+        if replacement.get(CHAMFERED_BSPLINE_POINT_TRIM) != original.get(CHAMFERED_BSPLINE_POINT_TRIM):
+            raise ValueError('Relink must retain the original outer chamfer of the weighted B-spline face.')
+        if replacement.get(OPENED_CHAMFERED_BSPLINE_TRIM) != original.get(OPENED_CHAMFERED_BSPLINE_TRIM):
+            raise ValueError('Keep the original outer chamfer and rectangular opening of the weighted B-spline face.')
         if replacement.get(TOROIDAL_POINT_REGION) != original.get(TOROIDAL_POINT_REGION):
             raise ValueError('Relink must keep the original toroidal trim family.')
         from UI.model.exact_sphere_pair_section import SPHERE_PAIR_ANCHOR
 
         if replacement.get(SPHERE_PAIR_ANCHOR) != original.get(SPHERE_PAIR_ANCHOR):
             raise ValueError('Relink must retain the saved spherical pair anchor and latitude branches.')
+        from UI.model.spline_section_boundary_identity import SPLINE_SECTION_BOUNDARY_IDENTITY
+
+        if replacement.get(SPLINE_SECTION_BOUNDARY_IDENTITY) != original.get(SPLINE_SECTION_BOUNDARY_IDENTITY):
+            raise ValueError('Relink must retain the original bounded spline opening edges.')
+        from UI.model.spline_section_outer_chamfer import SPLINE_SECTION_OUTER_CHAMFER
+
+        if replacement.get(SPLINE_SECTION_OUTER_CHAMFER) != original.get(SPLINE_SECTION_OUTER_CHAMFER):
+            raise ValueError('Relink must retain the original outer chamfer edges on both spline faces.')
+        from UI.model.spline_section_endpoint_owners import SPLINE_SECTION_ENDPOINT_OWNERS
+
+        if (SPLINE_SECTION_ENDPOINT_OWNERS in original
+                and replacement.get(SPLINE_SECTION_ENDPOINT_OWNERS) != original[SPLINE_SECTION_ENDPOINT_OWNERS]):
+            raise ValueError('Relink must retain the original directed spline endpoint boundaries.')
         if replacement.get('section_roles') != original.get('section_roles'):
             from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
 
@@ -472,11 +506,16 @@ def _review_point_replacement(graph, params, index, replacement, geometry):
         raise ValueError('The proposed point does not match the exact replacement projection.')
 
 
-def _require_locked_section_source(graph, original, replacement):
+def _require_locked_section_source(graph, original, replacement, geometry):
     from UI.model.project_to_surface import live_spherical_section_source
     from UI.model.plate_clipped_section_links import check_plate_section_repair
+    from UI.model.cylinder_two_window_section_links import check_two_window_section_repair
 
+    from UI.model.cone_window_section_links import check_cone_window_repair
+
+    check_cone_window_repair(graph, original, replacement, geometry)
     check_plate_section_repair(graph, original, replacement)
+    check_two_window_section_repair(graph, original, replacement)
 
     if (live_spherical_section_source(graph, original) is not None
             and (replacement['source_id'] != original['source_id']
@@ -506,7 +545,7 @@ def reviewed_ray_support_replacement(graph,sketch_id,identifier,support_id,face_
 def check_lost_relink_pick(graph, sketch_id, identifier, replacement, geometry):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
     _review_replacement(row, params['links'][index], replacement, geometry, graph.results[sketch_id])
-    _require_locked_section_source(graph, params['links'][index], replacement)
+    _require_locked_section_source(graph, params['links'][index], replacement, geometry)
     if _is_reviewed_point_relink(params['links'][index]):
         _review_point_replacement(graph, params, index, replacement, geometry)
 
@@ -527,7 +566,7 @@ def relink_lost_projections(graph, sketch_id, picks):
         original = params['links'][index]
         replacement, geometry = planned[row.identifier]
         boundaries.extend(_review_replacement(row, original, replacement, geometry, sketch))
-        _require_locked_section_source(graph, original, replacement)
+        _require_locked_section_source(graph, original, replacement, geometry)
         if _is_reviewed_point_relink(original):
             _review_point_replacement(graph, params, index, replacement, geometry)
         params['links'][index] = {**deepcopy(replacement), 'fallback': original['fallback']}

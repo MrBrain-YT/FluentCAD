@@ -13,7 +13,36 @@ from UI.model.sketch_plane_reprojection import can_reproject_live_links
 from UI.model.sketch_reprojected_moves import ReprojectedMirror, ReprojectedScale, ReprojectedSupportMove
 
 
+class _ReviewSummary(QtWidgets.QWidget):
+    """Keep the entire wrapped review reachable in the outer scroll area."""
+
+    def __init__(self):
+        super().__init__()
+        self.label = QtWidgets.QLabel()
+        self.label.setTextFormat(QtCore.Qt.PlainText)
+        self.label.setWordWrap(True)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.label)
+
+    def set_text(self, text):
+        self.label.setText(text)
+        self._fit_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self._fit_height()
+
+    def _fit_height(self):
+        height = max(0, self.label.heightForWidth(self.width()))
+        if self.minimumHeight() != height:
+            self.setMinimumHeight(height)
+
+
 class SketchRedefinePlaneDialog(QtWidgets.QDialog):
+    operation_panel_preferred_width = 480
+
     def __init__(self, graph, sketch_id, parent=None, *, units='mm', preview=None, translate=str,
                  protected_ids=(), visible_surface_ids=(), component_occurrence=None):
         super().__init__(parent)
@@ -50,7 +79,11 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         features = {step.id: step for step in graph.features}
         current = features.get(features[sketch_id].input_id)
         form = QtWidgets.QFormLayout(self)
-        form.addRow(translate('Current support'), QtWidgets.QLabel(current.name if current else translate('Sketch datum plane')))
+        form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+        current_support = QtWidgets.QLabel(current.name if current else translate('Sketch datum plane'))
+        current_support.setTextFormat(QtCore.Qt.PlainText)
+        current_support.setWordWrap(True)
+        form.addRow(translate('Current support'), current_support)
         self.allow_reorient = QtWidgets.QCheckBox(translate('Allow rotated or tilted planes'))
         self.allow_reorient.setVisible(any(choice.rotation for choice in choices))
         self.allow_reorient.setToolTip(translate('Keep the same local sketch coordinates and move the geometry into the new frame.'))
@@ -118,12 +151,12 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.plane = QtWidgets.QComboBox()
         self.plane.setAccessibleName(translate('New sketch plane'))
         form.addRow(translate('New support'), self.plane)
-        self.review_label = QtWidgets.QLabel()
-        self.review_label.setTextFormat(QtCore.Qt.PlainText)
-        self.review_label.setWordWrap(True)
-        form.addRow(self.review_label)
+        self.review_summary = _ReviewSummary()
+        self.review_label = self.review_summary.label
+        form.addRow(self.review_summary)
         self.preview_enabled = QtWidgets.QCheckBox(translate('Preview in Canvas'))
-        self.preview_enabled.setToolTip(translate('Gold shows the current sketch; teal shows its proposed position.'))
+        self.preview_enabled.setToolTip(translate(
+            'Gold shows the current sketch, teal the proposed position, and pink the model points that stay fixed.'))
         self.preview_enabled.setChecked(True)
         self.preview_enabled.setVisible(preview is not None)
         self.preview_enabled.toggled.connect(self.update_preview)
@@ -255,6 +288,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     stationary += '\n' + self.translate('Live point projections on spherical faces stay fixed in model coordinates.')
                 if self.plan.fixed_toroidal_projection_points:
                     stationary += '\n' + self.translate('Live point projections on toroidal faces stay fixed in model coordinates.')
+                if self.plan.fixed_live_points and self.preview is not None:
+                    stationary += '\n' + self.translate(
+                        'Pink markers: {count} linked model points stay fixed.').format(
+                        count=len(self.plan.fixed_live_points))
                 if self.plan.fixed_bspline_projection_points:
                     stationary += '\n' + self.translate('Live point projections on B-spline faces stay fixed in model coordinates.')
                 if self.plan.fixed_bezier_projection_points:
@@ -264,6 +301,11 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                 if self.plan.fixed_pipes:
                     stationary += '\n' + self.translate('Pipes that stay fixed: {features}').format(
                         features=', '.join(self.plan.fixed_pipes))
+                advanced = self.plan.advanced_datum or self.plan.advanced_surface
+                if advanced and advanced.stationary_pipe_ids:
+                    stationary += '\n' + self.translate(
+                        'The support crosses {count} Pipe entries in the Timeline; their paths stay fixed.'
+                    ).format(count=len(advanced.stationary_pipe_ids))
                 if self.plan.reprojected_links:
                     summary = self.translate('Native geometry and constraints are retained; live links were reprojected.')
                     if self.plan.reprojected_origin_guides:
@@ -426,9 +468,9 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                 if self.plan.retained_moves:
                     summary += ' ' + self.translate('Blue shows the final positioned bodies.')
                 offset = self.translate('Origin shift X, Y, Z: {shift} {unit}.').format(shift=shift, unit=self.units)
-                self.review_label.setText(f'{offset}{rotation}\n{summary} {dependencies}{stationary}')
+                self.review_summary.set_text(f'{offset}{rotation}\n{summary} {dependencies}{stationary}')
             except (ValueError, RuntimeError) as exc:
-                self.review_label.setText(self.translate(str(exc)))
+                self.review_summary.set_text(self.translate(str(exc)))
         else:
             hint = ('Enable rotation or in-plane shifting to see additional supports.' if self.plane.count() == 1 else
                     'The surface stays in place until Redefine.' if self.use_later_surface.isChecked() else
@@ -437,7 +479,7 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     'Choose an earlier planar surface. Nothing moves until Redefine.' if self.use_surface.isChecked() else
                     'Choose an earlier planar face. Nothing moves until Redefine.' if self.use_face.isChecked() else
                     'Choose an earlier datum plane. Nothing moves until Redefine.')
-            self.review_label.setText(self.translate(hint))
+            self.review_summary.set_text(self.translate(hint))
         self.confirm.setEnabled(self.plan is not None)
         self.update_preview()
 

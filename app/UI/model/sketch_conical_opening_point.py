@@ -27,7 +27,7 @@ _TWO_CERTIFY_ERROR = 'Choose a conical side with two separate internal native re
 _MIN_SEPARATOR_MM = 1.e-5
 
 
-def _conical_opening_supports(face, count, error):
+def _conical_opening_supports(face, count, error, *, with_wires=False):
     if not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.CONE or not face.is_valid:
         raise ValueError(error)
     holes = tuple(face.inner_wires())
@@ -42,7 +42,9 @@ def _conical_opening_supports(face, count, error):
 
     evidence = [_native_window(face, outer, wire, min(radii), radius_at=radius_at,
                                certify_error=error, check_area=count == 1) for wire in holes]
-    windows = tuple(sorted((window for _, window in evidence), key=lambda w: (w.u0, w.v0, w.u1, w.v1)))
+    pairs = tuple(sorted(((window, wire) for (_,window),wire in zip(evidence,holes,strict=True)),
+                         key=lambda item: (item[0].u0,item[0].v0,item[0].u1,item[0].v1)))
+    windows = tuple(window for window,_ in pairs)
     if count == 2:
         a, b = windows
         # A positive separator in either axis suffices, regardless of the
@@ -57,7 +59,7 @@ def _conical_opening_supports(face, count, error):
         removed = math.fsum((w.u1-w.u0) * (w.v1-w.v0) * (radius_at(w.v0)+radius_at(w.v1))*.5 for w in windows)
         if not math.isclose(outer.area-face.area, removed, abs_tol=1.e-8, rel_tol=1.e-8):
             raise ValueError('The conical openings do not account for the actual removed face area.')
-    return outer, evidence[0][0], cone, full, windows
+    return outer, evidence[0][0], cone, full, pairs if with_wires else windows
 
 
 def conical_opening_support(face):
@@ -67,6 +69,14 @@ def conical_opening_support(face):
 
 def conical_two_opening_support(face):
     return _conical_opening_supports(face, 2, _TWO_CERTIFY_ERROR)
+
+
+def conical_openings_with_wires(face, count):
+    """Keep the original inner wire beside each independently certified UV window."""
+    if type(count) is not int or count not in (1,2):
+        raise ValueError('Choose one or two reviewed native conical openings.')
+    return _conical_opening_supports(face,count,_CERTIFY_ERROR if count == 1 else _TWO_CERTIFY_ERROR,
+                                     with_wires=True)
 
 
 def _point(native, u, v):

@@ -7,6 +7,13 @@ import numpy as np
 from OCP.Standard import Standard_Failure
 
 from UI.main.plate_section_witness_overlay import PlateSectionWitnessOverlay
+from UI.main.cylinder_endpoint_witness_overlay import CylinderEndpointWitnessOverlay
+from UI.main.spline_endpoint_witness_overlay import SplineEndpointWitnessOverlay
+from UI.model.spline_section_boundary_identity import SPLINE_SECTION_BOUNDARY_IDENTITY
+from UI.model.spline_section_outer_chamfer import SPLINE_SECTION_OUTER_CHAMFER
+from UI.model.spline_section_endpoint_owners import (
+    SPLINE_SECTION_ENDPOINT_OWNERS,resolve_spline_endpoint_preview,spline_endpoint_descriptions,
+)
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.exact_spline_plane_section import roles_can_pair, section_support_role, section_support_roles
@@ -50,6 +57,16 @@ from UI.model.exact_sphere_sector_arcs import SPHERE_SECTOR_ARCS_SECTION
 from UI.model.exact_sphere_plane_section import SPHERE_PLANE_ARCS_SECTION, SPHERE_PLANE_SECTION
 from UI.model.exact_cylinder_opening_plane_section import (
     CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION,
+)
+from UI.model.cylinder_two_window_section_links import (
+    TWO_WINDOW_PLATE_SECTION, TWO_WINDOW_SECTOR_SECTION, TWO_WINDOW_SECTION_MODES,
+    check_two_window_section_repair, resolve_two_window_witnesses,
+    two_window_section_support_role,
+)
+from UI.model.cone_window_section_links import (
+    CONE_WINDOW_SECTION, CONE_TWO_WINDOW_SECTION, CONE_WINDOW_LINK_MODES,
+    CONE_CLIPPED_WINDOW_SECTION, CONE_CLIPPED_TWO_WINDOW_SECTION, CONE_CLIPPED_WINDOW_MODES,
+    check_cone_window_repair, cone_window_support_role, resolve_cone_window_witnesses,
 )
 from UI.model.plate_clipped_section_links import (
     PLATE_CLIPPED_SECTOR_SECTION, PLATE_END_OWNERS, check_plate_section_repair,
@@ -136,6 +153,7 @@ class SectionPreviewRow:
     analytic_role: str | None = None
     cylinder_corners: tuple[tuple[int, str], ...] = ()
     plate_cut_end: str | None = None
+    spline_endpoints: tuple = ()
 
 
 def ordered_opening_roles(roles):
@@ -218,8 +236,11 @@ class SketchSurfaceProjectionSession:
         self.edit_context = (graph, manager.history_edit_id)
         self.repair_context = (graph, manager.history_edit_id) if repair_id is not None else None
         self.original_mode = None
+        self.original_bounded_spline = False
         self.original_round_recipe = None
         self.original_plate_section = None
+        self.original_two_window_section = None
+        self.original_cone_window_section = None
         self.original_round_slot_topology = None
         self.original_tracked_sketch = None
         self.original_sphere_pair = None
@@ -233,8 +254,14 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
+            self.original_bounded_spline = any(
+                key in original for key in (SPLINE_SECTION_OUTER_CHAMFER,SPLINE_SECTION_BOUNDARY_IDENTITY))
             if self.original_mode == PLATE_CLIPPED_SECTOR_SECTION:
                 self.original_plate_section = deepcopy(original)
+            if self.original_mode in TWO_WINDOW_SECTION_MODES:
+                self.original_two_window_section = deepcopy(original)
+            if self.original_mode in CONE_WINDOW_LINK_MODES:
+                self.original_cone_window_section = deepcopy(original)
             if self.original_mode == EXACT_ROUND_SLOT_EXTRUDED_SECTION:
                 self.original_round_slot_topology = deepcopy(original['section_topology'])
             if self.original_mode == TRACKED_TWO_SKETCH_SECTION:
@@ -291,6 +318,10 @@ class SketchSurfaceProjectionSession:
         self.section_piece_actors = {}
         self.plate_section_candidates = {}
         self.plate_section_witness = PlateSectionWitnessOverlay(manager.plotter)
+        self.two_window_candidates = {}
+        self.two_window_witness = CylinderEndpointWitnessOverlay(manager.plotter)
+        self.spline_endpoint_candidates = {}
+        self.spline_endpoint_witness = SplineEndpointWitnessOverlay(manager.plotter)
         self.review_rows = ()
         self.review_callback = None
         self.highlighted_section = None
@@ -380,6 +411,22 @@ class SketchSurfaceProjectionSession:
             return
         self.highlighted_section = selected
         self.plate_section_witness.clear()
+        self.two_window_witness.clear()
+        self.spline_endpoint_witness.clear()
+        if current and selected in self.spline_endpoint_candidates:
+            link,branch,geometry = self.spline_endpoint_candidates[selected]
+            try:
+                self.spline_endpoint_witness.show(resolve_spline_endpoint_preview(graph,link,branch,geometry))
+            except (ValueError,RuntimeError,IndexError,Standard_Failure):
+                self.spline_endpoint_witness.clear()
+        if current and selected in self.two_window_candidates:
+            link, branch, arc = self.two_window_candidates[selected]
+            try:
+                resolve = (resolve_cone_window_witnesses if link['direction_mode'] in CONE_WINDOW_LINK_MODES
+                           else resolve_two_window_witnesses)
+                self.two_window_witness.show(resolve(graph,link,branch,arc))
+            except (ValueError,RuntimeError,IndexError,Standard_Failure):
+                self.two_window_witness.clear()
         if current and selected in self.plate_section_candidates:
             link, slot, arc = self.plate_section_candidates[selected]
             try:
@@ -398,7 +445,12 @@ class SketchSurfaceProjectionSession:
     def clear_preview(self, render=True, *, notify_review=True, notify_pairs=True):
         for actor in self.preview:
             self.manager.plotter.remove_actor(actor, render=False)
-        changed = bool(self.preview or self.plate_section_witness.actors)
+        changed = bool(self.preview or self.plate_section_witness.actors or self.two_window_witness.actors
+                       or self.spline_endpoint_witness.actors)
+        self.spline_endpoint_witness.clear()
+        self.spline_endpoint_candidates.clear()
+        self.two_window_witness.clear()
+        self.two_window_candidates.clear()
         self.plate_section_witness.clear()
         self.plate_section_candidates.clear()
         self.preview.clear()
@@ -687,6 +739,12 @@ class SketchSurfaceProjectionSession:
                 exact_cylinder_opening_plane=mode == CYLINDER_OPENING_PLANE_SECTION,
                 exact_cylinder_sector_opening_plane=mode == CYLINDER_SECTOR_OPENING_PLANE_SECTION,
                 exact_plate_clipped_sector=mode == PLATE_CLIPPED_SECTOR_SECTION,
+                exact_two_window_sector=mode == TWO_WINDOW_SECTOR_SECTION,
+                exact_two_window_plate=mode == TWO_WINDOW_PLATE_SECTION,
+                exact_cone_window=mode == CONE_WINDOW_SECTION,
+                exact_cone_two_window=mode == CONE_TWO_WINDOW_SECTION,
+                exact_cone_clipped_window=mode == CONE_CLIPPED_WINDOW_SECTION,
+                exact_cone_clipped_two_window=mode == CONE_CLIPPED_TWO_WINDOW_SECTION,
                 exact_cone_ellipse=mode == CONE_PLANE_ELLIPSE_SECTION,
                 locked_sphere_plane_source=self.locked_section_source,
                 preserve_exact_extruded=self.original_mode if self.original_mode in EXACT_STATION_EXTRUDED_MODES else None,
@@ -701,6 +759,10 @@ class SketchSurfaceProjectionSession:
                 normalize_spherical_seams=mode == SPHERICAL_SEAM_NORMALIZED_ARCS,
                 preserve_normalized_spherical_order=(self.original_round_recipe[1]
                     if self.original_mode == SPHERICAL_SEAM_NORMALIZED_ARCS else None))
+            if self.original_mode in TWO_WINDOW_SECTION_MODES:
+                check_two_window_section_repair(graph, self.original_two_window_section, link)
+            if self.original_cone_window_section is not None:
+                check_cone_window_repair(graph,self.original_cone_window_section,link,geometry)
             if self.original_plate_section is not None:
                 if mode != PLATE_CLIPPED_SECTOR_SECTION or any(
                         self.original_plate_section[key] != link[key] for key in ('section_topology', 'section_roles')):
@@ -718,6 +780,12 @@ class SketchSurfaceProjectionSession:
             if (self.original_mode == WEIGHTED_SPLINE_AXIS_SWITCH
                     and self.original_round_recipe != (link.get('section_topology'),link.get('section_roles'),None)):
                 raise ValueError('Relink must preserve the reviewed weighted spline axis routes.')
+            if self.original_bounded_spline:
+                from UI.model.sketch_lost_projections import check_lost_relink_pick
+
+                # A physically valid alternative section is not a valid
+                # repair unless its original trim owners still match.
+                check_lost_relink_pick(graph,self.manager.history_edit_id,self.repair_id,link,geometry)
             return link, geometry
         if self.sketch_pair:
             tracked = mode == 'intersection_tracked_sketch' or self.original_mode == TRACKED_TWO_SKETCH_SECTION
@@ -1012,6 +1080,12 @@ class SketchSurfaceProjectionSession:
                             plate_slot = self._plate_section_row_end(link,branch)
                             if plate_slot is not None:
                                 self.plate_section_candidates[key] = (link,plate_slot,geometry.edges[branch-1][1])
+                            if link['direction_mode'] in (*TWO_WINDOW_SECTION_MODES,*CONE_WINDOW_LINK_MODES):
+                                self.two_window_candidates[key] = (link,branch,geometry.edges[branch-1][1])
+                            spline_ends = ()
+                            if SPLINE_SECTION_ENDPOINT_OWNERS in link:
+                                spline_ends = spline_endpoint_descriptions(link,branch)
+                                self.spline_endpoint_candidates[key] = (link,branch,geometry)
                             rows.append(SectionPreviewRow(key, support, branch, certificate['closed'],
                                                           len(group), sum(length for _, length, _ in group),
                                                           certificate.get('nesting_depth'), details,
@@ -1019,6 +1093,10 @@ class SketchSurfaceProjectionSession:
                                                           target_label, face_index+1 if target_label else None,
                                                           f'sphere-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERE_PAIR_SECTION
                                                           else f'sphere-patch-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERICAL_PATCH_PAIR_SECTION
+                                                          else f'cone-window/{roles[2*branch-2]}>{roles[2*branch-1]}'
+                                                          if link['direction_mode'] in CONE_WINDOW_LINK_MODES
+                                                          else f'cylinder-two-window/{roles[2*branch-2]}>{roles[2*branch-1]}'
+                                                          if link['direction_mode'] in TWO_WINDOW_SECTION_MODES
                                                           else f'cylinder-sector-window/{roles[branch-1]}'
                                                           if link['direction_mode'] in (CYLINDER_SECTOR_OPENING_PLANE_SECTION,
                                                                                        PLATE_CLIPPED_SECTOR_SECTION)
@@ -1030,7 +1108,7 @@ class SketchSurfaceProjectionSession:
                                                           tuple(map(tuple, link['section_corner_roles']))
                                                           if link['direction_mode'] in CYLINDER_CORNER_MODES
                                                           else (),
-                                                          plate_slot))
+                                                          plate_slot,spline_ends))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:
@@ -1328,11 +1406,11 @@ class SketchSurfaceProjectionSession:
 
     refresh_preview = hover
 
-    def _plate_pair_pick_allowed(self,index,*,first):
+    def _plate_pair_pick_allowed(self,index,*,first,role_detector=plate_section_support_role):
         graph = self.manager.history_edit_graph
 
         def role(feature,face):
-            return plate_section_support_role(face,named_solid=bool(graph.body_names.get(feature)))
+            return role_detector(face,named_solid=bool(graph.body_names.get(feature)))
 
         source = projection_support_faces(graph.results[self.source_id])
         target = projection_support_faces(graph.results[self.target_id])
@@ -1349,8 +1427,17 @@ class SketchSurfaceProjectionSession:
 
     def _accept_exact_pair_pick(self, index, *, first):
         mode = self.settings()[0]
-        if self.face_pair and mode == PLATE_CLIPPED_SECTOR_SECTION:
-            if self._plate_pair_pick_allowed(index,first=first):
+        if self.face_pair and mode in (PLATE_CLIPPED_SECTOR_SECTION, *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES):
+            def detector(face, *, named_solid):
+                if mode == PLATE_CLIPPED_SECTOR_SECTION:
+                    return plate_section_support_role(face,named_solid=named_solid)
+                if mode in CONE_WINDOW_LINK_MODES:
+                    return cone_window_support_role(face,named_solid=named_solid,mode=mode)
+                if mode == TWO_WINDOW_PLATE_SECTION and not named_solid:
+                    return None
+                return two_window_section_support_role(face,named_solid=named_solid)
+
+            if self._plate_pair_pick_allowed(index,first=first,role_detector=detector):
                 if self.repair_face_kinds is None:
                     return True
                 feature = self.source_id if first else self.target_id
@@ -1362,7 +1449,15 @@ class SketchSurfaceProjectionSession:
                 # candidate even when its native face kind is wrong.
                 self.face = None
                 self.clear_preview()
-            self.status('For plate clipping, select the windowed sector side and a straight-edged face of the solid plate.')
+            self.status('Select the windowed conical side and a face of a separate solid plate.'
+                        if mode in CONE_CLIPPED_WINDOW_MODES else
+                        'Select the original windowed conical side and a bounded planar face.'
+                        if mode in CONE_WINDOW_LINK_MODES else
+                        'For plate clipping, select the windowed sector side and a straight-edged face of the solid plate.'
+                        if mode == PLATE_CLIPPED_SECTOR_SECTION else
+                        'Select the two-window cylinder side and a bounded planar face of a solid plate.'
+                        if mode == TWO_WINDOW_PLATE_SECTION else
+                        'Select the cylindrical side with two separate windows and a bounded planar face.')
             return False
         if self.repair_face_kinds is not None:
             expected = self.repair_face_kinds[0 if first else 1]

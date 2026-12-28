@@ -92,6 +92,29 @@ def _shows_boundary_by_default(row):
         len(row.details) == 1 and (row.details[0].role in _SIDE_LABELS or row.details[0].role in _CLAMP_LABELS))
 
 
+_SPLINE_OUTER_EDGES = ('U−','U+','V−','V+')
+
+
+def _spline_endpoint_detail(translate,ends):
+    descriptions=[]
+    for witnesses in ends:
+        pieces=[]
+        for face,kind,slot,edge in witnesses:
+            if kind=='outer' and slot==4:
+                label=translate('Spline face {face}: outer chamfer edge').format(face=face+1)
+            elif kind=='outer':
+                template='Spline face {face}: outer side {side}'
+                label=translate(template).format(face=face+1,side=_SPLINE_OUTER_EDGES[slot])
+            else:
+                template={'line':'Spline face {face}, opening {opening}: straight edge {edge}',
+                          'circle':'Spline face {face}, opening {opening}: circular arc {edge}',
+                          'ellipse':'Spline face {face}, opening {opening}: elliptical arc {edge}'}[kind]
+                label=translate(template).format(face=face+1,opening=slot+1,edge=edge+1)
+            pieces.append(label)
+        descriptions.append(' + '.join(pieces))
+    return translate('Start: {start} · End: {end}').format(start=descriptions[0],end=descriptions[1])
+
+
 class SketchIntersectionReview(QtWidgets.QWidget):
     """Selecting a row only highlights the existing preview; it never edits a sketch."""
 
@@ -221,6 +244,32 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                                 index=row.branch,
                                 start=tr(boundaries[start.rpartition('-')[0]]),
                                 end=tr(boundaries[end.rpartition('-')[0]]))
+                    elif side.startswith('cone-window/'):
+                        ends = side.split('/', 1)[1].split('>')
+                        boundaries = {
+                            'sector-start': 'Start edge of conical sector', 'sector-end': 'End edge of conical sector',
+                            'plate-edge': 'Straight edge of cutting plate',
+                            'window-first-rim': 'Window {number}: first circular rim',
+                            'window-last-rim': 'Window {number}: last circular rim',
+                            'window-start-rail': 'Window {number}: start rail',
+                            'window-end-rail': 'Window {number}: end rail',
+                        }
+                        # Ordered branch i lies between window i-1 and window i.
+                        start,end = (tr(boundaries[role]).format(number=number)
+                                     for role,number in zip(ends,(row.branch-1,row.branch),strict=True))
+                        label = tr('{start} → {end}').format(start=start,end=end)
+                    elif side.startswith('cylinder-two-window/'):
+                        ends = side.split('/', 1)[1].split('>')
+                        windows = ('', '1') if row.branch == 1 else ('1', '2') if row.branch == 2 else ('2', '')
+                        boundaries = {
+                            'sector-start': 'Sector start side', 'sector-end': 'Sector end side',
+                            'plate-edge': 'Plate edge',
+                            'bottom': 'Window {number}: lower rim', 'top': 'Window {number}: upper rim',
+                            'start-rail': 'Window {number}: start rail', 'end-rail': 'Window {number}: end rail',
+                        }
+                        start, end = (tr(boundaries[role]).format(number=number)
+                                      for role, number in zip(ends, windows, strict=True))
+                        label = tr('{start} → {end}').format(start=start, end=end)
                     elif side.startswith('sphere-band-trim-'):
                         owners, sector = side.removeprefix('sphere-band-trim-').split('-sector-')
                         ends = {'p': tr('Plate edge'), 'l': tr('Lower latitude'), 'h': tr('Upper latitude')}
@@ -278,8 +327,15 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 locale = self.locale()
                 length = locale.toString(row.length, 'f', 3)
                 edges_tip = tr('Native edge count: {count}').format(count=row.pieces)
-                item = self.rows.review_item(title=label, detail=label, length=length, key=row.key,
-                                             tooltip_lines=(edges_tip,))
+                tips = (edges_tip,)
+                detail = label
+                if row.spline_endpoints:
+                    detail = _spline_endpoint_detail(tr,row.spline_endpoints)
+                    label = tr('Spline branch {index}: reviewed ends').format(index=row.branch)
+                if row.spline_endpoints or (row.analytic_role or '').startswith(('cylinder-two-window/','cone-window/')):
+                    tips += (tr('Amber marks the start edge; cyan marks the end edge.'),)
+                item = self.rows.review_item(title=label, detail=detail, length=length, key=row.key,
+                                             tooltip_lines=tips)
                 self.rows.addTopLevelItem(item)
                 opening_roles = ordered_opening_roles(piece.role for piece in row.details)
                 openings = {role: i for i, role in enumerate(opening_roles, 1)}

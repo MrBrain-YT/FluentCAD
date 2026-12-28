@@ -99,7 +99,7 @@ def _certify_projection(chart,domain,frame,nets,policy):
             raise ValueError(policy.certificate)
 
 
-def _witness_hits(face,chart,domain,holes,start,axis,policy):
+def _witness_hits(face,chart,domain,holes,start,axis,policy, *, outer_role=None):
     ray = gp_Lin(gp_Pnt(*start),gp_Dir(*axis))
     pick = IntCurvesFace_ShapeIntersector()
     pick.Load(face.wrapped,_FACE_TOLERANCE*.05)
@@ -116,6 +116,11 @@ def _witness_hits(face,chart,domain,holes,start,axis,policy):
             raise ValueError(policy.witness)
         if any(a+_UV_EDGE<u<b-_UV_EDGE and c+_UV_EDGE<v<d-_UV_EDGE for a,b,c,d in holes):
             raise ValueError(policy.witness)
+        boundary_role = outer_role((u,v)) if outer_role is not None else ''
+        if boundary_role is None:
+            # The intersection library can classify a tiny extension of a
+            # trim edge as ON; the signed material proof still rejects it.
+            continue
         world = np.asarray(chart.Value(u,v).Coord())
         residual = np.linalg.norm(world-(start+dist*axis))
         if not math.isfinite(residual) or residual>_FACE_TOLERANCE*.1:
@@ -124,12 +129,12 @@ def _witness_hits(face,chart,domain,holes,start,axis,policy):
         report = face.distance_to(cad.Vertex(*world))
         if not math.isfinite(report) or report>_FACE_TOLERANCE:
             raise ValueError(policy.witness)
-        found.append((point,(u,v),dist))
+        found.append((point,(u,v),dist,boundary_role))
     if not found:
         raise ValueError(policy.no_hit)
-    point,uv,dist=found[0]
-    for other,other_uv,other_dist in found[1:]:
-        if ((point-other).length>_FACE_TOLERANCE*.1
+    point,uv,dist,boundary_role=found[0]
+    for other,other_uv,other_dist,other_role in found[1:]:
+        if (other_role!=boundary_role or (point-other).length>_FACE_TOLERANCE*.1
                 or abs(dist-other_dist)>_FACE_TOLERANCE*.1
                 or max(abs(a-b) for a,b in zip(uv,other_uv,strict=True))>_UV_EDGE):
             raise ValueError(policy.witness)
@@ -145,15 +150,18 @@ def _witness_hits(face,chart,domain,holes,start,axis,policy):
             roles.append(label+('-min' if value==low else '-max'))
         elif (side:=next((edge for hole in holes if (edge:=_hole_side(hole,canonical,i))),None)):
             roles.append('opening-'+label+side)
+    if boundary_role:
+        roles.append(boundary_role)
     return RationalSurfaceRayFoot(point,uv,dist,'/'.join(roles) or policy.interior)
 
 
-def certified_surface_ray(source,direction,face,chart,domain,holes,nets,policy):
+def certified_surface_ray(source,direction,face,chart,domain,holes,nets,policy, *, outer_role=None):
     if native_datum_source_point(source) is None or max(map(abs,source))>_LIMIT_MM:
         raise ValueError('Choose a finite standalone point for the spline projection.')
     try:
         axis,frame = _ray_frame(direction)
         _certify_projection(chart,domain,frame,iter(nets),policy)
-        return _witness_hits(face,chart,domain,holes,np.asarray(tuple(source),dtype=float),axis,policy)
+        return _witness_hits(face,chart,domain,holes,np.asarray(tuple(source),dtype=float),axis,policy,
+                             outer_role=outer_role)
     except Standard_Failure as error:
         raise ValueError(policy.witness) from error

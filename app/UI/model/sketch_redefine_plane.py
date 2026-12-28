@@ -35,6 +35,7 @@ class AdvancedDatum:
     new_position: int
     affected_ids: tuple
     stationary_datum_ids: tuple = ()
+    stationary_pipe_ids: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -673,6 +674,156 @@ def _has_only_reviewed_sketch_pairs(graph, sketch_id):
         _reviewed_independent_sketch_pair(link) for link in links)
 
 
+def _prove_fixed_spline_section(graph, sketch, link, edges):
+    from UI.model.project_to_surface import validate_surface_projection
+    from UI.model.sketch_links import LinkedSketchGeometry
+    from UI.model.spline_section_boundary_identity import SPLINE_SECTION_BOUNDARY_IDENTITY
+    from UI.model.spline_section_endpoint_owners import (
+        SPLINE_SECTION_ENDPOINT_OWNERS, resolve_spline_endpoint_preview,
+    )
+    from UI.model.spline_section_outer_chamfer import SPLINE_SECTION_OUTER_CHAMFER
+
+    if (SPLINE_SECTION_ENDPOINT_OWNERS not in link or not any(
+            key in link for key in (SPLINE_SECTION_BOUNDARY_IDENTITY, SPLINE_SECTION_OUTER_CHAMFER))):
+        raise ValueError('Keep only exact spline sections with both reviewed endpoint boundaries.')
+    validate_surface_projection(link)
+    topology = link['section_topology']
+    ordered = []
+    for branch, recipe in enumerate(topology, 1):
+        for piece, kind in enumerate(recipe['types'], 1):
+            name = f"{link['id']}:section:{branch}:{piece}"
+            if name not in sketch.reference_section_curves or name in sketch.unresolved_section_curves:
+                raise ValueError('Restore every original linked spline section branch.')
+            edge = edges[name]
+            if edge.geom_type.name != kind or not edge.is_valid:
+                raise ValueError('The linked spline section has changed its exact native edge type.')
+            ordered.append((name, edge))
+    section = LinkedSketchGeometry(tuple(ordered), (), spatial=True)
+    for branch in range(1, len(topology)+1):
+        resolve_spline_endpoint_preview(graph, link, branch, section)
+
+
+def _reviewed_fixed_support_sections(graph, sketch_id):
+    """Allow only fully witnessed world-space references on an independent support."""
+    from OCP.Standard import Standard_Failure
+
+    from UI.model.component_sketch_scope import read_sketch_scope
+    from UI.model.cone_window_section_links import (
+        CONE_WINDOW_LINK_MODES, resolve_cone_window_witnesses, validate_cone_window_donors,
+    )
+    from UI.model.cylinder_two_window_section_links import (
+        TWO_WINDOW_SECTION_MODES, resolve_two_window_witnesses, validate_two_window_donors,
+    )
+
+    if _has_only_reviewed_sketch_pairs(graph, sketch_id):
+        return True
+    step, sketch = graph.feature_step(sketch_id), graph.results.get(sketch_id)
+    if (step is None or step.kind != 'planar_sketch' or sketch is None or step.suppressed
+            or read_sketch_scope(step.parameters) is not None
+            or step.parameters.get('detached_links') or graph.link_issues.get(sketch_id)):
+        return False
+    links = step.parameters.get('links', ())
+    if not 1 <= len(links) <= 2:
+        return False
+    modes = {link.get('direction_mode') for link in links}
+    from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+
+    bounded_splines = modes <= set(SPLINE_SPLINE_SECTION_MODES)
+    if modes <= set(TWO_WINDOW_SECTION_MODES):
+        validate,resolve = validate_two_window_donors,resolve_two_window_witnesses
+    elif modes <= set(CONE_WINDOW_LINK_MODES):
+        validate,resolve = validate_cone_window_donors,resolve_cone_window_witnesses
+    elif not bounded_splines:
+        return False
+    edges = dict(sketch.linked_edges)
+    for link in links:
+        if link.get('operation') != 'project_surface' or link.get('kind') != 'face':
+            return False
+        for field in ('source_face', 'target_face'):
+            face = link.get(field, {})
+            owner_id = face.get('feature_id')
+            owner = graph.feature_step(owner_id)
+            if (owner is None or owner.suppressed or owner_id in graph.blocked or graph.link_issues.get(owner_id)
+                    or not graph.feature_precedes(owner_id, sketch_id)
+                    or face.get('version') != 3 or face.get('body_frame') is not True
+                    or face.get('body_id') not in graph.body_names.get(owner_id, ())):
+                return False
+        try:
+            if bounded_splines:
+                _prove_fixed_spline_section(graph, sketch, link, edges)
+                continue
+            # Both family validators prove the exact ordered topology before
+            # we trust the number of named spatial arcs in the record.
+            validate(link)
+            for branch in range(1,len(link['section_topology'])+1):
+                name = f"{link['id']}:section:{branch}:1"
+                if name not in sketch.reference_section_curves or name in sketch.unresolved_section_curves:
+                    return False
+                resolve(graph, link, branch, edges[name])
+        except (ValueError, KeyError, IndexError, RuntimeError, Standard_Failure):
+            return False
+    return True
+
+
+def _reviewed_fixed_support_points(graph, sketch_id):
+    """Allow a bounded group of exactly replayable, earlier model points."""
+    from OCP.Standard import Standard_Failure
+
+    from UI.model.component_sketch_scope import read_sketch_scope
+    from UI.model.direct_document_mode import direct_document_root
+    from UI.model.sketch_chamfered_bspline_point_projection import (
+        OPENED_CHAMFERED_BSPLINE_POINT_MODES, OPENED_CHAMFERED_BSPLINE_TRIM,
+    )
+    from UI.model.sketch_chamfered_bspline_ray import OPENED_CHAMFERED_BSPLINE_RAY_MODES
+    from UI.model.sketch_round_vertex_projection import OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST
+
+    step, sketch = graph.feature_step(sketch_id), graph.results.get(sketch_id)
+    if (step is None or step.kind != 'planar_sketch' or sketch is None or step.suppressed
+            or direct_document_root(graph) is not None or read_sketch_scope(step.parameters) is not None
+            or step.parameters.get('detached_links') or graph.link_issues.get(sketch_id)
+            or sketch.linked_edges):
+        return False
+    links = step.parameters.get('links', ())
+    modes = (*OPENED_CHAMFERED_BSPLINE_POINT_MODES, *OPENED_CHAMFERED_BSPLINE_RAY_MODES,
+             OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST)
+    if not 1 <= len(links) <= 4 or len(sketch.linked_points) != len(links):
+        return False
+    for link in links:
+        if (link.get('operation') != 'project_surface' or link.get('direction_mode') not in modes
+                or OPENED_CHAMFERED_BSPLINE_TRIM not in link):
+            return False
+        face = link.get('target_face', {})
+        target_id = face.get('feature_id')
+        if (face.get('version') != 3 or face.get('body_frame') is not True
+                or face.get('body_id') not in graph.body_names.get(target_id, ())):
+            return False
+        guide = link.get('direction_reference', {})
+        parents = {link.get('source_id'), target_id}
+        if guide:
+            parents.add(guide.get('feature_id'))
+        if not parents <= feature_dependencies(step):
+            return False
+        for parent_id in parents:
+            parent = graph.feature_step(parent_id)
+            if (parent is None or parent.suppressed or parent_id not in graph.results
+                    or parent_id in graph.blocked or graph.link_issues.get(parent_id)
+                    or not graph.feature_precedes(parent_id,sketch_id)
+                    or parent.kind == 'planar_sketch' and read_sketch_scope(parent.parameters) is not None):
+                return False
+    try:
+        # Re-evaluate the exact native support and original source/guide;
+        # a cached point alone is not permission to move the sketch.
+        records = _stationary_live_point_records(graph,step,sketch)
+        return tuple(records.values()) == tuple(link['id'] for link in links)
+    except (ValueError, KeyError, IndexError, RuntimeError, Standard_Failure):
+        return False
+
+
+def _reviewed_fixed_support_references(graph, sketch_id):
+    return (_reviewed_fixed_support_sections(graph,sketch_id)
+            or _reviewed_fixed_support_points(graph,sketch_id))
+
+
 def _face_support_context(graph, sketch_id, *, keep_pairs=False):
     steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=keep_pairs)
     source_id = graph.solid_id_at(position)
@@ -849,7 +1000,7 @@ def _independent_root_patch(graph, steps, surface):
 
 
 def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow_reorient=False, allow_coplanar=False):
-    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
     if (_requires_direct_datum(graph, sketch_id) and not restricted_patch
             or keep_pairs and graph.link_issues.get(sketch_id)):
@@ -872,14 +1023,14 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
                                       support_name='Sketch surface support'):
     from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
 
-    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
     steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=restricted_patch)
     source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
     if source is None:
         raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
     if restricted_patch and not _independent_root_patch(graph, steps[:source[0]-1], source[1]):
-        raise ValueError('Choose an earlier independent planar Patch for the linked sketch sections.' if keep_pairs else
+        raise ValueError('Choose an earlier independent planar Patch for the linked sketch references.' if keep_pairs else
                          'Choose an earlier independent planar Patch for the included model edges.')
     frame, reference = _surface_support_frame(graph, surface_id)
     if frame is None:
@@ -1076,13 +1227,62 @@ def _check_datum_to_advance(step, affected, allowed_values, barriers, protected_
     return tuple(item.id for item in affected)
 
 
-def _review_crossed_pair_datums(graph, affected, allowed_values, barriers, protected_ids, *, earlier):
+def _terminal_section_pipes_in_crossing(graph, affected):
+    """Allow only distinct, unstocked, fully witnessed terminal Pipe branches."""
+    from UI.model.cone_window_section_links import CONE_WINDOW_LINK_MODES
+    from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
+    from UI.model.spline_section_endpoint_owners import SPLINE_SECTION_ENDPOINT_OWNERS
+    from UI.model.sketch_pipe import NATIVE_BEZIER_PIPE_PATH, NATIVE_C1_PIPE_PATH, native_spline_pipe_marker
+
+    sketch_step = affected[0]
+    links = sketch_step.parameters.get('links', ())
+    pipes = tuple(step for step in affected[1:-1] if step.kind == 'pipe')
+    if not pipes or not links:
+        return ()
+    cone = all(link.get('direction_mode') in CONE_WINDOW_LINK_MODES for link in links)
+    spline = all(link.get('direction_mode') in SPLINE_SPLINE_SECTION_MODES
+                 and SPLINE_SECTION_ENDPOINT_OWNERS in link for link in links)
+    if not (cone or spline):
+        return ()
+    sketch = graph.results[sketch_step.id]
+    _,live = _stationary_spatial_curves(sketch_step.parameters,sketch,allow_live=True,allow_direct_native=True)
+    branches = _stationary_pipe_paths(sketch,live)
+    seen = set()
+    for pipe in pipes:
+        params = pipe.parameters
+        path = params.get('path', ())
+        if (pipe.suppressed or pipe.id in graph.blocked or 'base_id' in params
+                or not isinstance(path, (list, tuple)) or len(path) != 1
+                or not isinstance(path[0], (list, tuple)) or len(path[0]) != 2 or path[0][0] != sketch_step.id
+                or not isinstance(path[0][1], str) or not path[0][1].startswith('derived:')
+                or any(step.id != pipe.id and pipe.id in feature_dependencies(step) for step in graph.features)):
+            return ()
+        name = path[0][1].removeprefix('derived:')
+        if name in seen or name not in branches:
+            return ()
+        edge = branches[name]
+        if cone and edge.geom_type != cad.GeomType.ELLIPSE:
+            return ()
+        if spline:
+            # The spline Pipe must already follow the complete named
+            # branch in model coordinates; no sketch-plane seam is added.
+            marker = native_spline_pipe_marker(edge)
+            if marker not in (NATIVE_BEZIER_PIPE_PATH, NATIVE_C1_PIPE_PATH) or params.get(marker) is not True:
+                return ()
+        if _fixed_section_pipe(graph,sketch_step.id,pipe,graph.features,branches) is None:
+            return ()
+        seen.add(name)
+    return tuple(step.id for step in pipes)
+
+
+def _review_crossed_pair_datums(graph, affected, allowed_values, barriers, protected_ids, *, earlier,
+                                reviewed_pipes=()):
     """Review a short run of fixed root or earlier-anchored offset planes."""
     if len(affected) - 1 > _MAX_PAIRED_DATUM_ADVANCE_STEPS:
         if affected[-1].kind == 'datum_plane':
             raise ValueError('Choose an independent datum within the next eight Timeline steps of the linked sketch.')
         raise ValueError('Choose an independent Patch within the next eight Timeline steps of the linked sketch.')
-    crossed = affected[1:-1]
+    crossed = tuple(step for step in affected[1:-1] if step.id not in reviewed_pipes)
     anchors = []
     for plane in crossed:
         try:
@@ -1135,7 +1335,7 @@ def _same_active_plane(before, after):
 def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, allow_coplanar=False,
                                      protected_ids=(), component_occurrence=None):
     """Offer explicitly reorderable later planes without mutating their timeline."""
-    keep_pairs = component_occurrence is None and _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = component_occurrence is None and _reviewed_fixed_support_references(graph, sketch_id)
     if (_requires_direct_datum(graph, sketch_id) and not keep_pairs
             or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
@@ -1162,7 +1362,8 @@ def compatible_redefine_later_datums(graph, sketch_id, *, allow_reorient=False, 
                 _check_datum_to_advance(step, affected, allowed_values, barriers, protected,
                                         pair_anchors=(graph, earlier) if keep_pairs else None)
                 if keep_pairs:
-                    _review_crossed_pair_datums(graph, affected, allowed_values, barriers, protected, earlier=earlier)
+                    _review_crossed_pair_datums(graph, affected, allowed_values, barriers, protected, earlier=earlier,
+                                                reviewed_pipes=_terminal_section_pipes_in_crossing(graph,affected))
             else:
                 _check_component_later_datum(graph, position, i, scope, allowed_values, protected)
         except (ValueError, OverflowError):
@@ -1181,7 +1382,26 @@ def _same_reordered_pair_receiver(graph, staging, step):
     fixed, live = _stationary_spatial_curves(step.parameters, original,
                                              allow_live=True, allow_direct_native=True)
     transform = SketchFrameChange(original.plane, staged.plane)
-    return _same_local_sketch(original, staged, transform, {**fixed, **live}, fixed_live=live)
+    fixed_points = _stationary_live_point_records(graph,step,original)
+    if fixed_points != _stationary_live_point_records(staging,step,staged):
+        return False
+    return _same_local_sketch(original, staged, transform, {**fixed, **live},
+                              fixed_live=live,fixed_live_points=fixed_points)
+
+
+def _verify_crossed_terminal_pipes(graph, candidate, pipe_ids, *, fixed_world_axis=False):
+    from UI.model.sketch_pipe import native_spline_pipe_mode
+
+    for identifier in pipe_ids:
+        original = graph.feature_step(identifier)
+        # A conic can freeze the already reviewed world axis. Native spline
+        # sweeps already use a world frame; even the final step must not
+        # rewrite their path or add a receiving-plane seam.
+        native_spline = native_spline_pipe_mode(original.parameters) is not None
+        unchanged = not fixed_world_axis or native_spline
+        expected = original if unchanged else candidate.feature_step(identifier)
+        _review_fixed_section_pipe(graph, candidate, original, expected,
+                                   exact_native_spline=native_spline)
 
 
 def _same_crossed_datums(graph, candidate, keys):
@@ -1194,7 +1414,7 @@ def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), componen
     from UI.model.component_graph import component_occurrence_projection
     from UI.model.direct_document_mode import direct_document_root
 
-    keep_pairs = component_occurrence is None and _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = component_occurrence is None and _reviewed_fixed_support_references(graph, sketch_id)
     steps, position, _, allowed_values, barriers = _advance_context(graph, sketch_id, keep_pairs=keep_pairs)
     scope = (_redefine_component_scope(graph, steps[position], component_occurrence)
              if component_occurrence is not None else None)
@@ -1205,14 +1425,17 @@ def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), componen
     protected = set(protected_ids)
     crosses_assigned_body = False
     crossed_pair_datums = ()
+    crossed_section_pipes = ()
     if scope is None:
         affected = steps[position:index+1]
         earlier = {step.id: step for step in steps[:position]} if keep_pairs else None
         affected_ids = _check_datum_to_advance(datum, affected, allowed_values, barriers, protected,
                                                pair_anchors=(graph, earlier) if keep_pairs else None)
         if keep_pairs:
+            crossed_section_pipes = _terminal_section_pipes_in_crossing(graph,affected)
             crossed_pair_datums = _review_crossed_pair_datums(
-                graph, affected, allowed_values, barriers, protected, earlier=earlier)
+                graph, affected, allowed_values, barriers, protected, earlier=earlier,
+                reviewed_pipes=crossed_section_pipes)
     else:
         if direct_document_root(graph) is not None:
             raise ValueError('Only independent local datums of this occurrence can move across its sketch.')
@@ -1257,7 +1480,9 @@ def _stage_later_datum(graph, sketch_id, datum_id, *, protected_ids=(), componen
                 or any(not _same_active_plane(graph.results[key], staging.results[key])
                        for key in affected_ids[1:] if graph.feature_step(key).kind == 'datum_plane')):
             raise ValueError('Moving the later datum would change existing history before redefining the sketch.')
-    return staging, AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids, crossed_pair_datums)
+    _verify_crossed_terminal_pipes(graph,staging,crossed_section_pipes)
+    return staging, AdvancedDatum(datum_id, datum.name, index+1, position+1, affected_ids,
+                                  crossed_pair_datums,crossed_section_pipes)
 
 
 def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_reorient=False,
@@ -1270,13 +1495,14 @@ def redefine_sketch_plane_from_later_datum(graph, sketch_id, datum_id, *, allow_
     target = staging.results[datum_id]
     if _eligible_frame_change(original, target, allow_reorient, allow_coplanar) is None:
         raise ValueError('The selected later datum is inactive or its change of frame is not allowed.')
-    keep_pairs = component_occurrence is None and _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = component_occurrence is None and _reviewed_fixed_support_references(graph, sketch_id)
     plan = redefine_sketch_plane(staging, sketch_id, datum_id, allow_reorient=allow_reorient,
                                  allow_reproject=allow_reproject, allow_placements=allow_placements,
                                  allow_coplanar=allow_coplanar, component_occurrence=component_occurrence,
                                  _direct_earlier_datum=keep_pairs)
     if keep_pairs and not _same_crossed_datums(graph, plan.graph, (*advanced.stationary_datum_ids, datum_id)):
         raise ValueError('Redefining the linked sketch would change a crossed datum plane.')
+    _verify_crossed_terminal_pipes(graph,plan.graph,advanced.stationary_pipe_ids,fixed_world_axis=True)
     return replace(plan, advanced_datum=advanced)
 
 
@@ -1319,7 +1545,7 @@ def _check_surface_to_advance(graph, steps, position, index, barriers, protected
 
 def compatible_redefine_later_surfaces(graph, sketch_id, *, visible_ids, allow_reorient=False,
                                        allow_coplanar=False, protected_ids=()):
-    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     if (_requires_direct_datum(graph, sketch_id) and not keep_pairs
             or keep_pairs and graph.link_issues.get(sketch_id)):
         return ()
@@ -1335,8 +1561,10 @@ def compatible_redefine_later_surfaces(graph, sketch_id, *, visible_ids, allow_r
         try:
             frame, _ = _check_surface_to_advance(graph, steps, position, index, barriers, protected)
             if keep_pairs:
-                _review_crossed_pair_datums(graph, steps[position:index+1], allowed_values, barriers, protected,
-                                           earlier={step.id: step for step in steps[:position]})
+                affected = steps[position:index+1]
+                _review_crossed_pair_datums(graph,affected,allowed_values,barriers,protected,
+                                           earlier={step.id: step for step in steps[:position]},
+                                           reviewed_pipes=_terminal_section_pipes_in_crossing(graph,affected))
         except (ValueError, OverflowError):
             continue
         change = _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)
@@ -1346,7 +1574,7 @@ def compatible_redefine_later_surfaces(graph, sketch_id, *, visible_ids, allow_r
     return tuple(choices)
 
 
-def _native_surface_exchange(face):
+def _native_brep_exchange(shape):
     import io
 
     from OCP.BRepTools import BRepTools
@@ -1354,8 +1582,12 @@ def _native_surface_exchange(face):
 
     stream = io.BytesIO()
     # Viewport tessellation is a disposable cache, not a change to the B-rep.
-    BRepTools.Write_s(face.wrapped, stream, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_3)
-    data = stream.getvalue()
+    BRepTools.Write_s(shape.wrapped, stream, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_3)
+    return stream.getvalue()
+
+
+def _native_surface_exchange(face):
+    data = _native_brep_exchange(face)
     if not data:
         raise ValueError('Could not verify the exact native surface after moving it.')
     return data
@@ -1365,19 +1597,22 @@ def redefine_sketch_plane_from_later_surface(graph, sketch_id, surface_id, *, al
                                             allow_reproject=False, allow_placements=False, allow_coplanar=False,
                                             protected_ids=(), support_name='Sketch surface support'):
     """Advance exactly one existing Patch, then stage the ordinary linked sketch datum."""
-    keep_pairs = _has_only_reviewed_sketch_pairs(graph, sketch_id)
+    keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     steps, position, old, allowed_values, barriers = _advance_context(graph, sketch_id, keep_pairs=keep_pairs)
     index = next((i for i, step in enumerate(steps) if step.id == surface_id), None)
     if index is None or not position < index <= position + _MAX_ADVANCE_STEPS:
         raise ValueError('Choose an active independent surface within the next 64 Timeline steps.')
     protected = set(protected_ids)
     frame, affected_ids = _check_surface_to_advance(graph, steps, position, index, barriers, protected)
-    crossed = ()
+    crossed, crossed_section_pipes = (), ()
     if keep_pairs:
         if not _independent_root_patch(graph, steps[:position], steps[index]):
             raise ValueError('The later surface has an active dependency that cannot move across the sketch.')
-        crossed = _review_crossed_pair_datums(graph, steps[position:index+1], allowed_values, barriers, protected,
-                                           earlier={step.id: step for step in steps[:position]})
+        affected = steps[position:index+1]
+        crossed_section_pipes = _terminal_section_pipes_in_crossing(graph,affected)
+        crossed = _review_crossed_pair_datums(graph,affected,allowed_values,barriers,protected,
+                                             earlier={step.id: step for step in steps[:position]},
+                                             reviewed_pipes=crossed_section_pipes)
     if _eligible_frame_change(old, frame, allow_reorient, allow_coplanar) is None:
         raise ValueError('The selected later surface frame change is not allowed.')
     staged = graph.reordered_range(index, index, position)
@@ -1393,6 +1628,7 @@ def redefine_sketch_plane_from_later_surface(graph, sketch_id, surface_id, *, al
             or keep_pairs and (not _same_reordered_pair_receiver(graph, staged, steps[position])
                                or not _same_crossed_datums(graph, staged, crossed))):
         raise ValueError('Moving the later surface would change existing history before redefining the sketch.')
+    _verify_crossed_terminal_pipes(graph,staged,crossed_section_pipes)
     plan = redefine_sketch_plane_from_surface(staged, sketch_id, surface_id, allow_reorient=allow_reorient,
                                               allow_reproject=allow_reproject, allow_placements=allow_placements,
                                               allow_coplanar=allow_coplanar, support_name=support_name)
@@ -1402,8 +1638,9 @@ def redefine_sketch_plane_from_later_surface(graph, sketch_id, surface_id, *, al
                 or plan.graph.feature_step(surface_id) != steps[index] or final_face is None
                 or not final_face.is_same(old_face) and _native_surface_exchange(final_face) != _native_surface_exchange(old_face)):
             raise ValueError('Redefining the linked sketch would change the reviewed Patch or a crossed datum plane.')
+    _verify_crossed_terminal_pipes(graph,plan.graph,crossed_section_pipes,fixed_world_axis=True)
     return replace(plan, advanced_surface=AdvancedDatum(
-        surface_id, steps[index].name, index + 1, position + 1, affected_ids))
+        surface_id, steps[index].name, index + 1, position + 1, affected_ids,crossed,crossed_section_pipes))
 
 
 def _uses_only_owned_inline_path(params,graph,sketch_id):
@@ -1638,8 +1875,21 @@ def _fixed_section_pipe(graph, sketch_id, step, steps, fixed_live, *, allow_move
     return None
 
 
-def _same_stationary_pipe_solid(old, new):
+def _same_native_pipe_exchange(old, new):
+    # Compare complete topological/analytic solids, including world placement
+    # and root orientation, not a sampled mesh, volume or approximate hash.
+    try:
+        before = _native_brep_exchange(old)
+        return bool(before) and before == _native_brep_exchange(new)
+    except (RuntimeError, ValueError, OSError):
+        # A writer failure is inconclusive, never proof of equivalence.
+        return False
+
+
+def _same_stationary_pipe_solid(old, new, *, exact_native_spline=False):
     if old.is_same(new):
+        return True
+    if exact_native_spline and _same_native_pipe_exchange(old, new):
         return True
     tolerance = max(1.e-8, old.volume * 1.e-8)
     return (abs(old.volume - new.volume) <= tolerance
@@ -1647,7 +1897,7 @@ def _same_stationary_pipe_solid(old, new):
             and abs(old.volume - _overlap(old, new, 'volume')) <= tolerance)
 
 
-def _review_fixed_section_pipe(graph, candidate, step, reviewed):
+def _review_fixed_section_pipe(graph, candidate, step, reviewed, *, exact_native_spline=False):
     base = step.parameters.get('base_id')
     names = graph.body_names[step.id]
     expected = (*graph.body_names.get(base, ()), f'body:{step.id}')
@@ -1663,7 +1913,10 @@ def _review_fixed_section_pipe(graph, candidate, step, reviewed):
                 and len(old_stock) == len(new_stock) == len(expected) - 1
                 and all(left.is_same(stock) for left, stock in zip(before[:-1], old_stock, strict=True))
                 and all(right.is_same(stock) for right, stock in zip(after[:-1], new_stock, strict=True))
-                and all(_same_stationary_pipe_solid(left, right) for left, right in zip(before, after, strict=True))):
+                and all(_same_stationary_pipe_solid(left, right) for left, right in zip(before[:-1], after[:-1], strict=True))
+                and _same_stationary_pipe_solid(
+                    before[-1], after[-1],
+                    exact_native_spline=exact_native_spline and base is None and reviewed == step)):
             return
     raise ValueError(f'“{step.name}” did not retain the same circular Pipe in model coordinates.')
 

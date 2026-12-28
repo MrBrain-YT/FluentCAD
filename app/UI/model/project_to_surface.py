@@ -12,6 +12,15 @@ from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.cone_window_section_links import (
+    CONE_ENDPOINT_DONORS, CONE_WINDOW_SECTION, CONE_TWO_WINDOW_SECTION, CONE_WINDOW_LINK_MODES,
+    CONE_CLIPPED_WINDOW_SECTION, CONE_CLIPPED_TWO_WINDOW_SECTION,
+    cone_window_link_geometry, validate_cone_window_donors,
+)
+from UI.model.cylinder_two_window_section_links import (
+    TWO_WINDOW_DONORS, TWO_WINDOW_PLATE_SECTION, TWO_WINDOW_SECTOR_SECTION, TWO_WINDOW_SECTION_MODES,
+    two_window_link_geometry, validate_two_window_donors,
+)
 from UI.model.plate_clipped_section_links import (
     PLATE_CLIPPED_SECTOR_SECTION, PLATE_END_OWNERS, plate_clipped_link_geometry,
     validate_plate_end_owners,
@@ -146,16 +155,29 @@ from UI.model.sketch_planar_vertex_projection import (
     PLANAR_VERTEX_CLOSEST, pin_projection_vertex, resolve_projection_vertex, valid_projection_vertex,
 )
 from UI.model.sketch_rational_bspline_ray import RATIONAL_BSPLINE_RAY_OPENINGS,valid_ray_opening_count
+from UI.model.sketch_rational_bspline_point_projection import (
+    MULTI_RECTANGULAR_BSPLINE_OPENINGS, MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_MODES,
+    multi_opened_rectangular_rational_bspline_point_domain,
+)
+from UI.model.sketch_chamfered_bspline_point_projection import (
+    CHAMFERED_BSPLINE_POINT_TRIM, CHAMFERED_RATIONAL_BSPLINE_POINT_MODES,
+    chamfered_rational_bspline_point_trim, validate_chamfered_bspline_point_trim,
+    OPENED_CHAMFERED_BSPLINE_TRIM, OPENED_CHAMFERED_BSPLINE_POINT_MODES,
+    opened_chamfered_bspline_trim, validate_opened_chamfered_bspline_trim,
+)
+from UI.model.sketch_chamfered_bspline_ray import CHAMFERED_BSPLINE_RAY_MODES, OPENED_CHAMFERED_BSPLINE_RAY_MODES
 from UI.model.sketch_point_ray_guide import PointRayGeometryGuide, validate_point_geometry_guide
 from UI.model.sketch_rational_ray_recipes import (
-    BEZIER_RAY_RECIPE,BSPLINE_RAY_RECIPE,RATIONAL_SURFACE_RAY_AXIS_MODES,RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE,
+    BEZIER_RAY_RECIPE,BSPLINE_RAY_RECIPE,MULTI_RECTANGULAR_BSPLINE_RAY_RECIPE,CHAMFERED_BSPLINE_RAY_RECIPE,
+    OPENED_CHAMFERED_BSPLINE_RAY_RECIPE, RATIONAL_SURFACE_RAY_AXIS_MODES,RATIONAL_SURFACE_RAY_MODES,RAY_RECIPE_BY_MODE,
     SPHERICAL_RAY_RECIPE,CYLINDRICAL_RAY_RECIPE,CYLINDRICAL_OPENING_RAY_RECIPE,
     CONICAL_RAY_RECIPE,CONICAL_OPENING_RAY_RECIPE,CONICAL_TWO_OPENING_RAY_RECIPE,TOROIDAL_RAY_RECIPE,
 )
 from UI.model.sketch_round_vertex_projection import (
     BEZIER_VERTEX_CLOSEST, CURVED_VERTEX_CLOSEST_MODES, ROUND_VERTEX_FAMILY, VERTEX_CLOSEST_MODES,
     RATIONAL_BEZIER_VERTEX_CLOSEST, RATIONAL_BSPLINE_VERTEX_CLOSEST, OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST,
-    OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST,
+    OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST, MULTI_OPENED_RECTANGULAR_BSPLINE_VERTEX_CLOSEST,
+    CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST, OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST,
     curved_vertex_link_family, round_vertex_family,
 )
 from UI.model.sketch_round_point_recipe import (
@@ -164,7 +186,8 @@ from UI.model.sketch_round_point_recipe import (
     RATIONAL_BEZIER_POINT_RECIPE, RECTANGULAR_RATIONAL_BEZIER_POINT_RECIPE, RATIONAL_BSPLINE_POINT_RECIPE,
     RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
     DOUBLE_OPENED_RATIONAL_BSPLINE_POINT_RECIPE, MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE,
-    OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
+    OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE, MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,
+    CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE, OPENED_CHAMFERED_BSPLINE_POINT_RECIPE,
     ROUND_POINT_MODES, ROUND_POINT_RECIPE_BY_MODE,
     SPHERICAL_PATCH_POINT_RECIPE, SPHERICAL_POINT_RECIPE, SPHERICAL_POLAR_PATCH_POINT_RECIPE,
     SPHERICAL_SECTOR_POINT_RECIPE, TOROIDAL_POINT_RECIPE,
@@ -240,6 +263,18 @@ from UI.model.exact_affine_sketch_section import (
     exact_extruded_face_intersection,
 )
 
+from UI.model.spline_section_outer_chamfer import (
+    SPLINE_SECTION_OUTER_CHAMFER, SPLINE_SECTION_OUTER_CHAMFER_LOST,
+    spline_pair_outer_chamfers, validate_spline_pair_outer_chamfers,
+)
+from UI.model.spline_section_endpoint_owners import (
+    SPLINE_SECTION_ENDPOINT_LOST, SPLINE_SECTION_ENDPOINT_OWNERS, directed_spline_endpoint_owners,
+    validate_spline_section_endpoint_owners,
+)
+from UI.model.spline_section_boundary_identity import (
+    SPLINE_SECTION_BOUNDARY_IDENTITY, SPLINE_SECTION_BOUNDARY_LOST, bounded_spline_pair_identity,
+    validate_bounded_spline_pair_identity,
+)
 from UI.model.exact_spline_spline_section import (
     EXACT_SPLINE_SPLINE_SECTION, EXACT_SPLINE_SPLINE_V_SECTION,
     EXACT_SPLINE_SPLINE_U_SEAM, EXACT_SPLINE_SPLINE_V_SEAM, EXACT_SPLINE_SPLINE_MIXED, SPLINE_SPLINE_SEAM_MODES,
@@ -387,7 +422,7 @@ from UI.model.sketch_conic_sphere_band import (
 EXACT_ANALYTIC_FACE_PAIR_MODES = (
     SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION,
     CYLINDER_RAIL_SECTION, COAXIAL_ROUND_SECTION, TOROIDAL_ROUND_SECTION, *CROSS_CYLINDER_MODES,
-    CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION,
+    CONIC_RAIL_SECTION, OPEN_CONE_SECTION, *INCLINED_TORUS_MODES, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION, CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION, *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES, CONE_PLANE_ELLIPSE_SECTION, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION,
 )
 FACE_PAIR_MODES = (*_GENERIC_FACE_PAIR_MODES, SPHERICAL_SEAM_NORMALIZED_ARCS, *EXACT_ANALYTIC_FACE_PAIR_MODES, *EXACT_SPLINE_FACE_PAIR_MODES,
                    *EXACT_STATION_EXTRUDED_MODES, *SPLINE_SPLINE_SECTION_MODES)
@@ -1074,8 +1109,37 @@ def _exact_face_reference(target):
 
 def validate_surface_projection(link):
     mode = link.get('direction_mode')
+    if SPLINE_SECTION_BOUNDARY_IDENTITY in link:
+        if mode not in SPLINE_SPLINE_SECTION_MODES:
+            raise ValueError('Only exact spline pairs can store bounded opening identities.')
+        validate_bounded_spline_pair_identity(link[SPLINE_SECTION_BOUNDARY_IDENTITY],
+                                              allow_plain_loops=SPLINE_SECTION_OUTER_CHAMFER in link)
+    if SPLINE_SECTION_OUTER_CHAMFER in link:
+        if (mode not in SPLINE_SPLINE_SECTION_MODES or mode in (
+                EXACT_SPLINE_SPLINE_MIXED, WEIGHTED_SPLINE_AXIS_SWITCH,
+                *SPLINE_SPLINE_SEAM_MODES, *WEIGHTED_SPLINE_SEAM_MODES)
+                or SPLINE_SECTION_ENDPOINT_OWNERS not in link):
+            raise ValueError('Only a fixed-axis spline pair can store original outer chamfer edges.')
+        validate_spline_pair_outer_chamfers(link[SPLINE_SECTION_OUTER_CHAMFER])
+    if SPLINE_SECTION_ENDPOINT_OWNERS in link and mode not in SPLINE_SPLINE_SECTION_MODES:
+        raise ValueError('Only exact spline pairs can store directed spline endpoint owners.')
+    if CONE_ENDPOINT_DONORS in link and mode not in CONE_WINDOW_LINK_MODES:
+        raise ValueError('Only a conical window section may store cone endpoint donors.')
+    if TWO_WINDOW_DONORS in link and mode not in TWO_WINDOW_SECTION_MODES:
+        raise ValueError('Only a two-window sector section may store cylinder endpoint donors.')
     if PLATE_END_OWNERS in link and mode != PLATE_CLIPPED_SECTOR_SECTION:
         raise ValueError('Only a plate-clipped sector section can store plate edge owners.')
+    if MULTI_RECTANGULAR_BSPLINE_OPENINGS in link and mode not in (
+            *MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_MODES,MULTI_OPENED_RECTANGULAR_BSPLINE_VERTEX_CLOSEST):
+        raise ValueError('Only the reviewed trimmed B-spline projection can store this opening count.')
+    if CHAMFERED_BSPLINE_POINT_TRIM in link and mode not in (
+            *CHAMFERED_RATIONAL_BSPLINE_POINT_MODES,*CHAMFERED_BSPLINE_RAY_MODES,
+            CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST):
+        raise ValueError('Only the reviewed chamfered B-spline point projection can store the outer chamfer.')
+    if OPENED_CHAMFERED_BSPLINE_TRIM in link and mode not in (
+            *OPENED_CHAMFERED_BSPLINE_POINT_MODES,*OPENED_CHAMFERED_BSPLINE_RAY_MODES,
+            OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST):
+        raise ValueError('Only the reviewed opened chamfer projection can store the chamfer and opening.')
     if SPHERE_PAIR_ANCHOR in link and mode not in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION):
         raise ValueError('Only an exact spherical pair can store its circle frame anchor.')
     if mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES,
@@ -1095,12 +1159,14 @@ def validate_surface_projection(link):
                 or not _exact_face_reference(target)
                 or (kind != 'vertex' and target['feature_id'] == link.get('source_id'))):
             if mode in (RATIONAL_BSPLINE_VERTEX_CLOSEST, OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST,
-                        OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST):
+                        OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST, MULTI_OPENED_RECTANGULAR_BSPLINE_VERTEX_CLOSEST):
                 raise ValueError('Closest Vertex requires a stable solid vertex and a stable weighted B-spline face.')
             if mode == RATIONAL_BEZIER_VERTEX_CLOSEST:
                 raise ValueError('Closest Vertex requires a stable solid vertex and a stable weighted Bézier face.')
             if mode == BEZIER_VERTEX_CLOSEST:
                 raise ValueError('Closest Vertex requires a stable solid vertex and a stable Bézier face.')
+            if mode in (CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST,OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST):
+                raise ValueError('Closest Vertex requires a stable solid vertex and a chamfered weighted B-spline face.')
             if vertex_family:
                 raise ValueError('Closest Vertex requires a stable solid vertex and a stable round face.')
             if ray:
@@ -1117,6 +1183,10 @@ def validate_surface_projection(link):
                 raise ValueError('Closest Point requires a point source and a stable trimmed Bézier face.')
             if recipe is BEZIER_POINT_RECIPE:
                 raise ValueError('Closest Point requires a point source and a stable Bézier face.')
+            if recipe in (CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE,OPENED_CHAMFERED_BSPLINE_POINT_RECIPE):
+                raise ValueError('Closest Point requires a point source and a stable chamfered weighted B-spline face.')
+            if recipe is MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE:
+                raise ValueError('Closest Point requires a point source and a trimmed weighted B-spline face with three or four openings.')
             if recipe is OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE:
                 raise ValueError('Closest Point requires a point source and a stable trimmed weighted B-spline face with openings.')
             if recipe is MULTI_OPENED_RATIONAL_BSPLINE_POINT_RECIPE:
@@ -1154,7 +1224,7 @@ def validate_surface_projection(link):
         elif kind == 'vertex':
             if not valid_projection_vertex(link.get('source_vertex'), link.get('source_id')):
                 if mode in (RATIONAL_BSPLINE_VERTEX_CLOSEST, OPENED_RATIONAL_BSPLINE_VERTEX_CLOSEST,
-                        OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST):
+                        OPENED_RECTANGULAR_RATIONAL_BSPLINE_VERTEX_CLOSEST, MULTI_OPENED_RECTANGULAR_BSPLINE_VERTEX_CLOSEST):
                     raise ValueError('Closest Vertex requires a stable solid vertex and a stable weighted B-spline face.')
                 if mode == RATIONAL_BEZIER_VERTEX_CLOSEST:
                     raise ValueError('Closest Vertex requires a stable solid vertex and a stable weighted Bézier face.')
@@ -1209,6 +1279,17 @@ def validate_surface_projection(link):
                 raise ValueError('Native closest trim requires an independent closest point on that planar face.')
             parse_native_planar_closest_region(link[PLANAR_NATIVE_CLOSEST_REGION])
             fields.add(PLANAR_NATIVE_CLOSEST_REGION)
+        if recipe is MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE:
+            count = link.get(MULTI_RECTANGULAR_BSPLINE_OPENINGS)
+            if type(count) is not int or count not in (3,4):
+                raise ValueError('Choose a reviewed count of three or four B-spline openings.')
+            fields.add(MULTI_RECTANGULAR_BSPLINE_OPENINGS)
+        if recipe is CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE or ray is CHAMFERED_BSPLINE_RAY_RECIPE:
+            validate_chamfered_bspline_point_trim(link.get(CHAMFERED_BSPLINE_POINT_TRIM))
+            fields.add(CHAMFERED_BSPLINE_POINT_TRIM)
+        if recipe is OPENED_CHAMFERED_BSPLINE_POINT_RECIPE or ray is OPENED_CHAMFERED_BSPLINE_RAY_RECIPE:
+            validate_opened_chamfered_bspline_trim(link.get(OPENED_CHAMFERED_BSPLINE_TRIM))
+            fields.add(OPENED_CHAMFERED_BSPLINE_TRIM)
         if recipe is TOROIDAL_POINT_RECIPE or ray is TOROIDAL_RAY_RECIPE:
             region = link.get(TOROIDAL_POINT_REGION)
             if (region not in TOROIDAL_POINT_REGIONS
@@ -1225,6 +1306,8 @@ def validate_surface_projection(link):
     if mode in SECTION_GROUP_MODES:
         topology = link.get('section_topology')
         validate_section_topology(topology, open_conics=mode == OPEN_CONE_SECTION)
+        if SPLINE_SECTION_ENDPOINT_OWNERS in link:
+            validate_spline_section_endpoint_owners(link)
         if mode != FACE_PAIR_GROUP and has_nested_section_topology(topology):
             raise ValueError('Nested sections need two exact model faces.')
         if mode in (*EXACT_OPENED_CURTAIN_MODES, *EXACT_SPLINE_FACE_PAIR_MODES, *SPLINE_SPLINE_SECTION_MODES) and any(
@@ -1309,6 +1392,10 @@ def validate_surface_projection(link):
         if (not valid_cone_plane_ellipse_roles(link.get('section_roles')) or len(topology) != 1
                 or topology[0]['types'] != ['ELLIPSE']):
             raise ValueError('The exact inclined cone section needs one native ellipse or elliptical arc.')
+    elif mode in CONE_WINDOW_LINK_MODES:
+        validate_cone_window_donors(link)
+    elif mode in TWO_WINDOW_SECTION_MODES:
+        validate_two_window_donors(link)
     elif mode in (CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION):
         if not valid_cylinder_sector_opening_plane_roles(link.get('section_roles'), topology):
             raise ValueError('The cylinder sector window section requires three oriented ellipse arcs with ordered side and rim ownership.')
@@ -1685,7 +1772,8 @@ def same_surface_projection(first, second):
         return sources(first) == sources(second)
     fields = ('source_id', 'curve', 'point_name', 'source_vertex', 'target_face', 'direction_mode',
               PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION, TOROIDAL_POINT_REGION, ROUND_VERTEX_FAMILY,
-              RATIONAL_BSPLINE_RAY_OPENINGS, PLANAR_NATIVE_RAY_REGION, PLANAR_NATIVE_CLOSEST_REGION)
+              RATIONAL_BSPLINE_RAY_OPENINGS, PLANAR_NATIVE_RAY_REGION, PLANAR_NATIVE_CLOSEST_REGION,
+              CHAMFERED_BSPLINE_POINT_TRIM, OPENED_CHAMFERED_BSPLINE_TRIM)
     if not all(first.get(key) == second.get(key) for key in fields):
         return False
     a_ref, b_ref = (link.get(PROJECTION_DIRECTION_REFERENCE) for link in (first, second))
@@ -2248,19 +2336,49 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
         mode = link['direction_mode']
+        if mode in CONE_WINDOW_LINK_MODES:
+            return cone_window_link_geometry(link,(first,second),
+                                             ((source_shape,source_names),(target_shape,target_names)),
+                                             creating=creating)
+        if mode in TWO_WINDOW_SECTION_MODES:
+            return two_window_link_geometry(link, (first, second),
+                                            ((source_shape, source_names), (target_shape, target_names)),
+                                            creating=creating)
         if mode == PLATE_CLIPPED_SECTOR_SECTION:
             return plate_clipped_link_geometry(link, (first, second),
                                                ((source_shape, source_names), (target_shape, target_names)),
                                                creating=creating)
         if mode in EXACT_ANALYTIC_FACE_PAIR_MODES:
             return _analytic_round_pair_geometry(link, first, second, creating=creating)
+        bounded_opening_options = {}
+        if mode in SPLINE_SPLINE_SECTION_MODES:
+            saved_chamfer = link.get(SPLINE_SECTION_OUTER_CHAMFER)
+            if creating or saved_chamfer is not None:
+                current_chamfer = spline_pair_outer_chamfers(first,second)
+                if creating and current_chamfer is not None:
+                    link[SPLINE_SECTION_OUTER_CHAMFER] = current_chamfer
+                elif not creating and current_chamfer != saved_chamfer:
+                    raise SurfaceProjectionReferenceLost(SPLINE_SECTION_OUTER_CHAMFER_LOST)
+            uses_chamfer = SPLINE_SECTION_OUTER_CHAMFER in link
+            saved_identity = link.get(SPLINE_SECTION_BOUNDARY_IDENTITY)
+            # A hole-free v840 link must become unresolved when an opening
+            # is added, even if the opening is remote from every branch.
+            if creating or saved_identity is not None or uses_chamfer:
+                current_identity = bounded_spline_pair_identity(first,second,allow_plain_loops=uses_chamfer)
+                if creating and current_identity is not None:
+                    link[SPLINE_SECTION_BOUNDARY_IDENTITY] = current_identity
+                elif not creating and current_identity != saved_identity:
+                    raise SurfaceProjectionReferenceLost(SPLINE_SECTION_BOUNDARY_LOST)
+            bounded_opening_options['allow_bounded_openings'] = SPLINE_SECTION_BOUNDARY_IDENTITY in link
+            bounded_opening_options['outer_chamfer'] = uses_chamfer
         if mode in WEIGHTED_SPLINE_SEAM_MODES:
             pieces=exact_spline_spline_sections(first,second,
                 transverse_axis='v' if mode==WEIGHTED_SPLINE_V_SEAM else 'u',
-                allow_internal_seams=True,weighted=True,weighted_seam=True)
+                allow_internal_seams=True,weighted=True,weighted_seam=True,**bounded_opening_options)
         elif mode == WEIGHTED_SPLINE_AXIS_SWITCH:
             pieces,axis_routes=exact_spline_spline_sections(first,second,transverse_axis='mixed',weighted=True,
-                                                            weighted_axis_switch=True,with_axis_routes=True)
+                                                            weighted_axis_switch=True,with_axis_routes=True,
+                                                            **bounded_opening_options)
             roles=list(axis_routes)
             if creating:
                 link['section_roles']=roles
@@ -2268,7 +2386,8 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
                 raise SurfaceProjectionReferenceLost('The reviewed weighted spline section changed its native axis route.')
         elif mode in MIXED_WEIGHT_SPLINE_RECIPES:
             axis,side=MIXED_WEIGHT_SPLINE_RECIPES[mode]
-            pieces=exact_spline_spline_sections(first,second,transverse_axis=axis,mixed_weighted_side=side)
+            pieces=exact_spline_spline_sections(first,second,transverse_axis=axis,mixed_weighted_side=side,
+                                               **bounded_opening_options)
         elif mode in SPLINE_SPLINE_SECTION_MODES:
             pieces = exact_spline_spline_sections(
                 first, second, transverse_axis=('mixed' if mode == EXACT_SPLINE_SPLINE_MIXED
@@ -2278,7 +2397,7 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
                                                                      EXACT_DISTINCT_WEIGHT_SPLINE_V) else 'u'),
                 allow_internal_seams=mode in SPLINE_SPLINE_SEAM_MODES,
                 weighted=mode in (*WEIGHTED_SPLINE_SPLINE_MODES,*DISTINCT_WEIGHT_SPLINE_MODES),
-                distinct_weights=mode in DISTINCT_WEIGHT_SPLINE_MODES)
+                distinct_weights=mode in DISTINCT_WEIGHT_SPLINE_MODES,**bounded_opening_options)
         elif mode in EXACT_STATION_EXTRUDED_MODES:
             pieces = exact_extruded_face_intersection(
                 first, second, allow_composed=mode == EXACT_COMPOSED_EXTRUDED_SECTION,
@@ -2328,6 +2447,14 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
             link.update(direction_mode=TRACKED_GENERIC_SPHERICAL_ARCS, section_roles=roles,
                         section_topology=tracked_spherical_topology(len(roles)))
             return geometry
+        if (SPLINE_SECTION_ENDPOINT_OWNERS in link
+                or creating and any(field in link for field in (SPLINE_SECTION_BOUNDARY_IDENTITY,
+                                                               SPLINE_SECTION_OUTER_CHAMFER))):
+            owners = directed_spline_endpoint_owners((first,second),link,geometry)
+            if creating:
+                link[SPLINE_SECTION_ENDPOINT_OWNERS] = owners
+            elif link[SPLINE_SECTION_ENDPOINT_OWNERS] != owners:
+                raise SurfaceProjectionReferenceLost(SPLINE_SECTION_ENDPOINT_LOST)
         if track_sphere and link['section_topology'] == tracked_spherical_topology(len(geometry.edges)):
             try:
                 roles, geometry = tracked_spherical_arc_geometry(
@@ -2364,7 +2491,7 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
     except (ValueError, RuntimeError) as exc:
         if creating:
             raise
-        if link['direction_mode'] in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION, PLATE_CLIPPED_SECTOR_SECTION):
+        if link['direction_mode'] in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION, PLATE_CLIPPED_SECTOR_SECTION, *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES):
             raise SurfaceProjectionReferenceLost(str(exc)) from exc
         raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
 
@@ -2457,10 +2584,13 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
                                 exact_torus_meridian=False, exact_torus_axial=False, exact_torus_axial_arcs=False,
                                 exact_torus_meridian_arcs=False, preserve_tracked_rail_order=None, preserve_tracked_spherical_order=None,
                                 normalize_spherical_seams=False, preserve_normalized_spherical_order=None,
-                                exact_sphere_pair=False, exact_spherical_patch_pair=False, preserve_sphere_pair=None):
+                                exact_sphere_pair=False, exact_spherical_patch_pair=False, preserve_sphere_pair=None,
+                                exact_two_window_sector=False, exact_two_window_plate=False,
+                                exact_cone_window=False, exact_cone_two_window=False,
+                                exact_cone_clipped_window=False, exact_cone_clipped_two_window=False):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
-    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair, exact_spherical_patch_pair)
+    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair, exact_spherical_patch_pair, exact_two_window_sector, exact_two_window_plate, exact_cone_window, exact_cone_two_window, exact_cone_clipped_window, exact_cone_clipped_two_window)
     if (any(type(flag) is not bool for flag in options) or sum(options) > 1
             or preserve_exact_pair is not None and any(options[1:])):
         raise ValueError('Choose one exact face section mode.')
@@ -2536,6 +2666,12 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
             SPHERE_BAND_ARCS_SECTION if exact_sphere_band_arcs else
             CYLINDER_PLANE_SECTION if exact_cylinder_plane else
             CYLINDER_OPENING_PLANE_SECTION if exact_cylinder_opening_plane else
+            CONE_CLIPPED_WINDOW_SECTION if exact_cone_clipped_window else
+            CONE_CLIPPED_TWO_WINDOW_SECTION if exact_cone_clipped_two_window else
+            CONE_WINDOW_SECTION if exact_cone_window else
+            CONE_TWO_WINDOW_SECTION if exact_cone_two_window else
+            TWO_WINDOW_PLATE_SECTION if exact_two_window_plate else
+            TWO_WINDOW_SECTOR_SECTION if exact_two_window_sector else
             PLATE_CLIPPED_SECTOR_SECTION if exact_plate_clipped_sector else
             CYLINDER_SECTOR_OPENING_PLANE_SECTION if exact_cylinder_sector_opening_plane else
             CONE_PLANE_ELLIPSE_SECTION if exact_cone_ellipse else
@@ -2658,10 +2794,20 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
                 options = {'expected_openings':link[RATIONAL_BSPLINE_RAY_OPENINGS]} if ray.stores_opening_count else {}
                 if ray is TOROIDAL_RAY_RECIPE:
                     options['region'] = link[TOROIDAL_POINT_REGION]
+                if ray is CHAMFERED_BSPLINE_RAY_RECIPE:
+                    options['expected'] = link[CHAMFERED_BSPLINE_POINT_TRIM]
+                if ray is OPENED_CHAMFERED_BSPLINE_RAY_RECIPE:
+                    options['expected'] = link[OPENED_CHAMFERED_BSPLINE_TRIM]
                 point = ray.project(source,_direction(link['vector']),face,subtrim=ray.is_trimmed(mode),**options).point
             elif recipe is not None:
                 if recipe is TOROIDAL_POINT_RECIPE:
                     point = recipe.foot(source, face, expected=link[TOROIDAL_POINT_REGION]).point
+                elif recipe is CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE:
+                    point = recipe.foot(source, face, expected=link[CHAMFERED_BSPLINE_POINT_TRIM]).point
+                elif recipe is OPENED_CHAMFERED_BSPLINE_POINT_RECIPE:
+                    point = recipe.foot(source, face, expected=link[OPENED_CHAMFERED_BSPLINE_TRIM]).point
+                elif recipe is MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE:
+                    point = recipe.foot(source,face,expected_openings=link[MULTI_RECTANGULAR_BSPLINE_OPENINGS]).point
                 else:
                     point = recipe.foot(source, face).point
             elif PLANAR_NATIVE_CLOSEST_REGION in link:
@@ -2952,6 +3098,13 @@ def make_rational_bspline_ray_projection(source_id,source,target_id,target_shape
                                          vector=vector,subtrim=subtrim,point_name=point_name,link_id=link_id)
 
 
+def make_multi_opened_rectangular_rational_bspline_ray_projection(
+        source_id,source,target_id,target_shape,face_index,target_names,*,vector,point_name=None,link_id=None):
+    return _make_certified_point_ray_projection(
+        MULTI_RECTANGULAR_BSPLINE_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
+        vector=vector,subtrim=True,point_name=point_name,link_id=link_id)
+
+
 def make_rational_bezier_ray_projection(source_id,source,target_id,target_shape,face_index,target_names,
                                         *,vector,subtrim=False,point_name=None,link_id=None):
     return _make_certified_point_ray_projection(BEZIER_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
@@ -3021,10 +3174,36 @@ def _make_certified_point_ray_projection(recipe,source_id,source,target_id,targe
         link[RATIONAL_BSPLINE_RAY_OPENINGS] = len(face.inner_wires())
     if recipe is TOROIDAL_RAY_RECIPE:
         link[TOROIDAL_POINT_REGION] = toroidal_point_region(face)
+    if recipe in (CHAMFERED_BSPLINE_RAY_RECIPE,OPENED_CHAMFERED_BSPLINE_RAY_RECIPE):
+        _save_chamfer_point_support(link,face,opened=recipe is OPENED_CHAMFERED_BSPLINE_RAY_RECIPE)
     if point_name is not None:
         link['point_name'] = point_name
     return link,rebuild_surface_projection(link,source,target_shape,target_names,
                                            direction_results=results,direction_body_names=direction_names)
+
+
+def _save_chamfer_point_support(link,face,*,opened):
+    try:
+        if opened:
+            link[OPENED_CHAMFERED_BSPLINE_TRIM] = opened_chamfered_bspline_trim(face)
+        else:
+            link[CHAMFERED_BSPLINE_POINT_TRIM] = chamfered_rational_bspline_point_trim(face)
+    except ValueError as exc:
+        raise SurfaceProjectionReferenceLost(str(exc)) from exc
+
+
+def make_opened_chamfered_bspline_ray_projection(
+        source_id,source,target_id,target_shape,face_index,target_names,*,vector,point_name=None,link_id=None):
+    return _make_certified_point_ray_projection(
+        OPENED_CHAMFERED_BSPLINE_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
+        vector=vector,subtrim=True,point_name=point_name,link_id=link_id)
+
+
+def make_chamfered_rational_bspline_ray_projection(
+        source_id,source,target_id,target_shape,face_index,target_names,*,vector,point_name=None,link_id=None):
+    return _make_certified_point_ray_projection(
+        CHAMFERED_BSPLINE_RAY_RECIPE,source_id,source,target_id,target_shape,face_index,target_names,
+        vector=vector,subtrim=True,point_name=point_name,link_id=link_id)
 
 
 def _make_round_point_projection(recipe, source_id, source, target_id, target_shape, face_index, target_names,
@@ -3040,7 +3219,31 @@ def _make_round_point_projection(recipe, source_id, source, target_id, target_sh
             link[TOROIDAL_POINT_REGION] = toroidal_point_region(face)
         except ValueError as exc:
             raise SurfaceProjectionReferenceLost(str(exc)) from exc
+    elif recipe is MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE:
+        face = resolve_projection_face(link['target_face'],target_shape,target_names)
+        try:
+            _,_,holes = multi_opened_rectangular_rational_bspline_point_domain(face)
+            link[MULTI_RECTANGULAR_BSPLINE_OPENINGS] = len(holes)
+        except ValueError as exc:
+            raise SurfaceProjectionReferenceLost(str(exc)) from exc
+    elif recipe in (CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE,OPENED_CHAMFERED_BSPLINE_POINT_RECIPE):
+        face = resolve_projection_face(link['target_face'], target_shape, target_names)
+        _save_chamfer_point_support(link,face,opened=recipe is OPENED_CHAMFERED_BSPLINE_POINT_RECIPE)
     return link, rebuild_surface_projection(link, source, target_shape, target_names)
+
+
+def make_opened_chamfered_bspline_point_projection(
+        source_id, source, target_id, target_shape, face_index, target_names, *, point_name=None, link_id=None):
+    return _make_round_point_projection(OPENED_CHAMFERED_BSPLINE_POINT_RECIPE, source_id, source,
+                                        target_id, target_shape, face_index, target_names,
+                                        point_name=point_name, link_id=link_id)
+
+
+def make_chamfered_rational_bspline_point_projection(
+        source_id, source, target_id, target_shape, face_index, target_names, *, point_name=None, link_id=None):
+    return _make_round_point_projection(CHAMFERED_RATIONAL_BSPLINE_POINT_RECIPE, source_id, source,
+                                        target_id, target_shape, face_index, target_names,
+                                        point_name=point_name, link_id=link_id)
 
 
 def make_cylindrical_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
@@ -3157,6 +3360,13 @@ def make_opened_rectangular_rational_bspline_point_projection(source_id, source,
                                         target_shape, face_index, target_names, point_name=point_name, link_id=link_id)
 
 
+def make_multi_opened_rectangular_rational_bspline_point_projection(
+        source_id, source, target_id, target_shape, face_index, target_names, *, point_name=None, link_id=None):
+    return _make_round_point_projection(MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_RECIPE,source_id,source,
+                                        target_id,target_shape,face_index,target_names,
+                                        point_name=point_name,link_id=link_id)
+
+
 def make_toroidal_point_projection(source_id, source, target_id, target_shape, face_index, target_names,
                                    *, point_name=None, link_id=None):
     return _make_round_point_projection(TOROIDAL_POINT_RECIPE, source_id, source, target_id, target_shape,
@@ -3214,6 +3424,12 @@ def make_round_vertex_projection_on_face_reference(source_id, source_shape, sour
             'source_vertex': reference, 'target_face': target}
     if supported.recipe is TOROIDAL_POINT_RECIPE:
         link[TOROIDAL_POINT_REGION] = domain
+    elif supported.mode == MULTI_OPENED_RECTANGULAR_BSPLINE_VERTEX_CLOSEST:
+        link[MULTI_RECTANGULAR_BSPLINE_OPENINGS] = len(domain[2])
+    elif supported.mode == CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST:
+        link[CHAMFERED_BSPLINE_POINT_TRIM] = domain
+    elif supported.mode == OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST:
+        link[OPENED_CHAMFERED_BSPLINE_TRIM] = domain
     return link, rebuild_surface_projection(link, source_shape, target_shape, target_names, source_names=source_names)
 
 

@@ -59,6 +59,19 @@ OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_MODES = (
 )
 OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_ARCHIVE = 802
 
+MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_NAMED_POINT_CLOSEST = (
+    'closest_multi_opened_rectangular_rational_bspline_named_point'
+)
+MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_DATUM_POINT_CLOSEST = (
+    'closest_multi_opened_rectangular_rational_bspline_datum_point'
+)
+MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_MODES = (
+    MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_NAMED_POINT_CLOSEST,
+    MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_DATUM_POINT_CLOSEST,
+)
+MULTI_OPENED_RECTANGULAR_RATIONAL_BSPLINE_POINT_ARCHIVE = 834
+MULTI_RECTANGULAR_BSPLINE_OPENINGS = 'closest_trimmed_bspline_openings'
+
 
 _DOMAIN = 'Choose a complete clamped nonperiodic weighted B-spline face with a small native knot grid.'
 _RECTANGULAR_DOMAIN = 'Choose a proper weighted B-spline subtrim bounded by four native parameters.'
@@ -70,6 +83,9 @@ _OPENING_DOMAIN = 'Choose a complete weighted B-spline face with one rectangular
 _TWO_OPENINGS_DOMAIN = 'Choose a complete weighted B-spline face with two disjoint rectangular native-parameter openings.'
 _MULTI_OPENINGS_DOMAIN = 'Choose a complete weighted B-spline face with three or four disjoint rectangular native-parameter openings.'
 _TRIMMED_OPENINGS_DOMAIN = 'Choose a rectangular weighted B-spline subtrim with one or two disjoint native-parameter openings.'
+_MULTI_TRIMMED_OPENINGS_DOMAIN = (
+    'Choose a rectangular weighted B-spline subtrim with three or four disjoint native-parameter openings.'
+)
 _OPENING_ERRORS = {1: _OPENING_DOMAIN, 2: _TWO_OPENINGS_DOMAIN, 3: _MULTI_OPENINGS_DOMAIN, 4: _MULTI_OPENINGS_DOMAIN}
 
 
@@ -82,15 +98,21 @@ class _Candidate:
     distance: float
 
     def boundary_station(self, axis):
-        coordinate = self.local[axis]
-        if coordinate not in (0., 1.):
-            return None
-        return self.span[2*axis+int(coordinate)]
+        coordinate = self.uv[axis]
+        lo,hi = self.span[2*axis:2*axis+2]
+        # A near-zero local coordinate can map to the exact same native
+        # floating-point UV as the cell side. Test the UV used for physical
+        # evaluation; no tolerance enlarges the boundary or merges feet.
+        return coordinate if coordinate in (lo,hi) else None
 
 
-def _knot_domain(face, *, subtrim, openings=0):
-    error = (_TRIMMED_OPENINGS_DOMAIN if subtrim and openings
-             else _OPENING_ERRORS.get(openings, _RECTANGULAR_DOMAIN if subtrim else _DOMAIN))
+def _opened_point_error(subtrim, openings):
+    if subtrim and openings:
+        return _MULTI_TRIMMED_OPENINGS_DOMAIN if openings in (3, 4) else _TRIMMED_OPENINGS_DOMAIN
+    return _OPENING_ERRORS.get(openings, _RECTANGULAR_DOMAIN if subtrim else _DOMAIN)
+
+
+def _point_chart(face, error):
     if (not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.BSPLINE or not face.is_valid
             or not math.isfinite(face.area) or face.area <= _FACE_TOLERANCE**2):
         raise ValueError(error)
@@ -113,6 +135,14 @@ def _knot_domain(face, *, subtrim, openings=0):
         counts.append(count-1)
     if not 2 <= math.prod(counts) <= _MAX_PATCHES:
         raise ValueError(error)
+    _native_poles(chart)
+    _control_weights(chart, error)
+    return chart
+
+
+def _knot_domain(face, *, subtrim, openings=0):
+    error = _opened_point_error(subtrim,openings)
+    chart = _point_chart(face, error)
     native = chart.Bounds()
     bounds = tuple(BRepTools.UVBounds_s(face.wrapped))
     if not all(math.isfinite(x) for x in bounds):
@@ -132,8 +162,6 @@ def _knot_domain(face, *, subtrim, openings=0):
         _check_boundaries(face, bounds, error, wire=face.outer_wire())
     else:
         _check_boundaries(face, bounds, error)
-    _native_poles(chart)
-    _control_weights(chart, error)
     return chart, bounds
 
 
@@ -196,7 +224,7 @@ def _opening_bounds(face, wire, domain, error):
 
 
 def _opened_domain(face, count, *, subtrim=False):
-    error = _TRIMMED_OPENINGS_DOMAIN if subtrim else _OPENING_ERRORS[count]
+    error = _opened_point_error(subtrim,count)
     try:
         chart, bounds = _knot_domain(face, subtrim=subtrim, openings=count)
         holes = tuple(sorted(_opening_bounds(face, wire, bounds, error) for wire in face.inner_wires()))
@@ -229,6 +257,13 @@ def opened_rectangular_rational_bspline_point_domain(face):
     count = len(face.inner_wires()) if isinstance(face, cad.Face) else 0
     if count not in (1, 2):
         raise ValueError(_TRIMMED_OPENINGS_DOMAIN)
+    return _opened_domain(face, count, subtrim=True)
+
+
+def multi_opened_rectangular_rational_bspline_point_domain(face):
+    count = len(face.inner_wires()) if isinstance(face, cad.Face) else 0
+    if count not in (3, 4):
+        raise ValueError(_MULTI_TRIMMED_OPENINGS_DOMAIN)
     return _opened_domain(face, count, subtrim=True)
 
 
@@ -274,6 +309,9 @@ def _verified_patch_nets(chart, patch, bounds):
 
 
 def _same_knot_foot(first, second):
+    # This proves a duplicate spatial foot on a common cell boundary.
+    # A boundary can be a real knot or only an extended opening side;
+    # neither classification is implied by deduplication.
     if (first.point-second.point).length > _FACE_TOLERANCE*.1:
         return False
     shared_station = False
@@ -289,7 +327,7 @@ def _same_knot_foot(first, second):
     return shared_station
 
 
-def _closest_rational_bspline_point(source, face, *, subtrim, openings=0):
+def _closest_rational_bspline_point(source, face, *, subtrim, openings=0, expected_openings=None):
     """Return a native foot only if each cell and the global winner are verified."""
     if native_datum_source_point(source) is None or max(map(abs, source)) > _LIMIT_MM:
         raise ValueError('Choose a finite standalone point for the B-spline projection.')
@@ -298,6 +336,11 @@ def _closest_rational_bspline_point(source, face, *, subtrim, openings=0):
         if openings == 'trimmed':
             chart, domain, holes = opened_rectangular_rational_bspline_point_domain(face)
             openings = len(holes)
+        elif openings == 'trimmed-multi':
+            chart, domain, holes = multi_opened_rectangular_rational_bspline_point_domain(face)
+            openings = len(holes)
+            if expected_openings is not None and openings != expected_openings:
+                raise ValueError('Keep the original opening count of the trimmed weighted B-spline face.')
         elif openings == 'multi':
             chart, domain, holes = multi_opened_rational_bspline_point_domain(face)
             openings = len(holes)
@@ -310,7 +353,7 @@ def _closest_rational_bspline_point(source, face, *, subtrim, openings=0):
         native_patches = tuple(_patches(chart))
         cells = tuple(cell for region in regions for cell in _covered_patches(native_patches, region))
         if not cells or len(cells) > _MAX_OPENED_CELLS.get(openings, _MAX_PATCHES):
-            raise ValueError(_TRIMMED_OPENINGS_DOMAIN if subtrim and openings else _OPENING_ERRORS.get(openings, _WITNESS))
+            raise ValueError(_opened_point_error(subtrim,openings) if openings else _WITNESS)
         choices = []
         for patch, bounds in cells:
             poles, weights = _verified_patch_nets(chart, patch, bounds)
@@ -374,3 +417,11 @@ def closest_multi_opened_rational_bspline_point(source, face):
 
 def closest_opened_rectangular_rational_bspline_point(source, face):
     return _closest_rational_bspline_point(source, face, subtrim=True, openings='trimmed')
+
+
+def closest_multi_opened_rectangular_rational_bspline_point(source, face, *, expected_openings=None):
+    """Project onto a proper positive-weight B-spline trim with 3 or 4 native holes."""
+    if expected_openings is not None and (type(expected_openings) is not int or expected_openings not in (3, 4)):
+        raise ValueError('Choose a reviewed count of three or four B-spline openings.')
+    return _closest_rational_bspline_point(source,face,subtrim=True,openings='trimmed-multi',
+                                           expected_openings=expected_openings)

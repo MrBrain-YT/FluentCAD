@@ -5,6 +5,9 @@ import pyvista as pv
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
+STATIONARY_POINT_COLOR = '#f18cdb'
+
+
 def _sample_limit(records, limit):
     if len(records) <= limit:
         return records
@@ -47,11 +50,13 @@ def _terminal_placement_geometry(plan):
     return _wire_preview(curves)
 
 
-def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
+def sketch_plane_preview_geometry(sketch, *, omit_ids=(), omit_linked_point_indices=()):
     """Sample display wires, while the actual transaction keeps exact CAD geometry."""
     curves = tuple(edge for name, edge in projectable_sketch_curves(sketch) if name not in omit_ids)
     mesh = _wire_preview(curves)
-    points = [tuple(point) for point in (*sketch.linked_points, *sketch.detached_points, *sketch.inline_spatial_points,
+    excluded = frozenset(omit_linked_point_indices)
+    linked = tuple(point for i,point in enumerate(sketch.linked_points) if i not in excluded)
+    points = [tuple(point) for point in (*linked, *sketch.detached_points, *sketch.inline_spatial_points,
                                        *(point for _, point in (*sketch.mirror_points, *sketch.pattern_points)))]
     state = sketch.constraint_status
     if state is not None:
@@ -59,19 +64,60 @@ def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
     return mesh, np.asarray(list(_sample_limit(points, 16_000)), dtype=float).reshape(-1, 3)
 
 
+def _fixed_link_points(graph, sketch_id, identities):
+    """Match the plan's fixed link IDs to complete rendered point records."""
+    sketch = graph.results[sketch_id]
+    records, offset = {}, 0
+    links = graph.feature_step(sketch_id).parameters.get('links', ())
+    for link in links:
+        count = len(link.get('fallback', {}).get('points', ()))
+        if link['id'] in identities:
+            if count != 1 or offset >= len(sketch.linked_points) or link['id'] in records:
+                raise ValueError('The preview cannot identify every stationary model point.')
+            records[link['id']] = offset, tuple(sketch.linked_points[offset])
+        offset += count
+    if offset != len(sketch.linked_points) or records.keys() != identities:
+        raise ValueError('The preview cannot identify every stationary model point.')
+    return records
+
+
+def stationary_redefine_preview_points(graph, sketch_id, plan):
+    ids = frozenset(plan.fixed_live_points)
+    if not ids:
+        return (), (), ()
+    if len(ids) != len(plan.fixed_live_points):
+        raise ValueError('The preview cannot identify every stationary model point.')
+    old = _fixed_link_points(graph,sketch_id,ids)
+    new = _fixed_link_points(plan.graph,sketch_id,ids)
+    old_slots, new_slots, positions = [], [], []
+    for identity in plan.fixed_live_points:
+        left, position = old[identity]
+        right, rebuilt = new[identity]
+        if (len(position) != 3 or len(rebuilt) != 3 or not np.isfinite((*position,*rebuilt)).all()
+                or not np.allclose(position,rebuilt,rtol=0.,atol=2.e-7)):
+            raise ValueError('The preview cannot verify that the reviewed model points stay fixed.')
+        old_slots.append(left)
+        new_slots.append(right)
+        positions.append(position)
+    # Coincident points share a display marker only, never a link or ID.
+    return tuple(old_slots), tuple(new_slots), tuple(dict.fromkeys(positions))
+
+
 class SketchPlanePreview:
     def __init__(self, plotter, graph, sketch_id):
         self.plotter, self.graph, self.sketch_id = plotter, graph, sketch_id
         self.original = None
+        self._original_key = None
         self.actors = []
         self.pending = None
         self.moved_geometry = None
+        self.stationary_geometry = None
         self.plan = None
 
-    def _add(self, mesh, *, color, lines=False):
+    def _add(self, mesh, *, color, lines=False, point_size=8.):
         if mesh is None or not mesh.n_points:
             return
-        actor = self.plotter.add_mesh(mesh, color=color, line_width=3., point_size=8., pickable=False,
+        actor = self.plotter.add_mesh(mesh, color=color, line_width=3., point_size=point_size, pickable=False,
                                       reset_camera=False, render=False,
                                       style='wireframe' if lines else 'points', lighting=False)
         actor.UseBoundsOff()
@@ -110,14 +156,20 @@ class SketchPlanePreview:
         self.plan = plan
         self.pending = None
         self.moved_geometry = None
+        self.stationary_geometry = None
         if plan is not None:
             try:
-                if self.original is None:
+                old_slots,new_slots,fixed_points = stationary_redefine_preview_points(
+                    self.graph,self.sketch_id,plan)
+                omit = frozenset(f'derived:{name}' for name in plan.fixed_curves)
+                key = omit,old_slots
+                if self.original is None or self._original_key != key:
                     self.original = sketch_plane_preview_geometry(
                         self.graph.results[self.sketch_id],
-                        omit_ids={f'derived:{name}' for name in plan.fixed_curves})
+                        omit_ids=omit,omit_linked_point_indices=old_slots)
+                    self._original_key = key
                 sketch = plan.graph.results[self.sketch_id]
-                self.pending = sketch_plane_preview_geometry(sketch)
+                self.pending = sketch_plane_preview_geometry(sketch,omit_linked_point_indices=new_slots)
                 if (support := plan.support_face) is not None:
                     face = self.graph.results[support.source_id].faces()[support.index]
                     self._add(_wire_preview(tuple(face.edges())), color='#a88bdd', lines=True)
@@ -126,6 +178,9 @@ class SketchPlanePreview:
                     self._add(_wire_preview(tuple(surface.face.edges())), color='#a88bdd', lines=True)
                 self._draw(self.original, '#d6a64f')
                 self._draw(self.pending, '#48cdbb')
+                if fixed_points:
+                    self.stationary_geometry = pv.PolyData(np.asarray(fixed_points,dtype=float))
+                    self._add(self.stationary_geometry,color=STATIONARY_POINT_COLOR,point_size=11.)
                 self._draw_axes(sketch, self.pending)
                 if plan.surface_extrusion_ids or plan.retained_moves or plan.rigid_consumer_ids or plan.local_booleans or plan.owned_consumer_bodies:
                     self.moved_geometry = _terminal_placement_geometry(plan)
@@ -136,9 +191,11 @@ class SketchPlanePreview:
                 had_actors = self._clear() or had_actors
                 self.pending = None
                 self.moved_geometry = None
+                self.stationary_geometry = None
         if had_actors or self.actors:
             self.plotter.render()
 
     def close(self):
         self.show(None)
         self.original = None
+        self._original_key = None

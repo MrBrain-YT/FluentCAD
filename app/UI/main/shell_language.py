@@ -4474,6 +4474,8 @@ _RU = {
         'Перенос эскиза компонента не меняет внешние связи и последующие размещения.',
     'Use an earlier independent planar surface': 'Использовать более раннюю независимую плоскую поверхность',
     'Choose an earlier independent planar Patch for the included model edges.': 'Для включённых рёбер модели выберите созданную раньше независимую плоскую заплатку.',
+    'Choose an earlier independent planar Patch for the linked sketch references.':
+        'Для связанных элементов эскиза выберите независимую плоскую латку выше по истории.',
     'Choose an earlier independent planar Patch for the linked sketch sections.':
         'Для связанных пересечений эскизов выберите созданную раньше независимую плоскую заплатку.',
     'The sketch remains linked to this named surface and follows later edits.':
@@ -4939,6 +4941,8 @@ _RU = {
         'Связанные угловые точки конуса останутся в координатах модели.',
     'Live spatial reference curves stay fixed in model coordinates.':
         'Связанные пространственные кривые останутся на прежнем месте в модели.',
+    'The support crosses {count} Pipe entries in the Timeline; their paths stay fixed.':
+        'Опора переместится выше операций «Труба» ({count}); траектории труб не изменятся.',
     'Pipes that stay fixed: {features}': 'Трубы останутся на прежнем месте: {features}',
     'This included curve needs an earlier, independent native sketch source.':
         'Для этой включённой кривой нужен более ранний независимый эскиз.',
@@ -5392,6 +5396,10 @@ _RU = {
         'Сохранить локальные координаты эскиза при переносе в новую систему координат.',
     'New sketch plane': 'Новая плоскость эскиза',
     'New support': 'Новая опора',
+    'Gold shows the current sketch, teal the proposed position, and pink the model points that stay fixed.':
+        'Золотой цвет показывает текущий эскиз, бирюзовый — новое положение, розовый — неподвижные точки модели.',
+    'Pink markers: {count} linked model points stay fixed.':
+        'Розовые маркеры: связанные точки модели остаются на месте ({count}).',
     'Gold shows the current sketch; teal shows its proposed position.':
         'Текущий эскиз показан золотым, а новое положение — бирюзовым.',
     'Redefine': 'Переопределить',
@@ -5713,6 +5721,43 @@ _RU = {
         'Число отверстий на опорной грани B-сплайна изменилось.',
     'The directed B-spline projection needs a reviewed opening count.':
         'Для направленной проекции на B-сплайн нужно проверенное число отверстий.',
+    'Trimmed weighted B-spline face with three openings {number}': 'Обрезанная рациональная грань B-сплайна {number} с тремя отверстиями',
+    'Trimmed weighted B-spline face with four openings {number}': 'Обрезанная рациональная грань B-сплайна {number} с четырьмя отверстиями',
+    'Choose Closest Point, Along Vector, or a construction direction for this trimmed B-spline face.':
+        'Для этой обрезанной грани B-сплайна выберите «Ближайшая точка», «Вдоль вектора» или направление построения.',
+    'Point along construction direction on trimmed B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка по направлению построения на обрезанной грани B-сплайна: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Point along vector on trimmed B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль вектора на обрезанной грани B-сплайна: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Closest point on trimmed weighted B-spline with multiple openings: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.': 'Ближайшая точка на обрезанной грани B-сплайна с отверстиями: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Chamfered weighted B-spline face with opening {number}':
+        'Грань взвешенного B-сплайна со скошенным углом и отверстием {number}',
+    'Closest point on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на грани B-сплайна со скошенным углом и отверстием: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Directed point on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль вектора на грани B-сплайна со скошенным углом и отверстием: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Point along construction direction on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль конструкционного направления на грани B-сплайна со скошенным углом и отверстием: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Keep the original outer chamfer and rectangular opening of the weighted B-spline face.':
+        'Выберите грань взвешенного B-сплайна с исходным скошенным краем и прямоугольным отверстием.',
+    'Chamfered weighted B-spline face {number}': 'Грань взвешенного B-сплайна со скошенным углом {number}',
+    'Choose Closest Point or a forward direction for the chamfered B-spline face.':
+        'Для грани B-сплайна со скошенным углом выберите ближайшую точку или направление проекции.',
+    'Directed point on chamfered B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль вектора на грани B-сплайна со скошенным углом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Point along construction direction on chamfered B-spline: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Точка вдоль конструкционного направления на грани B-сплайна со скошенным углом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'The forward ray has no verified hit on the retained chamfered B-spline face.':
+        'Луч не пересекает оставшуюся часть грани B-сплайна со скошенным углом.',
+    'Could not certify a single forward intersection for the chamfered B-spline direction.':
+        'Не удалось подтвердить единственное пересечение луча с гранью B-сплайна со скошенным углом.',
+    'Closest point on chamfered B-spline face: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.':
+        'Ближайшая точка на грани B-сплайна со скошенным углом: X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм.',
+    'Relink must retain the original outer chamfer of the weighted B-spline face.':
+        'Для восстановления связи выберите грань взвешенного B-сплайна с исходным скошенным краем.',
+    'Keep the original outer chamfer of the weighted B-spline face.':
+        'Выберите грань взвешенного B-сплайна с исходным скошенным краем.',
+    'Keep the original opening count of the trimmed weighted B-spline face.': 'Выберите обрезанную грань B-сплайна с тем же числом отверстий.',
     'Trimmed weighted B-spline face with openings {number}': 'Обрезанная рациональная грань B-сплайна с отверстиями {number}',
     'Choose a rectangular weighted B-spline subtrim with one or two disjoint native-parameter openings.':
         'Выберите обрезанную прямоугольную грань рационального B-сплайна с одним или двумя непересекающимися отверстиями в параметрах поверхности.',
@@ -5843,6 +5888,66 @@ _RU = {
     'Three exact arcs inside the plate': 'Три дуги внутри пластины',
     'Three exact arcs to the plate edges': 'Три дуги до краёв пластины',
     'Three exact arcs clipped by a plate edge': 'Три точные дуги, обрезанные краем пластины',
+    'Exact section across two cylinder windows': 'Точное сечение сектора с двумя вырезами',
+    'Two-window section trimmed by plate edges': 'Сечение с двумя вырезами до краёв пластины',
+    'Trim only the outer arc ends to the actual edges of a solid plate; keep all four window contacts.': 'Обрезаются только внешние концы дуг. Все четыре пересечения с вырезами сохраняются.',
+    'Select the two-window cylinder side and a bounded planar face of a solid plate.': 'Выберите боковую грань сектора с двумя вырезами и ограниченную плоскую грань твёрдой пластины.',
+
+    'Keep three directed ellipse arcs on their original sector and window edges.': 'Три направленные дуги эллипса сохраняют привязку к рёбрам сектора и вырезов.',
+    'Select the cylindrical side with two separate windows and a bounded planar face.': 'Выберите боковую грань сектора с двумя отдельными вырезами и ограниченную плоскую грань.',
+    'Sector start side': 'Начальная грань сектора',
+    'Sector end side': 'Конечная грань сектора',
+    'Exact cone section across one window': 'Точное сечение конуса с одним вырезом',
+    'Exact cone section across two windows': 'Точное сечение конуса с двумя вырезами',
+    'Keep two exact ellipse arcs on their original cone and window edges.': 'Сохраняет две точные дуги эллипса с концами на исходных рёбрах конуса и выреза.',
+    'Keep three exact ellipse arcs between two separate openings in the cone.': 'Сохраняет три точные дуги эллипса на конусе с двумя отдельными вырезами.',
+    'Start edge of conical sector': 'Начальное ребро сектора конуса',
+    'End edge of conical sector': 'Конечное ребро сектора конуса',
+    'Window {number}: first circular rim': 'Вырез {number}: первая круговая кромка',
+    'Window {number}: last circular rim': 'Вырез {number}: последняя круговая кромка',
+    'Select the original windowed conical side and a bounded planar face.': 'Выберите боковую грань сектора конуса с вырезами и ограниченную плоскую грань.',
+    'Relink must retain every original conical endpoint role.': 'Каждый конец дуги должен остаться на исходной границе конуса или выреза.',
+    'Relink would switch a reviewed conical donor on the same body.': 'Нельзя заменить исходное ребро конического сечения другим ребром того же тела.',
+    'Relink cannot restore the original conical donor on this body.': 'Не удалось восстановить исходное ребро конического сечения на этом теле.',
+    'Straight edge of cutting plate': 'Прямое ребро пластины',
+    'Cone with one window: trim at plate edges': 'Конус с одним вырезом: обрезать по рёбрам пластины',
+    'Cone with two windows: trim at plate edges': 'Конус с двумя вырезами: обрезать по рёбрам пластины',
+    'Trim only the outer ends of the two ellipse arcs and preserve both window contacts.': 'Обрезает только внешние концы двух дуг эллипса и сохраняет обе точки на вырезе.',
+    'Trim only the outer ends of the three ellipse arcs and preserve all four window contacts.': 'Обрезает только внешние концы трёх дуг эллипса и сохраняет все четыре точки на вырезах.',
+    'Select the windowed conical side and a face of a separate solid plate.': 'Выберите боковую грань сектора конуса с вырезами и грань отдельной твёрдой пластины.',
+    'Relink would switch a reviewed donor on the same plate body.': 'Нельзя заменить исходное ребро пластины другим ребром того же тела.',
+    'A clipped conical section needs a separate named solid plate.': 'Для обрезки конического сечения нужна отдельная твёрдая пластина.',
+    'The finite plate must shorten at least one original conical sector arc.': 'Пластина должна обрезать хотя бы одну исходную дугу сектора конуса.',
+    'Window {number}: lower rim': 'Вырез {number}: нижняя кромка',
+    'Window {number}: upper rim': 'Вырез {number}: верхняя кромка',
+    'Window {number}: start rail': 'Вырез {number}: начальная боковая кромка',
+    'Window {number}: end rail': 'Вырез {number}: конечная боковая кромка',
+    'Spline branch {index}: reviewed ends': 'Сплайн-ветвь {index}: проверенные концы',
+    'Spline face {face}: outer chamfer edge': 'Грань {face}: скошенное внешнее ребро',
+    'The linked spline section lost its original outer chamfer edge.':
+        'Связанное сечение больше не опирается на исходное скошенное ребро.',
+    'Relink must retain the original outer chamfer edges on both spline faces.':
+        'При перепривязке нужно сохранить исходные скошенные рёбра обеих сплайн-граней.',
+    'Spline face {face}: outer side {side}': 'Грань {face}: внешнее ребро {side}',
+    'Spline face {face}, opening {opening}: straight edge {edge}':
+        'Грань {face}, отверстие {opening}: прямое ребро {edge}',
+    'Spline face {face}, opening {opening}: circular arc {edge}':
+        'Грань {face}, отверстие {opening}: круговая дуга {edge}',
+    'Spline face {face}, opening {opening}: elliptical arc {edge}':
+        'Грань {face}, отверстие {opening}: эллиптическая дуга {edge}',
+    'Start: {start} · End: {end}': 'Начало: {start} · Конец: {end}',
+    'The linked spline section lost its original bounded opening edges.':
+        'Связанное сечение больше не опирается на исходные рёбра отверстия.',
+    'The linked spline section changed a directed endpoint boundary.':
+        'Конец связанной ветви перешёл на другое ребро. Сохранена последняя проверенная кривая.',
+    'Relink must retain the original directed spline endpoint boundaries.':
+        'При перепривязке нужно сохранить исходные рёбра начала и конца сплайн-ветви.',
+    'Relink must retain the original bounded spline opening edges.':
+        'При перепривязке нужно сохранить исходные рёбра отверстия на сплайн-грани.',
+    'Amber marks the start edge; cyan marks the end edge.': 'Янтарным выделено ребро начала, бирюзовым — ребро конца.',
+    'Relink must preserve all original directed cylinder boundary roles.': 'При восстановлении связи сохраните исходные кромки для всех концов дуг.',
+    'Relink would switch a reviewed cylinder donor on the same body.': 'На том же теле нельзя заменить проверенное ребро конца дуги другим.',
+
     'Keep three exact ellipse arcs and attach the cut ends to straight edges of the solid plate.':
         'Сохранить три точные дуги эллипса и привязать обрезанные концы к прямым рёбрам пластины.',
     'Plate edge → lower window rim': 'Край пластины → нижняя кромка выреза',

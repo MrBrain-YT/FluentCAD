@@ -115,7 +115,7 @@ def _join_oriented(sections):
     return final
 
 
-def _connect(pieces, *, with_axis_routes=False):
+def _connect(pieces, *, with_axis_routes=False, allow_bounded_openings=True):
     successors, predecessors = {}, {}
     for i, a in enumerate(pieces):
         candidates = [j for j,b in enumerate(pieces) if j != i
@@ -159,7 +159,7 @@ def _connect(pieces, *, with_axis_routes=False):
     return tuple(result)
 
 
-def mixed_native_branches(cells, make_tile, first, second, *, with_axis_routes=False):
+def mixed_native_branches(cells, make_tile, first, second, *, with_axis_routes=False, allow_bounded_openings=True):
     pieces = []
     for cell in cells:
         exchange = False
@@ -170,7 +170,8 @@ def mixed_native_branches(cells, make_tile, first, second, *, with_axis_routes=F
             exchange = True
         coefficients = tile.coefficients
         for a,b in _windows(coefficients):
-            for lo,hi in clip_section_openings(coefficients,a,b,tile.native_charts):
+            for lo,hi in clip_section_openings(coefficients,a,b,tile.native_charts,
+                                               allow_bounded_openings=allow_bounded_openings):
                 native = _join(_conditioned_sections(tile.first,coefficients,lo,hi))
                 if not native.is_valid or native.length <= _WORLD:
                     raise ValueError('The mixed-axis section contains a degenerate native span.')

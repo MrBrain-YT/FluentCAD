@@ -4,13 +4,15 @@ import math
 
 import numpy as np
 from OCP.BRepClass import BRepClass_FaceClassifier
-from OCP.GeomAbs import GeomAbs_Line
+from OCP.GeomAbs import GeomAbs_Circle,GeomAbs_Ellipse,GeomAbs_Line
 from OCP.TopAbs import TopAbs_IN, TopAbs_OUT
 from OCP.gp import gp_Pnt2d
 
 from UI.model.bernstein_section_clipping import _stations, restrict_controls
 from UI.model.spline_polynomial_projection import _product
-from UI.model.spline_projection_openings import _native_closed_ellipse, _oriented_uv_polygon, native_opening_wires
+from UI.model.spline_projection_openings import (
+    _native_closed_ellipse, _oriented_uv_polygon, native_ellipse_geometry, native_opening_wires,
+)
 from UI.model.sweep_curved_rail import _casteljau
 
 
@@ -60,50 +62,96 @@ def _polynomial_events(coefficients):
                  for t in parameters)
 
 
-def _line_events(polygon, controls, padding):
-    events=[]
+def _segment_events(a,b,controls,padding):
     u,v,w=controls.T
-    for a,b in zip(polygon,(*polygon[1:],polygon[0]),strict=True):
-        a,b=np.asarray(a),np.asarray(b)
-        x,y=b-a
-        squared=x*x+y*y
-        if squared <= padding*padding:
+    a,b=np.asarray(a),np.asarray(b)
+    x,y=b-a
+    squared=x*x+y*y
+    if squared <= padding*padding:
+        raise ValueError(_AMBIGUOUS)
+    equation=(u-a[0]*w)*y-(v-a[1]*w)*x
+    roots=_polynomial_events(equation)
+    if roots is None:
+        # An overlapping infinite line is harmless only when the complete
+        # homogeneous hull is separated from the finite native segment.
+        projection=((u-a[0]*w)*x+(v-a[1]*w)*y)/(squared*w)
+        if (np.all(np.isfinite(projection))
+                and (max(projection)<-_TOL or min(projection)>1.+_TOL)):
+            return ()
+        raise ValueError(_AMBIGUOUS)
+    near=max(_TOL,padding/math.sqrt(squared))
+    result=[]
+    for t, transverse in roots:
+        p=_position(controls,t)
+        coordinate=float((p-a)@(b-a)/squared)
+        if coordinate < -near or coordinate > 1.+near:
+            continue
+        if not transverse or coordinate<=near or coordinate>=1.-near or t<=_TOL or t>=1.-_TOL:
             raise ValueError(_AMBIGUOUS)
-        equation=(u-a[0]*w)*y-(v-a[1]*w)*x
-        roots=_polynomial_events(equation)
-        if roots is None:
-            # At an overlapping line, exclude an unrelated finite segment
-            # only if the complete homogeneous control hull is on one side.
-            projection=((u-a[0]*w)*x+(v-a[1]*w)*y)/(squared*w)
-            if (np.all(np.isfinite(projection))
-                    and (max(projection)<-_TOL or min(projection)>1.+_TOL)):
-                continue
-            raise ValueError(_AMBIGUOUS)
-        near=max(_TOL,padding/math.sqrt(squared))
-        for t, transverse in roots:
-            p=_position(controls,t)
-            coordinate=float((p-a)@(b-a)/squared)
-            if coordinate < -near or coordinate > 1.+near:
-                continue
-            if (not transverse or coordinate<=near or coordinate>=1.-near
-                    or t<=_TOL or t>=1.-_TOL):
-                raise ValueError(_AMBIGUOUS)
-            events.append(t)
-    return events
+        result.append(t)
+    return tuple(result)
 
 
-def _ellipse_events(ellipse, controls):
+def _line_events(polygon,controls,padding):
+    return [t for a,b in zip(polygon,(*polygon[1:],polygon[0]),strict=True)
+            for t in _segment_events(a,b,controls,padding)]
+
+
+def _conic_roots(ellipse,controls):
     u,v,w=controls.T
     x,y=u-ellipse.center[0]*w,v-ellipse.center[1]*w
     axes=tuple((a*x+b*y)/radius for (a,b),radius in zip(ellipse.axes,ellipse.radii,strict=True))
     squared=lambda row:np.asarray(_product(tuple(row),tuple(row)))
     roots=_polynomial_events(squared(axes[0])+squared(axes[1])-squared(w))
-    if roots is None or any(not transverse or not _TOL<t<1.-_TOL for t,transverse in roots):
+    if roots is None:
+        raise ValueError(_AMBIGUOUS)
+    return roots
+
+
+def _ellipse_events(ellipse,controls):
+    roots=_conic_roots(ellipse,controls)
+    if any(not transverse or not _TOL<t<1.-_TOL for t,transverse in roots):
         raise ValueError(_AMBIGUOUS)
     return [t for t,_ in roots]
 
 
-def _opening_events(face, trim, domain, controls):
+def _conic_coordinates(ellipse,uv):
+    du,dv=(a-b for a,b in zip(uv,ellipse.center,strict=True))
+    return tuple((du*x+dv*y)/radius for (x,y),radius in zip(ellipse.axes,ellipse.radii,strict=True))
+
+
+def _arc_events(adaptor,bounds,controls,padding):
+    first,last=adaptor.FirstParameter(),adaptor.LastParameter()
+    ellipse=native_ellipse_geometry(adaptor,bounds,padding)
+    if ellipse is None or not all(map(math.isfinite,(first,last))):
+        raise ValueError(_AMBIGUOUS)
+    span=last-first
+    near=max(_TOL,2.*padding/min(ellipse.radii))
+    if not near<span<math.tau-near:
+        raise ValueError(_AMBIGUOUS)
+    # Check that the OCP pcurve and the implicit conic use the same
+    # parameter orientation before selecting bounded arc occurrences.
+    for angle in (first,(first+last)*.5,last):
+        uv=adaptor.Value(angle).Coord()
+        if math.dist(_conic_coordinates(ellipse,uv),(math.cos(angle),math.sin(angle)))>near:
+            raise ValueError(_AMBIGUOUS)
+    result=[]
+    for t,transverse in _conic_roots(ellipse,controls):
+        position=_position(controls,t)
+        x,y=_conic_coordinates(ellipse,position)
+        relative=(math.atan2(y,x)-first)%math.tau
+        if span+near<relative<math.tau-near:
+            continue
+        # Arc endpoints are real native junctions: do not infer a
+        # transverse crossing there by fusing nearby root events.
+        if (not near<relative<span-near or not transverse or not _TOL<t<1.-_TOL
+                or math.dist(adaptor.Value(first+relative).Coord(),position)>2.*padding):
+            raise ValueError(_AMBIGUOUS)
+        result.append(t)
+    return tuple(result)
+
+
+def _opening_events(face, trim, domain, controls, *, allow_bounded_openings):
     padding,wires=native_opening_wires(face,SimpleNamespace(domain=domain,trim=trim))
     events=[]
     for bounds,native in wires:
@@ -120,27 +168,50 @@ def _opening_events(face, trim, domain, controls):
             if polygon is None:
                 raise ValueError(_AMBIGUOUS)
             events.extend(_line_events(polygon,controls,padding))
+        elif allow_bounded_openings and 2<=len(native)<=16 and all(
+                curve.GetType() in (GeomAbs_Line,GeomAbs_Circle,GeomAbs_Ellipse) for curve in native):
+            for curve in native:
+                if curve.GetType()==GeomAbs_Line:
+                    a,b=(curve.Value(value).Coord() for value in (curve.FirstParameter(),curve.LastParameter()))
+                    events.extend(_segment_events(a,b,controls,padding))
+                else:
+                    events.extend(_arc_events(curve,bounds,controls,padding))
         else:
             raise ValueError('The exact spline intersection needs finite polygonal or native conic openings.')
     return padding,events
 
 
-def clip_section_openings(data,a,b,charts):
+def clip_section_openings(data,a,b,charts,*,allow_bounded_openings=True):
     # The midpoint classifier is used only after all rational boundary
     # crossings have been algebraically isolated on both native faces.
-    if not any(face.inner_wires() for face,_,_,_,_ in charts):
+    if not any(chamfer or face.inner_wires() for face,_,_,_,_,chamfer in charts):
         return ((a,b),)
+    from UI.model.parametric_surface_extension import _uv_scale
+
+    outer_error='The exact spline intersection touches or follows the finite native outer chamfer.'
     events=[0.,1.]
     faces=[]
-    for face,mapping,trim,domain,alignment in charts:
+    has_chamfer=False
+    for face,mapping,trim,domain,alignment,chamfer in charts:
+        openings=bool(face.inner_wires())
+        if not (chamfer or openings):
+            continue
         uv=restrict_controls(section_uv_controls(data,mapping,alignment),a,b)
-        if face.inner_wires():
-            padding,edges=_opening_events(face,trim,domain,uv)
-            faces.append((face,uv,padding))
+        if openings:
+            padding,edges=_opening_events(face,trim,domain,uv,allow_bounded_openings=allow_bounded_openings)
             events.extend(edges)
+        else:
+            padding=8.*_uv_scale(domain)
+        if chamfer:
+            has_chamfer=True
+            try:
+                events.extend(_segment_events(*chamfer,uv,padding))
+            except ValueError as exc:
+                raise ValueError(outer_error) from exc
+        faces.append((face,uv,padding))
     events.sort()
     if len(events)>_MAX_EVENTS or any(y-x<=_TOL for x,y in zip(events,events[1:])):
-        raise ValueError(_AMBIGUOUS)
+        raise ValueError(outer_error if has_chamfer else _AMBIGUOUS)
     result=[]
     for x,y in zip(events,events[1:]):
         states=[]
@@ -148,7 +219,7 @@ def clip_section_openings(data,a,b,charts):
             sample=_position(uv,.5*(x+y))
             state=BRepClass_FaceClassifier(face.wrapped,gp_Pnt2d(*map(float,sample)),padding).State()
             if state not in (TopAbs_IN,TopAbs_OUT):
-                raise ValueError(_AMBIGUOUS)
+                raise ValueError(outer_error if has_chamfer else _AMBIGUOUS)
             states.append(state)
         if all(state==TopAbs_IN for state in states):
             result.append((a+x*(b-a),a+y*(b-a)))

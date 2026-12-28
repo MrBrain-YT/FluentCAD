@@ -82,6 +82,7 @@ class _Chart:
     v: cad.Vector
     trim: tuple
     domain: tuple
+    outer_chamfer: tuple = ()
 
 
 def _native_surface(face):
@@ -119,7 +120,7 @@ def _normalized_cut(surface,trim):
     return bounded
 
 
-def _chart(face, normal, weighted=False):
+def _chart(face, normal, weighted=False, *, allow_outer_chamfer=False):
     native=_native_surface(face)
     certify = certified_weighted_chart if weighted else _affine_chart
     _coordinates,transverse=certify(native,normal)
@@ -129,7 +130,11 @@ def _chart(face, normal, weighted=False):
     # An unholed native face is not necessarily a rectangle. Its actual
     # wire may be triangular or oblique; validate all complete UV sides.
     boundaries=[]
-    for edge in face.outer_wire().edges():
+    adaptors=[]
+    trims=(u0,u1,v0,v1)
+    edges=tuple(face.outer_wire().edges())
+    chamfer=()
+    for edge in edges:
         curve=BRep_Tool.CurveOnSurface_s(edge.wrapped,face.wrapped,0.,0.)
         if curve is None or not edge.is_valid:
             raise ValueError('The exact spline face needs a verified rectangular native trim.')
@@ -138,6 +143,9 @@ def _chart(face, normal, weighted=False):
         row=BRepAdaptor_Curve2d(edge.wrapped,face.wrapped)
         if row.GetType().name!='GeomAbs_Line':
             raise ValueError('The exact spline face needs straight rectangular UV boundaries.')
+        adaptors.append(row)
+        if allow_outer_chamfer and len(edges)==5:
+            continue
         a,b=(row.Value(t).Coord() for t in (row.FirstParameter(),row.LastParameter()))
         matches=[i for i,(axis,bound) in enumerate(((0,u0),(0,u1),(1,v0),(1,v1)))
                  if abs(a[axis]-bound)<=_TOL and abs(b[axis]-bound)<=_TOL]
@@ -149,13 +157,17 @@ def _chart(face, normal, weighted=False):
         if any(abs(x-y)>_TOL for x,y in zip(sorted((a[axis],b[axis])),expected,strict=True)):
             raise ValueError('The exact spline face needs four complete native rectangular UV sides.')
         boundaries.append(side)
-    if sorted(boundaries)!=[0,1,2,3]:
+    if allow_outer_chamfer and len(adaptors)==5:
+        from UI.model.spline_section_outer_chamfer import reviewed_chamfer
+
+        chamfer=reviewed_chamfer(adaptors,trims,_TOL)
+    elif sorted(boundaries)!=[0,1,2,3]:
         raise ValueError('The exact spline face needs four complete native rectangular UV sides.')
-    bounded=_normalized_cut(native,(u0,u1,v0,v1))
+    bounded=_normalized_cut(native,trims)
     origin=cad.Vector(bounded.Value(0.,0.).Coord())
     u=transverse(cad.Vector(bounded.Value(1.,0.).Coord())-origin)
     v=transverse(cad.Vector(bounded.Value(0.,1.).Coord())-origin)
-    return _Chart(bounded,transverse(origin),u,v,(u0,u1,v0,v1),tuple(native.Bounds()))
+    return _Chart(bounded,transverse(origin),u,v,trims,tuple(native.Bounds()),chamfer)
 
 
 def _aligned_overlapping_charts(first,second):
@@ -537,9 +549,9 @@ def _make_section_tile(cell, a_surface, b_surface, chart, other, first, second,
     second_uv = (not swap, reverse_v, reverse_u) if exchange else alignment
     native_charts = (
         (first, _original_overlap(chart.trim, _subinterval(a_bounds, cell), identity),
-         chart.trim, chart.domain, first_uv),
+         chart.trim, chart.domain, first_uv, chart.outer_chamfer),
         (second, _original_overlap(other.trim, _subinterval(b_bounds, cell), alignment),
-         other.trim, other.domain, second_uv),
+         other.trim, other.domain, second_uv, other.outer_chamfer),
     )
     bounds = (*cell[2:], *cell[:2]) if exchange else cell
     return _SectionTile(bounds, aa, bb, coefficients, native_charts, distinct_tile)
@@ -560,13 +572,17 @@ def _oriented_section(section, first, second):
 
 def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis='u', allow_internal_seams=False,
                                  weighted=False, distinct_weights=False, mixed_weighted_side=None,
-                                 weighted_axis_switch=False, with_axis_routes=False, weighted_seam=False):
+                                 weighted_axis_switch=False, with_axis_routes=False, weighted_seam=False,
+                                 allow_bounded_openings=True, outer_chamfer=False):
     """Return all disjoint finite rational branches without a sampled BRep section."""
     if not isinstance(first,cad.Face) or not isinstance(second,cad.Face) or first.is_same(second):
         raise ValueError('Choose two distinct native spline support faces.')
-    if (transverse_axis not in ('u', 'v', 'mixed') or type(allow_internal_seams) is not bool
+    if (type(allow_bounded_openings) is not bool or transverse_axis not in ('u', 'v', 'mixed') or type(allow_internal_seams) is not bool
             or transverse_axis == 'mixed' and allow_internal_seams):
         raise ValueError('Choose a supported transverse spline axis.')
+    if (type(outer_chamfer) is not bool or outer_chamfer and
+            (transverse_axis=='mixed' or allow_internal_seams or weighted_axis_switch or weighted_seam)):
+        raise ValueError('Choose a fixed interior spline axis for the native outer chamfer.')
     if mixed_weighted_side is not None:
         if (mixed_weighted_side not in ('source','target') or weighted is not False
                 or distinct_weights is not False):
@@ -601,7 +617,10 @@ def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis=
     if not math.isfinite(normal.length) or normal.length<=1.e-9:
         raise ValueError('Choose a finite sketch normal for the exact spline section.')
     normal=normal.normalized()
-    chart,other=_chart(first,normal,first_weighted),_chart(second,normal,second_weighted)
+    chart=_chart(first,normal,first_weighted,allow_outer_chamfer=outer_chamfer)
+    other=_chart(second,normal,second_weighted,allow_outer_chamfer=outer_chamfer)
+    if outer_chamfer and not (chart.outer_chamfer or other.outer_chamfer):
+        raise ValueError('Choose at least one native spline face with a reviewed outer chamfer.')
     from UI.model.spline_spline_openings import clip_section_openings
 
     a_surface,b_surface,alignment,a_bounds,b_bounds=_aligned_overlapping_charts(chart,other)
@@ -614,10 +633,11 @@ def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis=
         from UI.model.spline_mixed_tile_section import mixed_native_branches
 
         if weighted_axis_switch:
-            branches,routes=mixed_native_branches(cells,tile,first,second,with_axis_routes=True)
+            branches,routes=mixed_native_branches(cells,tile,first,second,with_axis_routes=True,
+                                                   allow_bounded_openings=allow_bounded_openings)
             _verify_finite_crossing(branches,first,second)
             return (branches,routes) if with_axis_routes else branches
-        return mixed_native_branches(cells,tile,first,second)
+        return mixed_native_branches(cells,tile,first,second,allow_bounded_openings=allow_bounded_openings)
     # Certify one shared axis on every native tile before building curves.
     charts = [tile(cell, transverse_axis == 'v') for cell in cells]
     if distinct_weights and not any(chart.distinct_weights for chart in charts):
@@ -641,7 +661,8 @@ def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis=
         else:
             windows = _windows(coefficients)
         for a,b in windows:
-            for lo,hi in clip_section_openings(coefficients,a,b,tile.native_charts):
+            for lo,hi in clip_section_openings(coefficients,a,b,tile.native_charts,
+                                               allow_bounded_openings=allow_bounded_openings):
                 section = (_bounded_iso_seam(tile.first, seam, lo, hi) if seam is not None
                            else _join(_conditioned_sections(tile.first, coefficients, lo, hi)))
                 if not section.is_valid or section.length<=_TOL:
@@ -655,7 +676,7 @@ def exact_spline_spline_sections(first, second, normal=None, *, transverse_axis=
         raise ValueError('The two spline faces have no transverse intersection inside their common finite trim.')
     if weighted_seam and not retained_seam:
         raise ValueError('The common-weight seam is outside both reviewed native trims.')
-    if distinct_weights or weighted_seam:
+    if distinct_weights or weighted_seam or outer_chamfer:
         _verify_finite_crossing(branches,first,second)
     return tuple(branches)
 

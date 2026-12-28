@@ -70,11 +70,18 @@ def _disk_supports(points, x, y, limit):
 
 
 def _native_closed_ellipse(adaptor, bounds, padding):
-    curve_type = adaptor.GetType()
-    if curve_type not in (GeomAbs_Circle, GeomAbs_Ellipse):
+    if adaptor.GetType() not in (GeomAbs_Circle, GeomAbs_Ellipse):
         return None
     first, last = adaptor.FirstParameter(), adaptor.LastParameter()
     if abs(last - first - math.tau) > 1.e-9 or adaptor.Value(first).Distance(adaptor.Value(last)) > padding:
+        return None
+    return native_ellipse_geometry(adaptor,bounds,padding)
+
+
+def native_ellipse_geometry(adaptor, bounds, padding):
+    # The supporting conic alone says nothing about which arc is present.
+    curve_type = adaptor.GetType()
+    if curve_type not in (GeomAbs_Circle, GeomAbs_Ellipse):
         return None
     conic = adaptor.Circle() if curve_type == GeomAbs_Circle else adaptor.Ellipse()
     radii = ((conic.Radius(),) * 2 if curve_type == GeomAbs_Circle

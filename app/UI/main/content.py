@@ -13274,6 +13274,13 @@ class LayoutManager:
             CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION,
         )
         from UI.model.plate_clipped_section_links import PLATE_CLIPPED_SECTOR_SECTION
+        from UI.model.cylinder_two_window_section_links import (
+            TWO_WINDOW_PLATE_SECTION, TWO_WINDOW_SECTOR_SECTION, TWO_WINDOW_SECTION_MODES, two_window_section_support_role,
+        )
+        from UI.model.cone_window_section_links import (
+            CONE_WINDOW_SECTION, CONE_TWO_WINDOW_SECTION, CONE_WINDOW_LINK_MODES,
+            CONE_CLIPPED_WINDOW_SECTION, CONE_CLIPPED_TWO_WINDOW_SECTION, cone_window_support_role,
+        )
         from UI.model.sketch_cylindrical_opening_point import cylindrical_opening_support
         from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
         from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
@@ -13347,10 +13354,10 @@ class LayoutManager:
                 types = (('CYLINDER',) if original_mode in (CYLINDER_RAIL_SECTION, TRACKED_GENERIC_CYLINDER_RAILS, *CROSS_CYLINDER_MODES) else
                          ('SPHERE',) if original_mode in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION) else
                          ('CYLINDER', 'EXTRUSION') if original_mode == CONIC_RAIL_SECTION else
-                         ('CONE', 'PLANE') if original_mode in (OPEN_CONE_SECTION, CONE_PLANE_ELLIPSE_SECTION) else
+                         ('CONE', 'PLANE') if original_mode in (OPEN_CONE_SECTION, CONE_PLANE_ELLIPSE_SECTION, *CONE_WINDOW_LINK_MODES) else
                          ('TORUS', 'PLANE') if original_mode in (*INCLINED_TORUS_MODES, TORUS_MERIDIAN_SECTION, TORUS_AXIAL_SECTION, TORUS_AXIAL_ARCS_SECTION, TORUS_MERIDIAN_ARCS_SECTION) else
                          ('SPHERE', 'PLANE') if original_mode in (TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS, SPHERE_PLANE_SECTION, SPHERE_PLANE_ARCS_SECTION, SPHERE_SECTOR_ARCS_SECTION, SPHERE_BAND_ARCS_SECTION) else
-                         ('CYLINDER', 'PLANE') if original_mode in (CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION) else
+                         ('CYLINDER', 'PLANE') if original_mode in (CYLINDER_PLANE_SECTION, CYLINDER_OPENING_PLANE_SECTION, CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION, *TWO_WINDOW_SECTION_MODES) else
                          ('TORUS', 'CYLINDER', 'CONE', 'SPHERE') if original_mode == TOROIDAL_ROUND_SECTION else
                          ('CYLINDER', 'CONE', 'SPHERE') if original_mode == COAXIAL_ROUND_SECTION else
                          ('BEZIER', 'BSPLINE') if original_mode in SPLINE_SPLINE_SECTION_MODES else section_types if face_pair else ('BEZIER', 'BSPLINE')
@@ -13384,20 +13391,20 @@ class LayoutManager:
             valid_sources = {item.id for item in manager.sketch_link_sources(source_kind)
                              if (any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))
                                  if face_pair else usable_sources(graph.results[item.id]))}
-            plate_repair_plan = None
-            if original_mode == PLATE_CLIPPED_SECTOR_SECTION:
+            window_repair_plan = None
+            if original_mode in (PLATE_CLIPPED_SECTOR_SECTION, *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES):
                 from UI.model.sketch_group_relink_plan import GroupSurfaceRepairPlan
 
-                plate_repair_plan = GroupSurfaceRepairPlan(original)
+                window_repair_plan = GroupSurfaceRepairPlan(original)
                 valid_sources = {key for key in valid_sources
-                                 if plate_repair_plan.allowed(graph, graph.feature_step(key), target=False)}
+                                 if window_repair_plan.allowed(graph, graph.feature_step(key), target=False)}
             exact_roles = {}
             if original_mode in EXACT_SPLINE_FACE_PAIR_MODES:
                 exact_roles = {key: section_support_roles(projection_support_faces(graph.results[key]), original_mode)
                                for key in valid_sources}
                 valid_sources = {key for key, roles in exact_roles.items() if any(
                     key != other and roles_can_pair(roles, candidates) for other, candidates in exact_roles.items())}
-            if face_pair and len(valid_sources) < (1 if plate_repair_plan is not None else 2):
+            if face_pair and len(valid_sources) < (1 if window_repair_plan is not None else 2):
                 raise ValueError('Choose two different solid or surface features earlier in the Timeline.')
             if sketch_pair:
                 normals = {key: graph.results[key].plane.z_dir for key in valid_sources}
@@ -13446,9 +13453,9 @@ class LayoutManager:
                 valid_targets = {item.id for item in manager.sketch_link_sources('projection_face')
                                  if item.id != source_id
                                  and any(face.geom_type.name in types for face in projection_support_faces(graph.results[item.id]))}
-                if plate_repair_plan is not None:
+                if window_repair_plan is not None:
                     valid_targets = {key for key in valid_targets
-                                     if plate_repair_plan.allowed(graph, graph.feature_step(key), target=True)}
+                                     if window_repair_plan.allowed(graph, graph.feature_step(key), target=True)}
                 if exact_roles:
                     valid_targets = {key for key in valid_targets
                                      if roles_can_pair(exact_roles[source_id], exact_roles.get(key, ()))}
@@ -13478,7 +13485,9 @@ class LayoutManager:
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
                 exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = normalized_spherical_seams = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
                 exact_sphere_pair = exact_spherical_patch_pair = exact_cylinder_opening_plane = None
-                exact_cylinder_sector_opening_plane = exact_plate_clipped_sector = None
+                exact_cone_window = exact_cone_two_window = None
+                clipped_cone_window = clipped_cone_two_window = None
+                exact_cylinder_sector_opening_plane = exact_plate_clipped_sector = exact_two_window_sector = exact_two_window_plate = None
                 if original is None and exact_available:
                     exact = QtWidgets.QCheckBox(tr('Exact spline and planar face section'))
                     exact.setObjectName('sketchFacePairExactSpline')
@@ -13638,12 +13647,22 @@ class LayoutManager:
                     panel.form.addRow(exact_cylinder_plane)
                     window_types = set()
                     sector_with_solid_plate = False
+                    two_window_pair_available = two_window_solid_plate = False
                     for key, other_id, other in ((source_id, target_id, second_types),
                                                  (target_id, source_id, first_types)):
                         if 'PLANE' not in other:
                             continue
                         for candidate in projection_support_faces(graph.results[key]):
-                            if candidate.geom_type.name != 'CYLINDER' or len(candidate.inner_wires()) != 1:
+                            if candidate.geom_type.name != 'CYLINDER':
+                                continue
+                            if len(candidate.inner_wires()) == 2:
+                                if (two_window_section_support_role(candidate, named_solid=bool(graph.body_names.get(key))) == 'sector'
+                                        and any(two_window_section_support_role(face, named_solid=False) == 'plate'
+                                                for face in projection_support_faces(graph.results[other_id]))):
+                                    two_window_pair_available = True
+                                    two_window_solid_plate |= bool(graph.body_names.get(other_id))
+                                continue
+                            if len(candidate.inner_wires()) != 1:
                                 continue
                             try:
                                 _, _, _, full, _ = cylindrical_opening_support(candidate)
@@ -13675,9 +13694,62 @@ class LayoutManager:
                         exact_plate_clipped_sector.setToolTip(tr(
                             'Keep three exact ellipse arcs and attach the cut ends to straight edges of the solid plate.'))
                         panel.form.addRow(exact_plate_clipped_sector)
+                    if two_window_pair_available:
+                        exact_two_window_sector = QtWidgets.QCheckBox(tr('Exact section across two cylinder windows'))
+                        exact_two_window_sector.setObjectName('sketchFacePairExactTwoWindowSector')
+                        exact_two_window_sector.setToolTip(tr(
+                            'Keep three directed ellipse arcs on their original sector and window edges.'))
+                        panel.form.addRow(exact_two_window_sector)
+                    if two_window_solid_plate:
+                        exact_two_window_plate = QtWidgets.QCheckBox(tr('Two-window section trimmed by plate edges'))
+                        exact_two_window_plate.setObjectName('sketchFacePairExactTwoWindowPlate')
+                        exact_two_window_plate.setToolTip(tr(
+                            'Trim only the outer arc ends to the actual edges of a solid plate; keep all four window contacts.'))
+                        panel.form.addRow(exact_two_window_plate)
 
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair)
+
+
+                if original is None:
+                    def cone_window_choice(mode, object_name, label, tooltip):
+                        for cone_id,plate_id in ((source_id,target_id),(target_id,source_id)):
+                            if not graph.body_names.get(cone_id):
+                                continue
+                            cone_faces = projection_support_faces(graph.results[cone_id])
+                            if not any(cone_window_support_role(face,named_solid=True,mode=mode) == 'sector'
+                                       for face in cone_faces):
+                                continue
+                            plate_faces = projection_support_faces(graph.results[plate_id])
+                            named_plate = bool(graph.body_names.get(plate_id))
+                            if not any(cone_window_support_role(face,named_solid=named_plate,mode=mode) == 'plate'
+                                       for face in plate_faces):
+                                continue
+                            choice = QtWidgets.QCheckBox(tr(label))
+                            choice.setObjectName(object_name)
+                            choice.setToolTip(tr(tooltip))
+                            panel.form.addRow(choice)
+                            return choice
+                        return None
+
+                    exact_cone_window = cone_window_choice(
+                        CONE_WINDOW_SECTION, 'sketchFacePairExactConeWindow',
+                        'Exact cone section across one window',
+                        'Keep two exact ellipse arcs on their original cone and window edges.')
+                    exact_cone_two_window = cone_window_choice(
+                        CONE_TWO_WINDOW_SECTION, 'sketchFacePairExactConeTwoWindow',
+                        'Exact cone section across two windows',
+                        'Keep three exact ellipse arcs between two separate openings in the cone.')
+                    clipped_cone_window = cone_window_choice(
+                        CONE_CLIPPED_WINDOW_SECTION, 'sketchFacePairClippedConeWindow',
+                        'Cone with one window: trim at plate edges',
+                        'Trim only the outer ends of the two ellipse arcs and preserve both window contacts.')
+                    clipped_cone_two_window = cone_window_choice(
+                        CONE_CLIPPED_TWO_WINDOW_SECTION, 'sketchFacePairClippedConeTwoWindow',
+                        'Cone with two windows: trim at plate edges',
+                        'Trim only the outer ends of the three ellipse arcs and preserve all four window contacts.')
+
+
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_two_window_sector, exact_two_window_plate, exact_cone_window, exact_cone_two_window, clipped_cone_window, clipped_cone_two_window, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13752,6 +13824,12 @@ class LayoutManager:
                     if (original_mode == CYLINDER_OPENING_PLANE_SECTION
                             or exact_cylinder_opening_plane is not None and exact_cylinder_opening_plane.isChecked()):
                         return CYLINDER_OPENING_PLANE_SECTION, None
+                    if (original_mode == TWO_WINDOW_PLATE_SECTION
+                            or exact_two_window_plate is not None and exact_two_window_plate.isChecked()):
+                        return TWO_WINDOW_PLATE_SECTION, None
+                    if (original_mode == TWO_WINDOW_SECTOR_SECTION
+                            or exact_two_window_sector is not None and exact_two_window_sector.isChecked()):
+                        return TWO_WINDOW_SECTOR_SECTION, None
                     if (original_mode == PLATE_CLIPPED_SECTOR_SECTION
                             or exact_plate_clipped_sector is not None and exact_plate_clipped_sector.isChecked()):
                         return PLATE_CLIPPED_SECTOR_SECTION, None
@@ -13761,6 +13839,18 @@ class LayoutManager:
                     if (original_mode == CYLINDER_PLANE_SECTION
                             or exact_cylinder_plane is not None and exact_cylinder_plane.isChecked()):
                         return CYLINDER_PLANE_SECTION, None
+                    if (original_mode == CONE_CLIPPED_WINDOW_SECTION
+                            or clipped_cone_window is not None and clipped_cone_window.isChecked()):
+                        return CONE_CLIPPED_WINDOW_SECTION, None
+                    if (original_mode == CONE_CLIPPED_TWO_WINDOW_SECTION
+                            or clipped_cone_two_window is not None and clipped_cone_two_window.isChecked()):
+                        return CONE_CLIPPED_TWO_WINDOW_SECTION, None
+                    if (original_mode == CONE_WINDOW_SECTION
+                            or exact_cone_window is not None and exact_cone_window.isChecked()):
+                        return CONE_WINDOW_SECTION, None
+                    if (original_mode == CONE_TWO_WINDOW_SECTION
+                            or exact_cone_two_window is not None and exact_cone_two_window.isChecked()):
+                        return CONE_TWO_WINDOW_SECTION, None
                     if (original_mode == CONE_PLANE_ELLIPSE_SECTION
                             or exact_cone_ellipse is not None and exact_cone_ellipse.isChecked()):
                         return CONE_PLANE_ELLIPSE_SECTION, None
@@ -13997,9 +14087,12 @@ class LayoutManager:
                 pair_review.attach(manager.sketch_modifier)
             review.attach(manager.sketch_modifier)
             exact_pair_review_modes = (SPHERICAL_PATCH_PAIR_SECTION, CYLINDER_OPENING_PLANE_SECTION,
-                                       CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION)
+                                       CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION,
+                                       *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES, *SPLINE_SPLINE_SECTION_MODES)
             exact_pair_review_choices = (exact_spherical_patch_pair, exact_cylinder_opening_plane,
-                                         exact_cylinder_sector_opening_plane, exact_plate_clipped_sector) if face_pair else ()
+                                         exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_two_window_sector, exact_two_window_plate,
+                                         exact_cone_window, exact_cone_two_window,
+                                         clipped_cone_window, clipped_cone_two_window, exact_both) if face_pair else ()
             if face_pair and (original_mode in exact_pair_review_modes or any(choice is not None
                                                                               for choice in exact_pair_review_choices)):
                 session = manager.sketch_modifier
