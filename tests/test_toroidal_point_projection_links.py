@@ -16,6 +16,7 @@ from UI.model.project_to_surface import (
     same_surface_projection, validate_surface_projection,
 )
 from UI.model.sketch_lost_projections import lost_projections, relink_lost_projection
+from UI.model.sketch_rational_ray_recipes import TOROIDAL_RAY_RECIPE
 from UI.model.sketch_round_point_recipe import TOROIDAL_POINT_RECIPE
 from UI.model.sketch_toroidal_point_projection import (
     TOROIDAL_DATUM_POINT_CLOSEST, TOROIDAL_NAMED_POINT_CLOSEST, TOROIDAL_POINT_ARCHIVE,
@@ -171,7 +172,18 @@ class ToroidalPointProjectionLinksTest(TestCase):
         self.assertTrue(all(not actor.GetPickable() for actor in panel.session.markers))
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('vector'))
         self.assertFalse(panel.apply_button.isEnabled())
-        self.assertIn('проекции точки на тор', panel.message.text())
+        self.assertIn('Луч не пересекает сохранённую часть тора', panel.message.text())
+        self.assertFalse(panel.session.markers)
+        expected = target_point(r, 60., 26.)
+        origin = target_point(5., 60., 26.)
+        for axis, component in zip('XYZ', expected-origin, strict=True):
+            panel.direction.components[axis].setText(format(component, '.16g'))
+        self.assertTrue(panel.apply_button.isEnabled(), panel.message.text())
+        self.assert_point(panel.session.review[3], expected)
+        recipe = panel.session.review[1]
+        self.assertEqual(recipe['direction_mode'], TOROIDAL_RAY_RECIPE.mode(trimmed=True, named=False, axis=False))
+        self.assertEqual(recipe[TOROIDAL_POINT_REGION], 'bounded-both')
+        self.assertEqual(manager.history_edit_graph.to_data(), baseline)
         panel.direction.mode.setCurrentIndex(panel.direction.mode.findData('closest'))
         self.assertTrue(panel.apply_button.isEnabled())
         QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)
