@@ -158,7 +158,8 @@ def plate_clipped_link_geometry(link, faces, operands, *, creating):
 
 def check_plate_section_repair(graph, original, replacement):
     """Review new endpoints; within a live plate body keep its actual native edges."""
-    if original['direction_mode'] != PLATE_CLIPPED_SECTOR_SECTION:
+    # Legacy Project links share the relink entry point but have no surface mode.
+    if original.get('direction_mode') != PLATE_CLIPPED_SECTOR_SECTION:
         return
     validate_plate_end_owners(replacement)
     previous, proposed = original[PLATE_END_OWNERS], replacement[PLATE_END_OWNERS]
