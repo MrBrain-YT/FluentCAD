@@ -132,7 +132,8 @@ class ExactSphereBandArcsTest(TestCase):
         session=SimpleNamespace(source=selection(changed,src2)[3],face_pair=True,
                                 source_id=src2.id,target_id=plate2.id,repair_id=archived['id'],
                                 original_mode=SPHERE_BAND_ARCS_SECTION,locked_section_source=None,
-                                original_sphere_pair=None,
+                                original_sphere_pair=None, original_round_slot_topology=None,
+                                original_plate_section=None,
                                 original_round_recipe=(archived['section_topology'],archived['section_roles'],None))
         with self.assertRaisesRegex(ValueError,'preserve the split circular section sectors'):
             SketchSurfaceProjectionSession._build_link(session,selection(changed,plate2,planar=True)[3],

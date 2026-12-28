@@ -92,7 +92,8 @@ class NormalizedSphericalArcLinksTest(TestCase):
         session = SimpleNamespace(source=selection(graph, sphere)[3], face_pair=True,
                                   source_id=sphere.id, target_id=alternative.id, repair_id=old['id'],
                                   original_mode=SPHERICAL_SEAM_NORMALIZED_ARCS, locked_section_source=None,
-                                  original_sphere_pair=None,
+                                  original_sphere_pair=None, original_round_slot_topology=None,
+                                  original_plate_section=None,
                                   original_round_recipe=(old['section_topology'], old['section_roles'], None))
         replacement, proof = SketchSurfaceProjectionSession._build_link(
             session, selection(graph, alternative, planar=True)[3], graph, SPHERICAL_SEAM_NORMALIZED_ARCS, None)
