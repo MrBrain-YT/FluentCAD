@@ -645,7 +645,14 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertIs(tabs.currentWidget(), form)
         self.assertEqual(owner.workspace_switcher.text(), 'FORM')
         commands = {key for group in form.findChildren(RibbonGroup) for key in group.commands}
-        self.assertTrue({'form_plane', 'form_box', 'form_edit', 'form_bridge', 'form_return'} <= commands)
+        self.assertTrue({'form_plane', 'form_box', 'form_edit', 'form_bridge',
+                         'form_bridge_chain', 'form_body_preflight', 'form_return'} <= commands)
+        for key in ('form_body_preflight', 'form_bridge_chain'):
+            action = next(group.commands[key] for group in form.findChildren(RibbonGroup)
+                          if key in group.commands)
+            self.assertTrue(action.property('requiresRootContext'))
+            self.assertEqual(action.property('designRibbonGroup'), 'modify')
+            self.assertFalse(action.icon().isNull())
         self.assertTrue(owner.leave_form_workspace())
         self.assertIs(tabs.currentWidget(), surface)
         self.assertEqual(owner.workspace_switcher.text(), 'DESIGN')

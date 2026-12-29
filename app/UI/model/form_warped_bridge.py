@@ -9,18 +9,21 @@ contraction bound, proving no fold or overlap between the three patches.
 """
 from bisect import bisect_right
 from dataclasses import replace
+from collections import Counter
 
 import numpy as np
 
 from UI.model.form_plane import (
     CREASE_FIELDS, FORM_EXTENSION_FIELDS, DEGREE, MAX_SPANS, MIN_KNOT_GAP,
-    FormPlaneProjectionError, _certify_projection, _greville, _insert_row, _knots, form_chart,
+    FormPlaneProjectionError, _certify_projection, _greville, _insert_row, _knots, form_chart, form_crease_specs,
 )
 
 WARPED_BRIDGE = 'warped_bridge'
 WARPED_BRIDGE_ARCHIVE = 346
 CURVATURE_BRIDGE = 'curvature_bridge'
 CURVATURE_BRIDGE_ARCHIVE = 347
+DONOR_CREASE_BRIDGE = 'longitudinal_donor_crease'
+DONOR_CREASE_BRIDGE_ARCHIVE = 860
 
 
 class BridgeProjectionRisk(ValueError):
@@ -33,24 +36,33 @@ class BridgeProjectionRisk(ValueError):
         self.global_domain=global_domain
 
 
-def _common_knots(first,second):
-    internal=tuple(sorted(set(first[4:-4])|set(second[4:-4])))
-    bounds=(0.,*internal,1.)
-    if len(internal)+1>MAX_SPANS or any(b-a<MIN_KNOT_GAP for a,b in zip(bounds,bounds[1:])):
+def _common_knots(first, second, *, retain_multiplicity=False):
+    first_counts, second_counts = Counter(first[4:-4]), Counter(second[4:-4])
+    combined = first_counts | second_counts
+    internal = sorted(combined)
+    bounds = (0., *internal, 1.)
+    if len(internal) + 1 > MAX_SPANS or any(b - a < MIN_KNOT_GAP for a, b in zip(bounds, bounds[1:])):
         raise ValueError('The combined bridge stations exceed eight spans or are too close.')
-    return (0.,)*4+internal+(1.,)*4
+    if retain_multiplicity:
+        if max(combined.values(), default=0) > DEGREE:
+            raise ValueError('The common bridge basis must remain continuous at every transverse crease.')
+        internal = [knot for knot in internal for _ in range(combined[knot])]
+    return (0.,) * 4 + tuple(internal) + (1.,) * 4
 
 
-def _refine_rows(source,rows,target):
+def _refine_rows(source, rows, target):
     # Rows flatten the endpoint jets, so a single Boehm interpolation
     # applies the same basis transformation to positions and derivatives.
-    for at in target[4:-4]:
-        if at in source:
-            continue
-        rows=_insert_row(source,rows,at)
-        index=bisect_right(source,at)
-        source=(*source[:index],at,*source[index:])
-    if source!=target:
+    if len(rows) != len(source) - DEGREE - 1 or Counter(source) - Counter(target):
+        raise ValueError('Could not establish an exact common transverse Form cage.')
+    for at, amount in sorted((Counter(target) - Counter(source)).items()):
+        if not 0. < at < 1. or target.count(at) > DEGREE:
+            raise ValueError('Could not establish an exact common transverse Form cage.')
+        for _ in range(amount):
+            rows = _insert_row(source, rows, at)
+            index = bisect_right(source, at)
+            source = (*source[:index], at, *source[index:])
+    if source != target:
         raise ValueError('Could not establish an exact common transverse Form cage.')
     return rows
 
@@ -111,11 +123,49 @@ def _certify_combined_projection(charts,arguments,global_span):
                 piece,rejected,global_domain=True)
 
 
-def warped_form_bridge_arguments(start,end,*,axis='u',curvature=False):
-    if axis not in ('u','v') or type(curvature) is not bool:
-        raise ValueError('Choose the +U or +V bridge direction.')
-    if any({*CREASE_FIELDS,*FORM_EXTENSION_FIELDS}&args.keys() for args in (start,end)):
+def _review_longitudinal_creases(start, end, axis, enabled):
+    if any(FORM_EXTENSION_FIELDS & args.keys() for args in (start, end)):
         raise ValueError('Warped Bridge needs uncreased, unextended Form Planes.')
+    present = any(CREASE_FIELDS & args.keys() for args in (start, end))
+    if not enabled:
+        if present:
+            raise ValueError('Warped Bridge needs uncreased, unextended Form Planes.')
+        return
+    if not present:
+        raise ValueError('Choose at least one original longitudinal crease for this warped bridge.')
+    for source in (start, end):
+        for spec in form_crease_specs(source):
+            if not isinstance(spec, dict) or spec.get('axis', 'u') != axis:
+                raise ValueError('The reviewed source creases must be defined in the bridge parameter direction.')
+
+
+def warped_form_bridge_arguments(start,end,*,axis='u',curvature=False,longitudinal_crease=False):
+    if axis not in ('u','v') or type(curvature) is not bool or type(longitudinal_crease) is not bool:
+        raise ValueError('Choose the +U or +V bridge direction.')
+    _review_longitudinal_creases(start, end, axis, longitudinal_crease)
+    first, second, rows, ku, kv, origin, span, spans, global_span = _warped_bridge_net(
+        start, end, axis, curvature, retain_multiplicity=False)
+    u,v=_greville(ku),_greville(kv)
+    heights,offsets=[],[]
+    for j,row in enumerate(rows):
+        for i,(x,y,z) in enumerate(row):
+            dx,dy=x-(origin[0]+span[0]*u[i]),y-(origin[1]+span[1]*v[j])
+            heights.append(z-origin[2])
+            offsets.append([0. if abs(dx)<1.e-12 else dx,0. if abs(dy)<1.e-12 else dy])
+    result={'origin':origin,'span':span,'spans':spans,'heights':heights,
+            'global_knots':{'u':list(ku[4:-4]),'v':list(kv[4:-4])}}
+    if any(component for pair in offsets for component in pair):
+        result['offsets_uv']=offsets
+    try:
+        chart=form_chart(result)
+    except FormPlaneProjectionError as exc:
+        raise BridgeProjectionRisk(str(exc),'bridge',exc.witnesses) from exc
+    _certify_combined_projection((first,chart,second),(start,result,end),global_span)
+    return result
+
+
+
+def _warped_bridge_net(start, end, axis, curvature, *, retain_multiplicity):
     first,second=form_chart(start),form_chart(end)
     along=0 if axis=='u' else 1
     across=1-along
@@ -128,8 +178,8 @@ def warped_form_bridge_arguments(start,end,*,axis='u',curvature=False):
         raise ValueError('Choose Form Planes with matching transverse spans and a positive bridge gap.')
     fa,fb=(first.u_knots,second.u_knots) if axis=='u' else (first.v_knots,second.v_knots)
     cross_a,cross_b=(first.v_knots,second.v_knots) if axis=='u' else (first.u_knots,second.u_knots)
-    cross=_common_knots(cross_a,cross_b)
-    cross_spans=len(cross)-7
+    cross=_common_knots(cross_a,cross_b,retain_multiplicity=retain_multiplicity)
+    cross_spans=len(set(cross))-1
     bridge_spans=3 if curvature else 1
     along_knots=_knots(bridge_spans)
     rows_a=first.native_rows if axis=='u' else tuple(zip(*first.native_rows,strict=True))
@@ -154,21 +204,5 @@ def warped_form_bridge_arguments(start,end,*,axis='u',curvature=False):
         origin,span,spans=[a[0],edge,origin_z],[width,gap],[cross_spans,bridge_spans]
         ku,kv=cross,along_knots
         rows=tuple(zip(*rows,strict=True))
-    u,v=_greville(ku),_greville(kv)
-    heights,offsets=[],[]
-    for j,row in enumerate(rows):
-        for i,(x,y,z) in enumerate(row):
-            dx,dy=x-(origin[0]+span[0]*u[i]),y-(origin[1]+span[1]*v[j])
-            heights.append(z-origin_z)
-            offsets.append([0. if abs(dx)<1.e-12 else dx,0. if abs(dy)<1.e-12 else dy])
-    result={'origin':origin,'span':span,'spans':spans,'heights':heights,
-            'global_knots':{'u':list(ku[4:-4]),'v':list(kv[4:-4])}}
-    if any(component for pair in offsets for component in pair):
-        result['offsets_uv']=offsets
-    try:
-        chart=form_chart(result)
-    except FormPlaneProjectionError as exc:
-        raise BridgeProjectionRisk(str(exc),'bridge',exc.witnesses) from exc
     global_span=(wa+gap+wb,width) if axis=='u' else (width,wa+gap+wb)
-    _certify_combined_projection((first,chart,second),(start,result,end),global_span)
-    return result
+    return first, second, tuple(rows), ku, kv, origin, span, spans, global_span

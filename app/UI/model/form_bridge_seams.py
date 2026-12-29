@@ -44,8 +44,19 @@ def _edge_samples(curve):
     return tuple(tuple(curve.Value(float(t)).Coord()) for t in parameters)
 
 
-def _direction_arrow(curve, bridge_surface, axis, bridge_at, samples):
-    t=.61
+def _smooth_arrow_station(curve, bridge_curve, preferred=.61):
+    breaks = sorted({item.Knot(i) for item in (curve, bridge_curve) for i in range(1, item.NbKnots()+1)})
+    gap = 1.e-7
+    if any(a + gap < preferred < b - gap for a, b in zip(breaks, breaks[1:])):
+        return preferred
+    interiors = [(a + b) * .5 for a, b in zip(breaks, breaks[1:]) if b - a > 2. * gap]
+    if not interiors:
+        raise ValueError('The Bridge seam has no definite transverse direction.')
+    return min(interiors, key=lambda inside: (abs(inside-preferred), inside))
+
+
+def _direction_arrow(curve, bridge_curve, bridge_surface, axis, bridge_at, samples):
+    t=_smooth_arrow_station(curve, bridge_curve)
     uv=(bridge_at,t) if axis=='u' else (t,bridge_at)
     position,du,dv=gp_Pnt(),gp_Vec(),gp_Vec()
     bridge_surface.D1(*uv,position,du,dv)
@@ -85,7 +96,7 @@ def reviewed_form_bridge_seams(body, source_ids, source_bodies, axis):
         if any(curve.Value(t).Distance(target.Value(t))>2.e-7 for t in _seam_parameters(curve,target)):
             raise ValueError('The Bridge no longer matches the complete selected source boundary.')
         samples=_edge_samples(curve)
-        arrow=_direction_arrow(curve,bridge,axis,bridge_at,samples)
+        arrow=_direction_arrow(curve,target,bridge,axis,bridge_at,samples)
         side=('+' if source_at else '−')+axis.upper()
         seams.append(FormBridgeSeam(source_id,side,samples,arrow))
     return tuple(seams)

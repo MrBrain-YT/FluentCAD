@@ -402,6 +402,10 @@ def _review_replacement(row, original, replacement, geometry, sketch):
                for field in (PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION,
                              PLANAR_NATIVE_RAY_REGION, PLANAR_NATIVE_CLOSEST_REGION)):
             raise ValueError('Relink must keep the original planar point boundary type.')
+        from UI.model.sketch_spline_elliptic_closest import ELLIPTIC_SPLINE_WITNESS
+
+        if replacement.get(ELLIPTIC_SPLINE_WITNESS) != original.get(ELLIPTIC_SPLINE_WITNESS):
+            raise ValueError('Relink must keep the original elliptical opening types and native spline spans.')
         if replacement.get(ROUND_VERTEX_FAMILY) != original.get(ROUND_VERTEX_FAMILY):
             raise ValueError('Relink must keep the original round vertex face family.')
         if replacement.get(MULTI_RECTANGULAR_BSPLINE_OPENINGS) != original.get(MULTI_RECTANGULAR_BSPLINE_OPENINGS):
@@ -429,11 +433,18 @@ def _review_replacement(row, original, replacement, geometry, sketch):
         if (SPLINE_SECTION_ENDPOINT_OWNERS in original
                 and replacement.get(SPLINE_SECTION_ENDPOINT_OWNERS) != original[SPLINE_SECTION_ENDPOINT_OWNERS]):
             raise ValueError('Relink must retain the original directed spline endpoint boundaries.')
+        from UI.model.exact_piecewise_projective_sketch_section import GUIDE_STATION_LAWS
+
+        if replacement.get(GUIDE_STATION_LAWS) != original.get(GUIDE_STATION_LAWS):
+            raise ValueError('Relink must keep the original guide station laws in authored order.')
         if replacement.get('section_roles') != original.get('section_roles'):
+            from UI.model.exact_paired_reversing_sketch_section import REVERSING_SKETCH_MODES
             from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
 
             if original.get('direction_mode') == TRACKED_TWO_SKETCH_SECTION:
                 raise ValueError('The replacement must retain the same authored sketch boundaries.')
+            if original.get('direction_mode') in REVERSING_SKETCH_MODES:
+                raise ValueError('The replacement must retain the same directed finite guide crossings.')
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
         if replacement.get('section_corner_roles') != original.get('section_corner_roles'):
             raise ValueError('Relink must keep the original closest-point corner plateaus.')

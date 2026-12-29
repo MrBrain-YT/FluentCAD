@@ -10,7 +10,10 @@ from UI.model.form_plane import (
 
 FORM_BRIDGE_KIND = 'form_bridge'
 UNION_TRANSVERSE = 'union_transverse'
-from UI.model.form_warped_bridge import WARPED_BRIDGE, CURVATURE_BRIDGE
+from UI.model.form_transverse_crease_bridge import (
+    MIXED_DONOR_CREASE, TRANSVERSE_DONOR_CREASE, build_transverse_creased_bridge_face,
+)
+from UI.model.form_warped_bridge import WARPED_BRIDGE, CURVATURE_BRIDGE, DONOR_CREASE_BRIDGE
 
 
 def _raise_transverse(knots, controls, target):
@@ -26,16 +29,19 @@ def _raise_transverse(knots, controls, target):
     return controls
 
 
-def form_bridge_arguments(start, end, *, axis='u', refine=False, union=False, warped=False, curvature=False):
+def form_bridge_arguments(start, end, *, axis='u', refine=False, union=False, warped=False, curvature=False,
+                          longitudinal_crease=False):
     if type(refine) is not bool or type(union) is not bool or refine and union or axis not in ('u', 'v'):
         raise ValueError('Choose the +U or +V bridge direction.')
     if (type(warped) is not bool or type(curvature) is not bool
-            or curvature and not warped or warped and (refine or union)):
+            or type(longitudinal_crease) is not bool
+            or (curvature or longitudinal_crease) and not warped or warped and (refine or union)):
         raise ValueError('Choose one Form Bridge station and continuity mode.')
     if warped:
         from UI.model.form_warped_bridge import warped_form_bridge_arguments
 
-        return warped_form_bridge_arguments(start,end,axis=axis,curvature=curvature)
+        return warped_form_bridge_arguments(start,end,axis=axis,curvature=curvature,
+                                            longitudinal_crease=longitudinal_crease)
     unsupported = {'offsets_uv', *CREASE_FIELDS, 'local_row', 'local_column', 'extension', 'interior_point', 'interior_pair'}
     if not union:
         unsupported.add('global_knots')
@@ -101,16 +107,20 @@ def _source(features, results, identity):
     return step
 
 
+_CREASE_BRIDGE_MODES = frozenset((DONOR_CREASE_BRIDGE, TRANSVERSE_DONOR_CREASE, MIXED_DONOR_CREASE))
+
+
 def bridge_options(params):
-    if (not isinstance(params, dict) or not {'end'} <= set(params) <= {'end', 'axis', 'refine_transverse', UNION_TRANSVERSE, WARPED_BRIDGE, CURVATURE_BRIDGE}
+    if (not isinstance(params, dict) or not {'end'} <= set(params) <= {'end', 'axis', 'refine_transverse', UNION_TRANSVERSE, WARPED_BRIDGE, CURVATURE_BRIDGE} | _CREASE_BRIDGE_MODES
             or not isinstance(params['end'], str) or not params['end']
             or ('axis' in params and params['axis'] != 'v')
             or ('refine_transverse' in params and params['refine_transverse'] is not True)
             or (UNION_TRANSVERSE in params and (params[UNION_TRANSVERSE] is not True or 'refine_transverse' in params))
             or (WARPED_BRIDGE in params and (params[WARPED_BRIDGE] is not True
                                             or 'refine_transverse' in params or UNION_TRANSVERSE in params))
-            or (CURVATURE_BRIDGE in params and (params[CURVATURE_BRIDGE] is not True
-                                               or WARPED_BRIDGE not in params))):
+            or any(marker in params and (params[marker] is not True or WARPED_BRIDGE not in params)
+                   for marker in _CREASE_BRIDGE_MODES | {CURVATURE_BRIDGE})
+            or len(_CREASE_BRIDGE_MODES & params.keys()) > 1):
         raise ValueError('Choose two different Form Planes with valid bridge options.')
     return (params['end'], params.get('axis', 'u'), params.get('refine_transverse', False),
             params.get(UNION_TRANSVERSE, False), params.get(WARPED_BRIDGE, False),
@@ -120,13 +130,25 @@ def bridge_options(params):
 def build_form_bridge(feature, features, results):
     from UI.model.surface_body import SurfaceBody
 
-    end, axis, refine, union, warped, curvature = bridge_options(feature.parameters)
+    end, *_ = bridge_options(feature.parameters)
     if end == feature.input_id:
         raise ValueError('Choose two different Form Planes for the bridge.')
     a = _source(features, results, feature.input_id)
     b = _source(features, results, end)
     if a.input_id != b.input_id or a.input_id is not None and a.input_id not in results:
         raise ValueError('Both Form Planes must use the same earlier support plane.')
-    args = form_bridge_arguments(a.parameters, b.parameters, axis=axis, refine=refine, union=union, warped=warped, curvature=curvature)
     support = results.get(a.input_id)
-    return SurfaceBody(build_form_plane(args, support).face, FORM_BRIDGE_KIND)
+    face = derive_form_bridge_face(feature, a, b, support)
+    return SurfaceBody(face, FORM_BRIDGE_KIND)
+
+
+def derive_form_bridge_face(feature, first, last, support):
+    _, axis, refine, union, warped, curvature = bridge_options(feature.parameters)
+    if {MIXED_DONOR_CREASE, TRANSVERSE_DONOR_CREASE} & feature.parameters.keys():
+        return build_transverse_creased_bridge_face(first.parameters, last.parameters, support,
+                                                    axis=axis, curvature=curvature,
+                                                    mixed=MIXED_DONOR_CREASE in feature.parameters)
+    args = form_bridge_arguments(first.parameters, last.parameters, axis=axis, refine=refine, union=union,
+                                 warped=warped, curvature=curvature,
+                                 longitudinal_crease=DONOR_CREASE_BRIDGE in feature.parameters)
+    return build_form_plane(args, support).face

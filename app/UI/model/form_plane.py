@@ -1081,6 +1081,12 @@ def _form_pole_transform_draft(args, chart, selection, *, translation, rotation_
 
 
 def build_form_plane(args, plane=None):
+    from UI.model.surface_body import SurfaceBody
+
+    return SurfaceBody(_build_native_form_face(form_chart(args), plane), FORM_PLANE_KIND)
+
+
+def _build_native_form_face(chart, plane=None):
     import build123d as cad
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
     from OCP.Geom import Geom_BSplineSurface
@@ -1089,9 +1095,6 @@ def build_form_plane(args, plane=None):
     from OCP.TColgp import TColgp_Array2OfPnt
     from OCP.gp import gp_Pnt
 
-    from UI.model.surface_body import SurfaceBody
-
-    chart = form_chart(args)
     if plane is not None and not isinstance(plane, cad.Plane):
         raise ValueError('Select a valid earlier construction plane for the form.')
 
@@ -1125,4 +1128,4 @@ def build_form_plane(args, plane=None):
         raise ValueError('The Form Plane cage did not produce an exact surface.') from error
     if not face.is_valid or len(face.edges()) != 4 or not math.isfinite(face.area) or face.area <= 0.:
         raise ValueError('The Form Plane cage did not produce a valid surface.')
-    return SurfaceBody(face, FORM_PLANE_KIND)
+    return face

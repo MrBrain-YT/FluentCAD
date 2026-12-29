@@ -3863,6 +3863,13 @@ _RU = {
     'Start Form Plane': 'Начальная плоскость формы',
     'End Form Plane': 'Конечная плоскость формы',
     'Bridge direction': 'Направление моста',
+    'Bridge display': 'Отображение моста',
+    'Show the bridge control net, the net and surface, or only the smooth surface. Alt+1, Alt+2, Alt+3.':
+        'Показать каркас моста, каркас с поверхностью или только сглаженную поверхность. Alt+1, Alt+2, Alt+3.',
+    'The bridge has no reviewed native control net to display.':
+        'Для этого моста нет проверенного каркаса для отображения.',
+    'The bridge control net contains nonfinite coordinates.':
+        'В каркасе моста есть недопустимые координаты.',
     'combined support': 'общей проекции',
     'local support': 'локальной проекции',
     'Highlighted cage edges contribute to the {domain} bound ({bounds}; limit 0.85). The check did not certify this draft; the highlights do not mark actual folds.':
@@ -3873,6 +3880,57 @@ _RU = {
     'start surface': 'начальная поверхность',
     'bridge': 'мост',
     'end surface': 'конечная поверхность',
+    'Open a root design with two available neighboring Form Bridges.': 'Откройте корневую модель как минимум с двумя доступными соседними мостами формы.',
+    'Finish Form Bridge Chain…': 'Завершить цепочку мостов формы…',
+    'Choose the bridges in their original direction. Each next bridge must start on the previous end Form Plane.': 'Выберите мосты в исходном направлении. Каждый следующий мост должен начинаться на плоскости формы, где заканчивается предыдущий.',
+    'Number of bridges': 'Количество мостов',
+    'Bridge {number}': 'Мост {number}',
+    'Finish as Open Form Chain': 'Создать открытую цепочку формы',
+    'Choose an original bridge': 'Выберите исходный мост',
+    'Choose the next original bridge.': 'Выберите следующий исходный мост.',
+    'No available bridge starts on the last chosen Form Plane.': 'На последней выбранной плоскости формы не начинается ни один доступный мост.',
+    'Saved Form chain checked: {faces} original faces, {seams} shared seams and {free} free sides.': 'Сохранённая цепочка формы проверена: исходных граней — {faces}, общих швов — {seams}, свободных сторон — {free}.',
+    'Unavailable Form members: {members}.': 'Недоступные элементы формы: {members}.',
+    'The saved Form chain cannot be checked until its original members are restored.': 'Сохранённую цепочку формы нельзя проверить, пока не восстановлены исходные элементы.',
+    'The saved Form chain does not identify its original ordered shell.': 'Сохранённая цепочка формы не соответствует исходному порядку граней оболочки.',
+    'The saved Form chain no longer matches the verified faces or perimeter.': 'Сохранённая цепочка формы не совпадает с проверенными гранями или периметром.',
+    'The completed Form chain is not a valid open shell of the reviewed faces.': 'Итоговая цепочка формы не образует допустимую открытую оболочку из проверенных граней.',
+    'The completed Form chain changed the owners of its shared seams.': 'В итоговой цепочке формы изменился состав граней на общих швах.',
+    'This Form chain has no unambiguous original chart identities.': 'Не удалось однозначно определить исходные грани этой цепочки формы.',
+    'Selected {count} original Form chart(s). Copy Original Form Charts uses this selection.': 'Выбрано исходных граней формы: {count}. Команда копирования использует это выделение.',
+    'Pick an original Form chart in canvas': 'Выбрать грань в окне модели',
+    'Show the Form chain in a supported view or use the original chart list.': 'Покажите цепочку формы в доступном виде или выберите грань из списка.',
+    'Click a visible original chart. Click it again to remove it from the review.': 'Нажмите на видимую исходную грань. Повторное нажатие снимает выбор.',
+    'The visible Form chain changed. Use the original chart list or reopen.': 'Видимая цепочка формы изменилась. Выберите грань из списка или откройте команду заново.',
+    'No visible original Form chart was picked.': 'Не выбрана ни одна видимая исходная грань формы.',
+    'Pick inside the chart, away from its shared seam.': 'Выберите точку внутри грани, подальше от общего шва.',
+    'Clear Form chart selection': 'Снять выделение',
+    'Original charts selected: {count} of {total}.': 'Выбрано исходных граней: {count} из {total}.',
+    'Copy Original Form Charts…': 'Копировать исходные грани цепочки формы…',
+    'Copy Original Form Charts': 'Копировать исходные грани цепочки формы',
+    'Copy selected original charts as linked ordinary surfaces. The Form chain is kept.': 'Скопируйте выбранные исходные грани как связанные обычные поверхности. Цепочка формы сохранится.',
+    'Select at least one original Form chart.': 'Выберите хотя бы одну исходную грань формы.',
+    'Choose one original chart identity of the finished Form chain.': 'Выберите одну исходную грань завершённой цепочки формы.',
+    'Choose an earlier finished Form chain.': 'Выберите завершённую цепочку формы, созданную раньше.',
+    'Choose a finished Form chain in the Browser.': 'Выберите завершённую цепочку формы в браузере модели.',
+    'This Form chart already has a linked ordinary surface.': 'Для этой грани формы уже создана связанная обычная поверхность.',
+    'All original charts of this Form chain already have linked ordinary surfaces.': 'Для всех исходных граней этой цепочки уже созданы связанные обычные поверхности.',
+    'The selected original chart is no longer in this Form chain.': 'Выбранной исходной грани больше нет в этой цепочке формы.',
+    'Could not copy the native Form chain chart.': 'Не удалось скопировать точную грань цепочки формы.',
+    'The ordinary surface would change the native Form chain chart.': 'Обычная поверхность изменила бы исходную грань цепочки формы.',
+    'Copied Form Chart: {name}': 'Копия грани формы: {name}',
+    'Created {count} linked surface copies. The Form chain was kept.': 'Создано связанных копий поверхности: {count}. Цепочка формы сохранена.',
+    'Open Form Chain': 'Открытая цепочка формы',
+    'Exact open shell: {faces} original faces, {seams} full seams.': 'Точная открытая оболочка: исходных граней — {faces}, полных швов — {seams}.',
+    'Open Form Chain created. All original Form features remain editable.': 'Создана открытая цепочка формы. Все исходные формы остаются редактируемыми.',
+    'Choose two to four different ordered Form Bridges.': 'Выберите от двух до четырёх разных мостов формы по порядку.',
+    'The Form chain requires active editable bridges.': 'Для цепочки формы нужны активные редактируемые мосты.',
+    'Keep the original shared Form Plane and one direction between neighboring bridges.': 'Соседние мосты должны иметь общую исходную плоскость формы и одно направление.',
+    'All Form Planes in a chain must use the same original support.': 'Все плоскости формы в цепочке должны иметь одну исходную опору.',
+    'The earlier support of the Form chain is missing.': 'Исходная опора цепочки формы недоступна.',
+    'Rebuild all original Form Planes and bridges before finishing the chain.': 'Перед завершением пересчитайте все исходные плоскости и мосты формы.',
+    'Nonadjacent Form charts could meet. Increase their separation before finishing.': 'Несоседние участки формы могут соприкасаться. Увеличьте расстояние перед завершением.',
+    'The exact Form chain model could not be certified.': 'Не удалось проверить точную геометрию цепочки формы.',
     'Finish Bridge as Open Quilt': 'Завершить мост открытой оболочкой',
     'Finish both Form Planes and bridge as an open quilt':
         'Сшить обе Form-плоскости и мост в открытую оболочку',
@@ -3973,6 +4031,87 @@ _RU = {
     'V Face Strip': 'Полоса ячеек V',
     'Double-click an edge marker to select its row. In face mode, click one cell and double-click its neighbor for a strip.': 'Дважды щёлкните маркер ребра, чтобы выделить ряд. В режиме ячеек щёлкните одну ячейку, затем дважды соседнюю, чтобы выделить полосу.',
     'Repair Body…': 'Исправление тела…',
+    'Activate Root and choose a supported Form feature.':
+        'Активируйте корневой компонент и выберите поддерживаемый элемент Form.',
+    'Choose an active supported Form feature to inspect.':
+        'Выберите активный поддерживаемый элемент Form для проверки.',
+    'Check an editable Form or inspect its saved result. This check does not change the model.':
+        'Проверьте редактируемую форму или её сохранённый результат. Модель не изменится.',
+    'Measured problem': 'Измеренная проблема',
+    'All measured problems': 'Все измеренные проблемы',
+    'Seam tolerance': 'Допуск шва',
+    'Corner tolerance': 'Допуск угла',
+    'Boundary tolerance': 'Допуск границы',
+    'Native tolerance: {measured} mm. Reviewed limit: {limit} mm.':
+        'Фактический допуск: {measured} мм. Предел проверки: {limit} мм.',
+    'A saved Form quilt edge has an invalid native tolerance.':
+        'У ребра сохранённой оболочки Form недопустимое значение допуска.',
+    'A saved Form Box seam has an invalid native tolerance.':
+        'У шва сохранённой коробки Form недопустимое значение допуска.',
+    'A saved Form Box corner has an invalid native tolerance.':
+        'У угла сохранённой коробки Form недопустимое значение допуска.',
+    'A native Form Plane boundary has an invalid tolerance.':
+        'У исходной границы плоскости Form недопустимое значение допуска.',
+    'Saved Form Box checked: six native faces, twelve closed seams and verified volume.':
+        'Сохранённая коробка Form проверена: шесть исходных граней, двенадцать замкнутых швов и подтверждённый объём.',
+    'Unverified cage bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}. The highlighted edges do not prove a fold.':
+        'Проверка каркаса не пройдена: X {x:.3f}, Y {y:.3f}, Z {z:.3f}. Подсветка не доказывает наличие складок.',
+    'The saved Form Box is not one closed six-face solid.':
+        'Сохранённая коробка Form не является одним замкнутым телом из шести граней.',
+    'The saved Form Box changed one or more original surface charts.':
+        'В сохранённой коробке Form изменилась хотя бы одна исходная грань.',
+    'A saved Form Box seam does not join two original adjacent faces.':
+        'Шов сохранённой коробки Form не соединяет две исходные соседние грани.',
+    'A saved Form Box corner does not retain its three original faces.':
+        'Угол сохранённой коробки Form не принадлежит трём исходным граням.',
+    'The saved Form Box exceeds the reviewed seam or corner tolerance.':
+        'В сохранённой коробке Form превышен допуск на шве или в углу.',
+    'The saved Form Box solid must be rebuilt before review.':
+        'Перед проверкой пересчитайте тело коробки Form.',
+    'The saved Form Box has no unique original body identity.':
+        'Исходное тело сохранённой коробки Form не удалось однозначно определить.',
+    'The saved Form Box volume no longer matches the original native cage.':
+        'Объём сохранённой коробки Form больше не соответствует исходному каркасу.',
+    'Form Plane checked before conversion: one native spline face with four verified sides.':
+        'Плоскость Form проверена: одна точная сплайновая грань с четырьмя проверенными сторонами.',
+    'Saved Form surface checked: one independent native face that matches its authored chart.':
+        'Сохранённая поверхность Form проверена: независимая грань совпадает с исходной формой.',
+    'The linked surface has no active original Form Plane.':
+        'Исходная плоскость Form связанной поверхности неактивна или отсутствует.',
+    'The original Form Plane support is unavailable.':
+        'Исходная опора плоскости Form недоступна.',
+    'Rebuild the original Form Plane before conversion.':
+        'Перед преобразованием пересчитайте исходную плоскость Form.',
+    'The saved Form surface is not an independent copy of the original chart.':
+        'Сохранённая поверхность Form не является независимой копией исходной грани.',
+    'The Form Plane result no longer matches its authored native chart.':
+        'Результат плоскости Form больше не совпадает с исходной гранью.',
+    'A native Form Plane boundary exceeds the reviewed tolerance.':
+        'На исходной границе плоскости Form превышен допуск.',
+    'The highlighted edges indicate a failed bound, not a confirmed fold.':
+        'Подсветка показывает, где не выполнена проверка. Наличие складки не подтверждено.',
+    'Choose an active Form Bridge or linked Form quilt to inspect.':
+        'Выберите активный мост Form или связанную оболочку для проверки.',
+    'The model changed while checking the Form body. Close and reopen the check.':
+        'Модель изменилась во время проверки тела Form. Откройте проверку заново.',
+    'Saved quilt checked: three native faces, two shared seams and eight free sides.':
+        'Сохранённая оболочка проверена: три исходные грани, два общих шва и восемь свободных сторон.',
+    'Bridge checked before conversion: three native faces can form an open quilt.':
+        'Мост проверен: из трёх исходных граней можно собрать открытую оболочку.',
+    'The open Form quilt has no active original bridge.':
+        'Исходный мост открытой оболочки Form неактивен или отсутствует.',
+    'Both original Form Planes must remain active to inspect the bridge.':
+        'Для проверки моста обе исходные плоскости Form должны быть активны.',
+    'The original Form Planes do not share an active support.':
+        'У исходных плоскостей Form нет общей активной опоры.',
+    'The Form bridge result must be rebuilt before conversion.':
+        'Перед преобразованием нужно пересчитать результат моста Form.',
+    'The active result is not the original editable Form bridge.':
+        'Активный результат не является исходным редактируемым мостом Form.',
+    'The saved open Form result no longer identifies its three original faces.':
+        'В сохранённой открытой оболочке не удаётся определить три исходные грани.',
+    'The saved quilt record no longer matches the verified shell perimeter.':
+        'Сохранённое описание оболочки больше не совпадает с проверенным контуром.',
     'Locate a draft problem without changing the model.': 'Найти проблему в черновике, не изменяя модель.',
     'Face {face}: {problem}': 'Грань {face}: {problem}',
     'The inward height cannot exceed one quarter of the box depth.': 'Углубление не может превышать четверть глубины тела.',
@@ -4473,6 +4612,8 @@ _RU = {
     'Component sketch redefinition does not move external links or downstream placements.':
         'Перенос эскиза компонента не меняет внешние связи и последующие размещения.',
     'Use an earlier independent planar surface': 'Использовать более раннюю независимую плоскую поверхность',
+    'Choose an earlier independent planar Patch or its reviewed exact offset for the linked sketch references.': 'Для связанных ссылок эскиза выберите созданную раньше независимую плоскую заплатку или её проверенное точное смещение.',
+    'Choose an earlier independent planar Patch or its reviewed exact offset for the included model edges.': 'Для включённых рёбер модели выберите созданную раньше независимую плоскую заплатку или её проверенное точное смещение.',
     'Choose an earlier independent planar Patch for the included model edges.': 'Для включённых рёбер модели выберите созданную раньше независимую плоскую заплатку.',
     'Choose an earlier independent planar Patch for the linked sketch references.':
         'Для связанных элементов эскиза выберите независимую плоскую латку выше по истории.',
@@ -4720,6 +4861,55 @@ _RU = {
         'Угол рабочей плоскости задан. Укажите точку в области рисования.',
     'Next work plane offset': 'Смещение рабочей плоскости',
     'Exact sketch intersection': 'Точное пересечение эскизов',
+    'Exact intersection through a shared weighted spline knot: {chains} branches. Click Apply Intersection.':
+        'Точное пересечение через общий узел взвешенных сплайнов: ветвей {chains}. Нажмите «Применить пересечение».',
+    'Exact intersection through a shared weighted spline knot: {chains} branches. Click the second curve to select it.':
+        'Точное пересечение через общий узел взвешенных сплайнов: ветвей {chains}. Щёлкните по второй кривой.',
+    'Exact intersection through knots of a weighted guide: {chains} branches. Click Apply Intersection.':
+        'Точное пересечение через узлы взвешенной направляющей: ветвей {chains}. Нажмите «Применить пересечение».',
+    'Exact intersection through knots of a weighted guide: {chains} branches. Click the second curve to select it.':
+        'Точное пересечение через узлы взвешенной направляющей: ветвей {chains}. Щёлкните по второй кривой.',
+    'Relink must keep the original guide station laws in authored order.':
+        'Для восстановления связи сохраните исходные типы параметризации направляющей и их порядок.',
+    'Keep at most two live spline projections on earlier independent elliptical faces.':
+        'Можно сохранить не более двух связанных проекций на более ранние независимые эллиптические поверхности.',
+    'Keep the earlier native spline and its independent elliptical face when redefining this plane.':
+        'При смене плоскости сохраните исходный сплайн и его независимую эллиптическую поверхность.',
+    'Keep both original independent sketch supports when redefining this plane.':
+        'При смене плоскости сохраните оба исходных независимых эскиза пересечения.',
+    'The weighted guide needs two to eight native spans and at least one certified projective station.':
+        'Нужна направляющая из 2–8 исходных участков, хотя бы один с подтверждённой проективной параметризацией.',
+    'Exact intersection with a projective spline guide: {chains} branches. Click Apply Intersection.':
+        'Точное пересечение со взвешенной направляющей: ветвей {chains}. Нажмите «Применить пересечение».',
+    'Exact intersection with a projective spline guide: {chains} branches. Click the second curve to select it.':
+        'Точное пересечение со взвешенной направляющей: ветвей {chains}. Щёлкните по второй кривой.',
+    'The finite guide needs one certified projective common-station span.':
+        'Для этого режима нужна одна конечная направляющая с подтверждённой проективной параметризацией.',
+    'Select two open native sketch splines for the projective section.':
+        'Для этого пересечения выберите два открытых сплайна эскиза.',
+    'For a reversing spline, pick it first, then choose a finite guide with linear or verified projective station.':
+        'Сначала выберите сплайн с разворотом, затем конечную направляющую с линейной или подтверждённой проективной параметризацией.',
+    'Exact spline branch {index}': 'Точная ветвь сплайнов {index}',
+    'First spline spans: {indices} of {count}': 'Участки первого сплайна: {indices} из {count}',
+    'First / second spline spans: {pairs}': 'Участки первого / второго сплайна: {pairs}',
+    'Both splines change span together after {pairs}.': 'Оба сплайна переходят к следующему участку одновременно после {pairs}.',
+    'The original aligned spline knots no longer meet.': 'Исходные узлы двух сплайнов больше не совпадают.',
+    'Aligned source knots need a certified two-sided transverse crossing.':
+        'В общих узлах нужна подтверждённая смена стороны без касания.',
+    'Start of first spline': 'Начало первого сплайна',
+    'End of first spline': 'Конец первого сплайна',
+    'Start of second spline': 'Начало второго сплайна',
+    'End of second spline': 'Конец второго сплайна',
+    '{boundary}, crossing {rank} ({sign})': '{boundary}, пересечение {rank} ({sign})',
+    'The replacement must retain the same directed finite guide crossings.':
+        'Перепривязка должна сохранить порядок и направление пересечений с концами второго сплайна.',
+    'The reversing spline must advance along its transverse axis.':
+        'Первый сплайн должен идти без возврата вдоль поперечной оси.',
+    'The finite guide needs one native affine common-station span.':
+        'У второго сплайна должен быть один участок с линейным ходом вдоль общей оси.',
+    'The reversing curve must cross each finite guide boundary transversely.':
+        'Первый сплайн должен пересекать границы второго без касания.',
+
     'Use matching monotone stations, or intersect a straight curve with a spline, circle or ellipse in another sketch.':
         'Используйте совпадающие монотонные участки или пересеките прямую со сплайном, окружностью или эллипсом другого эскиза.',
     'Choose a closed circle or ellipse and one straight curve in another sketch.':
@@ -10008,6 +10198,33 @@ _RU = {
     'Cell refinement needs space for another span in both directions.': 'Для уточнения ячейки нужен ещё один участок по обеим осям.',
     'Bridge warped cage boundaries': 'Соединить деформированные границы каркаса',
     'Match the actual 3D seam curves of both source cages and verify a fold-free combined projection.': 'Совмещает реальные пространственные стыки каркасов и проверяет общую проекцию без складок.',
+    'Yellow: continued creases ({stations}). Dots mark original source ends.':
+        'Жёлтым показаны продолжения складок ({stations}). Точки отмечают концы исходных складок.',
+    'The bridge does not preserve the exact source crease stations.':
+        'Мост не сохраняет точные положения исходных складок.',
+    'A bridge crease no longer reaches its verified source boundary.':
+        'Складка моста больше не доходит до проверенной исходной границы.',
+    'Keep mixed U and V donor creases': 'Сохранить складки U и V исходных форм',
+    'Carry transverse folds through the bridge without adding new longitudinal folds inside it.':
+        'Продлить поперечные складки через мост, не добавляя продольных складок внутри него.',
+    'A mixed crease bridge needs original folds in both U and V.':
+        'Для такого моста нужны исходные складки по обеим осям U и V.',
+    'Carry transverse creases across the bridge': 'Продлить поперечные складки через мост',
+    'Keep the original transverse crease stations and the native slope change on both sides.':
+        'Сохранить положение поперечных складок и исходный перепад наклона по обе стороны.',
+    'A transverse crease bridge needs two unextended Form Planes.':
+        'Для моста с поперечными складками нужны две формы без удлинения.',
+    'Use only verified transverse crease stations for this bridge.':
+        'Для этого моста допустимы только проверенные поперечные складки.',
+    'Choose an original transverse crease on one or both Form Planes.':
+        'Выберите исходную поперечную складку хотя бы на одной форме.',
+    'Keep crease stations on the source forms': 'Сохранить складки исходных форм',
+    'Keep the original crease stations in the bridge U or V coordinate and match the actual endpoint derivatives.':
+        'Сохранить складки, заданные в координате U или V моста, и согласовать реальные касательные на концах.',
+    'Choose at least one original longitudinal crease for this warped bridge.':
+        'Для этого режима нужна хотя бы одна исходная продольная складка.',
+    'The reviewed source creases must be defined in the bridge parameter direction.':
+        'Допускаются только складки, заданные в координате построения моста.',
     'Match curvature at both ends': 'Согласовать кривизну на обоих концах',
     'Exact bridge with matched second derivatives at both seams.': 'Точный мост с согласованными вторыми производными на обоих стыках.',
     'Warped Bridge needs uncreased, unextended Form Planes.': 'Для моста нужны поверхности без сгибов и продлений.',
@@ -10088,6 +10305,79 @@ _RU = {
     'End side boundary': 'Конечная боковая граница',
     'Lower boundary': 'Нижняя граница',
     'Upper boundary': 'Верхняя граница',
+    'Spline ends over two separate circular openings: {pieces} native edges. Click Apply Projection.':
+        'Концы сплайна над разными круглыми отверстиями: точных рёбер {pieces}. Нажмите «Применить проекцию».',
+    'Spline ends over two separate circular openings: {pieces} native edges. Click the face to select it.':
+        'Концы сплайна над разными круглыми отверстиями: точных рёбер {pieces}. Щёлкните по грани для выбора.',
+    'The two spline endpoints need different circular openings with material between them.':
+        'Концы сплайна должны находиться над разными круглыми отверстиями с материалом между ними.',
+    'The projected spline changed one of its original circular end owners or directed spans.':
+        'У проекции изменилось исходное отверстие конца сплайна или направление участков.',
+    'Relink must keep both original circular end owners and directed spline spans.':
+        'При перепривязке нужно сохранить исходные отверстия обоих концов и направленные участки сплайна.',
+    'Spline starts over a circular opening: {pieces} native edges. Click Apply Projection.':
+        'Начало сплайна над круглым отверстием: точных рёбер {pieces}. Нажмите «Применить проекцию».',
+    'Spline ends over a circular opening: {pieces} native edges. Click Apply Projection.':
+        'Конец сплайна над круглым отверстием: точных рёбер {pieces}. Нажмите «Применить проекцию».',
+    'One spline endpoint is over a circular opening: {pieces} native edges. Click the face to select it.':
+        'Один конец сплайна над круглым отверстием: точных рёбер {pieces}. Щёлкните по грани для выбора.',
+    'Could not certify a single circular opening at one spline endpoint.':
+        'Не удалось однозначно определить круглое отверстие у конца сплайна.',
+    'The projected spline changed its circular opening, original endpoint or directed spans.':
+        'У проекции изменилось круглое отверстие, исходный конец или направление участков.',
+    'Relink must keep the original circular opening, endpoint and directed spans.':
+        'При перепривязке нужно сохранить исходное круглое отверстие, конец и направление участков.',
+    'Spline entirely over a circular opening: {pieces} native rim arcs. Click Apply Projection.':
+        'Сплайн целиком над круглым отверстием: точных дуг кромки {pieces}. Нажмите «Применить проекцию».',
+    'Spline entirely over a circular opening: {pieces} native rim arcs. Click the face to select it.':
+        'Сплайн целиком над круглым отверстием: точных дуг кромки {pieces}. Щёлкните по грани для выбора.',
+    'The complete spline must stay strictly over one circular opening.':
+        'Весь сплайн должен проходить строго над одним круглым отверстием.',
+    'The closest rim path must have one increasing directed station.':
+        'Проекция на кромку должна идти в одном направлении без разворота.',
+    'The projected spline changed its circular opening, directed sense or native spans.':
+        'У проекции изменилось круглое отверстие, направление или исходные участки сплайна.',
+    'Relink must keep the original circular opening, directed sense and native spans.':
+        'При перепривязке нужно сохранить исходное круглое отверстие, направление и участки сплайна.',
+    'Exact projection across several circular openings: {pieces} native edges. Click Apply Projection.':
+        'Точная проекция через несколько круглых отверстий: участков {pieces}. Нажмите «Применить проекцию».',
+    'Exact projection across several circular openings: {pieces} native edges. Click the face to select it.':
+        'Точная проекция через несколько круглых отверстий: участков {pieces}. Щёлкните по грани, чтобы выбрать её.',
+    'Could not certify separate circular opening visits in source order.':
+        'Не удалось подтвердить отдельные проходы по круглым отверстиям в порядке исходной кривой.',
+    'Choose a spline crossing at least two separate circular openings.':
+        'Выберите сплайн, который пересекает не менее двух отдельных круглых отверстий.',
+    'One circular opening arc across a spline knot: {pieces} native edges. Click Apply Projection.':
+        'Дуга по круглой кромке через узел сплайна: участков {pieces}. Нажмите «Применить проекцию».',
+    'One circular opening arc across a spline knot: {pieces} native edges. Click the face to select it.':
+        'Дуга по круглой кромке через узел сплайна: участков {pieces}. Щёлкните по грани, чтобы выбрать её.',
+    'Could not certify one circular opening interval across an original spline knot.':
+        'Не удалось подтвердить один проход по круглой кромке через исходный узел сплайна.',
+    'Exact spline projection with a circular opening arc: {pieces} native edges. Click Apply Projection.':
+        'Точная проекция сплайна с дугой по кромке отверстия: участков {pieces}. Нажмите «Применить проекцию».',
+    'Exact spline projection with a circular opening arc: {pieces} native edges. Click the face to select it.':
+        'Точная проекция сплайна с дугой по кромке отверстия: участков {pieces}. Щёлкните по грани, чтобы выбрать её.',
+    'Could not certify one directed circular rim interval of the elliptical spline projection.':
+        'Не удалось подтвердить одну направленную дугу проекции по круглой кромке.',
+    'This elliptical spline mode supports one crossed circular opening interval.':
+        'Этот режим проекции поддерживает один проход через круглое отверстие.',
+    'The spline must cross a circular opening in the elliptical face.':
+        'Сплайн должен пересекать круглое отверстие на эллиптической грани.',
+    'Exact spline projection on an elliptical face: {pieces} native edges. Click Apply Projection.':
+        'Точная проекция сплайна на эллиптическую грань: участков {pieces}. Нажмите «Применить проекцию».',
+    'Exact spline projection on an elliptical face: {pieces} native edges. Click the face to select it.':
+        'Точная проекция сплайна на эллиптическую грань: участков {pieces}. Щёлкните по грани, чтобы выбрать её.',
+    'The exact spline projection is too close to an elliptical boundary to certify.':
+        'Проекция сплайна слишком близка к эллиптической кромке. Нельзя подтвердить, что она целиком лежит на грани.',
+    'The orthogonal spline enters an opening.': 'Ортогональная проекция сплайна заходит в отверстие.',
+    'The orthogonal spline leaves the outer elliptical rim.':
+        'Ортогональная проекция сплайна выходит за внешний край эллипса.',
+    'Cannot certify a strictly increasing projected spline station.':
+        'Нельзя подтвердить, что проекция сплайна не разворачивается вдоль направления от начала к концу.',
+    'Relink needs an open native spline and an elliptical planar face.':
+        'Для восстановления связи выберите открытый сплайн и плоскую эллиптическую грань.',
+    'Relink must keep the original elliptical opening types and native spline spans.':
+        'Замена должна сохранить исходные типы отверстий и участки сплайна.',
     'Face interior': 'Внутри грани',
     'Piece {index}: {type} · {where}': 'Участок {index}: {type} · {where}',
     '{where} · Piece {index}': '{where} · участок {index}',

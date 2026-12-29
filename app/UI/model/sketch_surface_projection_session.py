@@ -115,6 +115,11 @@ from UI.model.sketch_spline_cylinder_rim import (
     SPLINE_CYLINDER_SECTOR_UPPER_RIM, SPLINE_CYLINDER_SECTOR_LOWER_RIM, SPLINE_CYLINDER_SIDE_CLAMP_RECIPES,
     SPLINE_CYLINDER_BOTH_SIDES_RECIPES,
 )
+from UI.model.exact_paired_reversing_sketch_section import (
+    EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION, REVERSING_SKETCH_MODES,
+)
+from UI.model.exact_piecewise_projective_sketch_section import GUIDE_STATION_LAWS
+from UI.model.exact_projective_reversing_sketch_section import EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION
 from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
 from UI.model.project_to_surface import (
     EXACT_SKETCH_PAIR_MODES,
@@ -122,6 +127,11 @@ from UI.model.project_to_surface import (
     EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES, ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE,
     CONIC_CYLINDER_COVERAGE_MODES, SPLINE_CYLINDER_COVERAGE, SPLINE_SECTOR_COVERAGE, TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, TILTED_ELLIPSE_SECTOR_SIDE_CLOSEST, TILTED_ELLIPSE_SECTOR_BOTH_SIDES_CLOSEST, TILTED_ELLIPSE_SECTOR_AXIAL_RIMS_CLOSEST, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST, TILTED_ELLIPSE_CYLINDER_RIMS_CLOSEST, TILTED_CLOSED_ELLIPSE_CYLINDER_RIMS_CLOSEST, TILTED_ELLIPSE_SINGLE_RIM_MODES,
     CLOSEST_CYLINDER_TRIM, CLOSEST_CYLINDER_SECTOR_ARC, CLOSEST_SPATIAL_CYLINDER,
+    ELLIPTIC_SPLINE_WITNESS, ELLIPTIC_SPLINE_MODES, ELLIPTIC_SPLINE_RIM_MODES,
+    PLANAR_SPLINE_ELLIPTIC_CLOSEST, PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST,
+    PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST,
+    PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST,
+    PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,
     LINEAR_CLOSEST_MODES, CIRCULAR_BOUNDARY_ROLE_MODES, PIECEWISE_ROUND_CLOSEST_MODES, SECTION_GROUP_MODES, SKEW_CURVE_MODES, VECTOR_ROUND_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, ELLIPTIC_CLOSEST_MODES, PLANAR_ELLIPTIC_DISK_CLOSEST, PLANAR_ELLIPTIC_OPENINGS_CLOSEST, PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, TRANSVERSE_SPLINE_CYLINDER_MODES, ROUND_SPLINE_MODES,
     make_face_pair_intersection, make_sketch_curve_intersection, make_surface_projection, named_surface_projection_curves,
     named_surface_projection_lines, allowed_affine_spline_source, same_surface_projection,
@@ -154,6 +164,7 @@ class SectionPreviewRow:
     cylinder_corners: tuple[tuple[int, str], ...] = ()
     plate_cut_end: str | None = None
     spline_endpoints: tuple = ()
+    preserve_opening_numbers: bool = False
 
 
 def ordered_opening_roles(roles):
@@ -188,7 +199,7 @@ def available_projection_curves(sketch, mode=None):
         curve_types = ('CIRCLE','ELLIPSE') if mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES) else (
             'ELLIPSE',) if mode in (ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE) else ('CIRCLE',)
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name in curve_types}
-    if mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *ROUND_SPLINE_MODES):
+    if mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *ROUND_SPLINE_MODES):
         curves={name:edge for name,edge in curves.items() if edge.geom_type.name in ('BEZIER','BSPLINE')}
     if mode in ('normal_curve', 'vector_curve', *SKEW_CURVE_MODES):
         curves = {name: edge for name, edge in curves.items() if edge.geom_type.name != 'LINE'}
@@ -238,6 +249,7 @@ class SketchSurfaceProjectionSession:
         self.original_mode = None
         self.original_bounded_spline = False
         self.original_round_recipe = None
+        self.original_elliptic_spline = None
         self.original_plate_section = None
         self.original_two_window_section = None
         self.original_cone_window_section = None
@@ -254,6 +266,8 @@ class SketchSurfaceProjectionSession:
             if not original or original['operation'] != self.command:
                 raise ValueError('The surface projection is no longer available to relink.')
             self.original_mode = original['direction_mode']
+            if self.original_mode in ELLIPTIC_SPLINE_MODES:
+                self.original_elliptic_spline = deepcopy(original[ELLIPTIC_SPLINE_WITNESS])
             self.original_bounded_spline = any(
                 key in original for key in (SPLINE_SECTION_OUTER_CHAMFER,SPLINE_SECTION_BOUNDARY_IDENTITY))
             if self.original_mode == PLATE_CLIPPED_SECTOR_SECTION:
@@ -264,8 +278,9 @@ class SketchSurfaceProjectionSession:
                 self.original_cone_window_section = deepcopy(original)
             if self.original_mode == EXACT_ROUND_SLOT_EXTRUDED_SECTION:
                 self.original_round_slot_topology = deepcopy(original['section_topology'])
-            if self.original_mode == TRACKED_TWO_SKETCH_SECTION:
-                self.original_tracked_sketch = deepcopy((original['section_topology'], original['section_roles']))
+            if self.original_mode in (TRACKED_TWO_SKETCH_SECTION, *REVERSING_SKETCH_MODES):
+                self.original_tracked_sketch = deepcopy((original['section_topology'], original['section_roles'],
+                                                         original.get(GUIDE_STATION_LAWS)))
             if self.original_mode in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION):
                 self.original_sphere_pair = deepcopy({key: original[key] for key in (SPHERE_PAIR_ANCHOR, 'section_roles')})
             self.locked_section_index = live_spherical_section_source(graph, original)
@@ -797,8 +812,11 @@ class SketchSurfaceProjectionSession:
                 preserve_exact_mode=self.original_mode if self.original_mode in EXACT_SKETCH_PAIR_MODES else None,
                 tracked_boundaries=tracked)
             if (self.original_tracked_sketch is not None
-                    and self.original_tracked_sketch != (link['section_topology'], link['section_roles'])):
-                raise ValueError('The replacement must retain the same authored sketch boundaries.')
+                    and self.original_tracked_sketch != (link['section_topology'], link['section_roles'],
+                                                      link.get(GUIDE_STATION_LAWS))):
+                raise ValueError('The replacement must retain the same directed finite guide crossings.'
+                                 if self.original_mode in REVERSING_SKETCH_MODES
+                                 else 'The replacement must retain the same authored sketch boundaries.')
             return link, geometry
         target_id, face = self._face_feature(face)
         reference = None
@@ -855,6 +873,14 @@ class SketchSurfaceProjectionSession:
             preserve_conic_region=self.original_mode==PLANAR_CONIC_REGION_CLOSEST,
             preserve_conic_pierced=self.original_mode==PLANAR_CONIC_PIERCED_CLOSEST,
             preserve_conic_round=self.original_mode if self.original_mode in PLANAR_CONIC_ROUND_MODES else None,
+            preserve_spline_elliptic=self.original_mode == PLANAR_SPLINE_ELLIPTIC_CLOSEST,
+            preserve_spline_elliptic_rim=self.original_mode == PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST,
+            preserve_spline_elliptic_knot_rim=self.original_mode == PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST,
+            preserve_spline_elliptic_multi_rim=self.original_mode == PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST,
+            preserve_spline_elliptic_inside_rim=self.original_mode == PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST,
+            preserve_spline_elliptic_endpoint_rim=self.original_mode == PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST,
+            preserve_spline_elliptic_two_endpoint_rims=self.original_mode == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,
+            detect_spline_elliptic=self.original_mode is None,
             preserve_spline_convex=self.original_mode==PLANAR_SPLINE_CONVEX_CLOSEST,
             preserve_spline_region=self.original_mode==PLANAR_SPLINE_REGION_CLOSEST,
             preserve_spline_pierced=self.original_mode==PLANAR_SPLINE_PIERCED_CLOSEST,
@@ -897,6 +923,15 @@ class SketchSurfaceProjectionSession:
                 and self.original_round_recipe != (link.get('section_topology'), link.get('section_roles'),
                                                    link.get('section_ring'))):
             raise ValueError('Relink must keep the original round boundary roles and native pieces.')
+        if (self.original_elliptic_spline is not None
+                and self.original_elliptic_spline != link.get(ELLIPTIC_SPLINE_WITNESS)):
+            raise ValueError('Relink must keep the original circular opening, directed sense and native spans.'
+                             if self.original_mode == PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST else
+                             'Relink must keep the original circular opening, endpoint and directed spans.'
+                             if self.original_mode == PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST else
+                             'Relink must keep both original circular end owners and directed spline spans.'
+                             if self.original_mode == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST else
+                             'Relink must keep the original elliptical opening types and native spline spans.')
         if (self.original_polygon_topology is not None
                 and self.original_polygon_topology != link.get('section_topology')):
             message = ('Relink must keep the original nearest conic curve types.'
@@ -1018,14 +1053,14 @@ class SketchSurfaceProjectionSession:
                                     self.preview.append(manager.draw_sketch_edge(cad.Edge.make_line(start, point),
                                                                                  '#85b6cf', 2, pickable=False))
                     topology = link.get('section_topology', ())
-                    if self.closest_guides and link['direction_mode'] in (*CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+                    if self.closest_guides and link['direction_mode'] in (*CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_MIXED_MODES, *ECCENTRIC_PLANAR_MODES,*PIECEWISE_ROUND_CLOSEST_MODES,*PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,*ELLIPTIC_SPLINE_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
                         self._closest_path_guides(self.lines[source], geometry.edges)
                     by_branch = {}
                     roles = link.get('section_roles', ())
                     if link['direction_mode'] in CENTRAL_SPLINE_SPHERE_RIM_MODES:
                         roles = ('upper-spherical-rim' if link['direction_mode'] in CENTRAL_SPLINE_SPHERE_UPPER_RIM_MODES
                                  else 'lower-spherical-rim',)
-                    colors = (_planar_role_colors(roles) if link['direction_mode'] in (*CIRCULAR_BOUNDARY_ROLE_MODES,*ELLIPTIC_CLOSEST_MODES)
+                    colors = (_planar_role_colors(roles) if link['direction_mode'] in (*CIRCULAR_BOUNDARY_ROLE_MODES, *ELLIPTIC_CLOSEST_MODES, *ELLIPTIC_SPLINE_RIM_MODES)
                               else {})
                     for piece_index, (name, edge) in enumerate(geometry.edges):
                         color = '#d77a22' if self.keep_projection_link else '#3998c6'
@@ -1068,7 +1103,8 @@ class SketchSurfaceProjectionSession:
                             else:
                                 key = f'{source_number+1}/{support}:{branch}' if self.multiple_sources else f'{support}:{branch}'
                             details = ()
-                            if len(topology) == 1 and len(roles) == len(group):
+                            if (len(topology) == 1 and len(roles) == len(group)
+                                    and link['direction_mode'] not in REVERSING_SKETCH_MODES):
                                 details = tuple(
                                     SectionPreviewPiece(f'{key}/{i}', native,
                                         link.get('section_ring', role) if role == 'unclamped-azimuth' else role,
@@ -1091,7 +1127,9 @@ class SketchSurfaceProjectionSession:
                                                           certificate.get('nesting_depth'), details,
                                                           source_number+1 if self.multiple_sources else None,
                                                           target_label, face_index+1 if target_label else None,
-                                                          f'sphere-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERE_PAIR_SECTION
+                                                          f'reversing-sketch/{roles[branch-1]}'
+                                                          if link['direction_mode'] in REVERSING_SKETCH_MODES
+                                                          else f'sphere-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERE_PAIR_SECTION
                                                           else f'sphere-patch-pair/{roles[branch-1]}' if link['direction_mode'] == SPHERICAL_PATCH_PAIR_SECTION
                                                           else f'cone-window/{roles[2*branch-2]}>{roles[2*branch-1]}'
                                                           if link['direction_mode'] in CONE_WINDOW_LINK_MODES
@@ -1108,7 +1146,8 @@ class SketchSurfaceProjectionSession:
                                                           tuple(map(tuple, link['section_corner_roles']))
                                                           if link['direction_mode'] in CYLINDER_CORNER_MODES
                                                           else (),
-                                                          plate_slot,spline_ends))
+                                                          plate_slot,spline_ends,
+                                                          link['direction_mode'] in ELLIPTIC_SPLINE_RIM_MODES))
                             self.section_actors[key] = tuple(actor for actor, _, _ in group)
                 self._review(rows)
                 if selected is not None and tuple(rows) == saved_rows:
@@ -1122,7 +1161,52 @@ class SketchSurfaceProjectionSession:
                 elif groups:
                     pieces = sum(len(chain['types']) for group in groups for chain in group)
                     chains = sum(map(len, groups))
-                    if any(link['direction_mode'] == EXACT_ROUND_SLOT_EXTRUDED_SECTION for link, _ in pairs):
+                    if len(pairs) == 1 and pairs[0][0]['direction_mode'] == EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION:
+                        prompt = ('Exact intersection through a shared weighted spline knot: {chains} branches. Click Apply Intersection.'
+                                  if self.face is not None else
+                                  'Exact intersection through a shared weighted spline knot: {chains} branches. Click the second curve to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION:
+                        prompt = ('Exact intersection through knots of a weighted guide: {chains} branches. Click Apply Intersection.'
+                                  if self.face is not None else
+                                  'Exact intersection through knots of a weighted guide: {chains} branches. Click the second curve to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION:
+                        prompt = ('Exact intersection with a projective spline guide: {chains} branches. Click Apply Intersection.'
+                                  if self.face is not None else
+                                  'Exact intersection with a projective spline guide: {chains} branches. Click the second curve to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST:
+                        prompt = ('Spline ends over two separate circular openings: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Spline ends over two separate circular openings: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST:
+                        start_over_rim = pairs[0][0][ELLIPTIC_SPLINE_WITNESS]['endpoint'] == 'start'
+                        if self.face is not None or self.faces:
+                            prompt = ('Spline starts over a circular opening: {pieces} native edges. Click Apply Projection.'
+                                      if start_over_rim else
+                                      'Spline ends over a circular opening: {pieces} native edges. Click Apply Projection.')
+                        else:
+                            prompt = ('One spline endpoint is over a circular opening: {pieces} native edges.'
+                                      ' Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST:
+                        prompt = ('Spline entirely over a circular opening: {pieces} native rim arcs. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Spline entirely over a circular opening: {pieces} native rim arcs. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST:
+                        prompt = ('Exact projection across several circular openings: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact projection across several circular openings: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST:
+                        prompt = ('One circular opening arc across a spline knot: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'One circular opening arc across a spline knot: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST:
+                        prompt = ('Exact spline projection with a circular opening arc: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact spline projection with a circular opening arc: {pieces} native edges. Click the face to select it.')
+                    elif len(pairs) == 1 and pairs[0][0]['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_CLOSEST:
+                        prompt = ('Exact spline projection on an elliptical face: {pieces} native edges. Click Apply Projection.'
+                                  if self.face is not None or self.faces else
+                                  'Exact spline projection on an elliptical face: {pieces} native edges. Click the face to select it.')
+                    elif any(link['direction_mode'] == EXACT_ROUND_SLOT_EXTRUDED_SECTION for link, _ in pairs):
                         prompt = ('Exact section along a round slot: {chains} curves. Click Apply Intersection.'
                                   if self.face is not None or self.faces else
                                   'Exact section along a round slot: {chains} curves. Click to select.')

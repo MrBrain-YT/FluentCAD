@@ -17,6 +17,24 @@ def _side_text(side):
     return ('+' if side.endswith('+') else '−') + side[0].upper()
 
 
+def tolerance_row(finding, operands, translate):
+    names = {identity: name for identity, (name, _face) in operands.items()}
+    sides = [f'{names.get(item.feature_id, item.feature_id)} ({_side_text(item.side)})'
+             for item in finding.boundaries]
+    sides.extend(names.get(key, key) for key in finding.features)
+    label = translate({'seam': 'Seam tolerance', 'corner': 'Corner tolerance',
+                       'boundary': 'Boundary tolerance'}[finding.kind])
+    return f'{label}: {", ".join(sides)}'
+
+
+def tolerance_caption(finding, translate):
+    def millimetres(value):
+        return f'{value:.9f}'.rstrip('0').rstrip('.')
+
+    return translate('Native tolerance: {measured} mm. Reviewed limit: {limit} mm.').format(
+        measured=millimetres(finding.measured_mm), limit=millimetres(finding.limit_mm))
+
+
 class FormBridgeQuiltRejectionPreview:
     name = 'form-bridge-quilt-diagnostic'
 

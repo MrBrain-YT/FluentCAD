@@ -13,6 +13,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.bezier_control_pick import BezierControlPick, visible_control_pole
 from UI.main.bezier_z_drag import BezierPlaneDrag, BezierZDrag
+from UI.main.form_plane_risk_preview import _joint_projection_message, _projection_diagnostic
 from UI.main.form_display_shortcuts import FormDisplayShortcuts
 from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -85,47 +86,6 @@ def _cage_geometry(chart, plane, selected):
     return PolyData(np.asarray(vertices, dtype=float), lines=cells), [vertices[row_offsets[j] + i] for j, i in selected]
 
 
-def _joint_projection_message(proof, tr):
-    x, y = proof.diagonal_lows
-    return tr('Joint XY lower bounds: diagonal {x:.3f}, {y:.3f}; determinant {det:.3f}.').format(
-        x=x, y=y, det=proof.determinant_lower)
-
-
-def _projection_diagnostic(error, plane, tr):
-    # The two maximizing derivative edges are certificate witnesses, not
-    # a claim of self-intersection. For a locally refined row the indices
-    # refer to the common native tensor chart, not editable handles.
-    points, cells, seen, descriptions = [], [], set(), []
-    for witness in error.witnesses:
-        names = []
-        for edge in (witness.u, witness.v):
-            if not edge.derivative:
-                continue
-            first, second = edge.poles
-            names.append(f'{edge.direction} ({first[0]+1},{first[1]+1})–({second[0]+1},{second[1]+1})')
-            if edge.poles in seen:
-                continue
-            seen.add(edge.poles)
-            start = len(points)
-            points.extend(edge.points if plane is None else
-                          (tuple(plane.from_local_coords(point)) for point in edge.points))
-            cells.extend((2, start, start + 1))
-        if error.joint is None:
-            descriptions.append(tr('Projection {coordinate}: bound {bound:.3f}. Native cage edges: {edges}.').format(
-                coordinate=witness.coordinate, bound=witness.bound, edges=', '.join(names)))
-        else:
-            descriptions.append(tr('Projection {coordinate}: native cage edges {edges}.').format(
-                coordinate=witness.coordinate, edges=', '.join(names)))
-    reason = tr('The draft did not pass the no-fold check. These edges show where to reduce the shift.')
-    if error.inserted_refinement:
-        reason += '\n' + tr('Highlighted edges belong to the exact refined net, not the editable cage.')
-    if error.directional:
-        reason += '\n' + tr('The directional lower bound is below the required margin.')
-    if error.joint is not None:
-        reason += '\n' + _joint_projection_message(error.joint, tr)
-    markers = np.asarray([(1, index) for index in range(len(points))], dtype=np.int64).ravel()
-    mesh = PolyData(np.asarray(points, dtype=float), lines=np.asarray(cells, dtype=np.int64), verts=markers)
-    return '\n'.join((reason, *descriptions)), mesh
 
 
 class _VTranslation(Enum):

@@ -6,6 +6,7 @@ import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from UI.model.seed_boundary import build_native_incidence
+from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND
 from UI.model.axial_surface_range import AXIAL_SURFACE_RANGE_KIND
 from UI.model.axial_surface_offset import AXIAL_SURFACE_OFFSET_KIND
 from UI.model.ruled_surface_loft import RULED_LOFT_KIND
@@ -47,8 +48,15 @@ class OpenShellTopology:
         numbered = {key: position for position, key in enumerate(slots, 1)}
         self.loft_spans = numbered if loft else {}
         self.extrusion_spans = numbered if extrude else {}
-        self.can_unstitch = not slots
+        self.can_copy_form_charts = native.operation == FORM_BRIDGE_CHAIN_KIND
+        self.can_unstitch = not slots and not self.can_copy_form_charts
         authored = slots or native.source_ids
+        if self.can_copy_form_charts and (
+                len(self.faces) not in (5, 7, 9) or not native.shell.is_valid
+                or len(authored) != len(self.faces) or len(native.source_faces) != len(self.faces)
+                or any(not isinstance(key, str) or not 1 <= len(key) <= 128 for key in authored)
+                or any(len(face.edges()) != 4 for face in self.faces)):
+            raise ValueError('This Form chain has no unambiguous original chart identities.')
         provenance = []
         for face in self.faces:
             ids = [key for key, original in zip(authored, native.source_faces) if face.is_same(original)]

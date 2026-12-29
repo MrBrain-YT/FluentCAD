@@ -603,6 +603,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 entries = [(label, command) for label, command in entries if command != 'trim']
             if isinstance(surface, SewnSurfaceBody):
                 entries = [('Inspect Open Shell…', 'inspect_shell')]
+                from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND
+
+                if surface.operation == FORM_BRIDGE_CHAIN_KIND:
+                    entries[:0] = [('Select Shell Region…', 'select_region'),
+                                   ('Copy Original Form Charts…', 'copy_form_charts')]
                 from UI.model.hinged_surface_extension import hinged_surface_choices
                 try:
                     hinged_surface_choices(surface)

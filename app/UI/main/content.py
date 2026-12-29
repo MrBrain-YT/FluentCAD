@@ -2180,6 +2180,19 @@ class LayoutManager:
         from UI.main.linked_joint_animation import animate_linked_joint
         return animate_linked_joint(self, feature_id)
 
+    def timeline_form_preflight_action(self, menu, feature, graph):
+        from UI.model.form_body_preflight import FORM_BODY_PREFLIGHT_KINDS
+
+        if feature.suppressed or feature.kind not in FORM_BODY_PREFLIGHT_KINDS:
+            return None
+        language = getattr(getattr(self, 'shell_language', None), 'text', str)
+        action = menu.addAction(language('Repair Body…'))
+        action.setObjectName('timelineRepairFormBody')
+        action.setEnabled(self._direct_model_allowed()
+                          and self.action_manager.parametric_graph is graph
+                          and self.action_manager.active_component_occurrence is None)
+        return action
+
     def parametric_context_menu(self, index, position):
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
@@ -2204,6 +2217,8 @@ class LayoutManager:
             edit_label = getattr(getattr(self,'shell_language',None),'text',str)(edit_label)
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
+        form_preflight = self.timeline_form_preflight_action(menu, feature, graph)
+        form_current = self._model_edit_baseline(self.action_manager, graph) if form_preflight is not None else None
         contact_drive = None
         if feature.kind == 'slider_joint_axis':
             from UI.model.slider_contact_drive import offers_slider_contact_drive
@@ -2351,7 +2366,7 @@ class LayoutManager:
             position_view.setObjectName('timelinePositionDrawingView')
             position_view.setEnabled(self._direct_model_allowed())
         edits = [action for action in (primary_edit, position_view, detach_derive, animate_joint, animate_link,
-                                       contact_drive, edit_profile) if action is not None]
+                                       contact_drive, edit_profile, form_preflight) if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
                   [export_dxf_action] if export_dxf_action is not None else [],
@@ -2385,6 +2400,11 @@ class LayoutManager:
             return
         try:
             if chosen == create_group or chosen in group_actions:
+                return
+            if form_preflight is not None and chosen == form_preflight:
+                if (form_preflight.isEnabled() and form_current() and self._direct_model_allowed()
+                        and self.action_manager.active_component_occurrence is None):
+                    self.open_form_body_preflight(feature_id=feature.id)
                 return
             if animate_joint is not None and chosen == animate_joint:
                 self.animate_revolute_joint(feature.id)
@@ -4548,6 +4568,16 @@ class LayoutManager:
 
         return open_form_bridge(self, edit_id=edit_id)
 
+    def open_form_bridge_chain(self):
+        from UI.main.form_bridge_chain_dialog import open_form_bridge_chain
+
+        return open_form_bridge_chain(self)
+
+    def open_form_body_preflight(self, *, feature_id=None):
+        from UI.main.form_body_preflight_dialog import open_form_body_preflight
+
+        return open_form_body_preflight(self, feature_id=feature_id)
+
     def open_form_box(self, *, edit_id=None):
         from UI.main.form_box_dialog import open_form_box
 
@@ -5085,6 +5115,11 @@ class LayoutManager:
                    else 'Exact stitched planar copy updated. Both originals were kept.')
         self.report_status(translate(message))
         return True
+
+    def open_copy_form_chain_charts(self, surface_id):
+        from UI.main.form_chain_surface_dialog import open_copy_form_chain_charts
+
+        return open_copy_form_chain_charts(self, surface_id)
 
     def open_unstitch_surface(self, surface_id):
         if not self._direct_model_allowed():
@@ -8429,13 +8464,16 @@ class LayoutManager:
             ('form_edit', 'Edit Form Feature…', self.open_form_feature_picker),
             ('form_bridge', 'Bridge Form Planes…', self.open_form_bridge),
             ('form_cross_edges', 'Cross Local Form Edges…', self.choose_form_plane_cross),
+            ('form_bridge_chain', 'Finish Form Bridge Chain…', self.open_form_bridge_chain),
+            ('form_body_preflight', 'Repair Body…', self.open_form_body_preflight),
         ], {'form_edit', 'form_bridge'})
         self.ribbon_group(layout, 'workspace', 'Workspace', [
             ('form_return', 'Return to Design', self.leave_form_workspace),
         ], {'form_return'})
         icon_keys = {'form_plane': 'form_plane', 'form_box': 'form_box', 'form_shared_box': 'form_box',
                      'form_edit': 'surface_bezier', 'form_bridge': 'form_bridge', 'form_cross_edges': 'surface_bezier',
-                     'form_return': 'patch_surface'}
+                     'form_bridge_chain': 'surface_stitch_shell',
+                     'form_body_preflight': 'surface_bezier', 'form_return': 'patch_surface'}
         for group in ribbon.findChildren(RibbonGroup):
             for key, action in group.commands.items():
                 action.setIcon(_surface_icon(icon_keys[key]))
@@ -9353,6 +9391,8 @@ class LayoutManager:
             from UI.main.extract_generated_span import open_extract_generated_span
 
             return open_extract_generated_span(self, command.split(':', 1)[1])
+        if command.startswith('surface_body_copy_form_charts:'):
+            return self.open_copy_form_chain_charts(command.split(':', 1)[1])
         if command.startswith('surface_body_unstitch:'):
             return self.open_unstitch_surface(command.split(':', 1)[1])
         if separator and verb == 'surface_body_bezier_continuation':
@@ -13293,13 +13333,14 @@ class LayoutManager:
             AFFINE_SPLINE_VECTOR_MODES, ANALYTIC_INTERSECTION_MODES, CIRCULAR_CLOSEST_MODES, CURTAIN_GROUP_MODES, CURTAIN_MODES, EXACT_SKETCH_PAIR_MODES,
             ELLIPTICAL_CYLINDER_CLOSEST, ELLIPTICAL_CYLINDER_COVERAGE, ELLIPTICAL_SECTOR_COVERAGE, EXACT_SPLINE_FACE_PAIR_MODES, EXACT_SPLINE_SECTION_MODES,
             FACE_PAIR_MODES, INTERSECTION_MODES, SECTION_GROUP_MODES, allowed_affine_spline_source,
-            LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, SPLINE_CYLINDER_RIM_MODES, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
+            LINEAR_CLOSEST_MODES, ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_SPLINE_CLOSEST, PLANAR_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_ROUND_MODES, ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, SPLINE_CYLINDER_CLOSEST, SPLINE_CYLINDER_RIM_MODES, ROUND_SPLINE_MODES, SKETCH_PAIR_MODES, VECTOR_CYLINDER_MODES, VECTOR_MODES, VECTOR_ROUND_MODES, VECTOR_SPHERE_MODES,
             named_surface_projection_curves,
             named_surface_projection_lines,
         )
 
         from UI.model.sketch_projection_support import is_independent_surface_support, projection_support_faces
         from UI.model.exact_spline_plane_section import roles_can_pair, section_support_roles
+        from UI.model.exact_paired_reversing_sketch_section import REVERSING_SKETCH_MODES
         from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
         from UI.model.exact_affine_sketch_section import EXACT_STATION_EXTRUDED_MODES
         from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
@@ -13372,7 +13413,7 @@ class LayoutManager:
                 curves = named_surface_projection_curves(sketch)
                 if original_mode in AFFINE_SPLINE_VECTOR_MODES:
                     return [(key, edge) for key, edge in curves if allowed_affine_spline_source(original_mode, edge)]
-                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *SPLINE_CYLINDER_RIM_MODES, *ROUND_SPLINE_MODES):
+                if original_mode in (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, SPLINE_CYLINDER_CLOSEST, *SPLINE_CYLINDER_RIM_MODES, *ROUND_SPLINE_MODES):
                     return [(key, edge) for key, edge in curves if edge.geom_type.name in ('BEZIER', 'BSPLINE')]
                 if original_mode in CIRCULAR_CLOSEST_MODES:
                     kinds = (('CIRCLE', 'ELLIPSE') if original_mode in (*TORUS_CONIC_RIM_MODES, *CONE_CONIC_RIM_MODES, *SPHERE_CONIC_RIM_COVERAGE_MODES, CONIC_SPHERE_BAND_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CENTRAL_CONIC_SPHERE_CLOSEST, ECCENTRIC_CONIC_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, *PLANAR_CONIC_ROUND_MODES)
@@ -13886,7 +13927,8 @@ class LayoutManager:
                     all_segments.toggled.connect(panel.refresh)
                     exact = QtWidgets.QCheckBox(tr('Exact sketch intersection'))
                     exact.setObjectName('sketchIntersectionExactAffine')
-                    exact.setToolTip(tr('Use matching monotone stations, or intersect a straight curve with a spline, circle or ellipse in another sketch.'))
+                    exact.setToolTip(tr('Use matching monotone stations, or intersect a straight curve with a spline, circle or ellipse in another sketch.')
+                                     + '\n' + tr('For a reversing spline, pick it first, then choose a finite guide with linear or verified projective station.'))
                     panel.form.addRow(exact)
                     exact.toggled.connect(lambda active: all_segments.setEnabled(not active))
                     exact.toggled.connect(panel.refresh)
@@ -13902,8 +13944,12 @@ class LayoutManager:
                     all_segments.toggled.connect(update_tracking)
                     exact.toggled.connect(update_tracking)
                     tracked.toggled.connect(panel.refresh)
-                elif original_mode == TRACKED_TWO_SKETCH_SECTION:
-                    panel.form.addRow(QtWidgets.QLabel(tr('The replacement must retain the same authored sketch boundaries.')))
+                elif original_mode in (TRACKED_TWO_SKETCH_SECTION, *REVERSING_SKETCH_MODES):
+                    note = QtWidgets.QLabel(tr('The replacement must retain the same directed finite guide crossings.'
+                                              if original_mode in REVERSING_SKETCH_MODES
+                                              else 'The replacement must retain the same authored sketch boundaries.'))
+                    note.setWordWrap(True)
+                    panel.form.addRow(note)
 
                 def settings():
                     if original is None:
@@ -14086,6 +14132,14 @@ class LayoutManager:
             if pair_review is not None:
                 pair_review.attach(manager.sketch_modifier)
             review.attach(manager.sketch_modifier)
+            if sketch_pair:
+                session = manager.sketch_modifier
+
+                def sync_sketch_pair_review(rows):
+                    review.set_rows(rows)
+                    panel.apply_button.setEnabled(session.face is not None and bool(session.preview_links))
+
+                session.set_review_callback(sync_sketch_pair_review)
             exact_pair_review_modes = (SPHERICAL_PATCH_PAIR_SECTION, CYLINDER_OPENING_PLANE_SECTION,
                                        CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION,
                                        *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES, *SPLINE_SPLINE_SECTION_MODES)

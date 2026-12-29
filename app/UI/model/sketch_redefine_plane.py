@@ -288,6 +288,139 @@ def _witnessed_stationary_face_pair(link):
     return mode in (TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS)
 
 
+def _weighted_sketch_pair_mode(mode):
+    from UI.model.exact_paired_reversing_sketch_section import (
+        EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
+    )
+    from UI.model.exact_projective_reversing_sketch_section import EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION
+
+    return mode in (EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
+                    EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION)
+
+
+def _elliptic_fixed_projection(link):
+    from UI.model.project_to_surface import ELLIPTIC_SPLINE_MODES
+    from UI.model.sketch_projection_support import SURFACE_SUPPORT_REFERENCE
+    from UI.model.sketch_spline_elliptic_closest import ELLIPTIC_SPLINE_WITNESS
+
+    target = link.get('target_face')
+    if not (link.get('operation') == 'project_surface' and link.get('kind') == 'sketch_curve'
+            and link.get('direction_mode') in ELLIPTIC_SPLINE_MODES and ELLIPTIC_SPLINE_WITNESS in link
+            and {'id', 'source_id', 'curve', 'section_topology'} <= link.keys() and isinstance(target, dict)):
+        return False
+    return ((set(target) == {'kind', 'feature_id', 'geometry'} and target['kind'] == SURFACE_SUPPORT_REFERENCE
+             and target['geometry'] == 'PLANE')
+            or (target.get('kind') == 'face' and target.get('version') == 3
+                and target.get('body_frame') is True and target.get('track_survivors') is False
+                and isinstance(target.get('body_id'), str) and isinstance(target.get('feature_id'), str)))
+
+
+def _prove_current_world_curves(link, sketch, geometry):
+    from UI.model.sketch_curve_identity import same_native_planar_curve
+
+    prefix = f"{link['id']}:"
+    current = tuple((name, edge) for name, edge in sketch.linked_edges if name.startswith(prefix))
+    if (not geometry.spatial or geometry.points or len(geometry.edges) != len(current)
+            or not current or any(name != actual_name
+                or not same_native_planar_curve(edge, actual, cad.Plane.XY)
+                or (edge.position_at(0.) - actual.position_at(0.)).length > _TOLERANCE
+                or (edge.position_at(1.) - actual.position_at(1.)).length > _TOLERANCE
+                for (name, edge), (actual_name, actual) in zip(geometry.edges, current, strict=True))):
+        raise ValueError('Restore the original directed section before changing the sketch plane.')
+
+
+def _root_native_section_source(graph, receiver, identifier):
+    from UI.model.component_datum_scope import read_datum_scope
+    from UI.model.component_sketch_scope import read_sketch_scope
+
+    source = graph.feature_step(identifier)
+    anchor = graph.feature_step(source.input_id) if source is not None else None
+    return (source is not None and source.kind == 'planar_sketch' and not source.suppressed
+            and source.id not in graph.blocked and not graph.link_issues.get(source.id)
+            and graph.feature_precedes(source.id, receiver.id)
+            and read_sketch_scope(source.parameters) is None and anchor is not None
+            and anchor.kind == 'datum_plane' and not anchor.suppressed and anchor.id not in graph.blocked
+            and read_datum_scope(anchor.parameters) is None)
+
+
+def _independent_elliptical_profile_solid(graph, target, solid, names, reference):
+    """Narrow root new-body extrusion only; resolve the exact pinned cap separately."""
+    from UI.model.direct_document_mode import direct_document_root
+
+    if (direct_document_root(graph) is not None or target.kind != 'extrude'
+            or target.parameters.get('operation', 'new_body') != 'new_body'
+            or target.parameters.get('base_id') is not None or target.input_id is None
+            or feature_dependencies(target) != {target.input_id}
+            or not _root_native_section_source(graph, target, target.input_id)
+            or not callable(getattr(solid, 'solids', None)) or len(solid.solids()) != 1
+            or tuple(names) != (f'body:{target.id}',) or reference.get('body_id') != names[0]):
+        return False
+    profile = graph.feature_step(target.input_id)
+    planar = graph.results.get(profile.id)
+    if (profile.parameters.get('links') or profile.parameters.get('detached_links')
+            or graph.link_issues.get(profile.id) or planar is None):
+        return False
+    index = sketch_profile_index(planar, target.parameters)
+    return (isinstance(key := target.parameters.get('profile_key'), str)
+            and index < len(planar.profile_keys) and planar.profile_keys[index] == key)
+
+
+def _qualify_elliptic_projection_sources(graph, receiver, sketch):
+    from UI.model.direct_document_mode import direct_document_root
+    from UI.model.project_to_surface import rebuild_surface_projection, resolve_projection_face, validate_surface_projection
+    from UI.model.sketch_projection_support import SURFACE_SUPPORT_REFERENCE
+    from UI.model.sketch_spline_elliptic_closest import is_elliptic_spline_support
+
+    links = tuple(link for link in receiver.parameters.get('links', ()) if _elliptic_fixed_projection(link))
+    if not links:
+        return
+    order = {step.id: i for i, step in enumerate(graph.features)}
+    if direct_document_root(graph) is not None or len(links) > 2:
+        raise ValueError('Keep at most two live spline projections on earlier independent elliptical faces.')
+    for link in links:
+        if link['id'] in graph.link_issues.get(receiver.id, {}):
+            raise ValueError('Restore the live spatial reference before changing the sketch plane.')
+        validate_surface_projection(link)
+        source_id, target_id = link['source_id'], link['target_face']['feature_id']
+        target = graph.feature_step(target_id)
+        support = graph.results.get(target_id)
+        reference = link['target_face']
+        names = graph.body_names.get(target_id, ())
+        if (not {source_id, target_id} <= feature_dependencies(receiver)
+                or not _root_native_section_source(graph, receiver, source_id)
+                or target is None or target.suppressed or target.id in graph.blocked or graph.link_issues.get(target.id)
+                or not graph.feature_precedes(target.id, receiver.id)):
+            raise ValueError('Keep the earlier native spline and its independent elliptical face when redefining this plane.')
+        independent = (_independent_root_patch(graph, graph.features[:order[target.id]], target)
+                       if reference['kind'] == SURFACE_SUPPORT_REFERENCE
+                       else _independent_elliptical_profile_solid(graph, target, support, names, reference))
+        if not independent or not is_elliptic_spline_support(resolve_projection_face(reference, support, names)):
+            raise ValueError('Keep the earlier native spline and its independent elliptical face when redefining this plane.')
+        geometry = rebuild_surface_projection(link, graph.results[source_id], support, names)
+        _prove_current_world_curves(link, sketch, geometry)
+
+
+def _qualify_weighted_sketch_pair_sources(graph, receiver, sketch):
+    """Replay both earlier native supports before preserving a world-space branch."""
+    from UI.model.direct_document_mode import direct_document_root
+    from UI.model.project_to_surface import rebuild_surface_projection, validate_surface_projection
+
+    for link in receiver.parameters.get('links', ()):
+        if not _weighted_sketch_pair_mode(link.get('direction_mode')):
+            continue
+        if (direct_document_root(graph) is not None
+                or link['id'] in graph.link_issues.get(receiver.id, {})):
+            raise ValueError('Restore the live spatial reference before changing the sketch plane.')
+        validate_surface_projection(link)
+        parents = (link['source_id'], link['target_sketch']['feature_id'])
+        if (not set(parents) <= feature_dependencies(receiver)
+                or not all(_root_native_section_source(graph, receiver, owner) for owner in parents)):
+            raise ValueError('Keep both original independent sketch supports when redefining this plane.')
+        first, second = (graph.results.get(owner) for owner in parents)
+        geometry = rebuild_surface_projection(link, first, second, None)
+        _prove_current_world_curves(link, sketch, geometry)
+
+
 def _reviewed_independent_sketch_pair(link):
     from UI.model.exact_affine_sketch_section import EXACT_STATION_SKETCH_MODES
     from UI.model.tracked_two_sketch_sections import TRACKED_TWO_SKETCH_SECTION
@@ -298,7 +431,7 @@ def _reviewed_independent_sketch_pair(link):
     # A fitted group qualifies only with its explicit saved boundary identities.
     mode = link.get('direction_mode')
     fields = {'id', 'curve', 'target_sketch', 'section_topology'}
-    if mode == TRACKED_TWO_SKETCH_SECTION:
+    if mode == TRACKED_TWO_SKETCH_SECTION or _weighted_sketch_pair_mode(mode):
         return (fields | {'section_roles'}) <= link.keys()
     return mode in EXACT_STATION_SKETCH_MODES and fields <= link.keys()
 
@@ -323,7 +456,7 @@ def _live_stationary_reference(link, *, allow_direct_native=False):
     mode = link.get('direction_mode')
     if mode in (EXACT_PERIODIC_SPLINE_LINE_SECTION, EXACT_PERIODIC_SPLINE_RAIL_SECTION):
         return {'id', 'curve', 'target_sketch', 'section_topology'} <= link.keys()
-    if allow_direct_native and _reviewed_independent_sketch_pair(link):
+    if allow_direct_native and (_reviewed_independent_sketch_pair(link) or _elliptic_fixed_projection(link)):
         return True
     if allow_direct_native:
         from UI.model.exact_sphere_pair_section import SPHERE_PAIR_SECTION
@@ -635,6 +768,8 @@ def _named_sketch(graph, sketch_id, *, allow_direct_native=False):
     _stationary_spatial_curves(params, result, allow_live=True, allow_direct_native=allow_direct_native)
     if allow_direct_native:
         _qualify_live_named_include_sources(graph, step)
+        _qualify_weighted_sketch_pair_sources(graph, step, result)
+        _qualify_elliptic_projection_sources(graph, step, result)
         _stationary_live_point_records(graph, step, result)
         _stationary_detached_point_records(step, result)
     spatial = _review_inline_spatial_curves(params,result)
@@ -726,6 +861,12 @@ def _reviewed_fixed_support_sections(graph, sketch_id):
     if not 1 <= len(links) <= 2:
         return False
     modes = {link.get('direction_mode') for link in links}
+    if all(map(_elliptic_fixed_projection, links)):
+        try:
+            _qualify_elliptic_projection_sources(graph, step, sketch)
+        except (ValueError, KeyError, IndexError, RuntimeError, Standard_Failure):
+            return False
+        return True
     from UI.model.exact_spline_spline_section import SPLINE_SPLINE_SECTION_MODES
 
     bounded_splines = modes <= set(SPLINE_SPLINE_SECTION_MODES)
@@ -999,6 +1140,47 @@ def _independent_root_patch(graph, steps, surface):
     return True
 
 
+def _independent_root_planar_support(graph, steps, surface):
+    """Allow a native root Patch or up to three literal planar translations of it."""
+    from UI.model.surface_body import SurfaceBody, planar_offset
+
+    earlier = {step.id: (index, step) for index, step in enumerate(steps)}
+    position = len(steps)
+    for count in range(4):
+        if surface.kind != 'offset_surface':
+            return _independent_root_patch(graph, steps[:position], surface)
+        if count == 3 or surface.suppressed or graph.link_issues.get(surface.id):
+            return False
+        args = surface.parameters
+        if set(args) != {'distance'} or type(distance := args['distance']) not in (int, float):
+            return False
+        if abs(distance) > 1.e8 or not math.isfinite(distance) or not (source := earlier.get(surface.input_id)) or source[0] >= position:
+            return False
+        position, source_step = source
+        if feature_dependencies(surface) != {source_step.id} or source_step.suppressed:
+            return False
+        original, actual = graph.results.get(source_step.id), graph.results.get(surface.id)
+        if type(original) is not SurfaceBody or type(actual) is not SurfaceBody:
+            return False
+        try:
+            expected = planar_offset(original.face, distance).face
+        except (ValueError, RuntimeError):
+            return False
+        # The kernel translates the same topological entity. Equal areas,
+        # normals or outlines cannot stand in for the original TShape.
+        expected_native, actual_native = expected.wrapped, actual.face.wrapped
+        if (not actual.face.is_valid or not expected_native.IsPartner(actual_native)
+                or expected_native.Orientation() != actual_native.Orientation()):
+            return False
+        left = expected_native.Location().Transformation()
+        right = actual_native.Location().Transformation()
+        if any(not math.isclose(left.Value(row, column), right.Value(row, column), rel_tol=0., abs_tol=1.e-10)
+               for row in (1, 2, 3) for column in (1, 2, 3, 4)):
+            return False
+        surface = source_step
+    return False
+
+
 def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow_reorient=False, allow_coplanar=False):
     keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
@@ -1009,7 +1191,7 @@ def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow
     visible = set(visible_ids)
     choices = []
     for order, source in enumerate(steps[:position], 1):
-        if source.id not in visible or restricted_patch and not _independent_root_patch(
+        if source.id not in visible or restricted_patch and not _independent_root_planar_support(
                 graph, steps[:order-1], source):
             continue
         frame, _ = _surface_support_frame(graph, source.id)
@@ -1023,15 +1205,17 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
                                       support_name='Sketch surface support'):
     from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
 
+    if graph.link_issues.get(sketch_id) and _requires_direct_datum(graph, sketch_id):
+        raise ValueError('Restore the live spatial reference before changing the sketch plane.')
     keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
     steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=restricted_patch)
     source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
     if source is None:
         raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
-    if restricted_patch and not _independent_root_patch(graph, steps[:source[0]-1], source[1]):
-        raise ValueError('Choose an earlier independent planar Patch for the linked sketch references.' if keep_pairs else
-                         'Choose an earlier independent planar Patch for the included model edges.')
+    if restricted_patch and not _independent_root_planar_support(graph, steps[:source[0]-1], source[1]):
+        raise ValueError('Choose an earlier independent planar Patch or its reviewed exact offset for the linked sketch references.' if keep_pairs else
+                         'Choose an earlier independent planar Patch or its reviewed exact offset for the included model edges.')
     frame, reference = _surface_support_frame(graph, surface_id)
     if frame is None:
         raise ValueError('The selected sketch support must be a nondegenerate planar surface.')

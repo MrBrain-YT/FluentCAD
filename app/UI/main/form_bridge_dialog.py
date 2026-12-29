@@ -6,19 +6,22 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.bezier_control_pick import BezierControlPick
 from UI.main.bezier_z_drag import project, viewport_ray
+from UI.main.form_bridge_display_preview import FormBridgeDisplayPreview
+from UI.main.form_display_shortcuts import FormDisplayShortcuts
 from UI.main.form_bridge_quilt_preview import FormBridgeQuiltRejectionPreview
 from UI.main.form_bridge_risk_preview import FormBridgeRiskPreview
-from UI.main.form_bridge_seam_preview import FormBridgeSeamPreview
+from UI.main.form_bridge_seam_preview import FormBridgeCreasePreview, FormBridgeSeamPreview
 from UI.main.panel_inputs import run_viewport_tool
-from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import Feature
 from UI.model.form_bridge import FORM_BRIDGE_KIND, UNION_TRANSVERSE, build_form_bridge
+from UI.model.form_bridge_crease_witnesses import reviewed_form_bridge_creases
 from UI.model.form_bridge_output import FORM_BRIDGE_OUTPUT_KIND, build_form_bridge_output
 from UI.model.form_bridge_quilt import FORM_BRIDGE_QUILT_KIND, FormQuiltRejected, sew_form_bridge_quilt
 from UI.model.form_bridge_repair import review_form_bridge_repair
 from UI.model.form_bridge_seams import reviewed_form_bridge_seams
 from UI.model.form_bridge_boundary_pick import pick_form_bridge_boundary
-from UI.model.form_warped_bridge import WARPED_BRIDGE, CURVATURE_BRIDGE, BridgeProjectionRisk
+from UI.model.form_transverse_crease_bridge import MIXED_DONOR_CREASE, TRANSVERSE_DONOR_CREASE
+from UI.model.form_warped_bridge import WARPED_BRIDGE, CURVATURE_BRIDGE, DONOR_CREASE_BRIDGE, BridgeProjectionRisk
 from UI.model.form_plane import FORM_PLANE_KIND
 
 
@@ -81,12 +84,25 @@ def open_form_bridge(owner, *, edit_id=None):
     if editing:
         direction.setCurrentIndex(direction.findData(editing.parameters.get('axis', 'u')))
     layout.addRow(tr('Bridge direction'), direction)
+    display=QtWidgets.QComboBox()
+    display.setObjectName('formBridgeDisplay')
+    for key,label in (('box','Box Display'),('frame','Control Frame Display'),('smooth','Smooth Display')):
+        display.addItem(tr(label),key)
+    display.setCurrentIndex(2)
+    display.setToolTip(tr('Show the bridge control net, the net and surface, or only the smooth surface. Alt+1, Alt+2, Alt+3.'))
+    layout.addRow(tr('Bridge display'),display)
     legend=QtWidgets.QLabel()
     legend.setObjectName('formBridgeBoundaryLegend')
     legend.setWordWrap(True)
     legend.setTextFormat(QtCore.Qt.PlainText)
     legend.hide()
     layout.addRow(legend)
+    crease_legend=QtWidgets.QLabel()
+    crease_legend.setObjectName('formBridgeCreaseLegend')
+    crease_legend.setWordWrap(True)
+    crease_legend.setTextFormat(QtCore.Qt.PlainText)
+    crease_legend.hide()
+    layout.addRow(crease_legend)
     refine = QtWidgets.QCheckBox(tr('Match different transverse station counts exactly'))
     refine.setObjectName('formBridgeMatchStations')
     refine.setChecked(bool(editing is not None and editing.parameters.get('refine_transverse')))
@@ -104,6 +120,21 @@ def open_form_bridge(owner, *, edit_id=None):
     curvature.setObjectName('formBridgeCurvature')
     curvature.setChecked(bool(editing is not None and editing.parameters.get(CURVATURE_BRIDGE)))
     layout.addRow(curvature)
+    donor_crease = QtWidgets.QCheckBox(tr('Keep crease stations on the source forms'))
+    donor_crease.setObjectName('formBridgeDonorCrease')
+    donor_crease.setToolTip(tr('Keep the original crease stations in the bridge U or V coordinate and match the actual endpoint derivatives.'))
+    donor_crease.setChecked(bool(editing is not None and editing.parameters.get(DONOR_CREASE_BRIDGE)))
+    layout.addRow(donor_crease)
+    transverse_crease = QtWidgets.QCheckBox(tr('Carry transverse creases across the bridge'))
+    transverse_crease.setObjectName('formBridgeTransverseCrease')
+    transverse_crease.setToolTip(tr('Keep the original transverse crease stations and the native slope change on both sides.'))
+    transverse_crease.setChecked(bool(editing is not None and editing.parameters.get(TRANSVERSE_DONOR_CREASE)))
+    layout.addRow(transverse_crease)
+    mixed_crease = QtWidgets.QCheckBox(tr('Keep mixed U and V donor creases'))
+    mixed_crease.setObjectName('formBridgeMixedCrease')
+    mixed_crease.setToolTip(tr('Carry transverse folds through the bridge without adding new longitudinal folds inside it.'))
+    mixed_crease.setChecked(bool(editing is not None and editing.parameters.get(MIXED_DONOR_CREASE)))
+    layout.addRow(mixed_crease)
     finish_surface=QtWidgets.QCheckBox(tr('Create a linked exact surface for the bridge'))
     finish_surface.setObjectName('formBridgeFinishSurface')
     finish_surface.setChecked(has_surface)
@@ -136,8 +167,9 @@ def open_form_bridge(owner, *, edit_id=None):
     scene = getattr(owner, 'surface_body_scene', None)
     prior_ids=set() if editing is None else {editing.id,*(step.id for step in outputs)}
     temporarily_hidden={}
-    name = 'form-bridge-preview'
+    display_preview=FormBridgeDisplayPreview(manager.plotter)
     seam_preview=FormBridgeSeamPreview(manager.plotter)
+    crease_preview=FormBridgeCreasePreview(manager.plotter)
     risk_preview=FormBridgeRiskPreview(manager.plotter)
     quilt_rejection = FormBridgeQuiltRejectionPreview(manager.plotter)
     candidate = None
@@ -180,6 +212,12 @@ def open_form_bridge(owner, *, edit_id=None):
             params[WARPED_BRIDGE]=True
             if curvature.isChecked():
                 params[CURVATURE_BRIDGE]=True
+            if donor_crease.isChecked():
+                params[DONOR_CREASE_BRIDGE]=True
+            if transverse_crease.isChecked():
+                params[TRANSVERSE_DONOR_CREASE]=True
+            if mixed_crease.isChecked():
+                params[MIXED_DONOR_CREASE]=True
         elif union.isChecked():
             params[UNION_TRANSVERSE]=True
         elif refine.isChecked():
@@ -195,13 +233,17 @@ def open_form_bridge(owner, *, edit_id=None):
         target=requested_output()
         accept.setText(tr({FORM_BRIDGE_OUTPUT_KIND:'Finish Bridge as Surface',
                            FORM_BRIDGE_QUILT_KIND:'Finish Bridge as Open Quilt'}.get(target,'Finish Bridge')))
-        manager.plotter.remove_actor(name, render=False)
+        display_preview.clear()
         seam_preview.clear();legend.hide()
+        crease_preview.clear();crease_legend.hide()
         risk_preview.clear()
         quilt_rejection.clear()
         accept.setEnabled(False)
         proposed = None
         curvature.setEnabled(warped.isChecked())
+        donor_crease.setEnabled(warped.isChecked())
+        transverse_crease.setEnabled(warped.isChecked())
+        mixed_crease.setEnabled(warped.isChecked())
         feature = None
         quilt_operands = {}
         try:
@@ -228,9 +270,16 @@ def open_form_bridge(owner, *, edit_id=None):
                                    if len(members)==1 and members[0] in sources_ids)
             preview_cover(covered)
             seams=reviewed_form_bridge_seams(body,sources_ids,(start,end),direction.currentData())
-            manager.plotter.add_mesh(b123d_to_pro_mesh(quilt.shell if quilt is not None else body.face),
-                                     name=name, color='#f4a62a',
-                                     opacity=.6, pickable=False, reset_camera=False, render=False)
+            crease_witnesses = ()
+            if TRANSVERSE_DONOR_CREASE in params or MIXED_DONOR_CREASE in params:
+                crease_witnesses=reviewed_form_bridge_creases(body,sources_ids,(start,end),direction.currentData())
+                locations=', '.join(f'{item.axis.upper()}={item.station:.6g}' for item in crease_witnesses)
+                crease_legend.setText(tr('Yellow: continued creases ({stations}). Dots mark original source ends.').format(
+                    stations=locations))
+                crease_legend.show()
+            crease_preview.show(crease_witnesses)
+            display_preview.prepare(body,quilt)
+            display_preview.show(display.currentData())
             seam_preview.show(seams)
             legend.setText(tr('Cyan: start {start}. Violet: end {end}. Arrows show matching direction along the seams.').format(
                 start=seams[0].native_side,end=seams[1].native_side))
@@ -242,8 +291,9 @@ def open_form_bridge(owner, *, edit_id=None):
                               if params.get(CURVATURE_BRIDGE) else 'Exact bridge with matched tangent planes at both seams.'))
         except (ValueError, RuntimeError) as error:
             preview_cover(prior_ids)
-            manager.plotter.remove_actor(name,render=False)
+            display_preview.clear()
             seam_preview.clear();legend.hide()
+            crease_preview.clear();crease_legend.hide()
             status.setText(quilt_rejection.show(error.issue, quilt_operands, tr)
                            if isinstance(error, FormQuiltRejected) and quilt_operands else tr(str(error)))
             if feature is not None:
@@ -360,6 +410,15 @@ def open_form_bridge(owner, *, edit_id=None):
 
     repair.clicked.connect(preview_repair)
     buttons.accepted.connect(finish)
+    def update_display(*_):
+        if proposed is None or not current():
+            display_preview.clear()
+        else:
+            display_preview.show(display.currentData())
+        manager.refresh_camera_clipping()
+        manager.plotter.render()
+
+    display.currentIndexChanged.connect(update_display)
     buttons.rejected.connect(dialog.reject)
     source_a.currentIndexChanged.connect(preview)
     source_b.currentIndexChanged.connect(preview)
@@ -375,6 +434,9 @@ def open_form_bridge(owner, *, edit_id=None):
     union.toggled.connect(lambda checked: select_station_mode(checked, refine, warped))
     warped.toggled.connect(lambda checked: select_station_mode(checked, refine, union))
     curvature.toggled.connect(preview)
+    donor_crease.toggled.connect(lambda checked: select_station_mode(checked, transverse_crease, mixed_crease))
+    transverse_crease.toggled.connect(lambda checked: select_station_mode(checked, donor_crease, mixed_crease))
+    mixed_crease.toggled.connect(lambda checked: select_station_mode(checked, donor_crease, transverse_crease))
     def change_finish(checked, other):
         if checked and other.isEnabled():
             with QtCore.QSignalBlocker(other):
@@ -388,6 +450,7 @@ def open_form_bridge(owner, *, edit_id=None):
         if not button.isEnabled():
             button.setToolTip(tr('Viewport boundary picking is available in supported surface-only views. Use the lists here.'))
         button.toggled.connect(lambda checked,key=role:change_pick_role(key,checked))
+    shortcuts=FormDisplayShortcuts(owner,dialog,display.setCurrentIndex)
     try:
         if all(button.isEnabled() for button in pick_controls.values()):
             pointer=BezierControlPick(manager.plotter,getattr(owner,'mouse_navigation',None),
@@ -397,10 +460,12 @@ def open_form_bridge(owner, *, edit_id=None):
         preview()
         approved = run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
     finally:
+        shortcuts.close()
         if pointer is not None:
             pointer.close()
-        manager.plotter.remove_actor(name, render=False)
+        display_preview.clear()
         seam_preview.clear()
+        crease_preview.clear()
         risk_preview.clear()
         quilt_rejection.clear()
         preview_cover(set())

@@ -11,7 +11,7 @@ from OCP.Standard import Standard_Failure
 from OCP.TopAbs import TopAbs_SHELL
 from OCP.TopoDS import TopoDS
 
-from UI.model.form_bridge import FORM_BRIDGE_KIND, bridge_options, form_bridge_arguments
+from UI.model.form_bridge import FORM_BRIDGE_KIND, bridge_options, derive_form_bridge_face
 from UI.model.form_bridge_seams import reviewed_form_bridge_seams
 from UI.model.form_plane import FORM_PLANE_KIND, build_form_plane
 from UI.model.form_plane_output import _copy_matches, copy_exact_form_face
@@ -41,9 +41,10 @@ class FormQuiltIssue:
 
 
 class FormQuiltRejected(ValueError):
-    def __init__(self, code, message, *, features=(), boundaries=()):
+    def __init__(self, code, message, *, features=(), boundaries=(), findings=()):
         super().__init__(message)
         self.issue = FormQuiltIssue(code, message, tuple(features), tuple(boundaries))
+        self.findings = tuple(findings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +97,7 @@ def _reviewed_faces(bridge_step, bodies, sources, support):
         raise FormQuiltRejected('invalid-operands', 'Choose one Form Bridge and its two original Form Planes.')
     start, bridge, finish = bodies
     first, last = sources
-    end, axis, refine, union, warped, curvature = bridge_options(bridge_step.parameters)
+    end, axis, *_ = bridge_options(bridge_step.parameters)
     ids = (first.id, bridge_step.id, last.id)
     if (bridge_step.kind != FORM_BRIDGE_KIND or bridge_step.suppressed or len(set(ids)) != 3
             or (bridge_step.input_id, end) != (first.id, last.id)
@@ -107,15 +108,11 @@ def _reviewed_faces(bridge_step, bodies, sources, support):
             or any(type(body) is not SurfaceBody or body.operation != step.kind
                    for body, step in zip(bodies, (first,bridge_step,last), strict=True))):
         raise FormQuiltRejected('invalid-operands', 'Choose the active ordered Form Bridge and its original Form Planes on one support.')
-    recipe = form_bridge_arguments(first.parameters,last.parameters,axis=axis,refine=refine,union=union,
-                                   warped=warped,curvature=curvature)
-
-    # The ordinary recipe gives disjoint projected rectangles. The
-    # warped recipe re-proves a single projection certificate across
-    # both seams; separate certificates for each face cannot replace it.
-    # Match all inputs to those actual certified native charts, even if
-    # a neighboring face happens to present the same boundary curves.
-    expected = tuple(build_form_plane(args, support).face for args in (first.parameters,recipe,last.parameters))
+    # Rebuild native geometry from the pinned construction, then check all
+    # three authored faces rather than trusting coincident seam samples.
+    expected = (build_form_plane(first.parameters, support).face,
+                derive_form_bridge_face(bridge_step, first, last, support),
+                build_form_plane(last.parameters, support).face)
     actual = tuple(body.face for body in bodies)
     changed = []
     for before, after, identity in zip(expected, actual, ids, strict=True):
@@ -138,7 +135,7 @@ def _reviewed_faces(bridge_step, bodies, sources, support):
     return axis, ids, actual
 
 
-def _build_shell(faces, axis, source_ids):
+def _build_shell(faces, axis, source_ids, *, operation=FORM_BRIDGE_QUILT_KIND):
     copies = []
     for face, identity in zip(faces, source_ids, strict=True):
         try:
@@ -153,19 +150,24 @@ def _build_shell(faces, axis, source_ids):
         sewing.Add(face.wrapped)
     sewing.Perform()
     result = sewing.SewedShape()
+    count = len(faces)
     if (result.IsNull() or result.ShapeType() != TopAbs_SHELL or result.Closed()
-            or sewing.NbContigousEdges() != 2 or sewing.NbFreeEdges() != 8
+            or sewing.NbContigousEdges() != count - 1 or sewing.NbFreeEdges() != 2 * count + 2
             or sewing.NbMultipleEdges() or sewing.NbDeletedFaces()):
-        raise FormQuiltRejected('sewing', 'Could not sew only the two reviewed Form seams into one open shell.')
-    return _checked_shell(cad.Shell(TopoDS.Shell_s(result)), faces, axis, source_ids)
+        raise FormQuiltRejected('sewing', 'Could not sew only the two reviewed Form seams into one open shell.'
+                                if count == 3 else 'Could not sew only the reviewed neighboring Form seams.')
+    return _checked_shell(cad.Shell(TopoDS.Shell_s(result)), faces, axis, source_ids, operation=operation)
 
 
-def _checked_shell(shell, faces, axis, source_ids):
+def _checked_shell(shell, faces, axis, source_ids, *, operation=FORM_BRIDGE_QUILT_KIND):
     from UI.model.surface_body import SewnSurfaceBody
+    from UI.model.form_tolerance_findings import FormToleranceFinding, ordered_tolerance_findings
 
     output = tuple(shell.faces())
-    if not shell.is_valid or shell.wrapped.Closed() or shell.solids() or len(output) != 3:
-        raise FormQuiltRejected('invalid-shell', 'The completed Form quilt is not a valid open three-face shell.')
+    count = len(faces)
+    if not shell.is_valid or shell.wrapped.Closed() or shell.solids() or len(output) != count:
+        raise FormQuiltRejected('invalid-shell', 'The completed Form quilt is not a valid open three-face shell.'
+                                if count == 3 else 'The completed Form chain is not a valid open shell of the reviewed faces.')
 
     def matches(source, candidate):
         try:
@@ -176,7 +178,7 @@ def _checked_shell(shell, faces, axis, source_ids):
     candidates = [tuple(i for i, match in enumerate(output) if matches(source, match)) for source in faces]
     problem_faces = tuple(source_id for source_id, indices in zip(source_ids, candidates, strict=True)
                           if len(indices) != 1)
-    if problem_faces or len({indices[0] for indices in candidates}) != 3:
+    if problem_faces or len({indices[0] for indices in candidates}) != count:
         # If a candidate is shared among otherwise singleton matches, ownership
         # cannot safely be assigned to just one of those source faces.
         raise FormQuiltRejected('output-chart', 'The completed quilt changed a native Form spline basis, frame or trim.',
@@ -184,35 +186,45 @@ def _checked_shell(shell, faces, axis, source_ids):
     ordered = tuple(output[indices[0]] for indices in candidates)
     sides = tuple(_face_sides(face, owner, code='output-boundaries')
                   for face, owner in zip(ordered, source_ids, strict=True))
-    seams = (sides[0][axis+'+'],sides[1][axis+'+'])
-    expected = ((0,axis+'+',1,axis+'-'),(1,axis+'+',2,axis+'-'))
+    seams = tuple(chart[axis+'+'] for chart in sides[:-1])
+    expected = tuple((index,axis+'+',index+1,axis+'-') for index in range(count-1))
     mismatched = tuple(
         FormQuiltBoundary(source_ids[index], side)
         for a, first, b, last in expected if not sides[a][first].is_same(sides[b][last])
         for index, side in ((a, first), (b, last))
     )
     if mismatched:
-        raise FormQuiltRejected('seam-ownership', 'The completed quilt changed which Form faces own its two seams.',
+        raise FormQuiltRejected('seam-ownership', 'The completed quilt changed which Form faces own its two seams.'
+                                if count == 3 else 'The completed Form chain changed the owners of its shared seams.',
                                 boundaries=mismatched)
-    if seams[0].is_same(seams[1]):
+    if any(seam.is_same(prior) for index,seam in enumerate(seams) for prior in seams[:index]):
         raise FormQuiltRejected('merged-seams', 'The completed Form quilt merged distinct seams.')
-    free = []
+    free, findings = [], []
     for edge in shell.edges():
         owners = tuple(FormQuiltBoundary(owner, side)
                        for owner, chart in zip(source_ids, sides, strict=True)
                        for side, candidate in chart.items() if candidate.is_same(edge))
         seam = any(candidate.is_same(edge) for candidate in seams)
-        if len(owners) != (2 if seam else 1) or BRep_Tool.Tolerance_s(edge.wrapped) > _SEAM_TOL:
+        if len(owners) != (2 if seam else 1):
             eligible = tuple(item for item in owners
                              if sum(1 for other in owners if other.feature_id == item.feature_id) == 1)
-            code = 'edge-ownership' if len(owners) != (2 if seam else 1) else 'edge-tolerance'
-            raise FormQuiltRejected(code, 'The completed quilt has an unreviewed shared edge or excessive tolerance.',
+            raise FormQuiltRejected('edge-ownership', 'The completed quilt has an unreviewed shared edge or excessive tolerance.',
                                     boundaries=eligible)
+        tolerance = BRep_Tool.Tolerance_s(edge.wrapped)
+        if not math.isfinite(tolerance) or tolerance < 0.:
+            raise FormQuiltRejected('edge-measurement', 'A saved Form quilt edge has an invalid native tolerance.', boundaries=owners)
+        if tolerance > _SEAM_TOL:
+            findings.append(FormToleranceFinding('seam' if seam else 'boundary',tolerance,_SEAM_TOL,boundaries=owners))
         if not seam:
             free.append(edge)
-    if len(free) != 8:
+    if len(free) != 2 * count + 2:
         raise FormQuiltRejected('perimeter', 'The completed quilt changed its open perimeter.')
-    return SewnSurfaceBody(shell,tuple(free),ordered,source_ids, operation=FORM_BRIDGE_QUILT_KIND)
+    if findings:
+        findings = ordered_tolerance_findings(findings)
+        raise FormQuiltRejected('edge-tolerance', 'The completed quilt has an unreviewed shared edge or excessive tolerance.',
+                                boundaries=tuple(item for finding in findings for item in finding.boundaries),
+                                findings=findings)
+    return SewnSurfaceBody(shell,tuple(free),ordered,source_ids, operation=operation)
 
 
 def sew_form_bridge_quilt(bridge_step, sources, bodies, support=None):

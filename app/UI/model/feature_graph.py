@@ -325,6 +325,8 @@ def feature_dependencies(feature):
         dependencies.update(axis for link in args['links'] if (axis := projection_direction_dependency(link)))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
+    if feature.kind == 'form_bridge_chain_result' and isinstance(bridges := args.get('bridges'),list):
+        dependencies.update(key for key in bridges if isinstance(key,str))
     if feature.kind == 'patch_rectangular_bezier_rail':
         if isinstance(rail := args.get('rail_source'), str):
             dependencies.add(rail)
@@ -432,7 +434,7 @@ def feature_dependencies(feature):
         dependencies.update(face_pattern_dependencies(args))
     if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell', 'stitch_open_shell_with_tolerance') and isinstance(second := args.get('second_surface_id'), str):
         dependencies.add(second)
-    if feature.kind == 'unstitch_surface_face' and isinstance(source_face := args.get('source_face_id'), str):
+    if feature.kind in ('unstitch_surface_face', 'copy_form_chain_chart') and isinstance(source_face := args.get('source_face_id'), str):
         dependencies.add(source_face)
     if feature.kind == 'patch_interior_point' and isinstance(point := args.get('point_id'), str):
         dependencies.add(point)
@@ -895,6 +897,7 @@ class FeatureGraph:
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
         drilled_threads, fillet_patch_groups = {}, {}
+        checked_form_chains, copied_form_charts = {}, set()
         start = 0
         active_links = []
         feature_kinds = {feature.id: feature.kind for feature in features}
@@ -988,6 +991,9 @@ class FeatureGraph:
                     results[key] = component_registry[key]
                 values.update(measurements.get(key, {}))
                 start += 1
+        copied_form_charts.update((step.input_id, step.parameters.get('source_face_id'))
+                                  for step in features[:start] if step.kind == 'copy_form_chain_chart'
+                                  and step.id in results)
         def number(value, expected=None):
             if isinstance(value, str):
                 if expected is None:
@@ -1462,6 +1468,54 @@ class FeatureGraph:
                     except ValueError as error:
                         blocked[feature.id] = str(error)
                         continue
+                elif feature.kind == 'form_bridge_chain_result':
+                    from UI.model.form_bridge_chain import (
+                        authored_form_chain_members, bridge_chain_ids, reserved_form_chain_owners, sew_form_bridge_chain,
+                    )
+
+                    prefix = features[:index]
+                    chain_ids = bridge_chain_ids(args)
+                    if feature.input_id is not None or not set(chain_ids) <= {
+                            item.id for item in prefix if item.kind == 'form_bridge'}:
+                        raise ValueError('A Form chain can use only its ordered earlier editable bridges.')
+                    previous = [item for item in prefix if item.kind == feature.kind
+                                and not item.suppressed]
+                    if any(set(chain_ids).intersection(bridge_chain_ids(item.parameters)) for item in previous):
+                        raise ValueError('One of these bridges already belongs to an active open chain.')
+                    active_members = {source for item in previous
+                                      for source in reserved_form_chain_owners(bridge_chain_ids(item.parameters),prefix)}
+                    try:
+                        _,members,_ = authored_form_chain_members(chain_ids,prefix)
+                    except ValueError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                    if active_members.intersection(step.id for step in members):
+                        raise ValueError('An original Form Plane already belongs to another active open chain.')
+                    try:
+                        result = sew_form_bridge_chain(chain_ids,prefix,results)
+                    except ValueError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'copy_form_chain_chart':
+                    from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND, check_saved_form_bridge_chain
+                    from UI.model.form_chain_surface import chain_chart_identity, copy_chain_chart
+
+                    member = chain_chart_identity(args)
+                    parent = next((item for item in features[:index] if item.id == feature.input_id
+                                   and item.kind == FORM_BRIDGE_CHAIN_KIND), None)
+                    if parent is None:
+                        raise ValueError('Choose an earlier finished Form chain.')
+                    token = (parent.id, member)
+                    if token in copied_form_charts:
+                        raise ValueError('This Form chart already has a linked ordinary surface.')
+                    try:
+                        if parent.id not in checked_form_chains:
+                            checked_form_chains[parent.id] = check_saved_form_bridge_chain(parent, features[:index], results)
+                        result = copy_chain_chart(checked_form_chains[parent.id], member)
+                    except (ValueError, RuntimeError) as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                    copied_form_charts.add(token)
                 elif feature.kind == 'form_bridge_surface_result':
                     from UI.model.form_bridge_output import build_form_bridge_output
 

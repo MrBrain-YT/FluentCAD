@@ -326,7 +326,9 @@ def select_shell_region(owner, identity):
     if selected is None or not manager.project_selection.select_shell_region(selected, topology):
         return False
     owner.model_browser.sync_scene_selection()
-    if topology.can_unstitch:
+    if topology.can_copy_form_charts:
+        summary = 'Selected {count} original Form chart(s). Copy Original Form Charts uses this selection.'
+    elif topology.can_unstitch:
         summary = 'Selected {count} shell face(s). Unstitch Faces as Copies uses this selection.'
     elif topology.extrusion_spans:
         summary = 'Selected {count} extruded shell face(s).'

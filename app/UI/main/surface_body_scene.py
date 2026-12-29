@@ -1,6 +1,7 @@
 """Render exact faces and open shells without making them solid targets."""
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND
 from UI.model.form_bridge_output import FORM_BRIDGE_OUTPUT_KIND
 from UI.model.form_bridge_quilt import FORM_BRIDGE_QUILT_KIND
 from UI.model.form_plane_output import FORM_PLANE_OUTPUT_KIND
@@ -32,11 +33,17 @@ class SurfaceBodyScene:
                        and (step := graph.feature_step(identity)) is not None}
         self.form_outputs = {identity: (source,) for identity, source in face_copies.items()}
         for identity, result in visible_history:
-            if isinstance(result, SewnSurfaceBody) and result.operation == FORM_BRIDGE_QUILT_KIND:
-                # A quilt replaces its coincident sources and exact standalone
-                # copies in the scene only. Derived trims remain independent.
-                aliases = tuple(key for key, source in face_copies.items() if source in result.source_ids)
-                self.form_outputs[identity] = (*result.source_ids, *aliases)
+            if isinstance(result, SewnSurfaceBody) and result.operation in (FORM_BRIDGE_QUILT_KIND,FORM_BRIDGE_CHAIN_KIND):
+                # Visibility is presentation-only. A larger chain covers
+                # exact constituent copies and wholly contained small quilts,
+                # not an independent downstream trim or offset.
+                members=set(result.source_ids)
+                aliases=tuple(key for key,source in face_copies.items() if source in members)
+                small=tuple(key for key, other in visible_history if key!=identity
+                            and result.operation==FORM_BRIDGE_CHAIN_KIND
+                            and isinstance(other,SewnSurfaceBody) and other.operation==FORM_BRIDGE_QUILT_KIND
+                            and set(other.source_ids)<members)
+                self.form_outputs[identity] = (*result.source_ids,*aliases,*small)
         rows = self.visible_rows()
         active = {identity for identity, _, visible in rows if visible}
         desired = {identity: result for _, identity, _, result in bodies}

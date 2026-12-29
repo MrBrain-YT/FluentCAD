@@ -93,6 +93,33 @@ from UI.model.sketch_conic_polygon_closest import PLANAR_CONIC_CONVEX_CLOSEST,ne
 from UI.model.sketch_conic_pierced_region import PLANAR_CONIC_PIERCED_CLOSEST, nearest_conic_on_pierced_polygon
 from UI.model.sketch_conic_region_closest import PLANAR_CONIC_REGION_CLOSEST, nearest_conic_on_polygon_region
 from UI.model.sketch_conic_round_closest import (PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_DISK_CLOSEST,PLANAR_CONIC_ANNULUS_CLOSEST,nearest_conic_on_round_face)
+from UI.model.sketch_spline_elliptic_circular_rim import (
+    PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST, elliptic_spline_circular_rim_projection, valid_elliptic_spline_rim_witness,
+)
+from UI.model.sketch_spline_elliptic_knot_rim import (
+    PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST, elliptic_spline_knot_rim_projection,
+    valid_elliptic_spline_knot_rim_witness,
+)
+from UI.model.sketch_spline_elliptic_multi_rim import (
+    PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST, elliptic_spline_multiple_rims_projection,
+    valid_elliptic_spline_multi_rim_witness,
+)
+from UI.model.sketch_spline_elliptic_two_endpoint_rims import (
+    PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST, elliptic_spline_two_endpoint_rims_projection,
+    valid_elliptic_spline_two_endpoint_rims_witness,
+)
+from UI.model.sketch_spline_elliptic_endpoint_rim import (
+    PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST, elliptic_spline_endpoint_rim_projection,
+    valid_elliptic_spline_endpoint_rim_witness,
+)
+from UI.model.sketch_spline_elliptic_inside_rim import (
+    PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST, elliptic_spline_inside_rim_projection,
+    valid_elliptic_spline_inside_rim_witness,
+)
+from UI.model.sketch_spline_elliptic_closest import (
+    ELLIPTIC_SPLINE_WITNESS, PLANAR_SPLINE_ELLIPTIC_CLOSEST, elliptic_spline_projection,
+    is_elliptic_spline_support, valid_elliptic_spline_witness,
+)
 from UI.model.sketch_spline_polygon_closest import PLANAR_SPLINE_CONVEX_CLOSEST,SPLINE_KINDS,nearest_spline_on_convex_polygon
 from UI.model.sketch_eccentric_planar_region import (
     ECCENTRIC_CONIC_CLOSEST, ECCENTRIC_PLANAR_MODES, ECCENTRIC_SEGMENT_CLOSEST,
@@ -284,6 +311,26 @@ from UI.model.exact_spline_spline_section import (
     SPLINE_SPLINE_SECTION_MODES, SplineSectionAxisError, SplineSectionSeamError, exact_spline_spline_sections,
 )
 
+from UI.model.exact_multi_reversing_sketch_section import (
+    EXACT_MULTI_REVERSING_SKETCH_SECTION, exact_multi_reversing_sketch_intersection, multi_reversing_sketch_witness,
+    valid_multi_reversing_sketch_roles,
+)
+from UI.model.exact_paired_reversing_sketch_section import (
+    AlignedReversingKnotRequired, EXACT_ALIGNED_REVERSING_SKETCH_SECTION, EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION,
+    EXACT_PAIRED_REVERSING_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION, REVERSING_SKETCH_MODES,
+    exact_paired_reversing_sketch_intersection, paired_reversing_sketch_witness,
+    reversing_sketch_mode, valid_paired_reversing_sketch_roles,
+)
+from UI.model.exact_piecewise_projective_sketch_section import (
+    GUIDE_STATION_LAWS, exact_piecewise_projective_sketch_intersection, valid_piecewise_projective_witness,
+)
+from UI.model.exact_projective_reversing_sketch_section import (
+    EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION, exact_projective_reversing_sketch_intersection,
+)
+from UI.model.exact_reversing_sketch_section import (
+    EXACT_REVERSING_SKETCH_SECTION, exact_reversing_sketch_intersection,
+    reversing_sketch_witness, valid_reversing_sketch_roles,
+)
 from UI.model.tracked_two_sketch_sections import (
     TRACKED_TWO_SKETCH_SECTION, ordered_two_sketch_sections, valid_tracked_two_sketch_roles,
 )
@@ -429,7 +476,7 @@ FACE_PAIR_MODES = (*_GENERIC_FACE_PAIR_MODES, SPHERICAL_SEAM_NORMALIZED_ARCS, *E
 EXACT_SKETCH_PAIR_MODES = (*EXACT_STATION_SKETCH_MODES, EXACT_CLOSED_CONIC_SKETCH_SECTION,
                           EXACT_CLOSED_CONIC_RAIL_SECTION, EXACT_OPEN_CONIC_RAIL_SECTION, EXACT_OPEN_CONIC_ARC_SECTION,
                           EXACT_MATCHED_CONIC_SKETCH_SECTION, EXACT_MATCHED_CLOSED_CONIC_SKETCH_SECTION,
-                          EXACT_MATCHED_MIXED_CONIC_SKETCH_SECTION,
+                          EXACT_MATCHED_MIXED_CONIC_SKETCH_SECTION, *REVERSING_SKETCH_MODES,
                           EXACT_SPLINE_LINE_SKETCH_SECTION,
                           EXACT_SPLINE_LINE_RAIL_SECTION, EXACT_PERIODIC_SPLINE_LINE_SECTION,
                           EXACT_PERIODIC_SPLINE_RAIL_SECTION)
@@ -451,7 +498,11 @@ PIECEWISE_ROUND_CLOSEST_MODES = (
 )
 PIERCED_POLYGON_MODES = (PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST)
 CIRCULAR_BOUNDARY_ROLE_MODES = (*PIERCED_POLYGON_MODES, *ECCENTRIC_PLANAR_MODES)
-SECTION_GROUP_MODES = (*CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *ECCENTRIC_PLANAR_MODES, *PIECEWISE_ROUND_CLOSEST_MODES, *EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, TRACKED_TWO_SKETCH_SECTION, *EXACT_SKETCH_PAIR_MODES, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
+ELLIPTIC_SPLINE_RIM_MODES = (PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST,
+                            PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST,
+                            PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST)
+ELLIPTIC_SPLINE_MODES = (PLANAR_SPLINE_ELLIPTIC_CLOSEST, *ELLIPTIC_SPLINE_RIM_MODES)
+SECTION_GROUP_MODES = (*CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *ECCENTRIC_PLANAR_MODES, *PIECEWISE_ROUND_CLOSEST_MODES, *EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,*ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, TRACKED_TWO_SKETCH_SECTION, *EXACT_SKETCH_PAIR_MODES, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES,
                       *EXACT_SPLINE_SECTION_MODES, *SKETCH_PAIR_MODES, *FACE_PAIR_MODES)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
@@ -463,7 +514,7 @@ GENERATED_AXIAL_SKETCH_ARCHIVE=386
 GENERATED_AXIAL_SKETCH_MODES=(GENERATED_AXIAL_VECTOR,GENERATED_AXIAL_CLOSEST)
 VECTOR_ROUND_MODES = (*VECTOR_CYLINDER_MODES, *VECTOR_SPHERE_MODES, *VECTOR_CONE_MODES,GENERATED_AXIAL_VECTOR)
 VECTOR_MODES = ('vector', 'vector_curve', 'vector_skew_curve', *VECTOR_ROUND_MODES, *AFFINE_SPLINE_VECTOR_MODES)
-ADVANCED_SURFACE_SKETCH_MODES = (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES,*PLANAR_SPLINE_ROUND_MODES,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,*CURTAIN_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST, SKETCH_PAIR,
+ADVANCED_SURFACE_SKETCH_MODES = (ECCENTRIC_SPLINE_CLOSEST, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES,*PLANAR_SPLINE_ROUND_MODES,*ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,*CURTAIN_MODES, *SKEW_CURVE_MODES, PLANAR_CLOSEST, SKETCH_PAIR,
                                  *VECTOR_ROUND_MODES, CLOSEST_SPATIAL_CYLINDER)
 _INTERSECTION_TARGET_MODES = {cad.GeomType.PLANE: 'intersection', cad.GeomType.CYLINDER: 'intersection_cylinder',
                               cad.GeomType.SPHERE: 'intersection_sphere', cad.GeomType.CONE: 'intersection_cone'}
@@ -1109,6 +1160,10 @@ def _exact_face_reference(target):
 
 def validate_surface_projection(link):
     mode = link.get('direction_mode')
+    if GUIDE_STATION_LAWS in link and mode not in (EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION, EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION):
+        raise ValueError('Only the exact weighted guide section can store original guide station laws.')
+    if ELLIPTIC_SPLINE_WITNESS in link and mode not in ELLIPTIC_SPLINE_MODES:
+        raise ValueError('Only exact elliptical spline projection can store its witness.')
     if SPLINE_SECTION_BOUNDARY_IDENTITY in link:
         if mode not in SPLINE_SPLINE_SECTION_MODES:
             raise ValueError('Only exact spline pairs can store bounded opening identities.')
@@ -1344,6 +1399,27 @@ def validate_surface_projection(link):
                 branch['closed'] or any(kind not in ('LINE', 'BEZIER', 'BSPLINE') for kind in branch['types'])
                 for branch in topology):
             raise ValueError('Exact Sketch Intersection needs open native sections.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_CLOSEST and not valid_elliptic_spline_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS)):
+            raise ValueError('Invalid native elliptical spline projection witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST and not valid_elliptic_spline_rim_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid native elliptical spline circular rim witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST and not valid_elliptic_spline_knot_rim_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid elliptical spline knot rim witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST and not valid_elliptic_spline_multi_rim_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid elliptical spline multiple rim witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST and not valid_elliptic_spline_inside_rim_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid fully interior circular opening witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST and not valid_elliptic_spline_endpoint_rim_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid terminal circular opening witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST and not valid_elliptic_spline_two_endpoint_rims_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid two-end circular opening witness.')
         if mode in ELLIPTIC_CLOSEST_MODES and (len(topology) != 1 or topology[0]['closed']
                 or not valid_elliptic_roles(topology[0]['types'],link.get('section_roles'),
                                            pierced=mode != PLANAR_ELLIPTIC_DISK_CLOSEST,
@@ -1362,6 +1438,21 @@ def validate_surface_projection(link):
     if mode == TRACKED_TWO_SKETCH_SECTION:
         if not valid_tracked_two_sketch_roles(link.get('section_roles'), topology):
             raise ValueError('Tracked sketch intersections need distinct ordered authored boundary pairs.')
+    elif mode in REVERSING_SKETCH_MODES:
+        validate = {
+            EXACT_REVERSING_SKETCH_SECTION: valid_reversing_sketch_roles,
+            EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION: valid_reversing_sketch_roles,
+            EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION: lambda roles, topology: valid_piecewise_projective_witness(
+                roles, topology, link.get(GUIDE_STATION_LAWS)),
+            EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION: lambda roles, topology: valid_piecewise_projective_witness(
+                roles, topology, link.get(GUIDE_STATION_LAWS), aligned_knots=True),
+            EXACT_MULTI_REVERSING_SKETCH_SECTION: valid_multi_reversing_sketch_roles,
+            EXACT_PAIRED_REVERSING_SKETCH_SECTION: valid_paired_reversing_sketch_roles,
+            EXACT_ALIGNED_REVERSING_SKETCH_SECTION: lambda roles, topology: valid_paired_reversing_sketch_roles(
+                roles, topology, aligned_knots=True),
+        }[mode]
+        if not validate(link.get('section_roles'), topology):
+            raise ValueError('The reversing spline section needs a complete directed boundary witness.')
     elif mode == EXACT_OPEN_CONIC_RAIL_SECTION:
         if not valid_open_conic_rail_roles(link.get('section_roles'), topology):
             raise ValueError('The open conic section needs ordered straight rail identities.')
@@ -1703,7 +1794,7 @@ def validate_surface_projection(link):
     elif mode in (TRACKED_GENERIC_SPHERICAL_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCS):
         if not valid_tracked_spherical_order(link.get('section_roles'), topology):
             raise ValueError('The tracked sphere intersection needs distinct directed open arc identities.')
-    elif mode not in ELLIPTIC_CLOSEST_MODES and 'section_roles' in link:
+    elif mode not in (*ELLIPTIC_CLOSEST_MODES, *ELLIPTIC_SPLINE_RIM_MODES) and 'section_roles' in link:
         raise ValueError('Only a finite round closest path has authored boundary roles.')
     if 'section_corner_roles' in link and mode not in (*CYLINDER_CORNER_MODES, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST, TILTED_ELLIPSE_CONE_SECTOR_CORNERS, *TILTED_ELLIPSE_CONE_SINGLE_SIDE_CORNER_MODES):
         raise ValueError('Only a combined tilted sector projection can store corner plateaus.')
@@ -1762,6 +1853,8 @@ def same_surface_projection(first, second):
         a, b = first['source_face'], first['target_face']
         c, d = second['source_face'], second['target_face']
         return (a == c and b == d) or (a == d and b == c)
+    if a_mode == b_mode and a_mode in REVERSING_SKETCH_MODES:
+        return all(first.get(key) == second.get(key) for key in ('source_id', 'curve', 'target_sketch'))
     if ((a_mode == b_mode and a_mode in SKETCH_PAIR_MODES)
             or a_mode in (TRACKED_TWO_SKETCH_SECTION, SKETCH_PAIR_GROUP)
             and b_mode in (TRACKED_TWO_SKETCH_SECTION, SKETCH_PAIR_GROUP)):
@@ -2072,6 +2165,48 @@ def _pair_group(link, sketch, other_sketch, *, creating=False):
                           for branch, chain in enumerate(chains, 1)
                           for piece, edge in enumerate(chain.edges, 1))
             return LinkedSketchGeometry(edges, (), spatial=True)
+        if link['direction_mode'] in REVERSING_SKETCH_MODES:
+            from UI.model.sketch_links import LinkedSketchGeometry
+
+            selected = link['direction_mode']
+            if selected in (EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION, EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION):
+                section = exact_piecewise_projective_sketch_intersection(
+                    source, sketch.plane.z_dir, other, other_sketch.plane.z_dir,
+                    aligned_knots=selected == EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION)
+                roles, topology, guide_laws = section.witness()
+                if creating:
+                    link[GUIDE_STATION_LAWS] = guide_laws
+                    link.update(section_roles=roles, section_topology=topology)
+                elif (link[GUIDE_STATION_LAWS], link['section_roles'], link['section_topology']) != (
+                        guide_laws, roles, topology):
+                    raise SurfaceProjectionReferenceLost('The weighted spline guide changed its original station laws or crossings.')
+                edges = tuple((f"{link['id']}:section:{index}:{piece}", edge)
+                              for index, branch in enumerate(section.branches, 1)
+                              for piece, edge in enumerate(branch.pieces, 1))
+                return LinkedSketchGeometry(edges, (), spatial=True)
+            build, certificate = {
+                EXACT_REVERSING_SKETCH_SECTION: (exact_reversing_sketch_intersection, reversing_sketch_witness),
+                EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION: (
+                    exact_projective_reversing_sketch_intersection, reversing_sketch_witness),
+                EXACT_MULTI_REVERSING_SKETCH_SECTION: (
+                    exact_multi_reversing_sketch_intersection, multi_reversing_sketch_witness),
+                EXACT_PAIRED_REVERSING_SKETCH_SECTION: (
+                    exact_paired_reversing_sketch_intersection, paired_reversing_sketch_witness),
+                EXACT_ALIGNED_REVERSING_SKETCH_SECTION: (
+                    exact_paired_reversing_sketch_intersection, paired_reversing_sketch_witness),
+            }[selected]
+            multi = selected not in (EXACT_REVERSING_SKETCH_SECTION, EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION)
+            options = {'aligned_knots': True} if selected == EXACT_ALIGNED_REVERSING_SKETCH_SECTION else {}
+            branches = build(source, sketch.plane.z_dir, other, other_sketch.plane.z_dir, **options)
+            roles, topology = certificate(branches, **options)
+            if creating:
+                link.update({'section_roles': roles, 'section_topology': topology})
+            elif link['section_roles'] != roles or link['section_topology'] != topology:
+                raise SurfaceProjectionReferenceLost('The reversing spline changed its directed finite guide crossings.')
+            edges = tuple((f"{link['id']}:section:{index}:{piece}", edge)
+                          for index, branch in enumerate(branches, 1)
+                          for piece, edge in enumerate(branch.pieces if multi else (branch.edge,), 1))
+            return LinkedSketchGeometry(edges, (), spatial=True)
         builders = {EXACT_OPEN_CONIC_RAIL_SECTION: exact_open_conic_sketch_rails,
                     EXACT_OPEN_CONIC_ARC_SECTION: ordered_open_conic_sketch_arcs,
                     EXACT_MATCHED_CONIC_SKETCH_SECTION: exact_matched_conic_sketch_sections,
@@ -2135,6 +2270,44 @@ def _face_group(link, source, plane, face, *, creating=False):
 
 def _planar_closest_group(link, source, plane, face, *, creating=False):
     try:
+        if link['direction_mode'] in ELLIPTIC_SPLINE_MODES:
+            from UI.model.sketch_links import LinkedSketchGeometry
+
+            roles = None
+            if link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST:
+                section, roles, witness = elliptic_spline_circular_rim_projection(source, face)
+            elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST:
+                section, roles, witness = elliptic_spline_knot_rim_projection(source, face)
+            elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST:
+                section, roles, witness = elliptic_spline_multiple_rims_projection(source, face)
+            elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST:
+                section, roles, witness = elliptic_spline_inside_rim_projection(source, face)
+            elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST:
+                section, roles, witness = elliptic_spline_endpoint_rim_projection(source, face)
+            elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST:
+                section, roles, witness = elliptic_spline_two_endpoint_rims_projection(source, face)
+            else:
+                section, witness = elliptic_spline_projection(source, face)
+            topology = section_topology_record(section.topology)
+            if creating:
+                link['section_topology'] = topology
+                link[ELLIPTIC_SPLINE_WITNESS] = witness
+                if roles is not None:
+                    link['section_roles'] = roles
+            elif (topology, witness, roles) != (
+                    link['section_topology'], link[ELLIPTIC_SPLINE_WITNESS], link.get('section_roles')):
+                if link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST:
+                    raise SurfaceProjectionReferenceLost(
+                        'The projected spline changed one of its original circular end owners or directed spans.')
+                if link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST:
+                    raise SurfaceProjectionReferenceLost(
+                        'The projected spline changed its circular opening, original endpoint or directed spans.')
+                if link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST:
+                    raise SurfaceProjectionReferenceLost(
+                        'The projected spline changed its circular opening, directed sense or native spans.')
+                raise SurfaceProjectionReferenceLost('The projected spline changed its native spans or elliptical opening types.')
+            return LinkedSketchGeometry(tuple((f"{link['id']}:{name}", edge) for name, edge in section.edges),
+                                        (), spatial=True)
         if link['direction_mode'] in (*ECCENTRIC_PLANAR_MODES, PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,*PLANAR_CONIC_ROUND_MODES,*PLANAR_SPLINE_ROUND_MODES):
             from UI.model.sketch_links import LinkedSketchGeometry
 
@@ -2236,13 +2409,39 @@ def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sket
                 raise
             if is_open_spline_line_pair(source, other):
                 link['direction_mode'] = EXACT_SPLINE_LINE_SKETCH_SECTION
+            elif source.geom_type in SPLINE_KINDS and other.geom_type in SPLINE_KINDS:
+                link['direction_mode'] = reversing_sketch_mode(source, other)
             elif is_open_conic_line_pair(source, other):
                 link['direction_mode'] = EXACT_OPEN_CONIC_ARC_SECTION
             elif is_open_conic_pair(source, other):
                 link['direction_mode'] = EXACT_MATCHED_CONIC_SKETCH_SECTION
             else:
                 raise
-            geometry = _pair_group(link, sketch, other_sketch, creating=True)
+            try:
+                geometry = _pair_group(link, sketch, other_sketch, creating=True)
+            except AlignedReversingKnotRequired:
+                if link['direction_mode'] != EXACT_PAIRED_REVERSING_SKETCH_SECTION:
+                    raise
+                link['direction_mode'] = EXACT_ALIGNED_REVERSING_SKETCH_SECTION
+                geometry = _pair_group(link, sketch, other_sketch, creating=True)
+            except ValueError as old_error:
+                weighted_mode = {
+                    EXACT_REVERSING_SKETCH_SECTION: EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION,
+                    EXACT_PAIRED_REVERSING_SKETCH_SECTION: EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
+                }.get(link['direction_mode'])
+                if weighted_mode is None:
+                    raise
+                candidate = dict(link, direction_mode=weighted_mode)
+                try:
+                    geometry = _pair_group(candidate, sketch, other_sketch, creating=True)
+                except AlignedReversingKnotRequired:
+                    if weighted_mode != EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION:
+                        raise
+                    candidate['direction_mode'] = EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION
+                    geometry = _pair_group(candidate, sketch, other_sketch, creating=True)
+                except ValueError:
+                    raise old_error from None
+                link = candidate
         except SketchStationLawMismatch:
             if mode != EXACT_AFFINE_SKETCH_SECTION or preserve_exact_mode is not None:
                 raise
@@ -2842,7 +3041,7 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
     named = (named_surface_projection_curves
              if mode in (*AFFINE_SPLINE_VECTOR_MODES, *PARALLEL_CURVE_MODES, *CIRCULAR_CLOSEST_MODES, *SKEW_CURVE_MODES, *CURTAIN_MODES,
                          *CENTRAL_SPLINE_SPHERE_SECTION_MODES,
-                         *SKETCH_PAIR_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *ROUND_SPLINE_MODES)
+                         *SKETCH_PAIR_MODES, *CURTAIN_GROUP_MODES, PLANAR_CLOSEST, *ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, *PLANAR_SPLINE_ROUND_MODES, *TRANSVERSE_SPLINE_CYLINDER_MODES, *SPLINE_CYLINDER_RIM_MODES, *SPLINE_CYLINDER_GENERATOR_MODES, *CYLINDER_SPATIAL_SPLINE_INTERIOR_MODES, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *ROUND_SPLINE_MODES)
              else named_surface_projection_lines)
     source = dict(named(sketch)).get(link['curve'])
     if source is None:
@@ -2858,7 +3057,7 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
     face = resolve_projection_face(link['target_face'], target_shape, target_names)
     if mode in PIECEWISE_ROUND_CLOSEST_MODES:
         return _piecewise_round_closest_group(link,source,face)
-    if mode in (*ECCENTRIC_PLANAR_MODES, *PLANAR_SPLINE_ROUND_MODES, *PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+    if mode in (*ECCENTRIC_PLANAR_MODES, *PLANAR_SPLINE_ROUND_MODES, *PLANAR_CONIC_ROUND_MODES, *ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
         return _planar_closest_group(link, source, sketch.plane, face)
     if mode in EXACT_OPENED_CURTAIN_MODES:
         return _exact_opened_section_group(link, source, sketch.plane, face)
@@ -3437,7 +3636,10 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                             *, closest=False, intersection=False, link_id=None, preserve_trim=False,
                             preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False,
                             all_pieces=False, preserve_eccentric=False, preserve_rectangle=False, preserve_disk=False, preserve_elliptic_disk=False, preserve_elliptic_openings=False, preserve_conic_elliptic_openings=False, preserve_convex=False,preserve_conic_convex=False,preserve_conic_region=False, preserve_conic_pierced=False,
-                            preserve_polygon=False, preserve_annulus=False, preserve_segment_pierced=False, preserve_eccentric_planar=None, preserve_spline_convex=False, preserve_spline_region=False, preserve_spline_pierced=False, preserve_conic_round=None, preserve_spline_round=None, preserve_round_spline=None, preserve_affine_spline=None,
+                            preserve_polygon=False, preserve_annulus=False, preserve_segment_pierced=False, preserve_eccentric_planar=None, preserve_spline_convex=False, preserve_spline_elliptic=False, preserve_spline_elliptic_rim=False, preserve_spline_elliptic_knot_rim=False, preserve_spline_elliptic_multi_rim=False,
+                            preserve_spline_elliptic_inside_rim=False, preserve_spline_elliptic_endpoint_rim=False,
+                            preserve_spline_elliptic_two_endpoint_rims=False,
+                            detect_spline_elliptic=True, preserve_spline_region=False, preserve_spline_pierced=False, preserve_conic_round=None, preserve_spline_round=None, preserve_round_spline=None, preserve_affine_spline=None,
                             exact_spline_section=False, preserve_exact_section=None, preserve_piecewise_cylinder=False, preserve_piecewise_cone=False, preserve_piecewise_sphere=False, preserve_piecewise_torus=False, preserve_piecewise_torus_arc=False, preserve_central_sphere_conic=False, preserve_central_sphere_spline=False, preserve_central_sphere_spline_trim=False, preserve_central_sphere_spline_rim=None, preserve_central_sphere_spline_mixed=False, preserve_central_sphere_spline_sector_mixed=False, preserve_sphere_sector_conic=False, preserve_sphere_band_conic=False, preserve_transverse_spline=None, preserve_spline_cylinder_rim=None, preserve_spline_cylinder_side=None, preserve_cylinder_spatial_spline=False, preserve_weighted_spatial_spline=False, preserve_weighted_spatial_clamp=False, preserve_weighted_spatial_two_rims=False, preserve_weighted_spatial_side=False, preserve_weighted_spatial_two_sides=False, preserve_weighted_spatial_side_rim=False, preserve_weighted_spatial_corner=False, preserve_weighted_extended_corner=None, preserve_cylinder_spatial_clamp=False, preserve_cylinder_spatial_two_rims=False, preserve_cylinder_spatial_side=False, preserve_cylinder_spatial_two_sides=False, preserve_cylinder_spatial_side_rim=False, preserve_cylinder_spatial_corner=False, preserve_cylinder_spatial_two_corners=False, preserve_cylinder_spatial_corner_two_sides=False, preserve_cylinder_spatial_corner_two_rims=False, preserve_conic_coverage=None, preserve_sphere_rim_coverage=None, preserve_cone_rim=None, preserve_tilted_cone=None, preserve_torus_rim=None, preserve_tilted_ellipse=False, preserve_tilted_ellipse_rims=False, preserve_closed_tilted_ellipse_rims=False, preserve_tilted_single_rim=None, preserve_tilted_ellipse_sector=False, preserve_tilted_ellipse_sector_side=False, preserve_tilted_both_sector_sides=False, preserve_tilted_sector_axial_rims=False, preserve_tilted_sector_corners=False):
     if (type(exact_spline_section) is not bool
             or exact_spline_section and (not intersection or use_curtain or all_pieces)
@@ -3468,6 +3670,16 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     if preserve_affine_spline is not None and (vector is None or target_kind not in SPLINE_KINDS
                                                 or preserve_affine_spline not in AFFINE_SPLINE_VECTOR_MODES):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
+    elliptic_spline = (closest and source.geom_type in SPLINE_KINDS and not source.is_closed
+                       and is_elliptic_spline_support(face))
+    saved_elliptic = sum((preserve_spline_elliptic, preserve_spline_elliptic_rim,
+                          preserve_spline_elliptic_knot_rim, preserve_spline_elliptic_multi_rim,
+                          preserve_spline_elliptic_inside_rim, preserve_spline_elliptic_endpoint_rim,
+                          preserve_spline_elliptic_two_endpoint_rims))
+    if saved_elliptic > 1:
+        raise ValueError('Choose one saved elliptical spline projection mode.')
+    if saved_elliptic and not elliptic_spline:
+        raise ValueError('Relink needs an open native spline and an elliptical planar face.')
     curved = source.geom_type != cad.GeomType.LINE
     ellipse_cylinder = target_kind == cad.GeomType.CYLINDER and source.geom_type == cad.GeomType.ELLIPSE
     tilted_pins = sum((bool(preserve_tilted_ellipse), bool(preserve_tilted_ellipse_rims),
@@ -3772,6 +3984,22 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         mode = PLANAR_SPLINE_PIERCED_CLOSEST
     elif preserve_spline_region:
         mode = PLANAR_SPLINE_REGION_CLOSEST
+    elif preserve_spline_elliptic_two_endpoint_rims:
+        mode = PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST
+    elif preserve_spline_elliptic_endpoint_rim:
+        mode = PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST
+    elif preserve_spline_elliptic_inside_rim:
+        mode = PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST
+    elif preserve_spline_elliptic_multi_rim:
+        mode = PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST
+    elif preserve_spline_elliptic_knot_rim:
+        mode = PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST
+    elif preserve_spline_elliptic_rim:
+        mode = PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST
+    elif preserve_spline_elliptic or (
+            detect_spline_elliptic and elliptic_spline and not (
+                preserve_spline_convex or preserve_spline_region or preserve_spline_pierced)):
+        mode = PLANAR_SPLINE_ELLIPTIC_CLOSEST
     elif preserve_spline_convex:
         mode=PLANAR_SPLINE_CONVEX_CLOSEST
     elif preserve_conic_pierced:
@@ -3882,8 +4110,22 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         geometry = _round_spline_group(link, source, sketch.plane, face, creating=True)
         validate_surface_projection(link)
         return link, geometry
-    if mode in (*ECCENTRIC_PLANAR_MODES, *PLANAR_SPLINE_ROUND_MODES, *PLANAR_CONIC_ROUND_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
-        geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+    if mode in (*ECCENTRIC_PLANAR_MODES, *PLANAR_SPLINE_ROUND_MODES, *PLANAR_CONIC_ROUND_MODES, *ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
+        try:
+            geometry = _planar_closest_group(link, source, sketch.plane, face, creating=True)
+        except ValueError as interior_error:
+            if mode != PLANAR_SPLINE_ELLIPTIC_CLOSEST or preserve_spline_elliptic or not detect_spline_elliptic:
+                raise
+            for rim_mode in ELLIPTIC_SPLINE_RIM_MODES:
+                candidate = dict(link, direction_mode=rim_mode)
+                try:
+                    geometry = _planar_closest_group(candidate, source, sketch.plane, face, creating=True)
+                except ValueError:
+                    continue
+                link = candidate
+                break
+            else:
+                raise interior_error from None
         validate_surface_projection(link)
         return link, geometry
     if all_pieces:

@@ -115,6 +115,43 @@ def _spline_endpoint_detail(translate,ends):
     return translate('Start: {start} · End: {end}').format(start=descriptions[0],end=descriptions[1])
 
 
+def _reversing_sketch_detail(translate, role):
+    labels = {
+        'driver-start': 'Start of first spline',
+        'driver-end': 'End of first spline',
+        'guide-start': 'Start of second spline',
+        'guide-end': 'End of second spline',
+    }
+
+    def endpoint(token):
+        name, _, suffix = token.partition(':')
+        text = translate(labels[name])
+        if suffix:
+            rank, sign = suffix.split(':')
+            text = translate('{boundary}, crossing {rank} ({sign})').format(
+                boundary=text, rank=rank, sign='+' if sign == '+' else '−')
+        return text
+
+    crossings, separator, path = role.partition('|')
+    first, last = crossings.split('>')
+    detail = translate('Start: {start} · End: {end}').format(start=endpoint(first), end=endpoint(last))
+    if separator:
+        indices, _, count = path.partition('/')
+        if '.' in count:
+            cells = indices.split(',')
+            pairs = ' → '.join(value.replace('.', ' / ') for value in cells)
+            detail += ' · ' + translate('First / second spline spans: {pairs}').format(pairs=pairs)
+            changes = [f'{a[0]} / {a[2]}' for a, b in zip(cells, cells[1:])
+                       if a[0] != b[0] and a[2] != b[2]]
+            if changes:
+                detail += ' · ' + translate('Both splines change span together after {pairs}.').format(
+                    pairs=', '.join(changes))
+        else:
+            detail += ' · ' + translate('First spline spans: {indices} of {count}').format(
+                indices=', '.join(indices.split(',')), count=count)
+    return detail
+
+
 class SketchIntersectionReview(QtWidgets.QWidget):
     """Selecting a row only highlights the existing preview; it never edits a sketch."""
 
@@ -169,7 +206,10 @@ class SketchIntersectionReview(QtWidgets.QWidget):
             self.rows.clear()
             for row in rows:
                 tr = self.translate
-                if row.analytic_role:
+                reversing_role = (row.analytic_role or '').startswith('reversing-sketch/')
+                if reversing_role:
+                    label = tr('Exact spline branch {index}').format(index=row.branch)
+                elif row.analytic_role:
                     side, _, index = row.analytic_role.partition(':')
                     analytic_names = {
                         'negative': 'Negative-side rail {index}', 'positive': 'Positive-side rail {index}',
@@ -329,6 +369,8 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 edges_tip = tr('Native edge count: {count}').format(count=row.pieces)
                 tips = (edges_tip,)
                 detail = label
+                if reversing_role:
+                    detail = _reversing_sketch_detail(tr, row.analytic_role.split('/', 1)[1])
                 if row.spline_endpoints:
                     detail = _spline_endpoint_detail(tr,row.spline_endpoints)
                     label = tr('Spline branch {index}: reviewed ends').format(index=row.branch)
@@ -339,6 +381,8 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 self.rows.addTopLevelItem(item)
                 opening_roles = ordered_opening_roles(piece.role for piece in row.details)
                 openings = {role: i for i, role in enumerate(opening_roles, 1)}
+                if row.preserve_opening_numbers:
+                    openings = {role: int(role.split(':')[1]) for role in opening_roles}
                 for i, piece in enumerate(row.details, 1):
                     text, detail = _piece_labels(tr, i, piece, openings)
                     child = self.rows.review_item(title=text, detail=detail, key=piece.key,
