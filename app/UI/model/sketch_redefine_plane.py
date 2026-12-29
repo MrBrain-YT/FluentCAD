@@ -1181,6 +1181,14 @@ def _independent_root_planar_support(graph, steps, surface):
     return False
 
 
+def _allows_exact_offset_receiver(graph, sketch_id):
+    # The offset receiver was proved for the exact elliptical projection
+    # family only. Do not silently widen other reviewed Patch-only routes.
+    step = graph.feature_step(sketch_id)
+    links = step.parameters.get('links', ()) if step is not None else ()
+    return 1 <= len(links) <= 2 and all(map(_elliptic_fixed_projection, links))
+
+
 def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow_reorient=False, allow_coplanar=False):
     keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
@@ -1189,10 +1197,11 @@ def compatible_redefine_surface_supports(graph, sketch_id, *, visible_ids, allow
         return ()
     steps, position, _, old = _named_sketch(graph, sketch_id, allow_direct_native=restricted_patch)
     visible = set(visible_ids)
+    check_support = (_independent_root_planar_support if _allows_exact_offset_receiver(graph, sketch_id)
+                     else _independent_root_patch)
     choices = []
     for order, source in enumerate(steps[:position], 1):
-        if source.id not in visible or restricted_patch and not _independent_root_planar_support(
-                graph, steps[:order-1], source):
+        if source.id not in visible or restricted_patch and not check_support(graph, steps[:order-1], source):
             continue
         frame, _ = _surface_support_frame(graph, source.id)
         if frame is not None and (change := _eligible_frame_change(old, frame, allow_reorient, allow_coplanar)):
@@ -1213,9 +1222,13 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
     source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
     if source is None:
         raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
-    if restricted_patch and not _independent_root_planar_support(graph, steps[:source[0]-1], source[1]):
-        raise ValueError('Choose an earlier independent planar Patch or its reviewed exact offset for the linked sketch references.' if keep_pairs else
-                         'Choose an earlier independent planar Patch or its reviewed exact offset for the included model edges.')
+    allow_offset = _allows_exact_offset_receiver(graph, sketch_id)
+    check_support = _independent_root_planar_support if allow_offset else _independent_root_patch
+    if restricted_patch and not check_support(graph, steps[:source[0]-1], source[1]):
+        if allow_offset:
+            raise ValueError('Choose an earlier independent planar Patch or its reviewed exact offset for the linked sketch references.')
+        raise ValueError('Choose an earlier independent planar Patch for the linked sketch references.' if keep_pairs else
+                         'Choose an earlier independent planar Patch for the included model edges.')
     frame, reference = _surface_support_frame(graph, surface_id)
     if frame is None:
         raise ValueError('The selected sketch support must be a nondegenerate planar surface.')
