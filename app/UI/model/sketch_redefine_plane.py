@@ -1214,7 +1214,8 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
                                       support_name='Sketch surface support'):
     from UI.model.surface_construction_axis import SURFACE_SKETCH_PLANE
 
-    if graph.link_issues.get(sketch_id) and _requires_direct_datum(graph, sketch_id):
+    allow_offset = _allows_exact_offset_receiver(graph, sketch_id)
+    if allow_offset and graph.link_issues.get(sketch_id):
         raise ValueError('Restore the live spatial reference before changing the sketch plane.')
     keep_pairs = _reviewed_fixed_support_references(graph, sketch_id)
     restricted_patch = keep_pairs or _permits_earlier_patch_with_model_edges(graph, sketch_id)
@@ -1222,7 +1223,6 @@ def redefine_sketch_plane_from_surface(graph, sketch_id, surface_id, *, allow_re
     source = next(((order, item) for order, item in enumerate(steps[:position], 1) if item.id == surface_id), None)
     if source is None:
         raise ValueError('Choose an independent planar surface before this sketch in the Timeline.')
-    allow_offset = _allows_exact_offset_receiver(graph, sketch_id)
     check_support = _independent_root_planar_support if allow_offset else _independent_root_patch
     if restricted_patch and not check_support(graph, steps[:source[0]-1], source[1]):
         if allow_offset:
