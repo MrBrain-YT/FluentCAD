@@ -1,7 +1,10 @@
-"""Review the model and prepare a script to run in a signed-in Autodesk Fusion."""
+"""Export a local F3D file or prepare a distributed F3Z archive."""
+
+from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.export_overwrite_review import review_export_targets
 from UI.main.panel_inputs import run_viewport_tool, viewport_notice
 from UI.model.fusion_archive import archive_plan, prepare_fusion_archive
 
@@ -26,20 +29,24 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.format.addItem('F3D · Один документ' if russian else 'F3D · Single design', 'f3d')
         self.format.addItem('F3Z · Внешние ссылки' if russian else 'F3Z · External references', 'f3z')
         layout.addWidget(self.format)
-        layout.addWidget(_label(
+        self.single = _label(
+            f'Все твёрдые тела, включая скрытые ({body_count}), сохранятся в одном локальном файле .f3d. '
+            'Копии станут независимыми телами. История, эскизы, отдельные поверхности и сетки не переносятся.'
+            if russian else
+            f'All solid bodies, including hidden ones ({body_count}), will be saved in one local .f3d file. '
+            'Copies become independent solids. History, sketches, surface bodies and meshes are excluded.')
+        layout.addWidget(self.single)
+        self.scope = _label(
             f'Все твёрдые тела, включая скрытые ({body_count}). Передаются через STEP в мм, '
             'без истории, эскизов, поверхностей и сеток.' if russian else
             f'All solid bodies, including hidden ones ({body_count}). STEP in mm, '
-            'without history, sketches, surface bodies or meshes.'))
-        layout.addWidget(_label(
+            'without history, sketches, surface bodies or meshes.')
+        layout.addWidget(self.scope)
+        self.script = _label(
             'FluentCAD запишет локальное задание. Запустите скрипт вручную после входа в Autodesk Fusion.'
             if russian else
-            'FluentCAD prepares local files. Sign in to Autodesk Fusion and run the script there.'))
-        self.single = _label(
-            'Скрипт предложит выбрать новый локальный файл F3D. Облачное сохранение не требуется.'
-            if russian else
-            'The script prompts for a new local F3D file. No cloud save is required.')
-        layout.addWidget(self.single)
+            'FluentCAD prepares local files. Sign in to Autodesk Fusion and run the script there.')
+        layout.addWidget(self.script)
         if occurrence_count is None:
             occurrence_count = part_count
         self.distributed = _label(
@@ -55,8 +62,9 @@ class FusionArchiveDialog(QtWidgets.QDialog):
                                            'I agree to cloud storage')
         layout.addWidget(self.consent)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
-        self.prepare = self.buttons.addButton('Подготовить' if russian else 'Prepare',
-                                              QtWidgets.QDialogButtonBox.AcceptRole)
+        self.export_text = 'Экспорт' if russian else 'Export'
+        self.prepare_text = 'Подготовить' if russian else 'Prepare'
+        self.prepare = self.buttons.addButton(self.export_text, QtWidgets.QDialogButtonBox.AcceptRole)
         layout.addWidget(self.buttons)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -68,9 +76,10 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         distributed = self.format.currentData() == 'f3z'
         if not distributed:
             self.consent.setChecked(False)
-        self.consent.setVisible(distributed)
-        self.distributed.setVisible(distributed)
+        for widget in (self.scope, self.script, self.distributed, self.consent):
+            widget.setVisible(distributed)
         self.single.setVisible(not distributed)
+        self.prepare.setText(self.prepare_text if distributed else self.export_text)
         self.prepare.setEnabled(not distributed or self.consent.isChecked())
 
     def accept(self):
@@ -78,7 +87,45 @@ class FusionArchiveDialog(QtWidgets.QDialog):
             super().accept()
 
 
-def _show_instructions(owner, folder, distributed, russian):
+def _save_f3d(owner, part, graph, verify, russian):
+    title = 'Экспорт F3D' if russian else 'Export F3D'
+    filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+        owner.window, title, 'FluentCAD.f3d', 'Autodesk Fusion (*.f3d)',
+        options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+    if not filename:
+        return False
+    verify()
+    target = Path(filename).absolute()
+    if target.suffix.casefold() != '.f3d':
+        target = target.with_suffix('.f3d')
+    unchanged = review_export_targets(
+        owner, (target,), identity='fusionF3DOverwriteReview', title=title,
+        prompt='Заменить существующий файл F3D?' if russian else 'Replace the existing F3D file?',
+        translate=lambda text: 'Заменить' if russian and text == 'Replace' else text)
+    if unchanged is None:
+        return False
+
+    def before_replace():
+        verify()
+        unchanged()
+
+    from UI.model.fusion_f3d import export_f3d
+
+    before_replace()
+    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+    try:
+        saved = export_f3d(part, target, graph=graph, russian=russian, verify_source=before_replace)
+    finally:
+        QtWidgets.QApplication.restoreOverrideCursor()
+    message = f'Файл {saved.name} сохранён.' if russian else f'Saved {saved.name}.'
+    if hasattr(owner, 'report_status'):
+        owner.report_status(message)
+    else:
+        owner.window.statusBar().showMessage(message, 5000)
+    return True
+
+
+def _show_instructions(owner, folder, russian):
     panel = QtWidgets.QDialog(owner.window)
     panel.operation_panel_preferred_width = FusionArchiveDialog.operation_panel_preferred_width
     panel.setObjectName('fusionArchiveInstructions')
@@ -93,23 +140,18 @@ def _show_instructions(owner, folder, distributed, russian):
     copy = QtWidgets.QPushButton('Копировать путь' if russian else 'Copy path')
     copy.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(str(folder)))
     layout.addWidget(copy)
-    if distributed:
-        layout.addWidget(_label('После входа в Fusion откройте папку проекта в Data Panel.' if russian else
-                                'After signing in to Fusion, open the destination folder in the Data Panel.'))
+    layout.addWidget(_label('После входа в Fusion откройте папку проекта в Data Panel.' if russian else
+                            'After signing in to Fusion, open the destination folder in the Data Panel.'))
     layout.addWidget(_label(
         'В рабочей области Design откройте Utilities → Add-Ins → Scripts and Add-Ins. '
         'Нажмите + → Script or add-in from device, выберите папку выше и нажмите Run.'
         if russian else
         'In the Design workspace open Utilities → Add-Ins → Scripts and Add-Ins. '
         'Choose + → Script or add-in from device, select the folder above and click Run.'))
-    if distributed:
-        layout.addWidget(_label('Проверьте папку, подтвердите загрузку и дождитесь сборки. '
-                                'Затем выберите File → Export → Fusion Archive (*.f3z).' if russian else
-                                'Verify the folder and confirm the upload. Once the assembly is ready, '
-                                'use File → Export → Fusion Archive (*.f3z).'))
-    else:
-        layout.addWidget(_label('Выберите новый файл .f3d в окне Fusion.' if russian else
-                                'Choose a new .f3d file in Fusion.'))
+    layout.addWidget(_label('Проверьте папку, подтвердите загрузку и дождитесь сборки. '
+                            'Затем выберите File → Export → Fusion Archive (*.f3z).' if russian else
+                            'Verify the folder and confirm the upload. Once the assembly is ready, '
+                            'use File → Export → Fusion Archive (*.f3z).'))
     buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok)
     buttons.accepted.connect(panel.accept)
     layout.addWidget(buttons)
@@ -120,7 +162,7 @@ def _show_instructions(owner, folder, distributed, russian):
 
 
 def export_fusion_archive(owner):
-    """Return True for a published local job. Only Fusion can produce the archive."""
+    """Return True after saving the F3D file or publishing the F3Z job."""
     manager = owner.action_manager
     part = manager.current_part
     graph = getattr(manager, 'parametric_graph', None)
@@ -158,20 +200,20 @@ def export_fusion_archive(owner):
         if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
             return False
         verify()
-        format_name = dialog.format.currentData()
-        consent = dialog.consent.isChecked()
-        if format_name == 'f3z' and not consent:
+        if dialog.format.currentData() == 'f3d':
+            return _save_f3d(owner, part, graph, verify, russian)
+        if not dialog.consent.isChecked():
             return False
         directory = QtWidgets.QFileDialog.getExistingDirectory(
             owner.window, 'Где создать папку скрипта Fusion?' if russian else 'Choose a location for the Fusion script')
         if not directory:
             return False
         verify()
-        folder = prepare_fusion_archive(part, directory, format_name, graph=graph, cloud_consent=consent,
+        folder = prepare_fusion_archive(part, directory, 'f3z', graph=graph, cloud_consent=True,
                                         russian=russian, verify_source=verify)
     except (OSError, RuntimeError, ValueError) as error:
         return notify(error)
     finally:
         dialog.deleteLater()
-    _show_instructions(owner, folder, format_name == 'f3z', russian)
+    _show_instructions(owner, folder, russian)
     return True

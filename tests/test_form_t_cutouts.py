@@ -172,7 +172,7 @@ class FormCutoutTest(TestCase):
             reopened = load_snapshot(path, include_feature_graph=True)[-1]
             self.assertEqual(reopened.to_data(), finished.to_data())
             self.assertFalse(reopened.blocked)
-            job = prepare_fusion_archive(reopened.latest_solid, work, 'f3d', graph=reopened)
+            job = prepare_fusion_archive(reopened.latest_solid, work, 'f3z', graph=reopened, cloud_consent=True)
             written = cad.import_step(job / 'part_0001.step')
             solid, = written.solids()
             self.assertTrue(solid.is_valid)

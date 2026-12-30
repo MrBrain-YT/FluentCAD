@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import build123d as cad
 
 from test_fusion_archive import nested_design, rotated_copy
-from UI.model.fusion_archive import prepare_fusion_archive
+from UI.model.fusion_archive import prepare_fusion_script
 
 
 class Matrix:
@@ -177,10 +177,10 @@ class FusionScriptTest(unittest.TestCase):
         self.part = cad.Compound([cad.Box(2, 4, 8), cad.Pos(12, 0, 0) * cad.Cylinder(2, 5)])
 
     def job(self, kind='f3z'):
-        return prepare_fusion_archive(self.part, self.root, kind, cloud_consent=kind == 'f3z')
+        return prepare_fusion_script(self.part, self.root, kind, cloud_consent=kind == 'f3z')
 
     def assembly_job(self, graph, kind):
-        return prepare_fusion_archive(graph.latest_solid, self.root, kind, graph=graph, cloud_consent=kind == 'f3z')
+        return prepare_fusion_script(graph.latest_solid, self.root, kind, graph=graph, cloud_consent=kind == 'f3z')
 
     def check_placements(self):
         first, copy, free = self.host.occurrences.items
@@ -447,7 +447,7 @@ class FusionScriptTest(unittest.TestCase):
         self.assertFalse(list(self.root.rglob('*.f3*')))
 
     def test_single_solid_still_requests_a_linked_document(self):
-        folder = prepare_fusion_archive(cad.Box(4, 5, 6), self.root, 'f3z', cloud_consent=True, russian=True)
+        folder = prepare_fusion_script(cad.Box(4, 5, 6), self.root, 'f3z', cloud_consent=True, russian=True)
         self.host.script(folder).run(None)
         self.assertIn(folder.name, self.host.ui.inputBox.call_args.args[0])
         self.assertIn('Архив F3Z ещё не создан', self.host.message)

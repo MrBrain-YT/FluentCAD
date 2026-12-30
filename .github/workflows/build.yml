@@ -134,6 +134,8 @@ jobs:
           --collect-all build123d --collect-all OCP --collect-all pyvista
           --collect-all pyvistaqt --collect-all vtkmodules
           --collect-all lib3mf app/main.py
+      - name: Включить локальный экспорт F3D и лицензию cadmpeg
+        run: python scripts/prepare_f3d.py --destination dist/FluentCAD/_internal/cadmpeg
       - name: Проверить значок Windows в EXE
         if: runner.os == 'Windows'
         run: python scripts/check_exe_icon.py dist/FluentCAD/FluentCAD.exe build/fluentcad.ico

@@ -22,6 +22,18 @@ def smoke_test():
     mesh = b123d_to_pro_mesh(Box(1, 1, 1))
     if mesh.n_points == 0 or mesh.n_cells == 0:
         raise RuntimeError('CAD mesh smoke test failed')
+    if getattr(sys, 'frozen', False):
+        from tempfile import TemporaryDirectory
+        from build123d import Compound, Cylinder, Pos, Sphere
+        from UI.model.fusion_f3d import export_f3d
+
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / 'Сборка FluentCAD.f3d'
+            drilled = Box(50, 20, 6) - Cylinder(4, 10)
+            part = Compound([drilled, Pos(37, -5, 6) * Sphere(5)])
+            export_f3d(part, target)
+            if list(Path(folder).iterdir()) != [target]:
+                raise RuntimeError('The F3D export did not produce exactly one file')
 
 
 if __name__ == '__main__':

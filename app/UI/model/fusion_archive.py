@@ -1,4 +1,4 @@
-"""Prepare local, self-contained script folders for the Autodesk Fusion host."""
+"""Plan Fusion exports, dispatch local files and stage distributed assembly jobs."""
 
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -146,6 +146,17 @@ def _script_source():
 
 def prepare_fusion_archive(part, directory, format_name, *, graph=None, cloud_consent=False,
                            russian=False, verify_source=None):
+    """Take a file path for F3D and a parent directory for a distributed F3Z job."""
+    if format_name == 'f3d':
+        from UI.model.fusion_f3d import export_f3d
+
+        return export_f3d(part, directory, graph=graph, russian=russian, verify_source=verify_source)
+    return prepare_fusion_script(part, directory, format_name, graph=graph, cloud_consent=cloud_consent,
+                                 russian=russian, verify_source=verify_source)
+
+
+def prepare_fusion_script(part, directory, format_name, *, graph=None, cloud_consent=False,
+                          russian=False, verify_source=None):
     """Publish a new job only after every STEP and the source review have passed."""
     if format_name not in ('f3d', 'f3z'):
         raise ValueError('Choose F3D or F3Z.')

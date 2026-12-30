@@ -20,7 +20,7 @@ from UI.model.component_placement import (
 )
 from UI.model.component_rigid_motion import RootRigidMotion
 from UI.model.feature_graph import Feature
-from UI.model.fusion_archive import archive_groups, archive_plan, prepare_fusion_archive
+from UI.model.fusion_archive import archive_groups, archive_plan, prepare_fusion_archive, prepare_fusion_script
 from UI.model.linked_occurrence import prepare_linked_instance
 
 
@@ -70,7 +70,7 @@ class FusionArchiveTest(unittest.TestCase):
         destination = self.root / 'Геометрия сборки'
         destination.mkdir()
         with patch('sys._MEIPASS', str(Path(__file__).resolve().parents[1]), create=True):
-            folder = prepare_fusion_archive(self.part, destination, 'f3d')
+            folder = prepare_fusion_script(self.part, destination, 'f3d')
         self.assertEqual({p.name for p in folder.iterdir()}, {
             folder.name + '.py', folder.name + '.manifest', 'job.json', 'part_0001.step'})
         manifest = json.loads((folder / f'{folder.name}.manifest').read_text('utf-8'))
@@ -87,7 +87,7 @@ class FusionArchiveTest(unittest.TestCase):
             self.assertAlmostEqual((body.center() - source.center()).length, 0)
             self.assertAlmostEqual(body.volume, source.volume)
         self.assertIn(cad.GeomType.CYLINDER, [face.geom_type for face in bodies[1].faces()])
-        second = prepare_fusion_archive(self.part, destination, 'f3d')
+        second = prepare_fusion_script(self.part, destination, 'f3d')
         self.assertNotEqual(second, folder)
         self.assertTrue(step.is_file())
 
@@ -116,7 +116,7 @@ class FusionArchiveTest(unittest.TestCase):
         part = graph.latest_solid
         before = [body.center() for body in part.solids()]
         for kind in ('f3d', 'f3z'):
-            folder = prepare_fusion_archive(part, self.root, kind, graph=graph, cloud_consent=kind == 'f3z')
+            folder = prepare_fusion_script(part, self.root, kind, graph=graph, cloud_consent=kind == 'f3z')
             job = json.loads((folder / 'job.json').read_text('utf-8'))
             self.assertEqual(len(job['parts']), 2)
             first, copy, free = job['occurrences']
@@ -156,7 +156,7 @@ class FusionArchiveTest(unittest.TestCase):
         turn = Feature.create('Rotate', RIGID_POSITION_SET_KIND, rigid_arguments(plan, [motion]), plan.source)
         graph = graph.inserting(len(graph.features), [turn])
         graph, _ = prepare_linked_instance(graph, identity, (0., 40., 0.))
-        folder = prepare_fusion_archive(graph.latest_solid, self.root, 'f3d', graph=graph)
+        folder = prepare_fusion_script(graph.latest_solid, self.root, 'f3d', graph=graph)
         nodes = json.loads((folder / 'job.json').read_text('utf-8'))['occurrences']
         self.assertEqual([node['part'] for node in nodes], [0, 0, 1])
         for body, x in zip(cad.import_step(folder / 'part_0001.step').solids(), (0., 28.), strict=True):
@@ -194,7 +194,7 @@ class FusionArchiveTest(unittest.TestCase):
             raise ValueError('changed model')
 
         with self.assertRaisesRegex(ValueError, 'changed model'):
-            prepare_fusion_archive(self.part, self.root, 'f3d', verify_source=changed)
+            prepare_fusion_script(self.part, self.root, 'f3d', verify_source=changed)
         with patch('UI.model.fusion_archive.save_step_solids', side_effect=OSError('STEP failed')):
             with self.assertRaisesRegex(OSError, 'STEP failed'):
                 prepare_fusion_archive(self.part, self.root, 'f3z', cloud_consent=True)
@@ -202,10 +202,10 @@ class FusionArchiveTest(unittest.TestCase):
 
     def test_existing_job_folder_is_never_replaced(self):
         with patch('UI.model.fusion_archive.uuid4', return_value=uuid4()):
-            original = prepare_fusion_archive(self.part, self.root, 'f3d')
+            original = prepare_fusion_script(self.part, self.root, 'f3d')
             before = {p.name: p.read_bytes() for p in original.iterdir()}
             with self.assertRaises(FileExistsError):
-                prepare_fusion_archive(cad.Box(1, 2, 3), self.root, 'f3d')
+                prepare_fusion_script(cad.Box(1, 2, 3), self.root, 'f3d')
         self.assertEqual([original], list(self.root.iterdir()))
         self.assertEqual(before, {p.name: p.read_bytes() for p in original.iterdir()})
 
@@ -241,9 +241,16 @@ class FusionArchiveTest(unittest.TestCase):
         dialog = FusionArchiveDialog(3, 2, russian=True)
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(dialog.format.currentData(), 'f3d')
+        self.assertEqual(dialog.prepare.text(), 'Экспорт')
         self.assertTrue(dialog.prepare.isEnabled())
         self.assertTrue(dialog.consent.isHidden())
+        self.assertEqual([label for label in dialog.findChildren(QtWidgets.QLabel) if not label.isHidden()],
+                         [dialog.single])
+        self.assertIn('одном локальном файле .f3d', dialog.single.text())
         dialog.format.setCurrentIndex(1)
+        self.assertEqual(dialog.prepare.text(), 'Подготовить')
+        self.assertTrue(dialog.single.isHidden())
+        self.assertFalse(dialog.script.isHidden())
         self.assertFalse(dialog.prepare.isEnabled())
         self.assertFalse(dialog.consent.isHidden())
         dialog.accept()
@@ -251,52 +258,132 @@ class FusionArchiveTest(unittest.TestCase):
         dialog.consent.click()
         self.assertTrue(dialog.prepare.isEnabled())
         dialog.format.setCurrentIndex(0)
+        self.assertEqual(dialog.prepare.text(), 'Экспорт')
+        self.assertTrue(dialog.script.isHidden())
         dialog.format.setCurrentIndex(1)
         self.assertFalse(dialog.consent.isChecked())
         self.assertFalse(dialog.prepare.isEnabled())
 
-    def test_entry_point_requires_consent_and_shows_only_local_handoff(self):
+    def test_f3d_exports_to_one_local_file_without_script_or_instructions(self):
         owner = self.owner()
         owner.shell_language = SimpleNamespace(locale='Russian', text=str)
-        for kind in ('f3d', 'f3z'):
-            seen = []
+        graph = rotated_copy()
+        owner.action_manager.parametric_graph = graph
+        owner.action_manager.current_part = graph.latest_solid
+        target = self.root / 'Сборка.F3D'
 
-            def choose(host, dialog):
-                self.assertIs(host, owner)
-                if isinstance(dialog, FusionArchiveDialog):
-                    dialog.format.setCurrentIndex(dialog.format.findData(kind))
-                    if kind == 'f3z':
-                        dialog.consent.click()
-                    dialog.prepare.click()
-                    return dialog.result()
-                self.assertEqual(dialog.objectName(), 'fusionArchiveInstructions')
-                seen.append(Path(dialog.findChild(QtWidgets.QLineEdit).text()))
-                text = ' '.join(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
-                self.assertIn('Архив ещё не создан', text)
-                self.assertIn('Scripts and Add-Ins', text)
-                self.assertEqual('File → Export' in text, kind == 'f3z')
-                return QtWidgets.QDialog.Accepted
+        def choose(host, dialog):
+            self.assertIs(host, owner)
+            self.assertIsInstance(dialog, FusionArchiveDialog)
+            dialog.prepare.click()
+            return dialog.result()
 
-            with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
-                    patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', return_value=str(self.root)):
-                self.assertTrue(export_fusion_archive(owner))
-            folder, = seen
-            job = json.loads((folder / 'job.json').read_text('utf-8'))
-            self.assertEqual(job['language'], 'ru')
-            self.assertEqual(job['format'], kind)
-            self.assertIs(job['cloud_consent'], kind == 'f3z')
-            self.assertEqual(len(job['parts']), 1 if kind == 'f3d' else 2)
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose) as review, \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')) as save, \
+                patch.object(QtWidgets.QFileDialog, 'getExistingDirectory') as folder, \
+                patch('UI.main.fusion_archive_dialog.prepare_fusion_archive') as prepare, \
+                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
+                patch('UI.model.fusion_f3d.export_f3d', return_value=target) as export:
+            self.assertTrue(export_fusion_archive(owner))
+            review.assert_called_once()
+            save.assert_called_once()
+            self.assertIn('*.f3d', save.call_args.args[3])
+            self.assertEqual(save.call_args.kwargs['options'], QtWidgets.QFileDialog.DontConfirmOverwrite)
+            folder.assert_not_called()
+            prepare.assert_not_called()
+            notice.assert_not_called()
+            export.assert_called_once()
+            self.assertIs(export.call_args.args[0], graph.latest_solid)
+            self.assertEqual(str(export.call_args.args[1]), str(target))
+            self.assertIs(export.call_args.kwargs['graph'], graph)
+            self.assertIs(export.call_args.kwargs['russian'], True)
+            self.assertIn(target.name, owner.window.statusBar().currentMessage())
+
+    def test_f3d_reviews_final_filename_and_rechecks_it_before_replacing(self):
+        owner = self.owner()
+        target = self.root / 'design.f3d'
+        target.write_bytes(b'old design')
+
+        def concurrent_save(part, path, *, verify_source, **kwargs):
+            path.write_bytes(b'another application saved here')
+            verify_source()
+
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.root / 'design'), '')), \
+                patch('UI.main.export_overwrite_review.run_viewport_tool', return_value=QtWidgets.QDialog.Rejected) as review, \
+                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
+                patch('UI.model.fusion_f3d.export_f3d', side_effect=concurrent_save) as export:
+            self.assertFalse(export_fusion_archive(owner))
+            review.assert_called_once()
+            listing = review.call_args.args[1].findChild(QtWidgets.QListWidget)
+            self.assertEqual(listing.item(0).text(), str(target))
+            export.assert_not_called()
+            notice.assert_not_called()
+            self.assertEqual(target.read_bytes(), b'old design')
+            review.return_value = QtWidgets.QDialog.Accepted
+            self.assertFalse(export_fusion_archive(owner))
+            export.assert_called_once()
+            self.assertEqual(export.call_args.args[1], target)
+            self.assertIn('destination changed', notice.call_args.args[2])
+            self.assertEqual(target.read_bytes(), b'another application saved here')
+
+    def test_f3d_export_failure_warns_without_reporting_success(self):
+        owner = self.owner()
+        target = self.root / 'model.f3d'
+        for error in (ValueError, RuntimeError, OSError):
+            with self.subTest(error=error), \
+                    patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
+                    patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+                    patch('UI.model.fusion_f3d.export_f3d', side_effect=error('Export failed')), \
+                    patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
+                    patch.object(owner, 'report_status', create=True) as status:
+                self.assertFalse(export_fusion_archive(owner))
+                notice.assert_called_once_with(owner, 'Autodesk Fusion', 'Export failed', warning=True)
+                status.assert_not_called()
+
+    def test_f3z_requires_consent_and_shows_local_handoff(self):
+        owner = self.owner()
+        owner.shell_language = SimpleNamespace(locale='Russian', text=str)
+        seen = []
+
+        def choose(host, dialog):
+            self.assertIs(host, owner)
+            if isinstance(dialog, FusionArchiveDialog):
+                dialog.format.setCurrentIndex(dialog.format.findData('f3z'))
+                dialog.consent.click()
+                dialog.prepare.click()
+                return dialog.result()
+            self.assertEqual(dialog.objectName(), 'fusionArchiveInstructions')
+            seen.append(Path(dialog.findChild(QtWidgets.QLineEdit).text()))
+            text = ' '.join(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
+            self.assertIn('Архив ещё не создан', text)
+            self.assertIn('Scripts and Add-Ins', text)
+            self.assertIn('File → Export', text)
+            return QtWidgets.QDialog.Accepted
+
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
+                patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', return_value=str(self.root)), \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName') as save:
+            self.assertTrue(export_fusion_archive(owner))
+            save.assert_not_called()
+        folder, = seen
+        job = json.loads((folder / 'job.json').read_text('utf-8'))
+        self.assertEqual(job['language'], 'ru')
+        self.assertEqual(job['format'], 'f3z')
+        self.assertIs(job['cloud_consent'], True)
+        self.assertEqual(len(job['parts']), 2)
 
     def test_cancel_stale_source_missing_solid_and_busy_edit(self):
         owner = self.owner()
 
-        def switch(*args):
+        def switch(*args, **kwargs):
             owner.documents.current = object()
-            return str(self.root)
+            return str(self.root / 'model.f3d'), ''
 
         with patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
                 patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
-                patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', return_value='') as choose:
+                patch('UI.model.fusion_f3d.export_f3d') as export, \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=('', '')) as choose:
             self.assertFalse(export_fusion_archive(owner))
             notice.assert_not_called()
             choose.side_effect = switch
@@ -308,4 +395,5 @@ class FusionArchiveTest(unittest.TestCase):
             owner.action_manager.current_part = None
             self.assertFalse(export_fusion_archive(owner))
             self.assertEqual(choose.call_count, 2)
+            export.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
