@@ -41,7 +41,7 @@ def _entry(name, *, directory=False):
     return entry
 
 
-def _material(data):
+def _material(data, *, sketch_only=False):
     """Resolve the generated ProteinAssetManager to the bundled CC0 default material."""
     root = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else Path(__file__).resolve().parents[3]
     package = root / 'integrations/fusion_archive/base.protein'
@@ -49,9 +49,10 @@ def _material(data):
     if not link or b'ProteinAssetManager' not in data[:link.start()]:
         raise ValueError('Missing Fusion material manager.')
     old_ids = re.findall(_GUID, data[data.index(b'ProteinAssetManager'):link.start()])
-    if len(old_ids) != 2 or old_ids[0] == old_ids[1]:
+    expected = _MATERIAL_IDS[:1] if sketch_only else _MATERIAL_IDS
+    if len(old_ids) != len(expected) or len(set(old_ids)) != len(old_ids):
         raise ValueError('Unexpected Fusion material bindings.')
-    for old, new in zip(old_ids, _MATERIAL_IDS, strict=True):
+    for old, new in zip(old_ids, expected, strict=True):
         data = data.replace(old, new.encode('utf-16le'))
     data = data.replace('PrismMaterial-022'.encode('utf-16le'), 'PrismMaterial-018'.encode('utf-16le'))
     name = _ASSET + 'ProteinAssets.BlobParts/' + link.group().decode('utf-16le')

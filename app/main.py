@@ -27,7 +27,8 @@ def smoke_test():
         from build123d import Compound, Cylinder, Pos, Sphere
         from UI.model.fusion_f3d import export_f3d
         from UI.model.snapshot import load_snapshot
-        from UI.model.fusion_history import prepare_history
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.f3d_history_writer import export_history_f3d
 
         with TemporaryDirectory() as folder:
             target = Path(folder) / 'Сборка FluentCAD.f3d'
@@ -45,14 +46,41 @@ def smoke_test():
             if len(socket.solids()) != 15:
                 raise RuntimeError('Incomplete socket model for the Fusion export check')
             export_f3d(socket, Path(folder) / 'Socket.f3d')
-            job = prepare_history(graph, Path(folder) / 'Editable.f3d', folder)
-            if not (job / 'history.json').is_file() or not (job / (job.name + '.py')).is_file():
-                raise RuntimeError('Missing local Fusion feature replay resources')
+            plane = Feature.create('Plane', 'datum_plane', {'normal': [0, 0, 1]})
+            sketch = Feature.create('Outline', 'rectangle_sketch', {'width': 9, 'height': 4}, plane.id)
+            for h in (0, 5, -2):
+                ops = [plane, sketch]
+                if h:
+                    ops.append(Feature.create('Pad', 'extrude', {'distance': h}, sketch.id))
+                document = FeatureGraph(ops)
+                export_history_f3d(document.latest_solid, Path(folder) / f'Pad{h}.f3d', graph=document)
+
+
+def export_snapshot(source, destination):
+    """Unattended local export. Never confirm a replacement on a user's behalf."""
+    from pathlib import Path
+    from UI.model.snapshot import load_snapshot
+    from UI.model.f3d_history_writer import export_history_f3d
+
+    def unused():
+        if Path(destination).exists():
+            raise FileExistsError(destination)
+
+    unused()
+    document = load_snapshot(Path(source), include_feature_graph=True)
+    return export_history_f3d(document[0], destination, graph=document[-1], verify_source=unused)
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--smoke-test']:
         smoke_test()
+    elif sys.argv[1:2] == ['--export-history']:
+        if len(sys.argv) != 4:
+            raise SystemExit('Usage: FluentCAD --export-history input.fcad output.f3d')
+        try:
+            export_snapshot(*sys.argv[2:])
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
     elif sys.argv[1:] == [PROBE_ARGUMENT]:
         from UI.graphics_driver import probe_mesa_software_opengl
         raise SystemExit(probe_mesa_software_opengl())

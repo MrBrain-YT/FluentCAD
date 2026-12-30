@@ -19,7 +19,7 @@ from UI.model.component_placement import (
     PLACEMENT_KIND, RIGID_POSITION_SET_KIND, prepare_placement, prepare_position_set, rigid_arguments,
 )
 from UI.model.component_rigid_motion import RootRigidMotion
-from UI.model.feature_graph import Feature
+from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.fusion_archive import archive_groups, archive_plan, prepare_fusion_archive, prepare_fusion_script
 from UI.model.linked_occurrence import prepare_linked_instance
 
@@ -65,6 +65,18 @@ class FusionArchiveTest(unittest.TestCase):
         window = QtWidgets.QMainWindow()
         self.addCleanup(window.close)
         return SimpleNamespace(window=window, action_manager=manager, documents=SimpleNamespace(current=object()))
+
+    def history_owner(self, *, sketch_only=False):
+        support = Feature.create('Plane', 'datum_plane', {'normal': [0, 0, 1]})
+        sketch = Feature.create('Outline', 'rectangle_sketch', {'width': 50, 'height': 20}, support.id)
+        steps = [support, sketch]
+        if not sketch_only:
+            steps.append(Feature.create('Pad', 'extrude', {'distance': 6}, sketch.id))
+        owner = self.owner()
+        graph = FeatureGraph(steps)
+        owner.action_manager.parametric_graph = graph
+        owner.action_manager.current_part = graph.latest_solid
+        return owner
 
     def test_self_contained_script_and_real_world_space_step_in_mm(self):
         destination = self.root / 'Геометрия сборки'
@@ -243,6 +255,8 @@ class FusionArchiveTest(unittest.TestCase):
         dialog = FusionArchiveDialog(3, 2, russian=True)
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(dialog.format.currentData(), 'f3d')
+        self.assertTrue(dialog.base.isChecked())
+        self.assertFalse(dialog.history.isEnabled())
         self.assertEqual(dialog.prepare.text(), 'Экспорт')
         self.assertTrue(dialog.prepare.isEnabled())
         self.assertTrue(dialog.consent.isHidden())
@@ -251,6 +265,8 @@ class FusionArchiveTest(unittest.TestCase):
         self.assertIn('одном локальном файле .f3d', dialog.single.text())
         dialog.format.setCurrentIndex(1)
         self.assertEqual(dialog.prepare.text(), 'Подготовить')
+        self.assertTrue(dialog.history.isHidden())
+        self.assertTrue(dialog.base.isHidden())
         self.assertTrue(dialog.single.isHidden())
         self.assertFalse(dialog.script.isHidden())
         self.assertFalse(dialog.prepare.isEnabled())
@@ -266,89 +282,102 @@ class FusionArchiveTest(unittest.TestCase):
         self.assertFalse(dialog.consent.isChecked())
         self.assertFalse(dialog.prepare.isEnabled())
 
-    def test_editable_f3d_prepares_an_offline_job_without_touching_target(self):
-        from UI.model.feature_graph import FeatureGraph
-
-        graph = FeatureGraph([Feature.create('Корпус', 'primitive', {
-            'type': 'box', 'dimensions': ['w', 20, 6], 'operation': 'new_body'})], {'w': 50})
-        owner = self.owner()
-        owner.action_manager.parametric_graph = graph
-        owner.action_manager.current_part = graph.latest_solid
-        target = self.root / 'Розетка'
-        scripts = self.root / 'Scripts'
-        panels = []
+    def test_editable_f3d_exports_directly_by_default(self):
+        owner = self.history_owner()
+        owner.shell_language = SimpleNamespace(locale='Russian', text=str)
+        graph = owner.action_manager.parametric_graph
+        target = self.root / 'Розетка.f3d'
 
         def choose(host, dialog):
-            panels.append(dialog.objectName())
-            if isinstance(dialog, FusionArchiveDialog):
-                dialog.history.click()
-                self.assertTrue(dialog.single.isHidden())
-                self.assertFalse(dialog.replay.isHidden())
-                self.assertTrue(dialog.consent.isHidden())
-                self.assertEqual(dialog.prepare.text(), 'Prepare')
-                dialog.prepare.click()
-            else:
-                self.assertEqual(dialog.objectName(), 'fusionHistoryInstructions')
-                self.assertIn('offline Fusion', dialog.findChildren(QtWidgets.QLabel)[0].text())
-                dialog.accept()
+            self.assertIsInstance(dialog, FusionArchiveDialog)
+            self.assertEqual(dialog.history.text(), 'Редактируемая история')
+            self.assertTrue(dialog.history.isChecked())
+            self.assertEqual(dialog.base.text(), 'Базовое тело')
+            self.assertTrue(dialog.base.isEnabled())
+            self.assertTrue(dialog.single.isHidden())
+            self.assertFalse(dialog.history_info.isHidden())
+            self.assertTrue(dialog.script.isHidden())
+            self.assertTrue(dialog.consent.isHidden())
+            self.assertEqual(dialog.prepare.text(), 'Экспорт')
+            dialog.prepare.click()
             return dialog.result()
 
-        with patch('UI.main.fusion_archive_dialog._history_folder', return_value=scripts), \
-                patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
-                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
-                patch('UI.model.fusion_f3d.export_f3d') as static:
+        from UI.model.f3d_history_writer import export_history_f3d
+        from UI.model.f3d_timeline import verify_timeline
+
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose) as review, \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target.with_suffix('')), '')), \
+                patch('UI.model.f3d_history_writer.export_history_f3d', wraps=export_history_f3d) as export:
             self.assertTrue(export_fusion_archive(owner))
-            self.assertEqual(panels, ['fusionArchiveDialog', 'fusionHistoryInstructions'])
-            notice.assert_not_called()
-            static.assert_not_called()
-            folder, = scripts.iterdir()
-            plan = json.loads((folder / 'history.json').read_text('utf-8'))
-            self.assertEqual(plan['steps'][0]['dims'][0], [50., 'w'])
-            self.assertEqual(plan['target'], str(target.with_suffix('.f3d')))
-            self.assertFalse(Path(plan['target']).exists())
-            manifest = json.loads((folder / f'{folder.name}.manifest').read_text('utf-8'))
-            self.assertEqual(manifest['type'], 'script')
-            self.assertFalse(manifest['runOnStartup'])
-            compile((folder / f'{folder.name}.py').read_text('utf-8'), 'history', 'exec')
-            target.with_suffix('.f3d').write_bytes(b'original')
+        self.assertEqual(verify_timeline(target, ['datum_plane', 'planar_sketch', 'extrude']),
+                         ['Plane', 'Outline', 'Pad'])
+        review.assert_called_once()
+        export.assert_called_once()
+        self.assertIs(export.call_args.args[0], graph.latest_solid)
+        self.assertEqual(export.call_args.args[1], target)
+        self.assertIs(export.call_args.kwargs['graph'], graph)
+        self.assertTrue(export.call_args.kwargs['russian'])
+        self.assertEqual(list(self.root.iterdir()), [target])
+        self.assertIn(target.name, owner.window.statusBar().currentMessage())
+
+    def test_empty_graph_leaves_only_base_body_enabled_for_f3d(self):
+        owner = self.owner()
+        owner.action_manager.parametric_graph = FeatureGraph()
+
+        def cancel(host, dialog):
+            self.assertFalse(dialog.history.isEnabled())
+            self.assertTrue(dialog.base.isChecked())
+            self.assertTrue(dialog.base.isEnabled())
+            return QtWidgets.QDialog.Rejected
+
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=cancel) as review:
             self.assertFalse(export_fusion_archive(owner))
-            self.assertEqual(target.with_suffix('.f3d').read_bytes(), b'original')
-            self.assertEqual(list(scripts.iterdir()), [folder])
-            self.assertIn('new F3D', notice.call_args.args[2])
+        review.assert_called_once()
 
-    def test_sketch_without_a_body_prepares_only_local_f3d_history(self):
-        from UI.model.feature_graph import FeatureGraph
-
-        support = Feature.create('Sketch plane', 'datum_plane', {'normal': [0, 0, 1], 'x_dir': [-1, 0, 0]})
-        sketch = Feature.create('Curve', 'planar_sketch', {
-            'constraints': [], 'entities': [{'type': 'spline', 'points': [[1, 2], [4, 7], [5, 6], [8, 1]]}],
-        }, support.id)
-        owner = self.owner()
-        owner.action_manager.parametric_graph = FeatureGraph([support, sketch])
-        owner.action_manager.current_part = None
+    def test_sketch_without_a_body_exports_only_local_f3d_history(self):
+        owner = self.history_owner(sketch_only=True)
+        target = self.root / 'Sketch.f3d'
 
         def choose(host, dialog):
-            if isinstance(dialog, FusionArchiveDialog):
-                self.assertEqual(dialog.format.count(), 1)
-                self.assertEqual(dialog.format.currentData(), 'f3d')
-                self.assertTrue(dialog.history.isChecked())
-                self.assertFalse(dialog.history.isEnabled())
-            dialog.accept()
+            self.assertEqual(dialog.format.count(), 1)
+            self.assertEqual(dialog.format.currentData(), 'f3d')
+            self.assertTrue(dialog.history.isChecked())
+            self.assertFalse(dialog.base.isEnabled())
+            self.assertEqual(dialog.prepare.text(), 'Export')
+            dialog.prepare.click()
             return dialog.result()
 
-        with patch('UI.main.fusion_archive_dialog._history_folder', return_value=self.root), \
-                patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.root / 'part.f3d'), '')), \
-                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice:
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose) as review, \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+                patch('UI.model.f3d_history_writer.export_history_f3d', return_value=target) as export:
             self.assertTrue(export_fusion_archive(owner))
-            notice.assert_not_called()
-        plan, = self.root.glob('*/history.json')
-        steps = json.loads(plan.read_text('utf-8'))['steps']
-        self.assertEqual(len(steps), 2)
-        self.assertEqual(steps[1]['curves'][0]['type'], 'spline')
+        review.assert_called_once()
+        export.assert_called_once()
+        self.assertEqual(export.call_args.args, (None, target))
+        self.assertIs(export.call_args.kwargs['graph'], owner.action_manager.parametric_graph)
+        self.assertFalse(export.call_args.kwargs['russian'])
+        self.assertIn(target.name, owner.window.statusBar().currentMessage())
 
-    def test_f3d_exports_to_one_local_file_without_script_or_instructions(self):
+    def test_editing_a_sketch_before_history_publication_cancels_export(self):
+        owner = self.history_owner(sketch_only=True)
+        target = self.root / 'Sketch.f3d'
+
+        def edit_sketch(part, path, *, graph, verify_source, **kwargs):
+            graph.edit(graph.features[-1].id, parameters={'width': 70, 'height': 20})
+            verify_source()
+            self.fail('Changed sketch accepted')
+
+        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
+                patch('UI.model.f3d_history_writer.export_history_f3d', side_effect=edit_sketch) as export:
+            self.assertFalse(export_fusion_archive(owner))
+        export.assert_called_once()
+        self.assertIn('model changed', notice.call_args.args[2])
+        self.assertFalse(owner.window.statusBar().currentMessage())
+        self.assertFalse(target.exists())
+
+    def test_f3d_explicit_base_body_exports_to_one_local_file_without_script_or_instructions(self):
         owner = self.owner()
         owner.shell_language = SimpleNamespace(locale='Russian', text=str)
         graph = rotated_copy()
@@ -359,6 +388,12 @@ class FusionArchiveTest(unittest.TestCase):
         def choose(host, dialog):
             self.assertIs(host, owner)
             self.assertIsInstance(dialog, FusionArchiveDialog)
+            self.assertTrue(dialog.history.isChecked())
+            dialog.base.click()
+            self.assertFalse(dialog.history.isChecked())
+            self.assertFalse(dialog.single.isHidden())
+            self.assertTrue(dialog.history_info.isHidden())
+            self.assertEqual(dialog.prepare.text(), 'Экспорт')
             dialog.prepare.click()
             return dialog.result()
 
@@ -384,7 +419,12 @@ class FusionArchiveTest(unittest.TestCase):
             self.assertIn(target.name, owner.window.statusBar().currentMessage())
 
     def test_f3d_reviews_final_filename_and_rechecks_it_before_replacing(self):
-        owner = self.owner()
+        with self.subTest(mode='base'):
+            self.check_overwrite(self.owner(), 'UI.model.fusion_f3d.export_f3d')
+        with self.subTest(mode='history'):
+            self.check_overwrite(self.history_owner(), 'UI.model.f3d_history_writer.export_history_f3d')
+
+    def check_overwrite(self, owner, writer):
         target = self.root / 'design.f3d'
         target.write_bytes(b'old design')
 
@@ -396,7 +436,7 @@ class FusionArchiveTest(unittest.TestCase):
                 patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.root / 'design'), '')), \
                 patch('UI.main.export_overwrite_review.run_viewport_tool', return_value=QtWidgets.QDialog.Rejected) as review, \
                 patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
-                patch('UI.model.fusion_f3d.export_f3d', side_effect=concurrent_save) as export:
+                patch(writer, side_effect=concurrent_save) as export:
             self.assertFalse(export_fusion_archive(owner))
             review.assert_called_once()
             listing = review.call_args.args[1].findChild(QtWidgets.QListWidget)
@@ -412,18 +452,24 @@ class FusionArchiveTest(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'another application saved here')
 
     def test_f3d_export_failure_warns_without_reporting_success(self):
-        owner = self.owner()
+        with self.subTest(mode='base'):
+            self.check_failure(self.owner(), 'UI.model.fusion_f3d.export_f3d')
+        with self.subTest(mode='history'):
+            self.check_failure(self.history_owner(), 'UI.model.f3d_history_writer.export_history_f3d')
+
+    def check_failure(self, owner, writer):
         target = self.root / 'model.f3d'
         for error in (ValueError, RuntimeError, OSError):
             with self.subTest(error=error), \
                     patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
                     patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
-                    patch('UI.model.fusion_f3d.export_f3d', side_effect=error('Export failed')), \
+                    patch(writer, side_effect=error('Export failed')), \
                     patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
                     patch.object(owner, 'report_status', create=True) as status:
                 self.assertFalse(export_fusion_archive(owner))
                 notice.assert_called_once_with(owner, 'Autodesk Fusion', 'Export failed', warning=True)
                 status.assert_not_called()
+                self.assertFalse(target.exists())
 
     def test_f3z_requires_consent_and_shows_local_handoff(self):
         owner = self.owner()
