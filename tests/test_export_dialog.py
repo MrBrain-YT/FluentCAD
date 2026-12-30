@@ -145,6 +145,26 @@ class ExportDialogTests(unittest.TestCase):
         self.assertTrue(dialog.export.isEnabled())
         self.assertFalse(list(self.root.iterdir()))
 
+    def test_history_preflight_identifies_unsupported_features_before_export(self):
+        sphere = Feature.create('Заготовка', 'primitive', {'type': 'sphere', 'dimensions': [7]})
+        graph = FeatureGraph([sphere])
+        self.owner.action_manager.parametric_graph = graph
+        self.owner.action_manager.current_part = graph.latest_solid
+        self.owner.shell_language.locale = 'Russian'
+        dialog = self.open()
+        panel = dialog.page.widget
+        self.assertIn('1. Заготовка — сфера', panel.history_info.text())
+        self.assertTrue(panel.history.isChecked())
+        self.assertFalse(dialog.export.isEnabled())
+        panel.base.click()
+        self.assertTrue(dialog.export.isEnabled())
+        self.assertTrue(panel.history_info.isHidden())
+        panel.history.click()
+        self.assertFalse(dialog.export.isEnabled())
+        dialog.format.setCurrentIndex(dialog.format.findData('step'))
+        self.assertTrue(dialog.export.isEnabled())
+        self.assertFalse(list(self.root.iterdir()))
+
     def test_document_switch_cannot_retarget_a_second_page(self):
         dialog = self.open()
         self.owner.documents.current = object()

@@ -67,10 +67,10 @@ def _names(steps):
     return result
 
 
-def _check_operations(graph, russian):
-    """Report all known gaps in one pass so a later step isn't hidden by the first."""
+def history_issues(graph, russian=False):
+    """Return known incompatibilities for the dialog and for unattended export."""
     if graph is None:
-        return
+        return ''
     issues = []
     standalone = graph.latest_solid is None
     for index, feature in enumerate(graph.features, 1):
@@ -78,8 +78,12 @@ def _check_operations(graph, russian):
         reason = None
         if feature.suppressed:
             reason = 'подавленная операция' if russian else 'suppressed feature'
-        elif feature.kind == 'datum_plane' and 'face' in args:
-            reason = 'опора на грань' if russian else 'face support'
+        elif feature.kind == 'datum_plane':
+            if 'face' in args:
+                reason = 'опора на грань' if russian else 'face support'
+            elif (plane := graph.results.get(feature.id)) is not None:
+                if sum(abs(v) > 1e-9 for v in plane.z_dir) != 1:
+                    reason = 'наклонная плоскость' if russian else 'inclined plane'
         elif feature.kind == 'planar_sketch' and not standalone:
             types = {c['type'] for c in args.get('entities', ())}
             curves = []
@@ -95,15 +99,18 @@ def _check_operations(graph, russian):
                 reason = ({'cut': 'вырез', 'join': 'объединение', 'intersect': 'пересечение'}.get(operation, operation)
                           if russian else operation)
             elif feature.kind == 'primitive' and args.get('type') not in ('box', 'cylinder'):
-                reason = args.get('type', 'primitive')
+                kind = args.get('type', 'primitive')
+                reason = ({'sphere': 'сфера', 'cone': 'конус', 'torus': 'тор'}.get(kind, kind)
+                          if russian else kind)
         elif feature.kind not in ('datum_plane', 'rectangle_sketch', 'planar_sketch'):
             reason = 'скругление' if russian and feature.kind == 'fillet' else feature.kind
         if reason:
             issues.append(f'{index}. {feature.name} — {reason}')
     if issues:
-        title = ('Не удалось сохранить редактируемую историю F3D. Пока не поддерживаются' if russian else
-                 'Cannot preserve editable F3D history. Unsupported operations')
-        raise ValueError('\n'.join([title, *issues]))
+        title = ('Эти шаги пока нельзя записать в редактируемую историю F3D.' if russian else
+                 'These steps cannot yet be saved in editable F3D history.')
+        return '\n'.join([title, *issues])
+    return ''
 
 
 def export_history_f3d(part, file_path, *, graph, russian=False, verify_source=None):
@@ -113,7 +120,8 @@ def export_history_f3d(part, file_path, *, graph, russian=False, verify_source=N
     target = Path(file_path).absolute()
     if target.suffix.lower() != '.f3d' or target.is_symlink() or (target.exists() and not target.is_file()):
         raise ValueError('Выберите файл .f3d.' if russian else 'Choose an .f3d file.')
-    _check_operations(graph, russian)
+    if issues := history_issues(graph, russian):
+        raise ValueError(issues)
     plan = history_plan(graph)
     source = graph.latest_solid
     solids = tuple(source.solids()) if source is not None else ()

@@ -4,6 +4,7 @@ from threading import Event
 
 from PySide6 import QtCore, QtGui, QtWidgets as W
 
+from UI.main.export_dialog import select_destination
 from UI.main.fusion_sync_dialog import ConflictDialog
 from UI.main.fusion_team_strings import translator
 from UI.model import fusion_oauth, fusion_sync
@@ -323,22 +324,20 @@ class FusionTeamDialog(W.QDialog):
 
         def choose(result):
             version, formats = result
-            if not formats:
+            offered = {f'archive_{fmt}': ('Autodesk Fusion archive', '.' + fmt)
+                       for fmt in formats if fmt in ('f3d', 'f3z')}
+            if not offered:
                 self.message.setText(tr('This design has no available Fusion archive format.'))
                 return
-            fmt = formats[0]
-            if len(formats) > 1:
-                fmt, ok = W.QInputDialog.getItem(self, 'Fusion Team', tr('Archive format'), formats, 0, False)
-                if not ok:
-                    return
             name = Path(entry.name).name.replace(':', '_')
             if name.lower().endswith(('.f3d', '.f3z')):
                 name = name[:-4]
-            path, _ = W.QFileDialog.getSaveFileName(self, tr('Export F3D / F3Z…'),
-                                                    name + '.' + fmt, f'Fusion (*.{fmt})')
-            if not path:
+            destination = select_destination(self.panel.owner, name, offered, parent=self)
+            if destination is None:
                 return
-            if Path(path).suffix.lower() != '.' + fmt or Path(path).exists():
+            path = str(destination)
+            fmt = destination.suffix[1:].lower()
+            if f'archive_{fmt}' not in offered or destination.exists() or destination.is_symlink():
                 self.message.setText(tr('Choose a new path. Download never replaces an existing file.'))
                 return
             cancel = self.cancel = Event()

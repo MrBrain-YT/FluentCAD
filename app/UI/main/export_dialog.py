@@ -270,11 +270,13 @@ class ExportDialog(W.QDialog):
         try:
             if any(a is not b for a, b in zip(self.source, self._source(), strict=True)):
                 raise ValueError('The source changed. Reopen Export.')
-            if key == 'reviewed':
+            if 'formats' in self.context:
+                # The source has already been selected in an analysis panel or
+                # Fusion Team. Only offer the formats that source can provide.
                 self.page = ExportPage(W.QWidget(), lambda _: True, suggested_name=self.context['stem'])
                 W.QVBoxLayout(self.page.widget)
                 self.options.hide()
-                self.format.setEnabled(False)
+                self.format.setEnabled(self.format.count() > 1)
             else:
                 self.page = _make_page(self.owner, key, self.context)
         except (ValueError, RuntimeError, OSError) as exc:
@@ -406,7 +408,12 @@ def reviewed_destination(owner, title, filename, *, parent=None):
     """Use the same destination fields for a report prepared in an analysis tool."""
     path = Path(filename)
     formats = {'reviewed': (title, path.suffix)}
-    dialog = ExportDialog(owner, 'reviewed', parent=parent, formats=formats, stem=path.stem)
+    return select_destination(owner, path.stem, formats, parent=parent)
+
+
+def select_destination(owner, stem, formats, *, parent=None):
+    """Choose one of the source's file types, without preparing a local export."""
+    dialog = ExportDialog(owner, next(iter(formats)), parent=parent, formats=formats, stem=stem)
     try:
         if dialog.exec() == W.QDialog.Accepted:
             return dialog.destination

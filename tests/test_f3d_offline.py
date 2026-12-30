@@ -81,7 +81,24 @@ class OfflineArchiveTest(unittest.TestCase):
         self.assertEqual(len(result['sketches']), 2)
         for profile in result['sketches']:
             self.assertEqual(profile['plane']['resolved']['origin']['z'], 8)
-        self.assertTrue(any(p['name'] == 'Wall' for p in result['parameters']))
+        wall, = [p for p in result['parameters'] if p['name'] == 'Wall']
+        depth, = [p for p in result['parameters'] if p['name'] == 'FcValue1']
+        formula = depth['definition']['value']['value']
+        self.assertEqual(formula['refs'][0]['target']['value'], wall['id'])
+        self.assertEqual(formula['text'], '$0 + 1[mm]')
+
+    def test_numeric_value_cannot_replace_a_driving_expression(self):
+        from copy import deepcopy
+        from UI.model.f3d_compile import _verify_design
+        support = plane()
+        profile = sketch(support, [circle([2, 1], 3)])
+        graph = FeatureGraph([support, profile, pad(profile, 'Width + 2')], {'Width': 7})
+        original = self.export(graph)
+        changed = deepcopy(original)
+        depth, = [p for p in changed['parameters'] if p['name'] == 'FcValue1']
+        depth['definition']['value']['value'].update(refs=[], text='9[mm]')
+        with self.assertRaisesRegex(ValueError, 'expression dependencies'):
+            _verify_design(original, changed)
 
     def test_centered_cylinder_compiles_to_editable_profile_and_extrusion(self):
         feature = Feature.create('Бобышка', 'primitive', dict(type='cylinder', dimensions=[3, 10]))

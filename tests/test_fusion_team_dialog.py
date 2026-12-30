@@ -31,12 +31,40 @@ class TeamDialogTest(TestCase):
         self.connect()
         self.dialog.files.setCurrentRow(0)
         self.assertTrue(self.dialog.archive.isVisible())
-        with patch.object(W.QFileDialog, 'getSaveFileName', return_value=(str(target), '')):
+        def choose(dialog):
+            self.assertEqual(dialog.objectName(), 'exportDialog')
+            self.assertEqual(dialog.format.count(), 1)
+            self.assertEqual(dialog.name.text(), 'Assembly')
+            self.assertEqual(dialog.destination.suffix, '.f3z')
+            dialog.folder.setText(str(target.parent))
+            dialog.name.setText(target.stem)
+            return W.QDialog.Accepted
+
+        with patch.object(W.QDialog, 'exec', choose):
             self.dialog.archive.click()
             self.wait()
         self.assertEqual(target.read_bytes(), buffer.getvalue())
         self.assertEqual(self.team.archive.call_args.args[:3], ('p', 'v2', 'f3z'))
         self.team.publish.assert_not_called()
+
+    def test_design_export_switches_available_formats_and_cancel_stops_download(self):
+        self.team.contents.return_value = (Entry('design', 'Plate.f3d', 'designs'),)
+        self.team.archive_formats.return_value = ('v2', ('f3d', 'f3z'))
+        self.connect()
+        self.dialog.files.setCurrentRow(0)
+        paths = []
+
+        def choose(dialog):
+            paths.append(dialog.destination.name)
+            dialog.format.setCurrentIndex(1)
+            paths.append(dialog.destination.name)
+            return W.QDialog.Rejected
+
+        with patch.object(W.QDialog, 'exec', choose):
+            self.dialog.archive.click()
+            self.wait()
+        self.assertEqual(paths, ['Plate.f3d', 'Plate.f3z'])
+        self.team.archive.assert_not_called()
 
     @classmethod
     def setUpClass(cls):

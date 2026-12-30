@@ -75,6 +75,18 @@ def _parameters(design):
     return {p['id']: (p['name'], p['value']['value']) for p in design['parameters']}
 
 
+def _dependencies(design, parameters):
+    """Resolve document-local parameter IDs, including generated depth aliases."""
+    links = {}
+    for parameter in design['parameters']:
+        definition = parameter['definition']
+        if definition['kind'] != 'expression' or definition['value']['kind'] != 'neutral':
+            continue
+        expr = definition['value']['value']
+        links[parameter['name']] = tuple(parameters[ref['target']['value']][0] for ref in expr['refs'])
+    return links
+
+
 def _depth(operation, parameters):
     amount = operation['span']['end']['value']
     value = amount['value'] if amount['kind'] == 'literal' else parameters[amount['value']][1]
@@ -88,6 +100,10 @@ def _depth(operation, parameters):
 def _verify_design(source, result):
     original, restored = _parameters(source), _parameters(result)
     by_name = dict(restored.values())
+    links = _dependencies(result, restored)
+    for name, dependencies in _dependencies(source, original).items():
+        if dependencies and links.get(name) != dependencies:
+            raise ValueError(f'F3D changed the expression dependencies of {name}.')
     for name, value in original.values():
         if name not in by_name or not isclose(value, by_name[name], abs_tol=1e-8):
             raise ValueError(f'F3D changed the parameter {name}.')
@@ -100,6 +116,15 @@ def _verify_design(source, result):
             if _sketch_contents(source, a['value']) != _sketch_contents(result, b['value']):
                 raise ValueError(f'F3D changed the curves or constraints of {before["name"]}.')
         elif a['kind'] == 'extrude':
+            source_depth = a['value']['span']['end']['value']
+            if source_depth['kind'] != 'literal':
+                driver = original[source_depth['value']][0]
+                result_depth = b['value']['span']['end']['value']
+                bound = restored.get(result_depth['value'], (None,))[0]
+                # When a parameter is used more than once, Fusion creates a
+                # separate distance parameter referencing the original one.
+                if bound != driver and links.get(bound) != (driver,):
+                    raise ValueError(f'F3D detached {before["name"]} from {driver}.')
             if (a['value']['output']['boolean']['kind'] != b['value']['output']['boolean']['kind']
                     or not isclose(_depth(a['value'], original), _depth(b['value'], restored), abs_tol=1e-8)):
                 raise ValueError(f'F3D changed the extent of {before["name"]}.')

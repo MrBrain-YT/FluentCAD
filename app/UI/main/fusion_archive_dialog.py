@@ -19,7 +19,7 @@ class FusionArchiveDialog(QtWidgets.QDialog):
     operation_panel_preferred_width = 400
 
     def __init__(self, body_count, part_count, parent=None, *, occurrence_count=None, russian=False,
-                 has_history=False):
+                 has_history=False, history_error=''):
         super().__init__(parent)
         self.setObjectName('fusionArchiveDialog')
         self.setWindowTitle('Архив Autodesk Fusion' if russian else 'Autodesk Fusion Archive')
@@ -38,11 +38,13 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.base.setEnabled(bool(body_count))
         self.history.setChecked(has_history)
         self.base.setChecked(False)
-        self.history_info = _label(
+        self.history_error = history_error
+        self.history_info = _label(history_error or (
             'FluentCAD сохранит поддерживаемые эскизы и операции в локальном файле .f3d. '
             'Устанавливать Fusion не требуется.' if russian else
             'FluentCAD saves supported sketches and features in a local .f3d file. '
-            'Fusion does not need to be installed.')
+            'Fusion does not need to be installed.'))
+        self.history_info.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         layout.addWidget(self.history_info)
         self.single = _label(
             f'Все твёрдые тела, включая скрытые ({body_count}), сохранятся в одном локальном файле .f3d. '
@@ -108,7 +110,7 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.prepare.setText(self.prepare_text if distributed else self.export_text)
         self.unavailable.setVisible(not distributed and not self.history.isEnabled() and not self.base.isChecked())
         self.prepare.setEnabled(self.consent.isChecked() if distributed else
-                                self.history.isChecked() or self.base.isChecked())
+                                (self.history.isChecked() and not self.history_error) or self.base.isChecked())
 
     def accept(self):
         if self.prepare.isEnabled():
@@ -188,6 +190,8 @@ def export_fusion_archive(owner):
 
 
 def archive_page(owner, key):
+    from UI.model.f3d_history_writer import history_issues
+
     manager = owner.action_manager
     part = manager.current_part
     graph = getattr(manager, 'parametric_graph', None)
@@ -227,6 +231,7 @@ def archive_page(owner, key):
 
     dialog = FusionArchiveDialog(plan.body_count, len(plan.parts), owner.window, russian=russian,
                                  has_history=bool(features),
+                                 history_error=history_issues(graph, russian) if single and features else '',
                                  occurrence_count=sum(node.part is not None for node in plan.occurrences))
 
     dialog.format.setCurrentIndex(dialog.format.findData(key))
