@@ -54,6 +54,11 @@ def smoke_test():
                     ops.append(Feature.create('Pad', 'extrude', {'distance': h}, sketch.id))
                 document = FeatureGraph(ops)
                 export_history_f3d(document.latest_solid, Path(folder) / f'Pad{h}.f3d', graph=document)
+            stock = Feature.create('Stock', 'primitive', dict(type='box', dimensions=[12, 10, 5]))
+            hole = Feature.create('Hole', 'primitive',
+                                  dict(type='cylinder', dimensions=[2, 8], operation='cut'), stock.id)
+            document = FeatureGraph([stock, hole])
+            export_history_f3d(document.latest_solid, Path(folder) / 'Cut.f3d', graph=document)
 
 
 def export_snapshot(source, destination):

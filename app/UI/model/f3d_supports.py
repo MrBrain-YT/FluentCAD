@@ -83,6 +83,31 @@ def prepare_supports(design, steps, names, elevations):
     return {i: (label, [offsets[child] for child in children]) for i, (label, children) in supports.items()}
 
 
+def _remove_identities(doc, obj, removed):
+    """Prune the construction sketch from both persistent-ID maps."""
+    data = doc.get(obj)
+    reader = _Reader(data, 6)
+    forward, inverse = {}, {}
+    for _ in range(reader.uint()):
+        key = reader.uint(8)
+        tags = [reader.uint(8) for _ in range(reader.uint())]
+        if key not in removed:
+            forward[key] = tags
+    for _ in range(reader.uint()):
+        tag, key = reader.uint(8), reader.uint(8)
+        if key not in removed:
+            inverse[tag] = key
+    if {t: k for k, tags in forward.items() for t in tags} != inverse:
+        raise ValueError('Inconsistent Fusion persistent names.')
+    out = bytearray(data[:6] + pack('<I', len(forward)))
+    for key, tags in forward.items():
+        out.extend(pack(f'<QI{len(tags)}Q', key, len(tags), *tags))
+    out.extend(pack('<I', len(inverse)))
+    for tag, key in inverse.items():
+        out.extend(pack('<QQ', tag, key))
+    doc.set(obj, bytes(out) + data[reader.pos:])
+
+
 def _remove_list(doc, obj, pos, removed, secondary=False):
     data = doc.get(obj, secondary)
     r = _Reader(data, pos)
@@ -183,6 +208,8 @@ def _bind(doc, plane, support, sketches, label):
     for (obj, extra), (guid, data) in list(doc.rows.items()):
         if obj in removed:
             del doc.rows[obj, extra]
+        elif guid == '5D89B935-3F04-4CAB-81F5-E7B309E7E13F':
+            _remove_identities(doc, obj, removed)
         elif guid == _SKETCHES:
             _remove_list(doc, obj, 34, removed)
         elif guid == _TAGS:

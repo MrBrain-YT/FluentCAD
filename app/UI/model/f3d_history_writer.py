@@ -67,41 +67,47 @@ def _names(steps):
     return result
 
 
+def _series(graph):
+    if graph.latest_solid is None:
+        return False
+    for f in graph.features:
+        p = f.parameters
+        if (f.kind == 'fillet' or (f.kind == 'datum_plane' and 'face' in p)
+                or (f.kind in ('primitive', 'extrude') and p.get('operation', 'new_body') != 'new_body')
+                or (f.kind == 'planar_sketch' and any(e['type'] in ('spline', 'ellipse')
+                                                      for e in p.get('entities', ())))):
+            return True
+    return False
+
+
 def history_issues(graph, russian=False):
     """Return known incompatibilities for the dialog and for unattended export."""
     if graph is None:
         return ''
     issues = []
-    standalone = graph.latest_solid is None
+    series = _series(graph)
     for index, feature in enumerate(graph.features, 1):
         args = feature.parameters
         reason = None
         if feature.suppressed:
             reason = 'подавленная операция' if russian else 'suppressed feature'
         elif feature.kind == 'datum_plane':
-            if 'face' in args:
+            if 'face' in args and not series:
                 reason = 'опора на грань' if russian else 'face support'
             elif (plane := graph.results.get(feature.id)) is not None:
                 if sum(abs(v) > 1e-9 for v in plane.z_dir) != 1:
                     reason = 'наклонная плоскость' if russian else 'inclined plane'
-        elif feature.kind == 'planar_sketch' and not standalone:
-            types = {c['type'] for c in args.get('entities', ())}
-            curves = []
-            if 'spline' in types:
-                curves.append('сплайн' if russian else 'spline')
-            if 'ellipse' in types:
-                curves.append('эллипс' if russian else 'ellipse')
-            if curves:
-                reason = ', '.join(curves)
         elif feature.kind in ('primitive', 'extrude'):
             operation = args.get('operation', 'new_body')
-            if operation != 'new_body':
+            if operation != 'new_body' and (not series or operation not in ('join', 'cut', 'intersect')):
                 reason = ({'cut': 'вырез', 'join': 'объединение', 'intersect': 'пересечение'}.get(operation, operation)
                           if russian else operation)
             elif feature.kind == 'primitive' and args.get('type') not in ('box', 'cylinder'):
                 kind = args.get('type', 'primitive')
                 reason = ({'sphere': 'сфера', 'cone': 'конус', 'torus': 'тор'}.get(kind, kind)
                           if russian else kind)
+        elif feature.kind == 'fillet' and series:
+            continue
         elif feature.kind not in ('datum_plane', 'rectangle_sketch', 'planar_sketch'):
             reason = 'скругление' if russian and feature.kind == 'fillet' else feature.kind
         if reason:
@@ -122,11 +128,15 @@ def export_history_f3d(part, file_path, *, graph, russian=False, verify_source=N
         raise ValueError('Выберите файл .f3d.' if russian else 'Choose an .f3d file.')
     if issues := history_issues(graph, russian):
         raise ValueError(issues)
-    plan = history_plan(graph)
+    plan = history_plan(graph, multiple_bodies=True)
     source = graph.latest_solid
     solids = tuple(source.solids()) if source is not None else ()
     if part is not source:
         _check_bodies(solids, tuple(part.solids()) if part is not None else (), russian)
+    series = _series(graph)
+    if series:
+        from UI.model.f3d_series import expand_primitives
+        graph, plan = expand_primitives(graph, plan)
     names = _names(plan['steps'])
     kinds = [s['kind'] for s in plan['steps']]
     with TemporaryDirectory(prefix='.fluentcad-history-', dir=target.parent) as temp:
@@ -139,6 +149,9 @@ def export_history_f3d(part, file_path, *, graph, russian=False, verify_source=N
                     raise ValueError('An independent sketch needs a principal or parallel plane with numeric dimensions.')
                 constraints = graph.feature_step(profile['id']).parameters.get('constraints', ())
                 _write_sketch(frame, profile, names, constraints, staged)
+            elif series:
+                from UI.model.f3d_series import compile_series
+                kinds, names = compile_series(graph, plan, names, solids, staged, russian)
             else:
                 from UI.model.f3d_compile import compile_history
                 kinds, names = compile_history(graph, plan, names, solids, staged, russian)

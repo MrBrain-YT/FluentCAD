@@ -102,7 +102,7 @@ def _rectangle(spec):
     return {'points': corners, 'entities': [{'type': 'line', 'points': list('ABCDA')}]}
 
 
-def history_plan(graph):
+def history_plan(graph, *, multiple_bodies=False):
     if graph is None or graph.blocked:
         raise ValueError('The design needs a complete, rebuilt feature history.')
     variables = graph.values_for()
@@ -145,7 +145,8 @@ def history_plan(graph):
                 raise unsupported
             step['expected'] = [_signature(s) for s in solids]
             if kind == 'fillet':
-                if feature.input_id != previous or len(solids) != 1 or set(p) - {'radius', 'edges', 'reviewed_edges'}:
+                if (feature.input_id != previous or (not multiple_bodies and len(solids) != 1)
+                        or set(p) - {'radius', 'edges', 'reviewed_edges'}):
                     raise unsupported
                 step.update(radius=length(p['radius']), edges=_fillet_edges(graph, feature))
             else:
