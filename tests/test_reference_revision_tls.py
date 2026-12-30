@@ -28,12 +28,14 @@ class HTTPSOriginTest(TestCase):
         self.assertEqual(_https_origin('https://[::1]:444'), ('::1', 444))
 
 
-def local_tls_fixture(root):
+def local_tls_fixture(root, *, include_loopback_ip=False):
     cert, key = root / 'fixture.pem', root / 'fixture.key'
+    # Keep the default DNS-only certificate for the wrong-host tests.
+    names = 'DNS:localhost,IP:127.0.0.1' if include_loopback_ip else 'DNS:localhost'
     subprocess.run(
         ['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
          '-keyout', str(key), '-out', str(cert), '-days', '1',
-         '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+         '-subj', '/CN=localhost', '-addext', f'subjectAltName={names}',
          '-addext', 'extendedKeyUsage=serverAuth'],
         check=True, capture_output=True, timeout=20)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

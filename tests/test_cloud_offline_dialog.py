@@ -1,12 +1,12 @@
 """Russian Projects checkout status and approval before local staging."""
 from pathlib import Path
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest import TestCase
 from uuid import uuid4
 
-from PySide6 import QtTest, QtWidgets
+from PySide6 import QtWidgets
 
 from UI.main.cloud_offline_dialog import CloudOfflineDialog
 from UI.main.project_data_panel import ProjectDataPanel
@@ -40,7 +40,10 @@ class CloudOfflineDialogTest(TestCase):
     def await_qt(self, condition):
         until = monotonic() + 8
         while not condition() and monotonic() < until:
-            QtTest.QTest.qWait(15)
+            # PySide's qWait can hold the GIL while the worker and the
+            # loopback server both need it between I/O calls.
+            sleep(.01)
+            self.app.processEvents()
         self.assertTrue(condition())
 
     def test_project_menu_registers_only_bound_offline_files(self):

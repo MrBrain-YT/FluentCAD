@@ -1,8 +1,87 @@
-"""Common class picker and transparent limits for cosmetic Unified Hole."""
-from PySide6 import QtCore
+"""Class and reference controls shared by Thread, Hole and Timeline."""
+from PySide6 import QtCore, QtWidgets
 
 from UI.model.thread_library import thread_definition
+from UI.model.thread_classes import CLASS_PROFILE, CLASS_PROFILE_V1, class_options, class_profile
 from UI.model.unified_internal_classes import available_unified_internal_classes, unified_internal_class
+
+
+class ThreadProfileSelector(QtWidgets.QComboBox):
+    """Keep edits and explicit choices stable across model/annotation changes."""
+    def __init__(self, form, changed, saved=None):
+        super().__init__()
+        self.setObjectName('threadClassProfile')
+        self.addItem('ISO 965 / ASME B1.1', CLASS_PROFILE_V1)
+        self.addItem('FluentCAD ≤ B71', None)
+        self.fixed = bool(saved and saved.get('tolerance'))
+        if self.fixed:
+            self.setCurrentIndex(0 if saved.get(CLASS_PROFILE) == CLASS_PROFILE_V1 else 1)
+        self.currentIndexChanged.connect(self._select)
+        self.activated.connect(self._select)
+        self.currentIndexChanged.connect(changed)
+        form.addRow('Profile', self)
+
+    def _select(self):
+        self.fixed = True
+
+    def refresh(self, standard, modeled, tolerance=None):
+        if not self.fixed:
+            # Retain the historical reference default for cosmetic UN
+            # calls. A modeled thread starts with the current dimensions.
+            with QtCore.QSignalBlocker(self):
+                self.setCurrentIndex(1 if standard == 'unified_inch' and not modeled else 0)
+            # Hiding a modeled groove after choosing its class must not
+            # silently substitute NBS limits on the same stock.
+            if standard == 'unified_inch' and modeled and tolerance is not None:
+                self.fixed = True
+        return self.currentData()
+
+
+def describe_class_profile(standard, designation, tag, internal, translate=str, stock=None):
+    if tag is None:
+        return translate('Basic profile; no tolerance class')
+    try:
+        spec = class_profile(standard, designation, tag, internal)
+    except ValueError as exc:
+        return translate(str(exc))
+    crest = spec.target_crest
+    if stock is not None:
+        try:
+            crest = spec.crest_for_stock(stock, thread_definition(standard, designation).diameter)
+        except ValueError:
+            pass  # The preview reports the incompatible stock separately.
+    a, b, c = ('D₁', 'D₂', 'D') if internal else ('d', 'd₂', 'd₃')
+    return (f'{tag} · {a} {crest:.4f} ({spec.crest_minimum:.4f}–{spec.crest_maximum:.4f}) mm\n'
+            f'{b} {spec.target_pitch:.4f} ({spec.pitch_minimum:.4f}–{spec.pitch_maximum:.4f}) mm'
+            f' · {c} {spec.target_root:.4f} mm')
+
+
+def refresh_class_field(field, standard, designation, internal, recipe, *, selected=None, translate=str):
+    classes = class_options(standard, designation, internal)
+    if recipe is None and standard == 'iso_metric':
+        classes = tuple(tag for tag in classes if tag in ('6H', '6G', '6g', '6h'))
+    previous = field.currentData() if selected is None else selected
+    invalid = previous is not None and previous not in classes and isinstance(previous, str)
+    if invalid:
+        classes = (*classes, previous)
+    tag = refresh_unified_thread_choices(field, classes, selected=previous, translate=translate)
+    for i in range(1, field.count()):
+        field.model().item(i).setEnabled(not invalid or field.itemData(i) != previous)
+    return tag
+
+
+def refresh_hole_class(field, standard, designation, recipe, label, translate=str, *, selected=None):
+    tag = refresh_class_field(field, standard, designation, True, recipe, selected=selected, translate=translate)
+    if recipe is not None:
+        label.setText(describe_class_profile(standard, designation, tag, True, translate))
+    elif tag is not None and tag not in (available_unified_internal_classes(designation)
+                                         if standard == 'unified_inch' else ('6H', '6G')):
+        label.setText(translate('This class does not match the selected face and designation.'))
+    elif standard == 'unified_inch':
+        label.setText(describe_unified_hole_class(designation, tag, translate))
+    else:
+        label.clear()
+    return tag
 
 
 def refresh_unified_hole_classes(field, designation, *, selected=None, translate=str):

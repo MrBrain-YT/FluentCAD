@@ -10,6 +10,8 @@ from UI.main.extrude_dialog import ExtrudeDialog
 from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
+from UI.main.unified_hole_class_controls import ThreadProfileSelector, describe_class_profile, refresh_class_field
+from UI.model.thread_classes import CLASS_PROFILE
 from UI.model.thread_stations import THREAD_STATION_KEYS, resolve_thread_stations
 from UI.model.thread_face_sets import (MAX_THREAD_FACES, THREAD_FACE_SET, common_thread_cylinders,
                                        complete_thread_cylinder)
@@ -158,18 +160,17 @@ class SolidDetailDialog(ExtrudeDialog):
             self.thread_type.currentIndexChanged.connect(self.change_thread_library)
             self.thread_size.currentIndexChanged.connect(self.change_thread_size)
             self.thread_designation.currentIndexChanged.connect(self.request_preview)
+            self.thread_class_profile = ThreadProfileSelector(self.form, self.request_preview, preset)
             self.thread_tolerance = QtWidgets.QComboBox()
-            self.thread_tolerance.addItem('Basic profile', None)
-            for name in ('6H', '6G', '6g', '6h'):
-                self.thread_tolerance.addItem(name, name)
-            self.thread_tolerance.setCurrentIndex(max(0, self.thread_tolerance.findData(preset.get('tolerance'))))
+            self.thread_tolerance.setObjectName('threadMetricClass')
+            self._unified_class_translate = str
+            self.refresh_metric_thread_class(selected=preset.get('tolerance') if standard == 'iso_metric' else None)
             self.thread_tolerance.currentIndexChanged.connect(self.request_preview)
             self.form.addRow('Tolerance class', self.thread_tolerance)
             self.unified_external_tolerance = QtWidgets.QComboBox()
             self.unified_external_tolerance.setObjectName('threadUnifiedExternalClass')
-            self._unified_class_translate = str
             self.refresh_unified_thread_class(designation if standard == 'unified_inch' else None,
-                                               selected=preset.get('tolerance'))
+                                               selected=preset.get('tolerance') if standard == 'unified_inch' else None)
             self.unified_external_tolerance.currentIndexChanged.connect(self.request_preview)
             self.form.addRow('Tolerance class', self.unified_external_tolerance)
             self.external_class_summary = QtWidgets.QLabel()
@@ -324,6 +325,15 @@ class SolidDetailDialog(ExtrudeDialog):
         self._refresh_thread_designations(groups)
         self.request_preview()
 
+    def refresh_metric_thread_class(self, *, selected=None):
+        try:
+            _, internal = self.selected_thread_cylinder()
+        except ValueError:
+            internal = None
+        return refresh_class_field(self.thread_tolerance, 'iso_metric', self.thread_designation.currentData(),
+                                   internal, self.thread_class_profile.currentData(), selected=selected,
+                                   translate=self._unified_class_translate)
+
     def _unified_thread_class_options(self, designation):
         try:
             _, internal = self.selected_thread_cylinder()
@@ -332,29 +342,41 @@ class SolidDetailDialog(ExtrudeDialog):
         return unified_thread_class_options(designation, internal=internal)
 
     def refresh_unified_thread_class(self, designation, *, selected=None, translate=None):
-        from UI.main.unified_hole_class_controls import refresh_unified_thread_choices
-
         if translate is not None:
             self._unified_class_translate = translate
         field = self.unified_external_tolerance
-        classes = self._unified_thread_class_options(designation)
-        previous = field.currentData() if selected is None else selected
-        if designation is not None and previous is not None and previous not in classes:
-            # Keep an explicitly selected class visible and fail preview,
-            # rather than silently switching to Basic on a new face or pitch.
-            classes = (*classes, previous)
-        return refresh_unified_thread_choices(
-            field, classes, selected=previous, translate=self._unified_class_translate)
+        try:
+            _, internal = self.selected_thread_cylinder()
+        except ValueError:
+            internal = None
+        return refresh_class_field(field, 'unified_inch', designation, internal,
+                                   self.thread_class_profile.currentData(), selected=selected,
+                                   translate=self._unified_class_translate)
 
     def update_unified_class_summary(self, designation, tolerance):
         from UI.main.unified_hole_class_controls import unified_reference_details
         from UI.model.unified_external_classes import unified_external_class
         from UI.model.unified_internal_classes import UNIFIED_INTERNAL_CLASSES, unified_internal_class
 
-        if tolerance is None:
+        standard = self.thread_type.currentData()
+        if standard == 'iso_metric':
+            designation = self.thread_designation.currentData()
+            tolerance = self.refresh_metric_thread_class()
+        if standard == 'custom' or tolerance is None:
             self.external_class_summary.clear()
             return
         tr = self._unified_class_translate
+        if self.thread_class_profile.currentData() is not None:
+            try:
+                diameter, internal = self.selected_thread_cylinder()
+            except ValueError:
+                diameter, internal = None, None
+            self.external_class_summary.setText(describe_class_profile(
+                standard, designation, tolerance, internal, tr, stock=diameter))
+            return
+        if standard == 'iso_metric':
+            self.external_class_summary.clear()
+            return
         if tolerance not in self._unified_thread_class_options(designation):
             self.external_class_summary.setText(tr('This class does not match the selected face and designation.'))
             return
@@ -397,10 +419,13 @@ class SolidDetailDialog(ExtrudeDialog):
             return
         if self.remember_thread_size.isChecked() and (designation := self.thread_designation.currentData()):
             standard = self.thread_type.currentData()
-            self.thread_settings.setValue('thread/rememberedPreset', {
+            preference = {
                 'thread_standard': standard, 'designation': designation,
                 'tolerance': self.selected_thread_class(standard),
-            })
+            }
+            if preference['tolerance'] and self.thread_class_profile.currentData():
+                preference[CLASS_PROFILE] = self.thread_class_profile.currentData()
+            self.thread_settings.setValue('thread/rememberedPreset', preference)
         else:
             self.thread_settings.remove('thread/rememberedPreset')
 
@@ -411,7 +436,8 @@ class SolidDetailDialog(ExtrudeDialog):
             if standard == 'custom':
                 standard = 'iso_metric'
             tolerance = self.selected_thread_class(standard)
-            preset = match_library_thread(standard, diameter, internal, tolerance=tolerance)
+            preset = match_library_thread(standard, diameter, internal, tolerance=tolerance,
+                                          thread_class_profile=self.thread_class_profile.currentData() if tolerance else None)
             if preset is None:
                 raise ValueError(f'No preset in this standard matches a {diameter:.3f} mm cylinder.')
         except ValueError as exc:
@@ -430,6 +456,9 @@ class SolidDetailDialog(ExtrudeDialog):
         self.form.setRowVisible(self.thread_designation, standardized)
         self.form.setRowVisible(self.thread_tolerance, standard == 'iso_metric')
         inch = standard == 'unified_inch'
+        self.form.setRowVisible(self.thread_class_profile, standardized)
+        recipe = self.thread_class_profile.refresh(standard, self.controls['modeled'].isChecked(),
+                                                   self.selected_thread_class(standard))
         unified_class = self.refresh_unified_thread_class(designation if inch else None)
         self.update_unified_class_summary(designation, unified_class)
         self.form.setRowVisible(self.unified_external_tolerance, inch)
@@ -438,10 +467,11 @@ class SolidDetailDialog(ExtrudeDialog):
             _,internal=self.selected_thread_cylinder()
         except ValueError:
             internal=None
-        available=inch and modeled_class_available(designation,unified_class,internal)
-        self.form.setRowVisible(historical,available or historical.isChecked())
-        historical.setEnabled(available or historical.isChecked())
-        self.form.setRowVisible(self.external_class_summary, inch and unified_class is not None)
+        available = (inch and recipe is None
+                     and (modeled_class_available(designation, unified_class, internal) or historical.isChecked()))
+        self.form.setRowVisible(historical, available)
+        historical.setEnabled(available)
+        self.form.setRowVisible(self.external_class_summary, bool(self.external_class_summary.text()))
         for key in ('pitch', 'depth'):
             self.form.setRowVisible(self.controls[key], designation is None)
             self.controls[key].setEnabled(designation is None)
@@ -472,7 +502,7 @@ class SolidDetailDialog(ExtrudeDialog):
                 else:
                     summary += f' · Pitch {preset.pitch:g} mm'
                 tolerance = self.selected_thread_class(standard)
-                if inch and tolerance is not None:
+                if (inch or recipe is not None) and tolerance is not None:
                     summary += f' · {tolerance}'
                 else:
                     try:
@@ -641,7 +671,7 @@ class SolidDetailDialog(ExtrudeDialog):
             if not params['parting']:
                 params.pop('opposite')
         if self.kind == 'thread':
-            if params.pop(MODELED_UNIFIED_CLASS, False):
+            if params.pop(MODELED_UNIFIED_CLASS, False) and self.controls[MODELED_UNIFIED_CLASS].isEnabled():
                 params[MODELED_UNIFIED_CLASS]=NBS_PITCH_MIDPOINT
             if not params[THREAD_FACE_SET]:
                 params.pop(THREAD_FACE_SET)
@@ -661,6 +691,8 @@ class SolidDetailDialog(ExtrudeDialog):
                     params['thread_standard'] = standard
                 if tolerance := self.selected_thread_class(standard):
                     params['tolerance'] = tolerance
+                    if recipe := self.thread_class_profile.currentData():
+                        params[CLASS_PROFILE] = recipe
                 params.pop('pitch')
                 params.pop('depth')
         if self.kind == 'emboss':
@@ -710,6 +742,7 @@ class SolidDetailDialog(ExtrudeDialog):
         lines = [run for index in self.indices for run in cosmetic_thread_lines(
             faces[index], number('pitch'), number('depth'), number('offset', 0.), number('length'),
             designation=params.get('designation'), tolerance=params.get('tolerance'),
+            thread_class_profile=params.get(CLASS_PROFILE),
             reverse=bool(params.get('thread_reverse_start')), left=bool(params.get('left')),
             standard=params.get('thread_standard', 'iso_metric'), **stations)]
         if (mesh := thread_trace_mesh(lines)) is not None:

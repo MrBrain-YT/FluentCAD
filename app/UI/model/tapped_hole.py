@@ -75,7 +75,7 @@ def resolve_tapped_walls(before, after, frames, thread, diameter, left, window):
     return tuple(walls)
 
 
-def cut_tapped_wall(solid, wall, window, designation, tolerance, *, standard):
+def cut_tapped_wall(solid, wall, window, designation, tolerance, *, standard, thread_class_profile=None):
     from UI.model.solid_details import thread_cylinder, thread_face
 
     axis, _, _ = thread_cylinder(wall.face)
@@ -85,20 +85,22 @@ def cut_tapped_wall(solid, wall, window, designation, tolerance, *, standard):
     start_world = wall.frame.origin + wall.frame.z_dir * window.start
     offset = max(0., local.to_local_coords(start_world).Z - low)
     result = thread_face(solid, wall.face, None, None, offset=offset, length=window.length, left=wall.left,
-                         designation=designation, tolerance=tolerance, standard=standard, reverse=not same_direction)
+                         designation=designation, tolerance=tolerance, standard=standard, reverse=not same_direction,
+                         thread_class_profile=thread_class_profile)
     if len(result.solids()) != 1 or not result.is_valid or solid.volume - result.volume <= 1e-8:
         raise ValueError('The custom tapped portion did not cut one valid solid.')
     return result
 
 
-def cut_tapped_walls(part, walls, window, designation, tolerance, *, standard):
+def cut_tapped_walls(part, walls, window, designation, tolerance, *, standard, thread_class_profile=None):
     solids = list(part.solids())
     for wall in walls:
         indices = [i for i, body in enumerate(solids) if any(face.is_same(wall.face) for face in body.faces())]
         if len(indices) != 1:
             raise ValueError('A custom tapped bore wall was changed by another cut.')
         index = indices[0]
-        solids[index], = cut_tapped_wall(solids[index], wall, window, designation, tolerance, standard=standard).solids()
+        solids[index], = cut_tapped_wall(solids[index], wall, window, designation, tolerance, standard=standard,
+                                         thread_class_profile=thread_class_profile).solids()
     if len(solids) == 1:
         return solids[0]
     result = cad.Part(solids)

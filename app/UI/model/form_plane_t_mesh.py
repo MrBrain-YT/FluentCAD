@@ -16,10 +16,14 @@ import math
 
 import numpy as np
 
+from UI.model.form_t_topology import extraction_matrix, lift_coefficients, transfer_offsets, verify_surface
+
 FORM_PLANE_T_MESH='t_spline_mesh'
 FORM_PLANE_T_MESH_ARCHIVE=909
-_MAX_SEGMENTS=12
-_REJECT='Choose an independent rectangular bicubic T-mesh with nonintersecting perpendicular T-junction extensions.'
+_LEGACY_MAX_SEGMENTS=12
+_REJECT='Choose an independent rectangular bicubic T-mesh.'
+_LEGACY_REJECT='Choose an independent rectangular bicubic T-mesh with nonintersecting perpendicular T-junction extensions.'
+_REGULAR_FIELDS={'origin','span','spans','heights','offsets_uv'}
 
 
 @dataclass(frozen=True,slots=True)
@@ -70,26 +74,34 @@ def _native_union(original,values):
     return (0.,)*4+interior+(1.,)*4
 
 
-def _segments(raw,base_u,base_v):
-    if not isinstance(raw,list) or not 1<=len(raw)<=_MAX_SEGMENTS:
+def _segments(raw, base_u, base_v, *, canonical=True):
+    from UI.model.form_plane import MAX_SPANS
+
+    # Each new interior line can cover at most every other elementary
+    # interval as a separate segment. Bound input work before sorting.
+    limit = 2 * (MAX_SPANS - 1) * ((MAX_SPANS + 1) // 2)
+    if not isinstance(raw, list) or not 1 <= len(raw) <= limit:
         raise ValueError(_REJECT)
-    parsed=[]
+    parsed = []
     for segment in raw:
-        if (not isinstance(segment,dict) or set(segment)!={'axis','at','from','to'}
-                or segment['axis'] not in ('u','v')
-                or any(type(segment[k]) not in (int,float) or not math.isfinite(segment[k])
-                       for k in ('at','from','to'))):
+        if (not isinstance(segment, dict) or set(segment) != {'axis', 'at', 'from', 'to'}
+                or type(segment['axis']) is not str or segment['axis'] not in ('u', 'v')
+                or any(type(segment[k]) not in (int, float) or not 0. <= segment[k] <= 1.
+                       for k in ('at', 'from', 'to'))):
             raise ValueError(_REJECT)
-        axis=segment['axis'];at,lo,hi=(float(segment[k]) for k in ('at','from','to'))
-        base=base_v if axis=='u' else base_u
-        if at in base or not 0.<at<1. or not 0.<=lo<hi<=1.:
+        axis = segment['axis']
+        at, lo, hi = (float(segment[k]) for k in ('at', 'from', 'to'))
+        base = base_v if axis == 'u' else base_u
+        if at in base or not 0. < at < 1. or not lo < hi:
             raise ValueError(_REJECT)
-        parsed.append((axis,at,lo,hi))
-    if parsed!=sorted(parsed):raise ValueError('Keep the original T-mesh segments in canonical order.')
-    for previous,current in zip(parsed,parsed[1:]):
-        if previous[:2]==current[:2] and previous[3]>=current[2]:
+        parsed.append((axis, at, lo, hi))
+    ordered = sorted(parsed)
+    if canonical and parsed != ordered:
+        raise ValueError('Keep the original T-mesh segments in canonical order.')
+    for previous, current in zip(ordered, ordered[1:]):
+        if previous[:2] == current[:2] and previous[3] >= current[2]:
             raise ValueError('Separate or merge touching segments on the same T-mesh knot line.')
-    return tuple(parsed)
+    return tuple(ordered)
 
 
 def _cells(u,v,horizontal,vertical):
@@ -169,9 +181,6 @@ def _build_topology(raw,base_u,base_v):
                         extension=('v',i,min(far,near),max(far,near))
                     junctions.append((i,j));extensions.append(extension)
     if not junctions:raise ValueError('Use at least one actual T-junction instead of a new global tensor cage.')
-    h_ext=[row for row in extensions if row[0]=='u'];v_ext=[row for row in extensions if row[0]=='v']
-    if any(h0<=i<=h1 and v0<=j<=v1 for _,j,h0,h1 in h_ext for _,i,v0,v1 in v_ext):
-        raise ValueError(_REJECT)
     # Connect consecutive authored vertices along each actual mesh line;
     # pass through non-anchor indices only while every intervening edge exists.
     anchor_ids={key for key,_,_ in anchors};edges=[]
@@ -187,54 +196,60 @@ def _build_topology(raw,base_u,base_v):
     return _Topology(u,v,tuple(anchors),tuple(edges),tuple(junctions),tuple(extensions),cells)
 
 
-def _local_basis(local,common):
-    from UI.model.form_mosaic_joint_edit import _lift_delta
-    # Include the complete global exterior and the five local knots. Any
-    # skipped sites strictly inside that support are inserted exactly.
-    old=tuple(k for k in common if k<=local[0] or k>=local[-1] or k in local)
-    matches=[i for i in range(len(old)-4) if old[i:i+5]==local]
-    if len(matches)!=1:raise ValueError(_REJECT)
-    poles=tuple((float(i==matches[0]),) for i in range(len(old)-4))
-    return np.asarray([point[0] for point in _lift_delta(poles,old,common)])
+def _legacy_limits(segments, extensions):
+    h_ext = [row for row in extensions if row[0] == 'u']
+    v_ext = [row for row in extensions if row[0] == 'v']
+    if len(segments) > _LEGACY_MAX_SEGMENTS or any(
+            h0 <= i <= h1 and v0 <= j <= v1 for _, j, h0, h1 in h_ext for _, i, v0, v1 in v_ext):
+        raise ValueError(_LEGACY_REJECT)
 
 
-def t_mesh_transform(segments,base_u,base_v):
-    """Return original topology and exact nonnegative spline extraction."""
-    topology=_build_topology(segments,base_u,base_v)
-    u,v=topology.u,topology.v;ucache={};vcache={};columns=[]
-    for _,ku,kv in topology.anchors:
-        if ku not in ucache:ucache[ku]=_local_basis(ku,u)
-        if kv not in vcache:vcache[kv]=_local_basis(kv,v)
-        columns.append(np.outer(vcache[kv],ucache[ku]).ravel())
-    matrix=np.column_stack(columns)
-    if not np.isfinite(matrix).all() or matrix.min()<-1.e-14:
+def _rank_margin(matrix):
+    singular = np.linalg.svd(matrix, compute_uv=False)
+    if (len(singular) != matrix.shape[1] or not np.isfinite(singular).all()
+            or singular[0] <= 0. or singular[-1] <= 1.e-8 * singular[0]):
         raise ValueError(_REJECT)
-    singular=np.linalg.svd(matrix,compute_uv=False)
-    if len(singular)!=len(columns) or singular[-1]/singular[0]<=1.e-8:
+    return float(singular[-1] / singular[0])
+
+
+def t_mesh_transform(segments, base_u, base_v, *, certified=False):
+    """Return the ray topology and a certified nonnegative extraction.
+
+    The historical entry point also requires disjoint extensions. In the
+    extended mode the coefficient checks certify the complete basis.
+    """
+    topology = _build_topology(segments, base_u, base_v)
+    if certified is not True:
+        _legacy_limits(segments, topology.extensions)
+    anchors = ((key, ku, kv, 1.) for key, ku, kv in topology.anchors)
+    matrix = extraction_matrix(anchors, topology.u, topology.v)
+    if not np.isfinite(matrix).all() or matrix.min() < -1.e-14:
         raise ValueError(_REJECT)
+    rank = _rank_margin(matrix)
     # If nonuniform positive scaling is needed, accept only an exact
     # coefficient-space certificate of unity. Never fit a sampled surface.
-    weights=np.ones(len(columns))
-    if np.max(abs(matrix.sum(axis=1)-1.))>1.e-12:
-        weights,*_=np.linalg.lstsq(matrix,np.ones(matrix.shape[0]),rcond=None)
-    weighted=matrix*weights
-    error=float(np.max(abs(weighted.sum(axis=1)-1.)))
-    if not np.isfinite(weights).all() or weights.min()<=1.e-8 or error>1.e-12:
+    weights = np.ones(len(topology.anchors))
+    if np.max(abs(matrix.sum(axis=1) - 1.)) > 1.e-12:
+        weights, *_ = np.linalg.lstsq(matrix, np.ones(matrix.shape[0]), rcond=None)
+    weighted = matrix * weights
+    error = float(np.max(abs(weighted.sum(axis=1) - 1.)))
+    if not np.isfinite(weights).all() or weights.min() <= 1.e-8 or not math.isfinite(error) or error > 1.e-12:
         raise ValueError('This T-mesh lacks a certified positive partition of unity.')
-    return topology,weighted,tuple(map(float,weights)),float(singular[-1]/singular[0]),error
+    if np.any(weights != 1.):
+        rank = min(rank, _rank_margin(weighted))
+    return topology, weighted, tuple(map(float, weights)), rank, error
 
 
 def refine_t_mesh(spec,rows,u,v,size):
-    from UI.model.form_mosaic_joint_edit import _lift_delta
     if not isinstance(spec,dict) or set(spec)!={'segments','offsets_xyz'}:
         raise ValueError(_REJECT)
-    topology,matrix,weights,rank,error=t_mesh_transform(spec['segments'],u,v)
+    # Both authoring modes save the same v909 recipe. Rebuild and certify
+    # from the skeleton on every load. No stored matrix or proof is trusted.
+    topology,matrix,weights,rank,error=t_mesh_transform(spec['segments'],u,v,certified=True)
     native_u,native_v=topology.u,topology.v
     # Exact coefficient lifting of the regular source, then algebraically
     # recover its unique position in this basis. Reject any nonzero residual.
-    first=tuple(_lift_delta(row,u,native_u) for row in rows)
-    lifted=tuple(zip(*(_lift_delta(col,v,native_v) for col in zip(*first,strict=True)),strict=True))
-    target=np.asarray(lifted).reshape((-1,3))
+    target=lift_coefficients(rows,u,v,native_u,native_v)
     # Work in relative local coordinates to avoid losing small displacements
     # on a chart far from origin. Unity makes this translation exact.
     reference=target[0].copy()
@@ -249,7 +264,7 @@ def refine_t_mesh(spec,rows,u,v,size):
         if (not isinstance(entry,dict) or set(entry)!={'anchor','delta'}
                 or not isinstance(key:=entry['anchor'],list) or len(key)!=2 or any(type(k) is not int for k in key)
                 or tuple(key) not in positions or not isinstance(delta:=entry['delta'],list) or len(delta)!=3
-                or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>(10*min(size) if k==2 else 100000.)
+                or any(type(x) not in (int,float) or not abs(x)<=(10*min(size) if k==2 else 100000.)
                        for k,x in enumerate(delta))):
             raise ValueError('Enter finite XYZ offsets for original T-mesh anchor identities only.')
         key=tuple(key)
@@ -263,13 +278,73 @@ def refine_t_mesh(spec,rows,u,v,size):
     return native_u,native_v,tuple(tuple(tuple(map(float,p)) for p in row) for row in native),proof
 
 
-def create_t_mesh(args,segments):
+def create_t_mesh(args, segments, *, certified=False):
+    """Create from a canonical list, retaining the original B71 defaults."""
     from UI.model.form_plane import form_chart
-    if not isinstance(args,dict) or not args.keys()<={'origin','span','spans','heights','offsets_uv'}:
+
+    allowed = _REGULAR_FIELDS | {'global_knots'} if certified is True else _REGULAR_FIELDS
+    if not isinstance(args, dict) or not args.keys() <= allowed:
         raise ValueError('Choose an original regular Form Plane before creating a T-mesh.')
     form_chart(args)
-    result=deepcopy(args);result[FORM_PLANE_T_MESH]={'segments':deepcopy(segments),'offsets_xyz':[]}
-    form_chart(result)
+    result = deepcopy(args)
+    result[FORM_PLANE_T_MESH] = {'segments': deepcopy(segments), 'offsets_xyz': []}
+    chart = form_chart(result)
+    if certified is not True:
+        _legacy_limits(segments, chart.t_mesh.extensions)
+    return result
+
+
+def _write_regular_offsets(result, offsets):
+    """Absorb representable displacements when the last segment is removed."""
+    nu = result['spans'][0] + 3
+    heights = list(result['heights'])
+    uv = [list(pair) for pair in result.get('offsets_uv', [(0., 0.)] * len(heights))]
+    for (i, j), (dx, dy, dz) in offsets.items():
+        k = j * nu + i
+        uv[k][0] += dx
+        uv[k][1] += dy
+        heights[k] += dz
+    result['heights'] = heights
+    if 'offsets_uv' in result or any(x or y for x, y in uv):
+        result['offsets_uv'] = uv
+
+
+def edit_t_mesh_segments(args, segments) -> dict:
+    """Replace the complete segment list while preserving the XYZ surface.
+
+    This is the opt-in editor for certified crossings and nonuniform base
+    grids. An empty replacement removes an existing mesh when representable.
+    No input object is mutated, including on a failed transfer.
+    """
+    from UI.model.form_plane import form_chart
+
+    if (not isinstance(args, dict) or not args.keys() <= _REGULAR_FIELDS | {'global_knots', FORM_PLANE_T_MESH}
+            or not isinstance(segments, list)):
+        raise ValueError(_REJECT)
+    before = form_chart(args)
+    result = deepcopy(args)
+    previous = result.pop(FORM_PLANE_T_MESH, None)
+    base = form_chart(result) if previous else before
+    if segments:
+        parsed = _segments(segments, base.u_knots, base.v_knots, canonical=False)
+        ordered = [{'axis': axis, 'at': at, 'from': lo, 'to': hi} for axis, at, lo, hi in parsed]
+        if previous and ordered == previous['segments']:
+            return deepcopy(args)
+        result[FORM_PLANE_T_MESH] = {'segments': ordered, 'offsets_xyz': []}
+    elif previous is None:
+        raise ValueError(_REJECT)
+
+    after = form_chart(result) if segments else base
+    if previous and previous['offsets_xyz']:
+        offsets = {tuple(entry['anchor']): entry['delta'] for entry in previous['offsets_xyz']}
+        moved = transfer_offsets(before, offsets, after)
+        if segments:
+            result[FORM_PLANE_T_MESH]['offsets_xyz'] = [
+                {'anchor': list(key), 'delta': delta} for key, delta in sorted(moved.items())]
+        else:
+            _write_regular_offsets(result, moved)
+        after = form_chart(result)
+    verify_surface(before, after)
     return result
 
 
@@ -278,7 +353,8 @@ def move_t_mesh_anchors(args,keys,delta):
     chart=form_chart(args)
     if (chart.t_mesh is None or not isinstance(keys,(tuple,list)) or not keys
             or not isinstance(delta,(tuple,list)) or len(delta)!=3
-            or any(type(x) not in (int,float) or not math.isfinite(x) for x in delta)
+            # Two legal offsets can differ by at most 2 * 100000 mm.
+            or any(type(x) not in (int,float) or not -200000.<=x<=200000. for x in delta)
             or any(not isinstance(key,(tuple,list)) or len(key)!=2 or any(type(k) is not int for k in key)
                    for key in keys)):
         raise ValueError('Choose original T-mesh anchor identities and finite XYZ displacement.')

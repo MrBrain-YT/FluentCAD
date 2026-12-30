@@ -1,4 +1,5 @@
 """Integration checks of explicit new-file grants on a trusted local TLS fixture."""
+from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 from http.client import RemoteDisconnected
@@ -72,7 +73,7 @@ class ProjectUploadTLSTest(TestCase):
                     with self.assertRaises(PermissionError):
                         mismatched.send(wire.HTTPSProjectUpload(create_origin, other, self.token))
         self.assertEqual(self.store.bind(base.document).history(), (base,))
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM project_upload').fetchone(), (0,))
 
     def test_untrusted_or_wrong_host_never_enters_creation(self):
@@ -87,7 +88,7 @@ class ProjectUploadTLSTest(TestCase):
                 wrong_host = replace(client, origin=f'https://127.0.0.1:{port}')
                 with self.assertRaises(ssl.SSLCertVerificationError):
                     self.upload.send(wrong_host)
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM version').fetchone(), (0,))
 
     def test_retry_after_disconnect_returns_first_version_not_the_peer_tip(self):

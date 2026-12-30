@@ -1042,6 +1042,8 @@ def _raster_icon(kind, ink=None, surface=None):
 
 
 def tool_icon(kind):
+    if kind == 'export_fusion_archive':
+        kind = 'export'
     return QtGui.QIcon(_raster_icon(kind if isinstance(kind, str) else 'feature'))
 
 

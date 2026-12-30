@@ -13,6 +13,7 @@ from UI.model.feature_graph import FeatureGraph
 from UI.model.hole_clearance import CLEARANCE_DIAMETERS, CLEARANCE_FITS, clearance_diameter
 from UI.model.hole_operation import HOLE_BODY_SCOPE
 from UI.model.tapped_hole import TAP_SPAN
+from UI.model.thread_classes import CLASS_PROFILE
 from UI.model.taper_pipe_threads import NPT_THREADS, taper_pipe_thread
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.trihedral_corner import CORNER_SPAN
@@ -80,20 +81,19 @@ class FeatureEditor(QtWidgets.QDialog):
                 'Unified Inch (UNC / UNF)' if standard == 'unified_inch' else 'ISO Metric'))
             self.add_field(form, ('designation',), 'Thread', saved['designation'],
                            choices=tuple(THREAD_LIBRARIES[standard]), literal=True)
-            if standard == 'unified_inch':
-                from UI.main.unified_hole_class_controls import refresh_unified_hole_classes
+            from UI.main.unified_hole_class_controls import ThreadProfileSelector, refresh_hole_class
 
-                field = QtWidgets.QComboBox()
-                field.setObjectName('timelineHoleUnifiedClass')
-                refresh_unified_hole_classes(field, saved['designation'], selected=saved.get('tolerance'))
-                self.fields[('tolerance',)] = field, saved.get('tolerance')
-                form.addRow('Thread class', field)
-                self.unified_class_reference = QtWidgets.QLabel()
-                self.unified_class_reference.setWordWrap(True)
-                form.addRow(self.unified_class_reference)
-                field.currentIndexChanged.connect(self.schedule)
-            elif saved.get('tolerance') in ('6H', '6G'):
-                self.add_field(form, ('tolerance',), 'Thread class', saved['tolerance'], choices=('6H', '6G'), literal=True)
+            self.thread_class_profile = ThreadProfileSelector(form, self.schedule, saved)
+            field = QtWidgets.QComboBox()
+            field.setObjectName('timelineHoleUnifiedClass' if standard == 'unified_inch' else 'timelineHoleMetricClass')
+            self.fields[('tolerance',)] = field, saved.get('tolerance')
+            form.addRow('Thread class', field)
+            self.unified_class_reference = QtWidgets.QLabel()
+            self.unified_class_reference.setWordWrap(True)
+            form.addRow(self.unified_class_reference)
+            refresh_hole_class(field, standard, saved['designation'], saved.get(CLASS_PROFILE),
+                               self.unified_class_reference, selected=saved.get('tolerance'))
+            field.currentIndexChanged.connect(self.schedule)
             if not saved.get('through_all') and saved.get('depth_target') is None:
                 self.custom_tap_span = QtWidgets.QCheckBox('Limit cylindrical thread length')
                 self.custom_tap_span.setChecked(TAP_SPAN in saved)
@@ -106,7 +106,7 @@ class FeatureEditor(QtWidgets.QDialog):
             if self.corner_transition is not None and key in ('corner_type', CORNER_SPAN):
                 continue
             if key in ('type', 'base_id', 'reviewed_edges', 'full_round_cap') or (
-                    feature.kind == 'hole' and key in ('circular_reference_branch', 'round_hole_limit', 'drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', TAP_SPAN, 'modeled_taper')):
+                    feature.kind == 'hole' and key in ('circular_reference_branch', 'round_hole_limit', 'drill_point', 'tip_angle', 'designation', 'tolerance', 'tap_standard', CLASS_PROFILE, TAP_SPAN, 'modeled_taper')):
                 continue
             if feature.kind == 'hole' and key == 'diameter' and (
                     feature.parameters.get('clearance') or feature.parameters.get('taper_tap') or feature.parameters.get('designation')):
@@ -311,12 +311,17 @@ class FeatureEditor(QtWidgets.QDialog):
 
     def update_drill_point_rows(self):
         if self.unified_class_reference is not None:
-            from UI.main.unified_hole_class_controls import describe_unified_hole_class, refresh_unified_hole_classes
+            from UI.main.unified_hole_class_controls import refresh_hole_class
 
             designation = self.fields[('designation',)][0].currentData()
             translate = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
-            tolerance = refresh_unified_hole_classes(self.fields[('tolerance',)][0], designation, translate=translate)
-            self.unified_class_reference.setText(describe_unified_hole_class(designation, tolerance, translate))
+            standard = self.feature.parameters.get('tap_standard', 'iso_metric')
+            modeled = self.fields.get(('modeled',))
+            field = self.fields[('tolerance',)][0]
+            recipe = self.thread_class_profile.refresh(standard, modeled is None or modeled[0].isChecked(),
+                                                       field.currentData())
+            refresh_hole_class(field, standard, designation, recipe, self.unified_class_reference, translate)
+            self.form.setRowVisible(self.unified_class_reference, bool(self.unified_class_reference.text()))
         if self.custom_tap_span is not None:
             checked = self.custom_tap_span.isChecked()
             through = self.fields.get(('through_all',))
@@ -397,6 +402,13 @@ class FeatureEditor(QtWidgets.QDialog):
                 target.pop(path[-1], None)
             else:
                 target[path[-1]] = value
+        if self.unified_class_reference is not None:
+            parameters.pop(CLASS_PROFILE, None)
+            if parameters.get('tolerance') and self.thread_class_profile.currentData():
+                parameters[CLASS_PROFILE] = self.thread_class_profile.currentData()
+                parameters.setdefault('modeled', True)
+            if parameters.get('tolerance') is None and 'tolerance' not in self.feature.parameters:
+                parameters.pop('tolerance', None)
         return parameters
 
     def schedule(self):

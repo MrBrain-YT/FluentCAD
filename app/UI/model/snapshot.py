@@ -2351,7 +2351,16 @@ from UI.model.unified_internal_classes import (
 )
 from UI.model.unified_external_classes import UNIFIED_EXTERNAL_CLASS_ARCHIVE, uses_unified_external_class
 from UI.model.modeled_unified_class import MODELED_UNIFIED_CLASS_ARCHIVE, MODELED_UNIFIED_CLASS
+from UI.model.thread_classes import THREAD_CLASS_ARCHIVE, validate_class_recipe
 from UI.model.unified_numbered_classes import NUMBERED_CLASS_ARCHIVE, uses_numbered_unified_class
+
+
+def _uses_thread_class_profile(manifest):
+    used = False
+    for kind in ('thread', 'hole'):
+        for args in _feature_records(manifest, kind):
+            used |= validate_class_recipe(args, hole=kind == 'hole') is not None
+    return used
 
 
 def _uses_modeled_unified_class(manifest):
@@ -3702,6 +3711,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               UNIFIED_BORE_THREAD_ARCHIVE if _uses_unified_bore_thread_class(manifest) else 0,
                               UNIFIED_EXTERNAL_CLASS_ARCHIVE if _uses_unified_external_class(manifest) else 0,
                               MODELED_UNIFIED_CLASS_ARCHIVE if _uses_modeled_unified_class(manifest) else 0,
+                              THREAD_CLASS_ARCHIVE if _uses_thread_class_profile(manifest) else 0,
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
                               _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
@@ -4135,6 +4145,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _EXACT_FACE_OFFSET_ARCHIVE_VERSION,
                                                                          _MULTI_PLANE_SPLIT_ARCHIVE_VERSION,
                                                                          _ADVANCED_TAP_ARCHIVE_VERSION, UNIFIED_INTERNAL_CLASS_ARCHIVE, UNIFIED_EXTERNAL_CLASS_ARCHIVE, UNIFIED_BORE_THREAD_ARCHIVE, NUMBERED_CLASS_ARCHIVE, MODELED_UNIFIED_CLASS_ARCHIVE,
+                                                                         THREAD_CLASS_ARCHIVE,
                                                                          _FLAT_SPIRAL_ARCHIVE_VERSION,
                                                                          _LINKED_COIL_ARCHIVE_VERSION,
                                                                          _TRI_CORNER_ARCHIVE_VERSION,
@@ -4858,6 +4869,9 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _FLAT_SPIRAL_ARCHIVE_VERSION
                     and _uses_flat_spiral(manifest) != (version == _FLAT_SPIRAL_ARCHIVE_VERSION)):
                 raise ValueError('Invalid flat spiral archive version.')
+            uses_thread_class = _uses_thread_class_profile(manifest)
+            if version <= THREAD_CLASS_ARCHIVE and uses_thread_class != (version == THREAD_CLASS_ARCHIVE):
+                raise ValueError('Invalid thread class profile archive version.')
             if (version <= NUMBERED_CLASS_ARCHIVE
                     and _uses_numbered_unified_class(manifest) != (version == NUMBERED_CLASS_ARCHIVE)):
                 raise ValueError('Invalid numbered Unified class archive version.')

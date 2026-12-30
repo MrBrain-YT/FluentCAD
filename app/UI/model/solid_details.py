@@ -6,6 +6,7 @@ from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
 from UI.model.thread_library import thread_definition
+from UI.model.thread_classes import class_profile, validate_class_recipe
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, thin_sketch_chains
 from UI.model.solid_operations import build_extrusion, combine_solid, _extrude_to_object, _solid_result
 from UI.model.surface_operations import _positive, _validate
@@ -101,15 +102,25 @@ def thread_cylinder(face):
 
 
 def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None, reverse=False,
-                standard='iso_metric', station_start=None, station_end=None, cosmetic=False):
+                standard='iso_metric', station_start=None, station_end=None, cosmetic=False, thread_class_profile=None):
     axis, radius, internal = thread_cylinder(face)
     if reverse:
         axis = cad.Axis(axis.position, -axis.direction)
     original_radius = radius
     if designation is not None:
+        if thread_class_profile is not None and (pitch is not None or depth is not None):
+            raise ValueError('A thread class determines the pitch and groove depth.')
         preset = thread_definition(standard, designation)
         pitch = preset.pitch
-        if standard == 'unified_inch' and tolerance is not None:
+        if thread_class_profile is not None:
+            from UI.model.thread_face_sets import complete_thread_cylinder
+
+            if not complete_thread_cylinder(face):
+                raise ValueError('Select complete cylindrical faces without side openings.')
+            profile = class_profile(standard, designation, tolerance, internal, thread_class_profile)
+            radius = profile.crest_for_stock(2 * radius, preset.diameter) / 2
+            depth = abs(profile.target_root / 2 - radius)
+        elif standard == 'unified_inch' and tolerance is not None:
             from UI.model.unified_internal_classes import UNIFIED_INTERNAL_CLASSES, unified_internal_class
 
             if tolerance in UNIFIED_INTERNAL_CLASSES:
@@ -136,7 +147,7 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
                 if maximum < 2 * radius <= preset.diameter + 1.e-6:
                     radius = maximum / 2
             depth = preset.cutting_depth(2 * radius, internal, tolerance)
-    elif standard != 'iso_metric':
+    elif standard != 'iso_metric' or thread_class_profile is not None or tolerance is not None:
         raise ValueError('A thread standard needs a designation.')
     _positive(pitch, 'Pitch')
     _positive(depth, 'Thread depth')
@@ -154,9 +165,32 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
     return axis, start, radius, original_radius, internal, pitch, depth, length
 
 
+def _prepare_class_stock(shape, start, axis, length, original_radius, radius, depth, internal):
+    """Require material out to the root and keep the finish cut local to the wall."""
+    plane = cad.Plane(start, z_dir=axis.direction)
+
+    def sleeve(r1, r2):
+        inner, outer = sorted((r1, r2))
+        return _solid_result(cad.Solid.make_cylinder(outer, length, plane).cut(
+            cad.Solid.make_cylinder(inner, length, plane)))
+
+    root = radius + depth if internal else radius - depth
+    expected = math.pi * abs(root ** 2 - original_radius ** 2) * length
+    overlap = _solid_result(shape.intersect(sleeve(original_radius, root)))
+    if overlap is None or not math.isclose(overlap.volume, expected, rel_tol=1.e-6, abs_tol=1.e-7):
+        raise ValueError('The selected wall does not contain the full thread root.')
+    if abs(radius - original_radius) <= 1.e-7:
+        return shape
+    tool = sleeve(original_radius + (-1.e-5 if internal else 1.e-5), radius)
+    return combine_solid(tool, 'cut', shape)
+
+
 def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, modeled=True, *,
                 designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric',
-                station_start=None, station_end=None, legacy_unified_modeled_profile=None):
+                station_start=None, station_end=None, legacy_unified_modeled_profile=None, thread_class_profile=None):
+    if thread_class_profile is not None and (legacy_unified_modeled_profile is not None
+                                              or type(modeled) is not bool or type(left) is not bool):
+        raise ValueError('Invalid thread class profile.')
     if legacy_unified_modeled_profile is not None:
         from UI.model.modeled_unified_class import NBS_PITCH_MIDPOINT,cut_modeled_class
         if (legacy_unified_modeled_profile!=NBS_PITCH_MIDPOINT or modeled is not True
@@ -166,10 +200,13 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
                                  reverse=reverse,station_start=station_start,station_end=station_end)
     axis, start, radius, original_radius, internal, pitch, depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
-        standard=standard, station_start=station_start, station_end=station_end, cosmetic=not modeled)
+        standard=standard, station_start=station_start, station_end=station_end, cosmetic=not modeled,
+        thread_class_profile=thread_class_profile)
     if not modeled:
         return shape
-    if radius < original_radius:
+    if thread_class_profile is not None:
+        shape = _prepare_class_stock(shape, start, axis, length, original_radius, radius, depth, internal)
+    elif radius < original_radius:
         plane = cad.Plane(start, z_dir=axis.direction)
         outer = cad.Solid.make_cylinder(original_radius + pitch, length, plane)
         inner = cad.Solid.make_cylinder(radius, length, plane)
@@ -182,7 +219,15 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
     # The profile cuts a helical groove in either a shaft or a cylindrical hole.
     root = .09 * pitch
     opening = .37 * pitch
-    if designation is not None:
+    if thread_class_profile is not None:
+        spec = class_profile(standard, designation, tolerance, internal, thread_class_profile)
+        root = spec.root_half
+        crest = root + depth / math.sqrt(3)
+        allowance = min(allowance, (pitch / 2 - crest) * math.sqrt(3) / 2)
+        if root <= 1.e-6 or allowance <= 1.e-6:
+            raise ValueError('The class target does not fit a non-overlapping axial thread profile.')
+        opening = crest + allowance / math.sqrt(3)
+    elif designation is not None:
         root = pitch / 16
         opening = root + (depth + allowance) / math.sqrt(3)
     corners = [point - radial * allowance - axis.direction * opening,
@@ -333,8 +378,10 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
 
         from UI.model.modeled_unified_class import MODELED_UNIFIED_CLASS,validate_modeled_class_recipe
 
+        class_recipe = validate_class_recipe(args)
         reviewed_class=validate_modeled_class_recipe(args)
-        if uses_unified_bore_thread_class(args) and args.get('modeled') is not False and not reviewed_class:
+        if (uses_unified_bore_thread_class(args) and args.get('modeled') is not False
+                and not reviewed_class and class_recipe is None):
             raise ValueError('Unified internal classes require a complete cylindrical bore and cosmetic Thread.')
         designation = args.get('designation')
         values = (number(args['pitch']) if designation is None else None,
@@ -342,6 +389,7 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
                   number(args['length']) if args.get('length') is not None else None,
                   bool(args.get('left')), bool(args.get('modeled', True)))
         options = dict(designation=designation, tolerance=args.get('tolerance'),
+                       thread_class_profile=class_recipe,
                        reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric'),
                        **resolve_thread_stations(args, results))
         if reviewed_class:

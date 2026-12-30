@@ -257,7 +257,13 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.offline_mode_button.setObjectName('projectOfflineMode')
         self.offline_mode_button.setCheckable(True)
         self.offline_mode_button.clicked.connect(self.set_project_offline)
-        layout.addWidget(self.offline_mode_button)
+        self.fusion_team_button = QtWidgets.QPushButton('Fusion Team…')
+        self.fusion_team_button.setObjectName('fusionTeamProjects')
+        self.fusion_team_button.clicked.connect(self.open_fusion_team)
+        connection_row = QtWidgets.QHBoxLayout()
+        connection_row.addWidget(self.offline_mode_button, 1)
+        connection_row.addWidget(self.fusion_team_button, 1)
+        layout.addLayout(connection_row)
         self._reflect_project_mode()
         if self.project_offline:
             self.workspace.setCurrentIndex(self.workspace.findData('offline'))
@@ -488,6 +494,17 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.offline_mode_button.setText(tr('Go Online' if self.project_offline else 'Work Offline'))
         self.offline_mode_button.setToolTip(tr('Keep project browsing and saves in the offline folder.'))
         self.workspace.setEnabled(not self.project_offline)
+        self.fusion_team_button.setEnabled(not self.project_offline)
+
+    def open_fusion_team(self):
+        if self.project_offline or not self.can_manage():
+            return
+        from UI.main.fusion_team_dialog import FusionTeamDialog
+        dialog = FusionTeamDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _workspace_changed(self):
         self.workspace_epoch += 1

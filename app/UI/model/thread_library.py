@@ -106,7 +106,20 @@ def unified_cosmetic_blank_range(designation, internal, tolerance):
     return limits.major_minimum, limits.major_maximum
 
 
-def match_library_thread(standard, diameter, internal, *, tolerance=None):
+def match_library_thread(standard, diameter, internal, *, tolerance=None, thread_class_profile=None):
+    if thread_class_profile is not None:
+        from UI.model.thread_classes import class_profile
+
+        candidates = []
+        for entry in THREAD_LIBRARIES[standard].values():
+            try:
+                limits = class_profile(standard, entry.designation, tolerance, internal, thread_class_profile)
+                limits.crest_for_stock(diameter, entry.diameter)
+            except ValueError:
+                continue
+            ideal = limits.target_crest if internal else entry.diameter
+            candidates.append((round(abs(diameter - ideal), 9), entry.pitch, entry.designation, entry))
+        return min(candidates)[-1] if candidates else None
     if standard == 'iso_metric' and tolerance is None:
         return matching_thread(diameter, internal)
     groups = THREAD_LIBRARIES[standard]

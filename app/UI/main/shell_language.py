@@ -6,6 +6,90 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Solid created. The Form remains editable in history.': 'Тело создано. Форму можно редактировать в истории.',
+    'Choose an independent rectangular bicubic T-mesh.': 'Выберите независимую прямоугольную бикубическую T-сетку.',
+    'Export Fusion Archive…': 'Экспорт архива Fusion…',
+    'Export F3D / F3Z…': 'Экспорт F3D / F3Z…',
+    'Archive format': 'Формат архива',
+    'Archive saved.': 'Архив сохранён.',
+    'Autodesk is preparing the archive…': 'Autodesk готовит архив…',
+    'This design has no available Fusion archive format.': 'Для этой модели нет доступных форматов архива Fusion.',
+    'Autodesk did not return a readable archive.': 'Не удалось прочитать архив от Autodesk.',
+    'Autodesk could not prepare the archive in time.': 'Autodesk не удалось подготовить архив за отведённое время.',
+    'Archive download cancelled.': 'Скачивание архива отменено.',
+    'APS desktop app client ID': 'Client ID настольного приложения APS',
+    'Sign in with Autodesk': 'Войти через Autodesk',
+    'Desktop callback URL': 'Адрес перенаправления',
+    'Disconnect': 'Отключиться',
+    'Team': 'Команда',
+    'Project': 'Проект',
+    'View project on the web': 'Открыть проект в браузере',
+    'Up one folder': 'На уровень выше',
+    'Refresh': 'Обновить',
+    'Upload file…': 'Загрузить файл…',
+    'Download copy…': 'Скачать копию…',
+    'Sync now…': 'Синхронизировать…',
+    'Close': 'Закрыть',
+    'Backup': 'Резервная копия',
+    'Sign in to browse files. The token stays in this window.':
+        'Войдите, чтобы просмотреть файлы. Доступ действует до закрытия окна.',
+    'Connecting to Fusion Team…': 'Подключение к Fusion Team…',
+    'Could not open the browser.': 'Не удалось открыть браузер.',
+    'Enter the client ID of your APS desktop app.': 'Введите Client ID своего настольного приложения APS.',
+    'No accessible Fusion Team hubs.': 'Нет доступных рабочих пространств Fusion Team.',
+    'Double-click a folder to open it.': 'Дважды щёлкните папку, чтобы открыть её.',
+    'Already synchronized.': 'Локальная и облачная версии совпадают.',
+    'Close the open document before downloading a new version.':
+        'Перед загрузкой новой версии закройте документ.',
+    'Upload this saved file to Fusion Team?': 'Загрузить этот сохранённый файл в Fusion Team?',
+    'Download to a new file?': 'Скачать в новый файл?',
+    'Update the local file from Fusion Team and keep a backup?':
+        'Обновить локальный файл из Fusion Team и сохранить резервную копию?',
+    'Publish a new version in Fusion Team?': 'Опубликовать новую версию в Fusion Team?',
+    'Both copies match. Update the synchronization record?':
+        'Копии совпадают. Обновить сведения о синхронизации?',
+    'Verified file transfer.': 'Передача файла проверена.',
+    'Check the file, its size and local permissions.': 'Проверьте файл, его размер и права доступа.',
+    'Could not verify the operation. Refresh before retrying.':
+        'Не удалось подтвердить результат. Перед повтором обновите список.',
+    'The cloud version changed. Refresh the folder and review both copies.':
+        'Облачная версия изменилась. Обновите папку и сравните копии.',
+    'The cloud version changed. Review the file again.': 'Облачная версия изменилась. Проверьте файл ещё раз.',
+    'Both copies changed. Download a separate copy to compare. Neither file was replaced.':
+        'Изменены обе версии. Скачайте отдельную копию для сравнения. Оба файла сохранены.',
+    'Local changes detected. Review the file again.': 'Локальная версия изменилась. Проверьте файл ещё раз.',
+    'This name is in use. Select the existing file or choose another name.':
+        'Это имя занято. Выберите существующий файл или укажите другое имя.',
+    'Choose a new path. Download never replaces an existing file.':
+        'Укажите новое имя файла. При скачивании существующие файлы сохраняются.',
+    'Select a local CAD file with the same extension.': 'Выберите локальный файл САПР с тем же расширением.',
+    'Unexpected Autodesk response. Refresh the folder before trying again.':
+        'Неожиданный ответ Autodesk. Перед повтором обновите папку.',
+    'The cloud response exceeds the size limit.': 'Размер ответа превышает ограничение.',
+    'Sign in again or check your Fusion Team permissions.': 'Войдите снова или проверьте права в Fusion Team.',
+    'Autodesk is busy. Wait before trying again.': 'Сервис Autodesk перегружен. Повторите попытку позже.',
+    'Autodesk could not complete the request. Refresh before retrying.':
+        'Autodesk не удалось выполнить запрос. Перед повтором обновите список.',
+    'Connection interrupted. Refresh to check the cloud version before retrying.':
+        'Связь прервана. Перед повтором обновите список и проверьте облачную версию.',
+    'The file is still being prepared. Try again shortly.': 'Файл ещё готовится. Повторите попытку позже.',
+    'A concurrent change was detected. Review version history in Fusion Team.':
+        'Файл изменился во время передачи. Проверьте историю версий в Fusion Team.',
+    'The uploaded bytes could not be verified. Check Fusion Team before retrying.':
+        'Не удалось сверить загруженный файл. Перед повтором проверьте Fusion Team.',
+    'The saved link belongs to a different file.': 'Сохранённая связь относится к другому файлу.',
+    'The file changed during review.': 'Файл изменился во время проверки.',
+    'Could not check the Autodesk sign-in status.': 'Не удалось проверить состояние входа в Autodesk.',
+    'Autodesk sign-in was cancelled.': 'Вход в Autodesk отменён.',
+    'Autodesk sign-in timed out. Please try again.': 'Время входа в Autodesk истекло. Повторите попытку.',
+    'Cannot open the local sign-in port. Close other sign-in windows and retry.':
+        'Локальный порт занят. Закройте другие окна входа и повторите попытку.',
+    'Could not open the browser for Autodesk sign-in.': 'Не удалось открыть браузер для входа в Autodesk.',
+    'Autodesk did not grant access to Fusion Team.': 'Autodesk не предоставил доступ к Fusion Team.',
+    'Enter the Client ID of an Autodesk Platform Services desktop app.':
+        'Введите Client ID настольного приложения Autodesk Platform Services.',
+    'Could not obtain an Autodesk access token. Check the APS app settings and connection.':
+        'Не удалось получить доступ к Autodesk. Проверьте параметры приложения APS и подключение.',
     'Activate the original component or Root to edit this Split Face.': 'Для редактирования разделения грани активируйте исходный или корневой компонент.',
     'Component Split Face requires a body owned by this occurrence.': 'Для разделения грани выберите тело этого компонента.',
     'Choose a face on a body owned by the active component.': 'Выберите грань тела активного компонента.',

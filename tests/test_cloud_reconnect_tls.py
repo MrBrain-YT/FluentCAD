@@ -1,10 +1,12 @@
 """Loopback HTTPS reconnect after a lost response and fail-closed certificate control."""
 from contextlib import contextmanager
 import os
+from pathlib import Path
 import shutil
 import ssl
+from tempfile import TemporaryDirectory
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -30,7 +32,8 @@ class CloudReconnectTLSTest(TestCase):
         # applying the 8-second budget for a single ordinary GUI operation.
         until = monotonic() + 45
         while not condition() and monotonic() < until:
-            QtTest.QTest.qWait(15)
+            sleep(.01)
+            self.app.processEvents()
         if not condition():
             delivery = dialog.reconnect_delivery
             progress = delivery.progress if delivery is not None else None
@@ -42,10 +45,8 @@ class CloudReconnectTLSTest(TestCase):
                 f'certificate_failures={len(failures)}')
 
     def use_fixture_certificate(self):
-        suite = tls_fixture.RevisionTLSTest()
-        self.addCleanup(suite.doCleanups)
-        suite.setUp()
-        return suite
+        root = Path(self.enterContext(TemporaryDirectory()))
+        return tls_fixture.local_tls_fixture(root, include_loopback_ip=True)
 
     def queue(self):
         checkout = self.fixture.checkout()
@@ -54,8 +55,10 @@ class CloudReconnectTLSTest(TestCase):
         return checkout, data, job
 
     def open_status(self, checkout, port):
+        # Match the IPv4-only listener. On Windows each localhost connection
+        # can otherwise spend seconds trying ::1 before reaching the server.
         client = wire.HTTPSRevisionTransport(
-            f'https://localhost:{port}', checkout.baseline.document, self.fixture_token)
+            f'https://127.0.0.1:{port}', checkout.baseline.document, self.fixture_token)
         dialog = CloudOfflineDialog(self.parent, self.model, checkout.local,
                                     current=lambda: self.current, tr_text=self.lang.text,
                                     transport_for=lambda _: client, reconnect_transport_for=lambda _: client)
@@ -65,7 +68,7 @@ class CloudReconnectTLSTest(TestCase):
         return dialog
 
     @contextmanager
-    def listened(self, suite, *, drop_receipt=False):
+    def listened(self, context, *, drop_receipt=False):
         self.fixture_token = tls_fixture.token_urlsafe(32)
         posts, gets, connections, failures = [], [], [], []
         dropped = Event()
@@ -112,20 +115,23 @@ class CloudReconnectTLSTest(TestCase):
             return actual
 
         with patch.object(wire, '_handler', handler), patch.object(wire.HTTPSRevisionTransport, '_connection', connection):
-            with wire.serve_loopback(self.fixture.service, self.fixture_token, tls_context=suite.context) as port:
+            with wire.serve_loopback(self.fixture.service, self.fixture_token, tls_context=context) as port:
                 yield port, posts, gets, connections, failures, dropped
 
     def test_trusted_connection_recovers_exact_ack_despite_lost_response_and_moved_tip(self):
         checkout, data, job = self.queue()
-        suite = self.use_fixture_certificate()
-        with patch.dict(os.environ, SSL_CERT_FILE=str(suite.cert)):
-            with self.listened(suite, drop_receipt=True) as (port, posts, gets, connections, failures, dropped):
+        cert, context = self.use_fixture_certificate()
+        with patch.dict(os.environ, SSL_CERT_FILE=str(cert)):
+            with self.listened(context, drop_receipt=True) as (port, posts, gets, connections, failures, dropped):
                 dialog = self.open_status(checkout, port)
                 self.assertEqual(connections, [])
                 self.assertTrue(dialog.reconnect_button.isEnabled())
                 dialog.reconnect_button.click()
+                delivery = dialog.reconnect_delivery
                 self.await_tls(lambda: 'той же версии' in dialog.review_text.text(),
                                dialog, posts, gets, connections, failures)
+                self.assertEqual(delivery.progress.state, 'waiting')
+                self.assertEqual(delivery.progress.attempts, 1)
                 self.assertTrue(dropped.is_set())
                 self.assertEqual(len(posts), 1)
                 self.assertEqual(gets, [])
@@ -136,15 +142,20 @@ class CloudReconnectTLSTest(TestCase):
                 peer_payload = self.fixture.save(self.fixture.root / 'Коллега.fcad', 'Правка коллеги')
                 peer = self.fixture.service.commit(
                     original_ack.revision, uuid4().hex, peer_payload, checkouts.digest(peer_payload))
+                self.assertEqual(len(posts), 1)
                 self.await_tls(lambda: dialog.reconnect_delivery is None,
                                dialog, posts, gets, connections, failures)
+                self.assertEqual(delivery.progress.state, 'synced')
+                self.assertEqual(delivery.progress.attempts, 2)
+                self.assertFalse(dialog.reconnect_timer.isActive())
                 request = (job.operation, job.baseline.version, job.baseline.digest, job.digest)
                 self.assertEqual(posts, [request, request])
                 self.assertEqual(gets, [wire._REVISION + original_ack.revision.version])
-                self.assertEqual(connections, [f'https://localhost:{port}'] * 3)
+                self.assertEqual(connections, [f'https://127.0.0.1:{port}'] * 3)
                 self.assertEqual(failures, [])
                 self.assertEqual(self.fixture.service.history(), (
                     checkout.baseline, original_ack.revision, peer.revision))
+                self.assertEqual(self.model.queue.job(job.operation).saved, original_ack.revision)
                 self.assertEqual(self.model.checkout(checkout.local).baseline, original_ack.revision)
                 self.assertEqual(checkout.local.read_bytes(), later)
                 self.assertIn('не отправлены', dialog.status.text())
@@ -152,20 +163,23 @@ class CloudReconnectTLSTest(TestCase):
 
     def test_untrusted_certificate_makes_one_handshake_and_no_post_or_retry(self):
         checkout, data, job = self.queue()
-        server = self.use_fixture_certificate()
-        unrelated = self.use_fixture_certificate()
-        with patch.dict(os.environ, SSL_CERT_FILE=str(unrelated.cert)):
+        _, server = self.use_fixture_certificate()
+        unrelated, _ = self.use_fixture_certificate()
+        with patch.dict(os.environ, SSL_CERT_FILE=str(unrelated)):
             with self.listened(server) as (port, posts, gets, connections, failures, _):
                 dialog = self.open_status(checkout, port)
                 self.assertEqual(connections, [])
                 dialog.reconnect_button.click()
+                delivery = dialog.reconnect_delivery
                 self.await_tls(lambda: dialog.reconnect_delivery is None,
                                dialog, posts, gets, connections, failures)
+                self.assertEqual(delivery.progress.state, 'certificate_failed')
+                self.assertEqual(delivery.progress.attempts, 1)
                 self.assertIn('Не удалось проверить сертификат сервиса', dialog.review_text.text())
                 self.assertIn('Автоматического повтора не будет', dialog.review_text.text())
                 self.assertFalse(dialog.reconnect_timer.isActive())
                 QtTest.QTest.qWait(1200)
-                self.assertEqual(connections, [f'https://localhost:{port}'])
+                self.assertEqual(connections, [f'https://127.0.0.1:{port}'])
                 self.assertEqual(failures, [ssl.SSLCertVerificationError])
                 self.assertEqual(posts, [])
                 self.assertEqual(gets, [])

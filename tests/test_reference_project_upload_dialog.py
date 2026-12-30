@@ -1,16 +1,17 @@
 """Russian new-file confirmation with exact visible destination and local path."""
+from contextlib import closing
 import os
 from pathlib import Path
 from secrets import token_urlsafe
 import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from PySide6 import QtTest, QtWidgets
+from PySide6 import QtWidgets
 
 from UI.main.reference_project_upload_dialog import ReferenceProjectUploadDialog
 from UI.main.shell_language import ShellLanguage
@@ -46,7 +47,8 @@ class ReferenceProjectUploadDialogTest(TestCase):
     def await_qt(self, condition):
         until = monotonic() + 10
         while not condition() and monotonic() < until:
-            QtTest.QTest.qWait(15)
+            sleep(.01)
+            self.app.processEvents()
         self.assertTrue(condition())
 
     def fields(self, store, port, token, project='Цех'):
@@ -96,7 +98,7 @@ class ReferenceProjectUploadDialogTest(TestCase):
                         self.assertEqual(self.dialog.details.text(), '')
                         self.assertEqual(posts, [])
                         for store in (a, b):
-                            with sqlite3.connect(store.path) as db:
+                            with closing(sqlite3.connect(store.path)) as db:
                                 self.assertEqual(db.execute('SELECT COUNT(*) FROM project_upload').fetchone(), (0,))
                         self.dialog.review_button.click()
                         self.await_qt(self.dialog.send_button.isEnabled)
@@ -111,9 +113,9 @@ class ReferenceProjectUploadDialogTest(TestCase):
                         self.assertEqual(posts, [scope_b])
                         doc = b.bind(self.dialog.receipt.first_revision.document)
                         self.assertEqual(doc.head().data, self.path.read_bytes())
-        with sqlite3.connect(a.path) as db:
+        with closing(sqlite3.connect(a.path)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM project_upload').fetchone(), (0,))
-        with sqlite3.connect(b.path) as db:
+        with closing(sqlite3.connect(b.path)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM project_upload').fetchone(), (1,))
 
     def test_changed_file_or_parent_context_must_be_reviewed_again(self):

@@ -1,0 +1,25 @@
+name: Подготовить окружение FluentCAD
+description: Python, библиотеки CAD и драйверы для тестирования и сборки
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: pip
+    - name: Установить системные библиотеки Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libgl1 libegl1 libgl1-mesa-dri libxrender1 libxkbcommon-x11-0 libxcb-cursor0 libsm6 libice6 libfontconfig1 xvfb xauth
+    - name: Установить зависимости
+      shell: bash
+      run: python -m pip install -r requirements.txt pyinstaller==6.16.0
+    # The VTK 9.3 wheel uses Win32/WGL for off-screen rendering.
+    - name: Установить программный OpenGL для Windows
+      if: runner.os == 'Windows'
+      uses: pyvista/setup-headless-display-action@v3
+      with:
+        mesa3d-release: '24.3.0'
+        pyvista: 'false'

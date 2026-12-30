@@ -1,4 +1,5 @@
 """Run every unittest module in deterministic, bounded native-graphics processes."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -31,7 +32,18 @@ def test_cohorts(modules):
             yield group
 
 
+def select_cohorts(cohorts, shard, count):
+    """Split only at process boundaries, preserving module order and isolation."""
+    if not 1 <= shard <= count <= len(cohorts):
+        raise ValueError('Expected 1 <= shard <= count <= number of unittest processes.')
+    return list(enumerate(cohorts))[shard - 1::count]
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--shard', type=int, nargs=2, default=(1, 1), metavar=('INDEX', 'TOTAL'))
+    parser.add_argument('--keep-going', action='store_true', help='Report all failed processes in one run.')
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     tests = root / 'tests'
     modules = sorted(path.stem for path in tests.glob('test*.py') if path.stem.isidentifier())
@@ -49,17 +61,24 @@ def main():
     cohorts = list(test_cohorts(modules))
     assert [name for names in cohorts for name in names] == modules
     count = len(cohorts)
+    selected = select_cohorts(cohorts, *args.shard)
+    failed = []
     # Qt/VTK/OCCT use native objects and platform-specific graphics contexts.
     # Limit their lifetime without skipping tests or retrying failed batches.
-    for index, names in enumerate(cohorts):
+    for index, names in selected:
         print(f'Unittest process {index + 1}/{count}: {len(names)} modules ({names[0]} through {names[-1]})',
               flush=True)
         status = subprocess.run([sys.executable, '-X', 'faulthandler', '-m', 'unittest', '-v', *names],
                                 cwd=root, env=env, check=False).returncode
         if status:
             print(f'Unittest process {index + 1}/{count} failed (exit {status}).', flush=True)
-            return status if status > 0 else 1
-    print(f'All {len(modules)} unittest modules passed.', flush=True)
+            if not args.keep_going:
+                return status if status > 0 else 1
+            failed.append(index + 1)
+    if failed:
+        print(f'Failed unittest processes: {failed}', flush=True)
+        return 1
+    print(f'All {sum(len(names) for _, names in selected)} unittest modules passed.', flush=True)
     return 0
 
 

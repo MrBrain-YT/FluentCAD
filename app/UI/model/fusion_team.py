@@ -1,0 +1,328 @@
+"""Autodesk Platform Services Data Management for Fusion Team user files."""
+from dataclasses import dataclass
+from hashlib import sha1
+import json
+from time import monotonic
+from urllib.parse import quote, urljoin, urlsplit
+
+import requests
+
+from UI.model.portable_project import MAX_PROJECT_BYTES
+
+
+_API = 'https://developer.api.autodesk.com'
+_JSON_API = 'application/vnd.api+json'
+_STORAGE = 'urn:adsk.objects:os.object:'
+_INVALID = 'Unexpected Autodesk response. Refresh the folder before trying again.'
+_CHANGED = 'The cloud version changed. Refresh the folder and review both copies.'
+
+
+class FusionError(Exception):
+    """Only public, credential-free diagnostics may cross into the UI."""
+
+
+class Conflict(FusionError):
+    pass
+
+
+@dataclass(frozen=True)
+class Entry:
+    id: str
+    name: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class Project:
+    id: str
+    name: str
+    root: str
+    web: str
+
+
+@dataclass(frozen=True)
+class Version:
+    item: str
+    id: str
+    number: int
+    name: str
+    storage: str
+
+
+def _check(condition):
+    if not condition:
+        raise FusionError(_INVALID)
+
+
+def _string(s):
+    _check(isinstance(s, str) and s and s.isprintable() and s not in ('.', '..'))
+    return s
+
+
+def _key(value):
+    return quote(_string(value), safe='')
+
+
+def _object(obj):
+    _check(isinstance(obj, dict))
+    return obj
+
+
+def _ref(obj, name, kind):
+    relation = _object(_object(_object(obj.get('relationships')).get(name)).get('data'))
+    _check(relation.get('type') == kind)
+    return _string(relation.get('id'))
+
+
+def _trusted(url, *, web=False):
+    try:
+        parts = urlsplit(_string(url))
+        host = parts.hostname or ''
+        if (parts.scheme != 'https' or parts.port not in (443, None) or parts.username is not None
+                or '\\' in parts.netloc or not parts.netloc.isascii()):
+            return False
+    except (ValueError, FusionError):
+        return False
+    if web:
+        return host.endswith(('.autodesk.com', '.autodesk360.com'))
+    return host.endswith('.amazonaws.com') or host == 'developer.api.autodesk.com'
+
+
+def _oss(storage):
+    _check(_string(storage).startswith(_STORAGE))
+    bucket, slash, key = storage[len(_STORAGE):].partition('/')
+    _check(slash)
+    return f'/oss/v2/buckets/{_key(bucket)}/objects/{_key(key)}'
+
+
+def _data(project):
+    return '/data/v1/projects/' + _key(project)
+
+
+def _resource(kind, identity):
+    return {'data': {'type': kind, 'id': identity}}
+
+
+def _read_response(response, limit):
+    body = bytearray()
+    for chunk in response.iter_content(64 * 1024):
+        if len(body) + len(chunk) > limit:
+            raise FusionError('The cloud response exceeds the size limit.')
+        body.extend(chunk)
+    return bytes(body)
+
+
+class FusionTeam:
+    """One user session. Token and signed links never go into project metadata."""
+
+    def __init__(self, token, *, request=None):
+        self._token = _string(token)
+        self._request = request or requests.request
+
+    def _send(self, method, url, *, signed=False, job_result=None, **kwargs):
+        headers = kwargs.pop('headers', {})
+        if signed:
+            _check(_trusted(url))
+        else:
+            _check(url.startswith(_API + '/'))
+            headers['Authorization'] = 'Bearer ' + self._token
+        try:
+            with self._request(method, url, headers=headers, allow_redirects=False,
+                               timeout=(10, 90), stream=True, **kwargs) as response:
+                if response.status_code in (409, 412):
+                    raise Conflict(_CHANGED)
+                if response.status_code in (401, 403):
+                    raise FusionError('Sign in again or check your Fusion Team permissions.')
+                if response.status_code == 429:
+                    raise FusionError('Autodesk is busy. Wait before trying again.')
+                if response.status_code == 303 and job_result:
+                    # APS redirects a completed conversion to a download resource.
+                    # Never forward the bearer token through an arbitrary redirect.
+                    target = urljoin(url, response.headers.get('Location', ''))
+                    _check(target.startswith(_API + job_result)
+                           and '/' not in target[len(_API + job_result):]
+                           and not urlsplit(target).fragment and not urlsplit(target).query)
+                    return self._send('GET', target)
+                if response.status_code not in (200, 201, 204) and not (
+                        response.status_code == 202 and not signed and url.endswith('/downloads')):
+                    raise FusionError('Autodesk could not complete the request. Refresh before retrying.')
+                return _read_response(response, MAX_PROJECT_BYTES if signed else 16 * 1024 * 1024)
+        except requests.RequestException:
+            raise FusionError('Connection interrupted. Refresh to check the cloud version before retrying.') from None
+
+    def _api(self, path, body=None, *, job_result=None):
+        kwargs = {}
+        if body is not None:
+            media = _JSON_API if path.startswith('/data/') else 'application/json'
+            kwargs = {'headers': {'Content-Type': media, 'Accept': media}, 'json': body}
+        raw = self._send('GET' if body is None else 'POST', _API + path, job_result=job_result, **kwargs)
+        try:
+            return _object(json.loads(raw))
+        except (ValueError, RecursionError):
+            raise FusionError(_INVALID) from None
+
+    def _list(self, path, kinds):
+        result, seen = [], set()
+        page = path
+        while page:
+            _check(page not in seen and len(seen) < 1000)
+            seen.add(page)
+            payload = self._api(page)
+            rows = payload.get('data')
+            _check(isinstance(rows, list))
+            for row in rows:
+                kind = _object(row).get('type')
+                if kind not in kinds:
+                    continue
+                attrs = _object(row.get('attributes'))
+                extension = _object(attrs.get('extension', {})).get('type', '')
+                if kind == 'hubs' and extension not in ('hubs:autodesk.core:Hub', 'hubs:autodesk.a360:PersonalHub'):
+                    continue
+                if kind == 'items':
+                    if extension == 'items:autodesk.fusion360:Design':
+                        kind = 'designs'
+                    elif extension != 'items:autodesk.core:File':
+                        continue
+                name = attrs.get('displayName') or attrs.get('name')
+                result.append(Entry(_string(row.get('id')), _string(name), kind))
+            more = _object(payload.get('links', {})).get('next')
+            if not more:
+                break
+            href = more.get('href') if isinstance(more, dict) else more
+            target = urlsplit(urljoin(_API + page, _string(href)))
+            _check(target.scheme == 'https' and target.netloc == 'developer.api.autodesk.com'
+                   and target.path == path and target.query and not target.fragment)
+            page = path + '?' + target.query
+        return tuple(sorted(result, key=lambda x: (x.kind, x.name.casefold(), x.id)))
+
+    def hubs(self):
+        return self._list('/project/v1/hubs', ('hubs',))
+
+    def projects(self, hub):
+        return self._list('/project/v1/hubs/' + _key(hub) + '/projects', ('projects',))
+
+    def project(self, hub, project):
+        data = _object(self._api(f'/project/v1/hubs/{_key(hub)}/projects/{_key(project)}').get('data'))
+        _check(data.get('id') == project and data.get('type') == 'projects')
+        web = _object(_object(data.get('links', {})).get('webView') or {}).get('href')
+        return Project(project, _string(_object(data.get('attributes')).get('name')),
+                       _ref(data, 'rootFolder', 'folders'), web if _trusted(web, web=True) else '')
+
+    def contents(self, project, folder):
+        return self._list(f'{_data(project)}/folders/{_key(folder)}/contents', ('folders', 'items'))
+
+    def tip(self, project, item):
+        data = _object(self._api(f'{_data(project)}/items/{_key(item)}/tip').get('data'))
+        _check(data.get('type') == 'versions' and _ref(data, 'item', 'items') == item)
+        attrs = _object(data.get('attributes'))
+        number = attrs.get('versionNumber')
+        _check(type(number) is int and number > 0
+               and _object(attrs.get('extension')).get('type') == 'versions:autodesk.core:File')
+        return Version(item, _string(data.get('id')), number, _string(attrs.get('name')),
+                       _ref(data, 'storage', 'objects'))
+
+    def download(self, version):
+        return self._read_object(version.storage)
+
+    def _read_object(self, storage):
+        ticket = self._api(_oss(storage) + '/signeds3download')
+        if ticket.get('status') != 'complete':
+            raise FusionError('The file is still being prepared. Try again shortly.')
+        size = ticket.get('size')
+        _check(type(size) is int and 0 < size <= MAX_PROJECT_BYTES)
+        data = self._send('GET', ticket.get('url'), signed=True)
+        _check(len(data) == size)
+        if ticket.get('sha1'):
+            _check(sha1(data, usedforsecurity=False).hexdigest() == _string(ticket['sha1']).lower())
+        return data
+
+    def archive_formats(self, project, item):
+        base = _data(project)
+        tip = _object(self._api(f'{base}/items/{_key(item)}/tip').get('data'))
+        _check(tip.get('type') == 'versions' and _ref(tip, 'item', 'items') == item)
+        _check(_object(_object(tip.get('attributes')).get('extension')).get('type')
+               == 'versions:autodesk.fusion360:Design')
+        version = _string(tip.get('id'))
+        info = _object(self._api(f'{base}/versions/{_key(version)}/downloadFormats').get('data'))
+        _check(info.get('type') == 'downloadFormats')
+        formats = _object(info.get('attributes')).get('formats')
+        _check(isinstance(formats, list))
+        return version, tuple(fmt for fmt in ('f3d', 'f3z') if any(
+            _object(row).get('fileType') == fmt for row in formats))
+
+    def archive(self, project, version, fmt, cancel):
+        """Ask Autodesk to assemble the archive, including external references."""
+        _check(fmt in ('f3d', 'f3z'))
+        base = _data(project)
+        body = {'jsonapi': {'version': '1.0'}, 'data': {
+            'type': 'downloads', 'attributes': {'format': {'fileType': fmt}},
+            'relationships': {'source': _resource('versions', _string(version))}}}
+        record = _object(self._api(base + '/downloads', body).get('data'))
+        job = _key(record.get('id'))
+        deadline = monotonic() + 600
+        while record.get('type') == 'jobs':
+            status = _object(record.get('attributes')).get('status')
+            if status == 'failed' or monotonic() > deadline:
+                raise FusionError('Autodesk could not prepare the archive in time.')
+            _check(status in ('queued', 'processing', 'finished') and _key(record.get('id')) == job)
+            if cancel.wait(2):
+                raise FusionError('Archive download cancelled.')
+            record = _object(self._api(base + '/jobs/' + job, job_result=base + '/downloads/').get('data'))
+        _check(record.get('type') == 'downloads' and _ref(record, 'source', 'versions') == version)
+        _check(_object(_object(record.get('attributes')).get('format')).get('fileType') == fmt)
+        if cancel.is_set():
+            raise FusionError('Archive download cancelled.')
+        return self._read_object(_ref(record, 'storage', 'objects'))
+
+    def _upload(self, project, folder, name, data):
+        body = {'jsonapi': {'version': '1.0'}, 'data': {
+            'type': 'objects', 'attributes': {'name': name},
+            'relationships': {'target': _resource('folders', folder)}}}
+        target = _object(self._api(_data(project) + '/storage', body).get('data'))
+        _check(target.get('type') == 'objects')
+        storage = _string(target.get('id'))
+        path = _oss(storage) + '/signeds3upload'
+        ticket = self._api(path + '?parts=1')
+        urls = ticket.get('urls')
+        _check(isinstance(urls, list) and len(urls) == 1)
+        key = _string(ticket.get('uploadKey'))
+        self._send('PUT', urls[0], data=data, signed=True)
+        completed = self._api(path, {'uploadKey': key})
+        _check(completed.get('objectId') == storage and completed.get('size') == len(data))
+        return storage
+
+    def publish(self, project, folder, name, data, previous=None):
+        """Create a file or append one version. A write is never silently replayed."""
+        _check(_string(name) not in ('.', '..') and not any(c in name for c in '/\\:')
+               and isinstance(data, bytes) and 0 < len(data) <= MAX_PROJECT_BYTES)
+        if previous is not None and (previous.name != name or self.tip(project, previous.item) != previous):
+            raise Conflict(_CHANGED)
+        storage = self._upload(project, folder, name, data)
+        version = {'type': 'versions', 'attributes': {'name': name, 'extension': {
+            'type': 'versions:autodesk.core:File', 'version': '1.0'}},
+            'relationships': {'storage': _resource('objects', storage)}}
+        body = {'jsonapi': {'version': '1.0'}}
+        if previous is None:
+            version['id'] = '1'
+            body['included'] = [version]
+            body['data'] = {'type': 'items', 'attributes': {'displayName': name, 'extension': {
+                'type': 'items:autodesk.core:File', 'version': '1.0'}}, 'relationships': {
+                    'tip': _resource('versions', '1'), 'parent': _resource('folders', folder)}}
+            created = _object(self._api(_data(project) + '/items', body).get('data'))
+            _check(created.get('type') == 'items')
+            item = _string(created.get('id'))
+            expected_id = _ref(created, 'tip', 'versions')
+        else:
+            item = previous.item
+            if self.tip(project, item) != previous:
+                raise Conflict(_CHANGED)
+            version['relationships']['item'] = _resource('items', item)
+            body['data'] = version
+            created = _object(self._api(_data(project) + '/versions', body).get('data'))
+            _check(created.get('type') == 'versions')
+            expected_id = _string(created.get('id'))
+        tip = self.tip(project, item)
+        if (tip.id != expected_id or tip.storage != storage or tip.name != name
+                or tip.number != (previous.number + 1 if previous else 1)):
+            raise Conflict('A concurrent change was detected. Review version history in Fusion Team.')
+        return tip

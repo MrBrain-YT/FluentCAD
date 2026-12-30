@@ -12517,6 +12517,7 @@ class LayoutManager:
                 'The existing solid is now a frozen base feature. Earlier operations cannot be reconstructed; Undo restores the previous snapshot history.')
 
         from UI.main.portable_project_dialog import export_current_package, open_project_package
+        from UI.main.fusion_archive_dialog import export_fusion_archive
         from UI.main.named_project_versions_dialog import open_named_versions, promote_named_version, save_named_version
         from UI.main.drawing_child_dialog import open_drawing_child
         from UI.main.drawing_annotation_editor import open_drawing_annotations
@@ -12560,6 +12561,7 @@ class LayoutManager:
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),
             ("export", "Export STEP", lambda: export_step_command(self)),
+            ("export_fusion_archive", "Export Fusion Archive…", lambda: export_fusion_archive(self)),
             ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
             ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
             ("import", "Import STEP as new body", import_step),

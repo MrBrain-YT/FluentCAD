@@ -2,12 +2,12 @@
 import os
 from secrets import token_urlsafe
 import shutil
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from PySide6 import QtTest, QtWidgets
+from PySide6 import QtWidgets
 
 from UI.main.cloud_offline_dialog import CloudOfflineDialog
 from UI.main.project_data_panel import ProjectDataPanel
@@ -40,7 +40,8 @@ class ReferenceCheckoutDialogTest(TestCase):
     def await_qt(self, condition):
         until = monotonic() + 8
         while not condition() and monotonic() < until:
-            QtTest.QTest.qWait(15)
+            sleep(.01)
+            self.app.processEvents()
         self.assertTrue(condition())
 
     def form(self, port, credential, fixed=None):

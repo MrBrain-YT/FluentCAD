@@ -1515,11 +1515,11 @@ class FeatureGraph:
                     if feature.input_id is not None or not set(chain_ids) <= {
                             item.id for item in prefix if item.kind == 'form_bridge'}:
                         raise ValueError('A Form chain can use only its ordered earlier editable bridges.')
-                    previous = [item for item in prefix if item.kind == feature.kind
-                                and not item.suppressed]
-                    if any(set(chain_ids).intersection(bridge_chain_ids(item.parameters)) for item in previous):
+                    active_chains = [item for item in prefix if item.kind == feature.kind
+                                     and not item.suppressed]
+                    if any(set(chain_ids).intersection(bridge_chain_ids(item.parameters)) for item in active_chains):
                         raise ValueError('One of these bridges already belongs to an active open chain.')
-                    active_members = {source for item in previous
+                    active_members = {source for item in active_chains
                                       for source in reserved_form_chain_owners(bridge_chain_ids(item.parameters),prefix)}
                     try:
                         _,members,_ = authored_form_chain_members(chain_ids,prefix)
@@ -3725,6 +3725,7 @@ class FeatureGraph:
                         taper_length = number(value) if (value := args.get('taper_length')) is not None else None
                         dimensions = (diameter, number(args['depth']), *offsets, bool(args.get('through_all', False)))
                         from UI.model.tapped_hole import TAP_SPAN, resolve_tap_span
+                        from UI.model.thread_classes import validate_class_recipe
 
                         tap_span = resolve_tap_span(args[TAP_SPAN], number) if TAP_SPAN in args else None
                         thread_walls = []
@@ -3732,6 +3733,7 @@ class FeatureGraph:
                                        head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
                                        locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,
                                        designation=args.get('designation'), tolerance=args.get('tolerance'),
+                                       thread_class_profile=validate_class_recipe(args, hole=True),
                                        modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
                                        drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
                                        taper_tap=taper_tap, taper_length=taper_length,

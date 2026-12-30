@@ -6,10 +6,12 @@ from UI.model.solid_details import thread_span
 
 
 def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None,
-                          reverse=False, left=False, standard='iso_metric', station_start=None, station_end=None):
+                          reverse=False, left=False, standard='iso_metric', station_start=None, station_end=None,
+                          thread_class_profile=None):
     axis, start, _radius, radius, internal, pitch, _depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
-        standard=standard, station_start=station_start, station_end=station_end, cosmetic=True)
+        standard=standard, station_start=station_start, station_end=station_end, cosmetic=True,
+        thread_class_profile=thread_class_profile)
     plane = cad.Plane(start, z_dir=axis.direction)
     axis_dir, u, v = plane.z_dir, plane.x_dir, plane.y_dir
     handedness = -1. if left else 1.
@@ -102,6 +104,7 @@ def document_thread_traces(graph, part):
                 continue
             lines = cosmetic_thread_lines(face, number('pitch'), number('depth'), number('offset', 0.), number('length'),
                                           designation=args.get('designation'), tolerance=args.get('tolerance'),
+                                          thread_class_profile=args.get('thread_class_profile'),
                                           reverse=bool(args.get('thread_reverse_start')), left=bool(args.get('left')),
                                           standard=args.get('thread_standard', 'iso_metric'), **stations)
             if lines:

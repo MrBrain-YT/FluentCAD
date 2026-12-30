@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.graphics_driver import DRIVER_LABELS, DRIVER_SETTING, SYSTEM_DRIVER, driver_preference
 from UI.main.command_palette import read_palette_pins, set_palette_pins
+from UI.main.shortcut_conflicts import shortcut_conflict
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.design_intent import DESIGN_LABELS, DESIGN_TYPES, HYBRID_DESIGN
 from UI.main.document_recovery import DEFAULT_RECOVERY_INTERVAL, MAX_RECOVERY_INTERVAL, MIN_RECOVERY_INTERVAL
@@ -406,17 +407,13 @@ class PreferencesDialog(QtWidgets.QDialog):
         if settings['recovery_folder'] and not Path(settings['recovery_folder']).is_absolute():
             self.message.setText('Choose an absolute path for the recovery folder.')
             return False
-        keys = {}
-        reverse = {}
-        for name, field in self.key_fields.items():
-            key = field.keySequence().toString(QtGui.QKeySequence.PortableText)
-            if key and key in reverse:
-                label, previous = self.shortcut_caption(name), self.shortcut_caption(reverse[key])
-                self.message.setText(f'{key} is assigned to both {label} and {previous}.')
-                return False
-            if key:
-                reverse[key] = name
-            keys[name] = key
+        keys = {name: field.keySequence().toString(QtGui.QKeySequence.PortableText)
+                for name, field in self.key_fields.items()}
+        if conflict := shortcut_conflict(self.owner, keys):
+            key, name, previous = conflict
+            label, other = self.shortcut_caption(name), self.shortcut_caption(previous)
+            self.message.setText(f'{key} is assigned to both {label} and {other}.')
+            return False
         self.owner.apply_preferences(settings, keys)
         self._apply_graphics_driver_preference()
         changed = {self.palette_pin_keys[name]: field.isChecked()

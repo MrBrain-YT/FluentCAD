@@ -297,7 +297,7 @@ def form_chart(args):
     required = {'origin', 'span', 'spans', 'heights'}
     if not isinstance(args, dict) or not required <= args.keys() <= required | {*_LOCAL_REFINEMENTS, 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', POINT_PAIR, POINT_PAIR_AXIS, 'global_knots', FORM_PLANE_WEIGHTED_METRIC}:
         raise ValueError('Enter an origin, two spans and the Form Plane control heights.')
-    if FORM_PLANE_T_MESH in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_T_MESH}:
+    if FORM_PLANE_T_MESH in args and not args.keys() <= required | {'offsets_uv','global_knots',FORM_PLANE_T_MESH}:
         raise ValueError('A bicubic T-mesh needs an original regular Form chart without other modes.')
     if FORM_PLANE_LOCAL_TENSOR_BASIS in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_LOCAL_TENSOR_BASIS}:
         raise ValueError('The local two-axis Form basis needs an original regular unrefined cage.')
@@ -331,7 +331,7 @@ def form_chart(args):
         raise ValueError('Enter 1 to 8 spans in each direction.')
     nu, nv = (n + DEGREE for n in spans)
     if 'global_knots' in args:
-        if {*_LOCAL_REFINEMENTS, 'extension', 'interior_point', POINT_PAIR} & args.keys():
+        if (_LOCAL_REFINEMENTS - {FORM_PLANE_T_MESH} | {'extension', 'interior_point', POINT_PAIR}) & args.keys():
             raise ValueError('Global knots need a regular, unextended Form Plane.')
         internal = args['global_knots']
         if not isinstance(internal, dict) or set(internal) != {'u', 'v'}:
