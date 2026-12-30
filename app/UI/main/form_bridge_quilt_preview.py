@@ -1,9 +1,13 @@
-"""Show only certified original chart sides named by a quilt rejection."""
+"""Show certified chart sides named by a Form finding."""
 import numpy as np
+import build123d as cad
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+from OCP.TopoDS import TopoDS
 from OCP.Standard import Standard_Failure
 from pyvista import PolyData
 
 from UI.model.form_bridge_quilt import _chart_boundary_edges
+from UI.model.ModelConverter import b123d_to_pro_mesh
 
 
 def _display_points(edge):
@@ -23,7 +27,7 @@ def tolerance_row(finding, operands, translate):
              for item in finding.boundaries]
     sides.extend(names.get(key, key) for key in finding.features)
     label = translate({'seam': 'Seam tolerance', 'corner': 'Corner tolerance',
-                       'boundary': 'Boundary tolerance'}[finding.kind])
+                       'boundary': 'Boundary tolerance', 'face': 'Face tolerance'}[finding.kind])
     return f'{label}: {", ".join(sides)}'
 
 
@@ -37,15 +41,20 @@ def tolerance_caption(finding, translate):
 
 class FormBridgeQuiltRejectionPreview:
     name = 'form-bridge-quilt-diagnostic'
+    face_name = 'form-body-preflight-face'
 
     def __init__(self, plotter):
         self.plotter = plotter
 
     def clear(self):
         self.plotter.remove_actor(self.name, render=False)
+        # One actor per actual owner, never a merged coincident mesh.
+        for name in tuple(self.plotter.actors):
+            if name.startswith(self.face_name + ':'):
+                self.plotter.remove_actor(name, render=False)
 
-    def show(self, issue, operands, translate):
-        """Map a build finding to the current verified faces, not rejected output."""
+    def show(self, issue, operands, translate, *, saved_result=False, face_owners=()):
+        """Map a finding only to the independently verified faces provided."""
         self.clear()
         features = tuple(operands[key][0] for key in issue.features if key in operands)
         label = [translate(issue.message)]
@@ -78,5 +87,35 @@ class FormBridgeQuiltRejectionPreview:
             actor = self.plotter.add_mesh(mesh, name=self.name, color='#ff4978', line_width=5.,
                                           lighting=False, pickable=False, reset_camera=False, render=False)
             actor.UseBoundsOff()
-            label.append(translate('Highlighted original sides: {sides}.').format(sides=', '.join(labels)))
+            caption = 'Highlighted saved result sides: {sides}.' if saved_result else 'Highlighted original sides: {sides}.'
+            label.append(translate(caption).format(sides=', '.join(labels)))
+        highlighted = []
+        for key in dict.fromkeys(face_owners):
+            if key not in operands:
+                continue
+            name, face = operands[key]
+            if face is None:
+                continue
+            try:
+                # Triangulating a native face may change its cached mesh.
+                # Use an independent display-only copy of this exact owner.
+                display = BRepBuilderAPI_Copy(face.wrapped, True, False)
+                if not display.IsDone() or display.Shape().IsNull():
+                    continue
+                mesh = b123d_to_pro_mesh(cad.Face(TopoDS.Face_s(display.Shape())))
+                if mesh.n_points == 0 or mesh.n_cells == 0:
+                    continue
+                actor = self.plotter.add_mesh(mesh, name=f'{self.face_name}:{key}', color='#ff4978',
+                                              opacity=.65, lighting=False, pickable=False,
+                                              reset_camera=False, render=False)
+                actor.UseBoundsOff()
+            except (ValueError, RuntimeError, Standard_Failure):
+                # Failure to visualize the actual chart is not a measured
+                # geometric defect; report the confirmed tolerance in text.
+                continue
+            highlighted.append(name)
+        if highlighted:
+            caption = ('Highlighted saved result faces: {faces}.' if saved_result else
+                       'Highlighted original faces: {faces}.')
+            label.append(translate(caption).format(faces=', '.join(highlighted)))
         return '\n'.join(label)

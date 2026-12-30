@@ -435,7 +435,9 @@ _SECTION_INDICES = frozenset(str(i) for i in range(1, MAX_SECTION_EDGES + 1))
 
 def uses_unresolved_section(args, parents):
     """Look for exact edge tokens, not text substrings, in an operation recipe."""
-    unavailable = set().union(*(getattr(parent, 'unresolved_section_curves', ()) for parent in parents))
+    unavailable = set().union(*(set(getattr(parent, 'unresolved_section_curves', ())) |
+                                set(getattr(parent, 'unresolved_planar_spline_boundaries', ()))
+                                for parent in parents))
     if not unavailable:
         return False
     unavailable.update('derived:' + name for name in tuple(unavailable))

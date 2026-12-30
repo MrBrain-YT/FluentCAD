@@ -212,7 +212,8 @@ def _intersection_controls(guide, driver, low, high, axis, n1, n2, magnitude):
     return result
 
 
-def _section_frames(driver_edge, driver_normal, guide_edge, guide_normal, *, multiple=False, guide_multiple=False):
+def _section_frames(driver_edge, driver_normal, guide_edge, guide_normal, *, multiple=False,
+                    guide_multiple=False, single_guide_transform=None):
     for edge in (driver_edge, guide_edge):
         if not isinstance(edge, cad.Edge) or edge.is_closed or not edge.is_valid:
             raise ValueError('Choose two finite open native sketch curves.')
@@ -231,9 +232,13 @@ def _section_frames(driver_edge, driver_normal, guide_edge, guide_normal, *, mul
         if not 2 <= len(guides) <= 8 or not all(guide.affine for guide in guides):
             raise ValueError('The second spline needs two to eight affine native guide spans.')
         return drivers, guides, forward, axis, n1, n2, magnitude, origin
-    if len(guides) != 1 or not guides[0].affine:
+    if single_guide_transform is not None and len(guides) == 1:
+        guide = single_guide_transform(guides[0], axis)
+    elif len(guides) == 1 and guides[0].affine:
+        guide = guides[0]
+    else:
         raise ValueError('The finite guide needs one native affine common-station span.')
-    return drivers, guides[0], forward, axis, n1, n2, magnitude, origin
+    return drivers, guide, forward, axis, n1, n2, magnitude, origin
 
 
 def _retained_pieces(driver, guide, events, axis, n1, n2, magnitude, origin):

@@ -125,8 +125,18 @@ def _reviewed_faces(bridge_step, bodies, sources, support):
     if changed:
         raise FormQuiltRejected('input-chart', 'A selected Form face no longer matches its authored native chart.',
                                 features=changed)
+    from UI.model.form_tolerance_findings import measured_face_tolerance, ordered_tolerance_findings
+
+    findings = []
     for face, identity in zip(actual, ids, strict=True):
         _face_sides(face, identity, code='input-boundaries')
+        finding = measured_face_tolerance(face, identity, _SEAM_TOL)
+        if finding is not None:
+            findings.append(finding)
+    if findings:
+        raise FormQuiltRejected('input-face-tolerance', 'An original Form face exceeds the reviewed tolerance.',
+                                features=tuple(item.features[0] for item in findings),
+                                findings=ordered_tolerance_findings(findings))
     try:
         reviewed_form_bridge_seams(bridge, (first.id,last.id), (start,finish), axis)
     except (ValueError, Standard_Failure) as error:
@@ -160,8 +170,30 @@ def _build_shell(faces, axis, source_ids, *, operation=FORM_BRIDGE_QUILT_KIND):
 
 
 def _checked_shell(shell, faces, axis, source_ids, *, operation=FORM_BRIDGE_QUILT_KIND):
+    reviewed, findings = _review_shell_topology(shell, faces, axis, source_ids, operation=operation)
+    if findings:
+        issue = quilt_tolerance_issue(findings)
+        raise FormQuiltRejected(issue.code, issue.message, features=issue.features,
+                                boundaries=issue.boundaries, findings=findings)
+    return reviewed
+
+
+def quilt_tolerance_issue(findings):
+    faces = tuple(dict.fromkeys(owner for finding in findings if finding.kind == 'face'
+                                for owner in finding.features))
+    boundaries = tuple(dict.fromkeys(item for finding in findings for item in finding.boundaries))
+    if faces:
+        return FormQuiltIssue('shell-face-tolerance',
+                              'The completed Form shell exceeds the reviewed face or edge tolerance.',
+                              features=faces, boundaries=boundaries)
+    return FormQuiltIssue('edge-tolerance', 'The completed quilt has an unreviewed shared edge or excessive tolerance.',
+                          boundaries=boundaries)
+
+
+def _review_shell_topology(shell, faces, axis, source_ids, *, operation):
+    """Prove and return the actual native face map separately from tolerance findings."""
     from UI.model.surface_body import SewnSurfaceBody
-    from UI.model.form_tolerance_findings import FormToleranceFinding, ordered_tolerance_findings
+    from UI.model.form_tolerance_findings import (FormToleranceFinding, measured_face_tolerance, ordered_tolerance_findings)
 
     output = tuple(shell.faces())
     count = len(faces)
@@ -219,12 +251,12 @@ def _checked_shell(shell, faces, axis, source_ids, *, operation=FORM_BRIDGE_QUIL
             free.append(edge)
     if len(free) != 2 * count + 2:
         raise FormQuiltRejected('perimeter', 'The completed quilt changed its open perimeter.')
-    if findings:
-        findings = ordered_tolerance_findings(findings)
-        raise FormQuiltRejected('edge-tolerance', 'The completed quilt has an unreviewed shared edge or excessive tolerance.',
-                                boundaries=tuple(item for finding in findings for item in finding.boundaries),
-                                findings=findings)
-    return SewnSurfaceBody(shell,tuple(free),ordered,source_ids, operation=operation)
+    for face, owner in zip(ordered, source_ids, strict=True):
+        finding = measured_face_tolerance(face, owner, _SEAM_TOL)
+        if finding is not None:
+            findings.append(finding)
+    reviewed = SewnSurfaceBody(shell, tuple(free), ordered, source_ids, operation=operation)
+    return reviewed, ordered_tolerance_findings(findings)
 
 
 def sew_form_bridge_quilt(bridge_step, sources, bodies, support=None):

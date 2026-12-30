@@ -8,7 +8,7 @@ from OCP.Standard import Standard_Failure
 
 from UI.model.form_bridge import FORM_BRIDGE_KIND, bridge_options
 from UI.model.form_bridge_quilt import (
-    FormQuiltRejected, _SEAM_TOL, _build_shell, _checked_shell, _reviewed_faces,
+    FormQuiltRejected, _SEAM_TOL, _build_shell, _review_shell_topology, _reviewed_faces, quilt_tolerance_issue,
 )
 from UI.model.form_plane import FORM_PLANE_KIND
 
@@ -142,8 +142,8 @@ def sew_form_bridge_chain(bridge_ids, features, results):
         raise FormQuiltRejected('chain-kernel','The exact Form chain model could not be certified.') from error
 
 
-def check_saved_form_bridge_chain(step, features, results, *, source_ids=None):
-    """Review the actual native shell and its stored chart/perimeter identities."""
+def review_saved_form_bridge_chain(step, features, results, *, source_ids=None):
+    """Return the proven actual face map and findings only after validating the saved record."""
     from UI.model.surface_body import SewnSurfaceBody
 
     actual = results.get(step.id)
@@ -156,7 +156,8 @@ def check_saved_form_bridge_chain(step, features, results, *, source_ids=None):
         raise FormQuiltRejected('chain-result', 'The saved Form chain does not identify its original ordered shell.',
                                 features=(step.id,))
     reviewed = reviewed_form_bridge_chain(bridge_chain_ids(step.parameters), features, results)
-    checked = _checked_shell(actual.shell, reviewed.faces, reviewed.axis, source_ids, operation=FORM_BRIDGE_CHAIN_KIND)
+    checked, findings = _review_shell_topology(actual.shell, reviewed.faces, reviewed.axis, source_ids,
+                                              operation=FORM_BRIDGE_CHAIN_KIND)
     if (len(actual.source_faces) != len(source_ids)
             or any(not saved.is_same(proven)
                    for saved, proven in zip(actual.source_faces, checked.source_faces, strict=True))
@@ -165,4 +166,14 @@ def check_saved_form_bridge_chain(step, features, results, *, source_ids=None):
                    for proven in checked.free_edges)):
         raise FormQuiltRejected('chain-record', 'The saved Form chain no longer matches the verified faces or perimeter.',
                                 features=(step.id,))
+    return checked, findings
+
+
+def check_saved_form_bridge_chain(step, features, results, *, source_ids=None):
+    """Strict conversion gate: never return a saved shell with an excessive tolerance."""
+    checked, findings = review_saved_form_bridge_chain(step, features, results, source_ids=source_ids)
+    if findings:
+        issue = quilt_tolerance_issue(findings)
+        raise FormQuiltRejected(issue.code, issue.message, features=issue.features,
+                                boundaries=issue.boundaries, findings=findings)
     return checked

@@ -1397,6 +1397,11 @@ class LayoutManager:
                 QtWidgets.QMessageBox.warning(self.window, 'Rename operation', str(exc))
 
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
+        from UI.model.form_box_solid_output import FORM_BOX_SOLID_KIND
+
+        if feature.kind == FORM_BOX_SOLID_KIND:
+            return (None if from_preview or self.action_manager.parametric_graph is not graph
+                    or not self.can_edit_feature(feature) else lambda: self.open_finished_form_source(feature.id))
         editor = {'form_plane': self.open_form_plane, 'form_box': self.open_form_box,
                   'form_bridge': self.open_form_bridge, 'bezier_surface': self.open_bezier_surface,
                   'patch_rectangular_bezier_rail': self.open_rail_patch}.get(feature.kind)
@@ -2194,6 +2199,8 @@ class LayoutManager:
         return action
 
     def parametric_context_menu(self, index, position):
+        from UI.model.form_box_solid_output import FORM_BOX_SOLID_KIND
+
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
@@ -2208,12 +2215,13 @@ class LayoutManager:
                       'assembly_pose_preset': 'Preview Position Preset…',
                       'base_feature': 'Edit Base Feature',
                       'material_body_identity': 'Repair Material Assignments…',
+                      FORM_BOX_SOLID_KIND: 'Edit Original Form…',
                       'local_component_instance': 'Edit Linked Position…',
                       'external_component_reference': 'Edit External Position…',
                       DERIVE_KIND: 'Update Derived Bodies from File…',
                       PARAMETER_PIN_KIND: 'Update Derived Parameters from File…',
                       DERIVE_SKETCH_KIND: 'Update Derived Sketch from File…'}.get(feature.kind, 'Edit Feature')
-        if feature.kind == 'material_body_identity':
+        if feature.kind in ('material_body_identity', FORM_BOX_SOLID_KIND):
             edit_label = getattr(getattr(self,'shell_language',None),'text',str)(edit_label)
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
@@ -2274,8 +2282,9 @@ class LayoutManager:
                 group, graph, group_document)))
         sketch_action = menu.addAction('Edit sketch in scene') if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') else None
         translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        from UI.model.lost_sketch_support import has_lost_sketch_support
         redefine_plane_action = (menu.addAction(translate('Redefine Sketch Plane…'))
-                                 if feature.kind == 'planar_sketch' and feature.id in graph.results else None)
+                                 if feature.kind == 'planar_sketch' and (feature.id in graph.results or has_lost_sketch_support(graph,feature.id)) else None)
         if redefine_plane_action is not None:
             redefine_plane_action.setEnabled(self._direct_model_allowed())
         export_dxf_action = (menu.addAction(tool_icon('export_dxf'), 'Save As DXF…')
@@ -2312,7 +2321,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', 'material_body_identity', *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
+                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', 'material_body_identity', FORM_BOX_SOLID_KIND, *DERIVED_KINDS, DERIVE_SKETCH_KIND, PARAMETER_PIN_KIND)
                        and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
@@ -2348,7 +2357,7 @@ class LayoutManager:
         primary_edit = specialized or feature_action
         extra_settings = feature_action if specialized is not None else None
         if primary_edit is not None:
-            primary_edit.setObjectName('timelineEditFeature')
+            primary_edit.setObjectName('timelineEditOriginalForm' if feature.kind == FORM_BOX_SOLID_KIND else 'timelineEditFeature')
             primary_edit.setText(edit_label)
             primary_edit.setIcon(tool_icon(feature.kind))
         if extra_settings is not None:
@@ -2618,6 +2627,17 @@ class LayoutManager:
         self.show_scene_operation(dialog, dialog.windowTitle())
 
     def can_edit_feature(self, feature):
+        from UI.model.form_box_solid_output import FORM_BOX_SOLID_KIND, editable_source_of_finished_form
+
+        if feature.kind == FORM_BOX_SOLID_KIND:
+            manager = self.action_manager
+            if manager.active_component_occurrence is not None or not self._direct_model_allowed():
+                return False
+            try:
+                editable_source_of_finished_form(manager.parametric_graph, feature.id, manager.current_part)
+            except (ValueError, RuntimeError):
+                return False
+            return True
         if feature.kind == 'material_body_identity':
             from UI.model.material_body_identity import material_repair_visible
 
@@ -2638,6 +2658,10 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        from UI.model.form_box_solid_output import FORM_BOX_SOLID_KIND
+
+        if feature.kind == FORM_BOX_SOLID_KIND:
+            return self.open_finished_form_source(feature.id)
         if feature.kind == 'material_body_identity':
             from UI.main.material_identity_repair_dialog import repair_material_body_identities
 
@@ -4538,6 +4562,86 @@ class LayoutManager:
 
         return open_form_plane(self, edit_id=edit_id)
 
+    def choose_form_plane_t_mesh(self):
+        from UI.main.form_t_mesh_dialog import TITLE,open_t_mesh,supports_t_mesh
+
+        if not self._direct_model_allowed():return False
+        manager=self.action_manager;graph=manager.parametric_graph
+        tr=getattr(getattr(self,'shell_language',None),'text',str)
+        if graph is None or manager.active_component_occurrence is not None:
+            self.report_status(tr('Activate Root to use this command.'));return False
+        choices={f'{i}. {item.name}':item.id for i,item in enumerate(graph.features,1)
+                 if item.kind=='form_plane' and item.id in graph.results and not item.suppressed
+                 and supports_t_mesh(item.parameters)}
+        if not choices:
+            self.report_status(tr('Choose an editable regular Form Plane before creating a T-mesh.'));return False
+        stable=self._model_edit_baseline(manager,graph)
+        value,accepted=self.panel_inputs.getItem(self.window,tr(TITLE),tr('Form feature'),list(choices),0,False)
+        if not accepted or value not in choices or not stable() or not self._direct_model_allowed():return False
+        return open_t_mesh(self,edit_id=choices[value])
+
+    def choose_form_plane_local_tensor_basis(self):
+        from UI.main.form_plane_local_tensor_basis_dialog import TITLE,open_local_tensor_basis
+        from UI.model.form_plane_local_tensor_basis import supports_local_tensor_basis
+
+        if not self._direct_model_allowed():return False
+        manager=self.action_manager;graph=manager.parametric_graph
+        tr=getattr(getattr(self,'shell_language',None),'text',str)
+        if graph is None or manager.active_component_occurrence is not None:
+            self.report_status(tr('Activate Root to use this command.'));return False
+        choices={f'{i}. {item.name}':item.id for i,item in enumerate(graph.features,1)
+                 if item.kind=='form_plane' and item.id in graph.results and not item.suppressed
+                 and supports_local_tensor_basis(item.parameters)}
+        if not choices:
+            self.report_status(tr('Choose an editable regular Form Plane with independent two-axis local support.'));return False
+        stable=self._model_edit_baseline(manager,graph)
+        value,accepted=self.panel_inputs.getItem(self.window,tr(TITLE),tr('Form feature'),list(choices),0,False)
+        if not accepted or value not in choices or not stable() or not self._direct_model_allowed():return False
+        return open_local_tensor_basis(self,edit_id=choices[value])
+
+    def choose_form_plane_row_mesh(self):
+        from UI.main.form_plane_row_mesh_dialog import ROW_MESH_TITLE,open_form_plane_row_mesh,supports_row_mesh
+
+        if not self._direct_model_allowed():return False
+        manager=self.action_manager;graph=manager.parametric_graph
+        tr=getattr(getattr(self,'shell_language',None),'text',str)
+        if graph is None or manager.active_component_occurrence is not None:
+            self.report_status(tr('Activate Root to use this command.'));return False
+        choices={f'{i}. {item.name}':item.id for i,item in enumerate(graph.features,1)
+                 if item.kind=='form_plane' and item.id in graph.results and not item.suppressed
+                 and supports_row_mesh(item.parameters)}
+        if not choices:
+            self.report_status(tr('Choose an editable Form Plane with independent local row support.'));return False
+        stable=self._model_edit_baseline(manager,graph)
+        value,accepted=self.panel_inputs.getItem(self.window,tr(ROW_MESH_TITLE),tr('Form feature'),list(choices),0,False)
+        if not accepted or value not in choices or not stable() or not self._direct_model_allowed():return False
+        return open_form_plane_row_mesh(self,edit_id=choices[value])
+
+    def choose_form_plane_lattice(self):
+        from UI.main.form_plane_lattice_dialog import FORM_LATTICE_TITLE, open_form_plane_lattice
+        from UI.model.form_plane_local_lattice import supports_form_local_lattice
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        if graph is None or manager.active_component_occurrence is not None:
+            self.report_status(tr('Activate Root to use this command.'))
+            return False
+        choices = {f'{i}. {item.name}': item.id for i, item in enumerate(graph.features, 1)
+                   if item.kind == 'form_plane' and item.id in graph.results and not item.suppressed
+                   and supports_form_local_lattice(item.parameters)}
+        if not choices:
+            self.report_status(tr('Choose an editable Form Plane with room for two local U rows and a V column.'))
+            return False
+        stable = self._model_edit_baseline(manager, graph)
+        value, accepted = self.panel_inputs.getItem(self.window, tr(FORM_LATTICE_TITLE), tr('Form feature'),
+                                                     list(choices), 0, False)
+        if not accepted or value not in choices or not stable() or not self._direct_model_allowed():
+            return False
+        return open_form_plane_lattice(self, edit_id=choices[value])
+
     def choose_form_plane_cross(self):
         from UI.main.form_plane_cross_dialog import FORM_CROSS_TITLE, open_form_plane_cross
         from UI.model.form_plane_cross_refinement import supports_form_local_cross
@@ -4572,6 +4676,26 @@ class LayoutManager:
         from UI.main.form_bridge_chain_dialog import open_form_bridge_chain
 
         return open_form_bridge_chain(self)
+
+    def open_form_mosaic(self):
+        from UI.main.form_mosaic_dialog import open_form_mosaic
+
+        return open_form_mosaic(self)
+
+    def open_form_t_junction(self):
+        from UI.main.form_t_junction_dialog import open_form_t_junction
+
+        return open_form_t_junction(self)
+
+    def open_form_t_junction_joint(self, *, junction_id=None):
+        from UI.main.form_t_junction_joint_dialog import open_form_t_junction_joint
+
+        return open_form_t_junction_joint(self, junction_id=junction_id)
+
+    def open_form_mosaic_joint(self, *, mosaic_id=None):
+        from UI.main.form_mosaic_joint_dialog import open_form_mosaic_joint
+
+        return open_form_mosaic_joint(self, mosaic_id=mosaic_id)
 
     def open_form_body_preflight(self, *, feature_id=None):
         from UI.main.form_body_preflight_dialog import open_form_body_preflight
@@ -5116,6 +5240,11 @@ class LayoutManager:
         self.report_status(translate(message))
         return True
 
+    def open_copy_form_chain_shell(self, surface_id):
+        from UI.main.form_chain_shell_dialog import open_copy_form_chain_shell
+
+        return open_copy_form_chain_shell(self, surface_id)
+
     def open_copy_form_chain_charts(self, surface_id):
         from UI.main.form_chain_surface_dialog import open_copy_form_chain_charts
 
@@ -5266,30 +5395,81 @@ class LayoutManager:
         shell = graph.results.get(surface_id) if graph is not None else None
         if not isinstance(shell, SewnSurfaceBody):
             return False
+        from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND
+        from UI.model.form_plane_mosaic import FORM_MOSAIC_KIND
+        from UI.model.form_t_junction import FORM_T_JUNCTION_KIND
+        from UI.model.form_chain_surface import FORM_CHAIN_SHELL_KIND
+
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        perimeter = shell.free_edges
+        audit = None
+        if shell.operation == FORM_CHAIN_SHELL_KIND:
+            from UI.model.form_chain_shell_inspection import inspect_linked_form_shell
+
+            audit = inspect_linked_form_shell(graph, surface_id)
+            if not audit.passed:
+                self._report_failed_linked_shell_inspection(graph, audit, translate)
+                return True
+            perimeter = audit.perimeter
+        elif shell.operation in (FORM_MOSAIC_KIND,FORM_T_JUNCTION_KIND):
+            from UI.model.form_body_preflight import inspect_form_body
+
+            review = inspect_form_body(graph, surface_id)
+            if not review.passed:
+                self._report_failed_linked_shell_inspection(graph, review, translate)
+                return True
+
         preview = 'sewn-shell-open-edge-inspection'
         actor = self.surface_body_scene.actors.get(surface_id)
         visible = actor is not None and actor.GetVisibility()
+        shown = visible and bool(perimeter)
         try:
-            if visible:
-                mesh = pv.merge([manager.sketch_edge_mesh(edge) for edge in shell.free_edges], merge_points=False)
+            if shown:
+                mesh = pv.merge([manager.sketch_edge_mesh(edge) for edge in perimeter], merge_points=False)
                 wire = self.plotter.add_mesh(mesh, name=preview, color='#f4a62a', line_width=5.,
                                              lighting=False, pickable=False, reset_camera=False, render=False)
                 mapper = wire.GetMapper()
                 mapper.SetResolveCoincidentTopologyToPolygonOffset()
                 mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
                 self.plotter.render()
-            details = translate('{faces} faces, one shared seam, {edges} open boundary edges.').format(
-                faces=len(shell.shell.faces()), edges=len(shell.free_edges))
+            face_count, boundary_count = len(shell.shell.faces()), len(perimeter)
+            if audit is not None or shell.operation in (FORM_BRIDGE_CHAIN_KIND, FORM_MOSAIC_KIND, FORM_T_JUNCTION_KIND):
+                seams = audit.seam_count if audit is not None else len(shell.shell.edges()) - boundary_count
+                details = translate('{faces} faces, {seams} shared seams, {edges} open boundary edges.').format(
+                    faces=face_count, seams=seams, edges=boundary_count)
+            else:
+                details = translate('{faces} faces, one shared seam, {edges} open boundary edges.').format(
+                    faces=face_count, edges=boundary_count)
+            if audit is not None:
+                details += '\n' + translate('The saved linked shell is independent of its Form source. The open perimeter is expected.')
             if shell.operation == TOLERANT_OPEN_SHELL_KIND:
                 details += '\n' + self._tolerant_stitch_report(shell, translate)
             if not visible:
                 details += '\n' + translate('Show the shell to highlight its open edges.')
             QtWidgets.QMessageBox.information(self.window, translate('Inspect Open Shell'), details)
         finally:
-            if visible:
+            if shown:
                 self.plotter.remove_actor(preview, render=True)
         return True
+
+    def _report_failed_linked_shell_inspection(self, graph, audit, translate):
+        from UI.main.form_bridge_quilt_preview import tolerance_caption, tolerance_row
+
+        issue = audit.issue
+        details = [translate(issue.message)]
+        keys = tuple(dict.fromkeys((*issue.features, *(owner.feature_id for owner in issue.boundaries))))
+        operands = {key: (graph.feature_name(key) or key, None) for key in keys}
+        if issue.features:
+            details.append(translate('Faces to check: {faces}.').format(
+                faces=', '.join(operands[key][0] for key in issue.features)))
+        if audit.findings:
+            for finding in audit.findings:
+                details.append(tolerance_row(finding, operands, translate))
+                details.append(tolerance_caption(finding, translate))
+        elif issue.boundaries:
+            details.append(translate('Shell sides to check: {sides}.').format(sides=', '.join(
+                f'{operands[owner.feature_id][0]} ({owner.side.upper()})' for owner in issue.boundaries)))
+        QtWidgets.QMessageBox.warning(self.window, translate('Inspect Open Shell'), '\n'.join(details))
 
     def open_extend_opposite(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
@@ -8464,7 +8644,16 @@ class LayoutManager:
             ('form_edit', 'Edit Form Feature…', self.open_form_feature_picker),
             ('form_bridge', 'Bridge Form Planes…', self.open_form_bridge),
             ('form_cross_edges', 'Cross Local Form Edges…', self.choose_form_plane_cross),
+            ('form_local_lattice', 'Local Form Lattice…', self.choose_form_plane_lattice),
+            ('form_local_rows', 'Independent Local Form Rows…', self.choose_form_plane_row_mesh),
+            ('form_local_tensor_basis', 'Independent Local Form Basis…', self.choose_form_plane_local_tensor_basis),
+            ('form_t_mesh', 'Edit T-spline Mesh…', self.choose_form_plane_t_mesh),
             ('form_bridge_chain', 'Finish Form Bridge Chain…', self.open_form_bridge_chain),
+            ('form_mosaic', 'Finish Form Mosaic…', self.open_form_mosaic),
+            ('form_t_junction', 'Finish Form T Junction…', self.open_form_t_junction),
+            ('form_t_junction_joint', 'Edit Form T Junction…', self.open_form_t_junction_joint),
+            ('form_mosaic_joint', 'Edit Shared Form Joint…', self.open_form_mosaic_joint),
+            ('form_box_solid_finish', 'Finish Form Box as Solid…', self.open_finish_form_box_solid),
             ('form_body_preflight', 'Repair Body…', self.open_form_body_preflight),
         ], {'form_edit', 'form_bridge'})
         self.ribbon_group(layout, 'workspace', 'Workspace', [
@@ -8472,7 +8661,9 @@ class LayoutManager:
         ], {'form_return'})
         icon_keys = {'form_plane': 'form_plane', 'form_box': 'form_box', 'form_shared_box': 'form_box',
                      'form_edit': 'surface_bezier', 'form_bridge': 'form_bridge', 'form_cross_edges': 'surface_bezier',
-                     'form_bridge_chain': 'surface_stitch_shell',
+                     'form_local_lattice': 'surface_bezier', 'form_local_rows': 'surface_bezier', 'form_local_tensor_basis': 'surface_bezier', 'form_t_mesh': 'surface_bezier',
+                     'form_bridge_chain': 'surface_stitch_shell', 'form_mosaic': 'surface_stitch_shell', 'form_t_junction': 'surface_stitch_shell', 'form_t_junction_joint': 'surface_bezier', 'form_mosaic_joint': 'surface_bezier',
+                     'form_box_solid_finish': 'form_box',
                      'form_body_preflight': 'surface_bezier', 'form_return': 'patch_surface'}
         for group in ribbon.findChildren(RibbonGroup):
             for key, action in group.commands.items():
@@ -8523,6 +8714,25 @@ class LayoutManager:
                 self._last_design_tab, self.tool_tabs_widgets['solid']))
         self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(form), False)
         return True
+
+    def open_finish_form_box_solid(self):
+        from UI.main.form_box_finish_dialog import open_finish_form_box_solid
+
+        return open_finish_form_box_solid(self)
+
+    def open_finished_form_source(self, finish_id):
+        from UI.model.form_box_solid_output import editable_source_of_finished_form
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or manager.active_component_occurrence is not None:
+            return False
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        try:
+            source_id = editable_source_of_finished_form(manager.parametric_graph, finish_id, manager.current_part)
+        except (ValueError, RuntimeError) as error:
+            self.report_status(tr(str(error)))
+            return False
+        return self.open_form_box(edit_id=source_id)
 
     def open_form_feature_picker(self):
         if not self._direct_model_allowed():
@@ -9391,6 +9601,8 @@ class LayoutManager:
             from UI.main.extract_generated_span import open_extract_generated_span
 
             return open_extract_generated_span(self, command.split(':', 1)[1])
+        if command.startswith('surface_body_copy_form_shell:'):
+            return self.open_copy_form_chain_shell(command.split(':', 1)[1])
         if command.startswith('surface_body_copy_form_charts:'):
             return self.open_copy_form_chain_charts(command.split(':', 1)[1])
         if command.startswith('surface_body_unstitch:'):
@@ -10060,7 +10272,8 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
-        self.report_status(translate('Sketch plane redefined. Live geometry was reprojected.'
+        self.report_status(translate('The unavailable sketch support was replaced and its dependent geometry rebuilt.'
+                                     if plan.restored_lost_support else 'Sketch plane redefined. Live geometry was reprojected.'
                                      if plan.reprojected_links else
                                      'Sketch plane redefined. Local geometry and constraints were retained.'))
         return True
@@ -13292,6 +13505,7 @@ class LayoutManager:
         from UI.model.sketch_tilted_ellipse_cone import TILTED_ELLIPSE_CONE_MODES
         from UI.model.sketch_tilted_ellipse_cylinder import TILTED_ELLIPSE_CYLINDER_MODES
         from UI.model.sketch_surface_projection_session import available_projection_curves
+        from UI.model.sketch_generic_trimmed_closest import GENERIC_APPROXIMATE_CURVE_CLOSEST
         from UI.model.sketch_conic_cone_rim import CONE_CONIC_RIM_MODES
         from UI.model.sketch_conic_torus_rim import TORUS_CONIC_RIM_MODES
         from UI.model.sketch_conic_sphere_sector import CONIC_SPHERE_SECTOR_CLOSEST
@@ -13323,6 +13537,7 @@ class LayoutManager:
         )
         from UI.model.sketch_cylindrical_opening_point import cylindrical_opening_support
         from UI.model.exact_cylinder_plane_section import CYLINDER_PLANE_SECTION
+        from UI.model.exact_revolution_plane_section import EXACT_REVOLUTION_PLANE_SECTION
         from UI.model.exact_cone_plane_ellipse import CONE_PLANE_ELLIPSE_SECTION
         from UI.model.exact_open_cone_section import OPEN_CONE_SECTION
         from UI.model.exact_cross_cylinder_section import (
@@ -13452,10 +13667,12 @@ class LayoutManager:
                 valid_sources = {key for key, n in normals.items()
                                  if any(n.cross(other).length >= .01 for other in normals.values())}
             if not (intersection or repair_id is not None or sketch_pair or face_pair):
-                from UI.main.sketch_point_surface_panel import DATUM_PICK_ITEM, point_projection_supports, point_sources
+                from UI.main.sketch_point_surface_panel import (
+                    DATUM_PICK_ITEM,point_projection_supports,point_sources,numerical_point_projection_supports,
+                )
 
                 point_catalog = point_sources(graph, edit_id)
-                if point_catalog and point_projection_supports(graph, edit_id):
+                if point_catalog and (point_projection_supports(graph,edit_id) or numerical_point_projection_supports(graph,edit_id)):
                     if not valid_sources:
                         return self.show_point_surface_projection(tr)
                     point_label = ('Sketch or construction point' if any(
@@ -13525,7 +13742,7 @@ class LayoutManager:
                 exact_available = ('PLANE' in first_types and bool(second_types.intersection(('BEZIER', 'BSPLINE')))
                                    or 'PLANE' in second_types and bool(first_types.intersection(('BEZIER', 'BSPLINE'))))
                 exact = exact_extruded = exact_both = exact_rails = exact_circular = exact_toroidal = exact_cross = exact_oblique = exact_conic = exact_open_cone = exact_inclined_torus = exact_inclined_torus_crossing = exact_inclined_torus_one_contact = exact_inclined_torus_two_open_contacts = exact_inclined_torus_mixed_contacts = exact_sphere_plane = exact_sphere_plane_arcs = normalized_spherical_seams = exact_sphere_sector_arcs = exact_sphere_band_arcs = exact_cylinder_plane = exact_cone_ellipse = exact_torus_meridian = exact_torus_axial = exact_torus_axial_arcs = exact_torus_meridian_arcs = None
-                exact_sphere_pair = exact_spherical_patch_pair = exact_cylinder_opening_plane = None
+                exact_sphere_pair = exact_spherical_patch_pair = exact_cylinder_opening_plane = exact_revolution_plane = None
                 exact_cone_window = exact_cone_two_window = None
                 clipped_cone_window = clipped_cone_two_window = None
                 exact_cylinder_sector_opening_plane = exact_plate_clipped_sector = exact_two_window_sector = exact_two_window_plate = None
@@ -13680,6 +13897,16 @@ class LayoutManager:
                     exact_sphere_band_arcs.setToolTip(tr('Keep separate native arcs ending at the plate or a latitude boundary.'))
                     panel.form.addRow(exact_sphere_band_arcs)
 
+                if (original is None and
+                        (('REVOLUTION' in first_types and 'PLANE' in second_types)
+                         or ('PLANE' in first_types and 'REVOLUTION' in second_types))
+                        and all(graph.body_names.get(key) and graph.results[key].solids()
+                                for key in (source_id, target_id))):
+                    exact_revolution_plane = QtWidgets.QCheckBox(tr('Exact circular section of a revolution'))
+                    exact_revolution_plane.setObjectName('sketchFacePairExactRevolutionPlane')
+                    exact_revolution_plane.setToolTip(tr('Keep native circles or arcs at a unique axis-normal section, clipped to both original faces.'))
+                    panel.form.addRow(exact_revolution_plane)
+
                 if (original is None and (('CYLINDER' in first_types and 'PLANE' in second_types)
                         or ('PLANE' in first_types and 'CYLINDER' in second_types))):
                     exact_cylinder_plane = QtWidgets.QCheckBox(tr('Exact inclined section of a cylinder'))
@@ -13790,7 +14017,7 @@ class LayoutManager:
                         'Trim only the outer ends of the three ellipse arcs and preserve all four window contacts.')
 
 
-                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_two_window_sector, exact_two_window_plate, exact_cone_window, exact_cone_two_window, clipped_cone_window, clipped_cone_two_window, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair)
+                analytic = tuple(item for item in (exact_rails, exact_circular, exact_toroidal, exact_cross, exact_oblique, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, normalized_spherical_seams, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_two_window_sector, exact_two_window_plate, exact_cone_window, exact_cone_two_window, clipped_cone_window, clipped_cone_two_window, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, exact_sphere_pair, exact_spherical_patch_pair, exact_revolution_plane)
                                  if item is not None)
                 prior = tuple(item for item in (exact, exact_extruded, exact_both) if item is not None)
 
@@ -13877,6 +14104,9 @@ class LayoutManager:
                     if (original_mode == CYLINDER_SECTOR_OPENING_PLANE_SECTION
                             or exact_cylinder_sector_opening_plane is not None and exact_cylinder_sector_opening_plane.isChecked()):
                         return CYLINDER_SECTOR_OPENING_PLANE_SECTION, None
+                    if (original_mode == EXACT_REVOLUTION_PLANE_SECTION
+                            or exact_revolution_plane is not None and exact_revolution_plane.isChecked()):
+                        return EXACT_REVOLUTION_PLANE_SECTION, None
                     if (original_mode == CYLINDER_PLANE_SECTION
                             or exact_cylinder_plane is not None and exact_cylinder_plane.isChecked()):
                         return CYLINDER_PLANE_SECTION, None
@@ -13991,10 +14221,15 @@ class LayoutManager:
                 def settings():
                     return mode_picker.currentData(), None
             else:
+                keep_projection = None
                 combo = QtWidgets.QComboBox()
                 for label, mode in (('Face Normal', 'normal'), ('Along Vector', 'vector'),
                                     ('Closest Point', 'closest')):
                     combo.addItem(tr(label), mode)
+                from UI.model.sketch_projection_support import is_independent_surface_support
+                if (is_independent_surface_support(graph.results[target_id]) or
+                        graph.body_names.get(target_id) and graph.results[target_id].solids()):
+                    combo.addItem(tr('Closest Point (approximate curve)'), GENERIC_APPROXIMATE_CURVE_CLOSEST)
                 if any(face.geom_type.name == 'TORUS' for face in projection_support_faces(graph.results[target_id])):
                     combo.setCurrentIndex(combo.findData('closest'))
                 combo.setObjectName('sketchSurfaceProjectionDirection')
@@ -14017,6 +14252,15 @@ class LayoutManager:
                 fields = tuple(panel.number(tr(f'World {axis}'), value, -1000000., 1000000., decimals=12)
                                for axis, value in zip('XYZ', (0., 0., -1.)))
 
+                approximate_tolerance = panel.number(tr('Approximation tolerance'), .01, .0001, .05,
+                                                       suffix=' '+tr('mm'), decimals=4)
+                approximate_tolerance.setObjectName('sketchApproximateClosestTolerance')
+                approximate_note = QtWidgets.QLabel(tr(
+                    'Approximate linked reference only. The error is measured at reviewed stations; not an exact profile or Pipe path.'))
+                approximate_note.setObjectName('sketchApproximateClosestNote')
+                approximate_note.setWordWrap(True)
+                panel.form.addRow(approximate_note)
+
                 guides = QtWidgets.QCheckBox(tr('Show closest endpoint guides'))
                 guides.setObjectName('sketchClosestEndpointGuides')
                 guides.setToolTip(tr('Show the correspondence of source and projected endpoints on regular round faces.'))
@@ -14025,6 +14269,16 @@ class LayoutManager:
                                        if panel.session is not None else None)
 
                 def mode_changed():
+                    approximate = combo.currentData() == GENERIC_APPROXIMATE_CURVE_CLOSEST
+                    if keep_projection is not None:
+                        if approximate:
+                            keep_projection.setChecked(True)
+                            if panel.session is not None:
+                                panel.session.set_projection_link(True)
+                        keep_projection.setEnabled(not approximate)
+                    approximate_tolerance.setEnabled(approximate)
+                    panel.form.setRowVisible(approximate_tolerance, approximate)
+                    panel.form.setRowVisible(approximate_note, approximate)
                     along_vector = combo.currentData() == 'vector'
                     if not along_vector and panel.session is not None:
                         panel.session.cancel_model_direction_pick()
@@ -14062,6 +14316,8 @@ class LayoutManager:
 
                 def settings():
                     mode = combo.currentData()
+                    if mode == GENERIC_APPROXIMATE_CURVE_CLOSEST:
+                        return mode, approximate_tolerance.value()
                     return mode, tuple(field.value() for field in fields) if mode == 'vector' else None
 
             target_catalog, target_picker = {}, None
@@ -14107,6 +14363,7 @@ class LayoutManager:
                         panel.apply_button.setText(tr('Apply Projection' if enabled else 'Keep Independent Curves'))
 
                 keep_projection.toggled.connect(update_projection_link)
+                mode_changed()
             pair_review = None
             if original is None and not (intersection or sketch_pair or face_pair):
                 from UI.main.sketch_projection_pair_review import SketchProjectionPairReview
@@ -14132,34 +14389,16 @@ class LayoutManager:
             if pair_review is not None:
                 pair_review.attach(manager.sketch_modifier)
             review.attach(manager.sketch_modifier)
-            if sketch_pair:
+            if sketch_pair or face_pair:
                 session = manager.sketch_modifier
 
-                def sync_sketch_pair_review(rows):
+                def sync_pair_review(rows):
                     review.set_rows(rows)
-                    panel.apply_button.setEnabled(session.face is not None and bool(session.preview_links))
+                    picked = session.source is not None and session.face is not None
+                    valid = bool(session.preview_links) and (not face_pair or bool(rows))
+                    panel.apply_button.setEnabled(picked and valid)
 
-                session.set_review_callback(sync_sketch_pair_review)
-            exact_pair_review_modes = (SPHERICAL_PATCH_PAIR_SECTION, CYLINDER_OPENING_PLANE_SECTION,
-                                       CYLINDER_SECTOR_OPENING_PLANE_SECTION, PLATE_CLIPPED_SECTOR_SECTION,
-                                       *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES, *SPLINE_SPLINE_SECTION_MODES)
-            exact_pair_review_choices = (exact_spherical_patch_pair, exact_cylinder_opening_plane,
-                                         exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_two_window_sector, exact_two_window_plate,
-                                         exact_cone_window, exact_cone_two_window,
-                                         clipped_cone_window, clipped_cone_two_window, exact_both) if face_pair else ()
-            if face_pair and (original_mode in exact_pair_review_modes or any(choice is not None
-                                                                              for choice in exact_pair_review_choices)):
-                session = manager.sketch_modifier
-
-                def sync_exact_pair_review(rows):
-                    review.set_rows(rows)
-                    requires_review = settings()[0] in exact_pair_review_modes
-                    panel.apply_button.setEnabled(not requires_review or bool(rows and session.face is not None))
-
-                session.set_review_callback(sync_exact_pair_review)
-                for choice in exact_pair_review_choices:
-                    if choice is not None:
-                        choice.toggled.connect(lambda _on: sync_exact_pair_review(session.review_rows))
+                session.set_review_callback(sync_pair_review)
         except (ValueError, RuntimeError) as exc:
             self.report_status(tr(str(exc)))
             return False

@@ -369,6 +369,65 @@ def closest_circle_on_radial_patch(edge, face):
     return _verify_face(result, face, tolerance)
 
 
+@dataclass(frozen=True, slots=True)
+class CylinderArcAngularClamp:
+    edge: cad.Edge
+    angular_ends: tuple[str | None, str | None]
+    axial_rim: str | None
+
+
+def closest_angular_clamped_cylinder_arc(edge, face):
+    """Exact nonconstant image of a coaxial arc with a clipped angular end.
+
+    At each source point the squared Euclidean distance separates into
+    (z-height)^2 and R^2 + rho^2 - 2*R*rho*cos(u-angle). The unique optimizer
+    clamps height independently and clamps unwrapped azimuth to the sector.
+    The missing-sector bisector splits the two different nearest generators;
+    a source that hits that ray cannot be represented by one unique result.
+    """
+    if not isinstance(edge, cad.Edge) or not edge.is_valid or edge.geom_type != cad.GeomType.CIRCLE or edge.is_closed:
+        raise ValueError('Choose one valid open circular arc for angular clamping.')
+    support, _, full, _, _ = cylindrical_rectangle(face)
+    if full:
+        raise ValueError('Angular clamping needs an open cylindrical sector.')
+    params = BRepAdaptor_Surface(face.wrapped, True)
+    low, high = params.FirstUParameter(), params.LastUParameter()
+    bottom, top = params.FirstVParameter(), params.LastVParameter()
+    axes = NativeAxes.of(support)
+    radius = support.Radius()
+    source_radius, source_z, start, sweep = _coaxial_circle(edge, axes, max(1.e-9, radius * 2.e-12))
+    if not all(map(math.isfinite, (source_radius, source_z, start, sweep))):
+        raise ValueError('The circular source has nonfinite coordinates.')
+    gap = math.tau - (high - low)
+    cut = low - gap * .5
+    start = cut + (start - cut) % math.tau
+    stop = start + sweep
+    if min(start, stop) <= cut + _TOL_ANGLE or max(start, stop) >= cut + math.tau - _TOL_ANGLE:
+        raise ValueError('Closest Point is ambiguous between the two angular sector boundaries.')
+    begin, end = (min(high, max(low, value)) for value in (start, stop))
+    bands = tuple('lower' if u < low - _TOL_ANGLE else 'upper' if u > high + _TOL_ANGLE else None
+                  for u in (start, stop))
+    tolerance = max(4.e-7, 3.e-9 * radius)
+    if radius * abs(end - begin) <= tolerance:
+        raise ValueError('The arc projects to a point on one sector boundary, not a curve.')
+    if not any(bands):
+        raise ValueError('The arc does not cross an angular boundary; use the ordinary radial projection.')
+
+    height = min(top, max(bottom, source_z))
+    rim = 'lower' if source_z <= bottom else 'upper' if source_z >= top else None
+    center = axes.center + axes.normal * height
+    result = _curve_arc(center, axes.x, axes.y, radius, begin, end - begin, tolerance)
+    native = BRepAdaptor_Curve(result.wrapped).Circle()
+    if (abs(native.Radius() - radius) > tolerance
+            or (cad.Vector(native.Location().Coord()) - center).length > tolerance):
+        raise ValueError('The angular projection did not preserve the exact cylindrical circle.')
+    for station, angle in ((0., begin), (1., end)):
+        point = cad.Vector(params.Value(angle, height).Coord())
+        if (result.position_at(station) - point).length > tolerance:
+            raise ValueError('The angular projection did not retain the selected native sector endpoint.')
+    return CylinderArcAngularClamp(_verify_face(result, face, tolerance), bands, rim)
+
+
 def _ray_patch_eligibility(axes, coefficients, face_limits, forward, angle, radius, epsilon):
     """Partition one root by exact trim and forward-boundary events."""
     u0, u1, v0, v1 = face_limits

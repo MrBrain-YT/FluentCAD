@@ -1,7 +1,7 @@
 """One independently refined local spline chart for the Form Plane tool.
 
-Cubic row blending uses local B-spline bases. Only one V basis row can
-use a different U knot vector. No extraordinary vertices, holes or
+Cubic row blending uses independently refined local B-spline bases. A
+bounded set of original V rows can use different U knots. No extraordinary vertices, holes or
 proprietary T-spline exchange. The final OCC patch is exact: lift the
 untouched rows into the common basis with Boehm insertion, not point fitting.
 """
@@ -12,6 +12,13 @@ from itertools import groupby
 import math
 
 from UI.model.form_plane_cross_refinement import FORM_PLANE_LOCAL_CROSS, LocalFormCross, refine_form_cross
+from UI.model.form_plane_local_lattice import (
+    FORM_PLANE_LOCAL_LATTICE, LocalFormLattice, refine_form_lattice,
+)
+from UI.model.form_plane_row_mesh import FORM_PLANE_ROW_MESH, FORM_PLANE_ROW_MESH_AXIS, RowMesh, refine_row_mesh
+from UI.model.form_plane_local_tensor_basis import FORM_PLANE_LOCAL_TENSOR_BASIS,LocalTensorBasis,refine_local_tensor_basis
+from UI.model.form_plane_local_tensor_mesh import FORM_PLANE_LOCAL_TENSOR_MESH,LocalTensorMesh,refine_local_tensor_mesh
+from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH,TMeshChart,refine_t_mesh
 from UI.model.form_plane_point_pair import JointFormProjection, POINT_PAIR, POINT_PAIR_AXIS, build_point_pair
 from UI.model.form_weighted_metric import propose_cage_metric, validated_cage_metric, weighted_derivative_bounds
 
@@ -34,10 +41,13 @@ FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE = 751
 FORM_PLANE_WEIGHTED_POINT_ARCHIVE = 752
 FORM_PLANE_LOCAL_COLUMN = 'local_column'
 FORM_PLANE_LOCAL_COLUMN_ARCHIVE = 757
-_LOCAL_REFINEMENTS = {'local_row', FORM_PLANE_LOCAL_COLUMN, FORM_PLANE_LOCAL_CROSS}
-_COLUMN_CONFLICTS = {'local_row', FORM_PLANE_LOCAL_CROSS, 'global_knots', 'interior_point', POINT_PAIR, POINT_PAIR_AXIS,
+_LOCAL_REFINEMENTS = {'local_row', FORM_PLANE_ROW_MESH, FORM_PLANE_ROW_MESH_AXIS, FORM_PLANE_LOCAL_COLUMN, FORM_PLANE_LOCAL_CROSS, FORM_PLANE_LOCAL_LATTICE, FORM_PLANE_LOCAL_TENSOR_BASIS, FORM_PLANE_LOCAL_TENSOR_MESH, FORM_PLANE_T_MESH}
+_COLUMN_CONFLICTS = {'local_row', FORM_PLANE_ROW_MESH, FORM_PLANE_ROW_MESH_AXIS, FORM_PLANE_LOCAL_CROSS, FORM_PLANE_LOCAL_LATTICE, FORM_PLANE_LOCAL_TENSOR_BASIS, FORM_PLANE_LOCAL_TENSOR_MESH, FORM_PLANE_T_MESH, 'global_knots', 'interior_point', POINT_PAIR, POINT_PAIR_AXIS,
                      *CREASE_FIELDS, *FORM_EXTENSION_FIELDS}
 CROSS_REFINEMENT_CONFLICTS = (_COLUMN_CONFLICTS - {FORM_PLANE_LOCAL_CROSS}) | {FORM_PLANE_LOCAL_COLUMN}
+LATTICE_REFINEMENT_CONFLICTS = (_COLUMN_CONFLICTS - {FORM_PLANE_LOCAL_LATTICE}) | {
+    FORM_PLANE_LOCAL_COLUMN, FORM_PLANE_WEIGHTED_METRIC,
+}
 
 
 def _numbers(values, count, limit, label):
@@ -191,8 +201,8 @@ class LocalFormColumn:
 
 @dataclass(frozen=True)
 class FormChart:
-    # Each control row uses its own U knots; the native tensor chart is
-    # derived data and never replaces or densifies the saved edit cage.
+    # Each editable row (or V column in row_mesh mode) owns its local
+    # along-axis knots. The native tensor chart is derived data, never the saved cage.
     control_rows: tuple
     control_u_positions: tuple
     u_knots: tuple
@@ -209,6 +219,11 @@ class FormChart:
     joint_projection: JointFormProjection | None = None
     local_column: LocalFormColumn | None = None
     local_cross: LocalFormCross | None = None
+    local_lattice: LocalFormLattice | None = None
+    row_mesh: RowMesh | None = None
+    local_tensor_basis: LocalTensorBasis | None = None
+    local_tensor_mesh: LocalTensorMesh | None = None
+    t_mesh: TMeshChart | None = None
 
 
 def form_crease_specs(args):
@@ -244,7 +259,7 @@ def can_verify_form_point_directionally(args):
 
 
 def supports_weighted_form_plane(args):
-    return (not ({POINT_PAIR,POINT_PAIR_AXIS,*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys())
+    return (not ({POINT_PAIR,POINT_PAIR_AXIS,FORM_PLANE_LOCAL_LATTICE,FORM_PLANE_LOCAL_TENSOR_BASIS,FORM_PLANE_LOCAL_TENSOR_MESH,*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys())
             and not ('global_knots' in args and _LOCAL_REFINEMENTS & args.keys())
             and not (FORM_PLANE_LOCAL_COLUMN in args and _COLUMN_CONFLICTS & args.keys())
             and ('interior_point' not in args or (
@@ -282,8 +297,21 @@ def form_chart(args):
     required = {'origin', 'span', 'spans', 'heights'}
     if not isinstance(args, dict) or not required <= args.keys() <= required | {*_LOCAL_REFINEMENTS, 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', POINT_PAIR, POINT_PAIR_AXIS, 'global_knots', FORM_PLANE_WEIGHTED_METRIC}:
         raise ValueError('Enter an origin, two spans and the Form Plane control heights.')
+    if FORM_PLANE_T_MESH in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_T_MESH}:
+        raise ValueError('A bicubic T-mesh needs an original regular Form chart without other modes.')
+    if FORM_PLANE_LOCAL_TENSOR_BASIS in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_LOCAL_TENSOR_BASIS}:
+        raise ValueError('The local two-axis Form basis needs an original regular unrefined cage.')
+    if FORM_PLANE_LOCAL_TENSOR_MESH in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_LOCAL_TENSOR_MESH}:
+        raise ValueError('The local two-axis Form basis needs an original regular unrefined cage.')
+    if FORM_PLANE_ROW_MESH_AXIS in args and (FORM_PLANE_ROW_MESH not in args or args[FORM_PLANE_ROW_MESH_AXIS]!='v'):
+        raise ValueError('Choose the original V direction for independent local Form columns.')
+    if FORM_PLANE_ROW_MESH in args and ({*(_LOCAL_REFINEMENTS-{FORM_PLANE_ROW_MESH,FORM_PLANE_ROW_MESH_AXIS}),*CREASE_FIELDS,*FORM_EXTENSION_FIELDS,
+            'global_knots','interior_point',POINT_PAIR,POINT_PAIR_AXIS,FORM_PLANE_WEIGHTED_METRIC}&args.keys()):
+        raise ValueError('Independent local Form rows cannot share another refinement, global knots or crease.')
     if FORM_PLANE_LOCAL_COLUMN in args and _COLUMN_CONFLICTS & args.keys():
         raise ValueError('A local V column needs a regular, unextended Form Plane with no other refinement.')
+    if FORM_PLANE_LOCAL_LATTICE in args and LATTICE_REFINEMENT_CONFLICTS & args.keys():
+        raise ValueError('A local Form lattice needs an unrefined Form Plane without creases or extensions.')
     if FORM_PLANE_LOCAL_CROSS in args and CROSS_REFINEMENT_CONFLICTS & args.keys():
         raise ValueError('A local Form crossing needs a regular cage without any other refinement or crease.')
     metric = None
@@ -355,16 +383,40 @@ def form_chart(args):
     local_cross = None
     if FORM_PLANE_LOCAL_CROSS in args:
         native_u, v, native, local_cross = refine_form_cross(args[FORM_PLANE_LOCAL_CROSS], rows, u, v, (width, length))
+    local_lattice = None
+    if FORM_PLANE_LOCAL_LATTICE in args:
+        native_u, v, native, local_lattice = refine_form_lattice(
+            args[FORM_PLANE_LOCAL_LATTICE], rows, u, v, (width, length))
+    row_mesh = None
+    if FORM_PLANE_ROW_MESH in args:
+        if args.get(FORM_PLANE_ROW_MESH_AXIS)=='v':
+            v, controls, columns, row_mesh = refine_row_mesh(args[FORM_PLANE_ROW_MESH],
+                        tuple(zip(*rows,strict=True)),v,u,(length,width),axis='v')
+            native = tuple(zip(*columns,strict=True))
+        else:
+            native_u, controls, native, row_mesh = refine_row_mesh(args[FORM_PLANE_ROW_MESH],rows,u,v,(width,length))
+    local_tensor_basis = None
+    if FORM_PLANE_LOCAL_TENSOR_BASIS in args:
+        native_u,v,native,local_tensor_basis=refine_local_tensor_basis(
+            args[FORM_PLANE_LOCAL_TENSOR_BASIS],rows,u,v,(width,length))
+    local_tensor_mesh = None
+    if FORM_PLANE_LOCAL_TENSOR_MESH in args:
+        native_u,v,native,local_tensor_mesh=refine_local_tensor_mesh(
+            args[FORM_PLANE_LOCAL_TENSOR_MESH],rows,u,v,(width,length))
+    t_mesh=None
+    if FORM_PLANE_T_MESH in args:
+        native_u,v,native,t_mesh=refine_t_mesh(args[FORM_PLANE_T_MESH],rows,u,v,(width,length))
     if any(not math.isfinite(p) or abs(p) > 100000. for row in native for pole in row for p in pole):
         raise ValueError('All control points must lie within ±100000 mm.')
     projection_bound = 0.
     shifted_interior = shifted_interior_form_point(args)
-    if not shifted_interior and (local_cross is not None or metric is not None or 'offsets_uv' in args
+    if not shifted_interior and (local_cross is not None or local_lattice is not None or row_mesh is not None or local_tensor_basis is not None or local_tensor_mesh is not None or t_mesh is not None or metric is not None or 'offsets_uv' in args
                                  or local is not None and 'offsets_uv' in local
                                  or column is not None and 'offsets_uv' in column_recipe):
         projection_bound = max(map(sum, _certify_projection(native, native_u, v, origin, (width, length), metric=metric)))
-    control_parameters = tuple(_greville(native_u if local is not None and j == local['row'] else u)
-                               for j in range(len(controls)))
+    control_parameters = (tuple(_greville(knots) for knots in row_mesh.row_knots) if row_mesh is not None else
+                          tuple(_greville(native_u if local is not None and j == local['row'] else u)
+                               for j in range(len(controls))))
     inserted_pole = None
     inserted_points = ()
     joint_projection = None
@@ -503,7 +555,7 @@ def form_chart(args):
         else:
             native, native_u = work, knots
     return FormChart(controls, control_parameters, native_u, v, native, support, crease_u, extension_rows,
-                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column, local_cross)
+                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column, local_cross, local_lattice, row_mesh,local_tensor_basis,local_tensor_mesh,t_mesh)
 
 
 def _refine_v_column(spec, rows, u, v, spans, span_count):
@@ -734,6 +786,8 @@ def bake_form_refinement(args):
     """
     from copy import deepcopy
 
+    if {FORM_PLANE_LOCAL_TENSOR_BASIS,FORM_PLANE_LOCAL_TENSOR_MESH} & args.keys():
+        raise ValueError('Keep the original independent two-axis Form basis controls; do not bake them into the derived tensor cage.')
     if ({*CREASE_FIELDS,*FORM_EXTENSION_FIELDS} & args.keys()
             or not {*_LOCAL_REFINEMENTS,'interior_point', POINT_PAIR} & args.keys()):
         raise ValueError('Bake a local or point refinement on an uncreased, unextended Form Plane.')
@@ -883,7 +937,7 @@ def cage_selection(chart, row, point, mode):
         return ((row, point),)
     if mode not in ('u_edge', 'v_edge', 'face', 'u_row', 'v_col', 'faces_u', 'faces_v'):
         raise ValueError('Choose a vertex, edge or face.')
-    if chart.local_support_v is not None and mode not in ('u_edge', 'u_row'):
+    if (chart.local_support_v is not None or getattr(chart,'row_mesh',None) is not None) and mode not in ('u_edge', 'u_row'):
         raise ValueError('Only a point or row edge can be transformed on a locally refined cage.')
     if mode == 'u_row':
         return tuple((row, i) for i in range(len(chart.control_rows[row])))
@@ -1037,6 +1091,10 @@ def _transform_cage_poles(args, chart, selection, *, translation, rotation_axis,
 def _form_pole_transform_draft(args, chart, selection, *, translation, rotation_axis, degrees, factor, fraction=1.):
     from copy import deepcopy
 
+    if chart.t_mesh is not None:
+        raise ValueError('Choose an original T-mesh anchor instead of transforming the derived cage.')
+    if chart.local_tensor_basis is not None or chart.local_tensor_mesh is not None:
+        raise ValueError('Choose an original local Form basis child instead of transforming the derived cage.')
     translations = _numbers(translation, 3, 100000., 'translation')
     if (rotation_axis not in ('x', 'y', 'z') or type(degrees) not in (int, float)
             or type(factor) not in (int, float) or not -360. <= degrees <= 360.
@@ -1052,6 +1110,7 @@ def _form_pole_transform_draft(args, chart, selection, *, translation, rotation_
     nu = result['spans'][0] + DEGREE
     base_uv = [list(pair) for pair in result.get('offsets_uv', ((0., 0.),) * len(result['heights']))]
     local = result.get('local_row')
+    mesh_rows = {record['row']:record for record in result.get(FORM_PLANE_ROW_MESH,())}
     if local is not None:
         row_uv = [list(pair) for pair in local.get('offsets_uv', ((0., 0.),) * (nu + 1))]
         local['offsets'] = list(local['offsets'])
@@ -1063,12 +1122,15 @@ def _form_pole_transform_draft(args, chart, selection, *, translation, rotation_
                   for c, d, translate, old in zip(center, delta, translations, pole, strict=True)]
         # Keep the no-XY representation when the edit does not affect XY.
         shifts = [fraction * value if abs(value) > 1.e-12 else 0. for value in shifts]
-        if local is not None and local['row'] == j:
+        if j in mesh_rows:
+            offset = mesh_rows[j]['offsets_xyz'][i]
+            mesh_rows[j]['offsets_xyz'][i] = [a+b for a,b in zip(offset,shifts,strict=True)]
+        elif local is not None and local['row'] == j:
             local['offsets'][i] += shifts[2]
             for axis in range(2):
                 row_uv[i][axis] += shifts[axis]
         else:
-            k = j * nu + i
+            k = i*nu+j if result.get(FORM_PLANE_ROW_MESH_AXIS)=='v' else j*nu+i
             result['heights'][k] += shifts[2]
             for axis in range(2):
                 base_uv[k][axis] += shifts[axis]

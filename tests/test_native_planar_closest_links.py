@@ -54,7 +54,7 @@ class NativePlanarClosestLinksTest(TestCase):
         manifests = (
             {**link, PLANAR_NATIVE_RAY_REGION: directed[PLANAR_NATIVE_RAY_REGION]},
             {**directed, PLANAR_NATIVE_CLOSEST_REGION: link[PLANAR_NATIVE_CLOSEST_REGION]},
-            {**link, PLANAR_NATIVE_CLOSEST_REGION: {'outer': [['BSPLINE', True]], 'openings': []}},
+            {**link, PLANAR_NATIVE_CLOSEST_REGION: {'outer': [['BSPLINE', True], ['LINE', False]], 'openings': []}},
         )
         for proposal in manifests:
             with self.subTest(mode=proposal['direction_mode']), self.assertRaises(ValueError):

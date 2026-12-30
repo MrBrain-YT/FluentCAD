@@ -4,7 +4,10 @@ import math
 
 from UI.model.unified_class_reference import (
     CIRCULAR_479_REFERENCES, CIRCULAR_479_URL, H28_1957, H28_1957_PROVISIONAL_MINOR, HistoricalUnifiedReference,
+    H28_1969, H28_1969_THREE_PLACE,
 )
+
+from UI.model.unified_numbered_classes import NUMBERED_INTERNAL_ROWS, NUMBERED_INTERNAL_CLASSES
 
 
 UNIFIED_INTERNAL_CLASS_ARCHIVE = 706
@@ -63,12 +66,19 @@ _H28_ROWS = {
 def available_unified_internal_classes(designation):
     if not isinstance(designation, str):
         return ()
+    if designation in NUMBERED_INTERNAL_ROWS:
+        return NUMBERED_INTERNAL_CLASSES
     return UNIFIED_INTERNAL_CLASSES if designation in _ROWS or designation in _H28_ROWS else ()
 
 
 def unified_internal_class(designation, tolerance):
     if tolerance not in available_unified_internal_classes(designation):
         raise ValueError('Choose a supported Unified internal class for this thread size.')
+    if designation in NUMBERED_INTERNAL_ROWS:
+        values = NUMBERED_INTERNAL_ROWS[designation][NUMBERED_INTERNAL_CLASSES.index(tolerance)]
+        reference = (H28_1969_THREE_PLACE if tolerance == '2B' and not designation.startswith('#4-')
+                     else H28_1969)
+        return UnifiedInternalClass(*(inch * 25.4 for inch in values), reference)
     index = UNIFIED_INTERNAL_CLASSES.index(tolerance)
     if designation in _H28_ROWS:
         values = _H28_ROWS[designation][index]

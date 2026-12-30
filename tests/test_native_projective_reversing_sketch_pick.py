@@ -4,6 +4,7 @@ from unittest import TestCase
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.sketch_intersection_review import SketchIntersectionReview
+from UI.model.exact_multi_reversing_sketch_section import EXACT_MULTI_PROJECTIVE_SKETCH_SECTION
 from UI.model.exact_projective_reversing_sketch_section import EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION
 from UI.model.exact_paired_reversing_sketch_section import (
     EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
@@ -13,6 +14,7 @@ from UI.model.exact_piecewise_projective_sketch_section import GUIDE_STATION_LAW
 from UI.model.project_to_surface import named_surface_projection_curves
 from test_exact_piecewise_projective_sketch_links import weighted_piecewise_scene
 from test_exact_projective_reversing_sketch_links import projective_scene
+from test_exact_multi_projective_sketch_section import linked_design
 import test_native_aligned_reversing_sketch_pick as prior
 
 
@@ -27,6 +29,10 @@ class NativeProjectiveReversingSketchPickTest(TestCase):
     def test_native_mouse_reviews_exact_branches_and_undo(self):
         self.exercise_weighted_selection(projective_scene, EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION,
                                          'со взвешенной направляющей')
+
+    def test_native_mouse_reviews_original_driver_knots_on_one_projective_guide(self):
+        self.exercise_weighted_selection(linked_design, EXACT_MULTI_PROJECTIVE_SKETCH_SECTION,
+                                         'через узлы первого сплайна с проективной направляющей')
 
     def test_native_mouse_keeps_weighted_guide_knot_paths(self):
         self.exercise_weighted_selection(weighted_piecewise_scene, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
@@ -80,6 +86,12 @@ class NativeProjectiveReversingSketchPickTest(TestCase):
             matches = [index for index, row in enumerate(session.review_rows) if path in row.analytic_role]
             self.assertTrue(matches)
             index = matches[0]
+        elif expected_mode == EXACT_MULTI_PROJECTIVE_SKETCH_SECTION:
+            self.assertNotIn(GUIDE_STATION_LAWS, link)
+            matches = [index for index, row in enumerate(session.review_rows) if '|1,2/2' in row.analytic_role]
+            self.assertEqual(len(matches), 1)
+            index = matches[0]
+            self.assertEqual(len(session.section_actors[session.review_rows[index].key]), 2)
         else:
             self.assertEqual(len(link['section_roles']), 3)
             index = 1
@@ -89,6 +101,8 @@ class NativeProjectiveReversingSketchPickTest(TestCase):
         self.assertEqual(session.highlighted_section, session.review_rows[index].key)
         if expected_mode == EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION:
             self.assertIn('одновременно после 1 / 1', review.note.text())
+        if expected_mode == EXACT_MULTI_PROJECTIVE_SKETCH_SECTION:
+            self.assertIn('Участки первого сплайна: 1, 2 из 2', review.note.text())
         self.assertEqual(self.manager.history_edit_graph.to_data(), base)
         self.capture()
         QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)

@@ -2,6 +2,7 @@
 import math
 
 import build123d as cad
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.Standard import Standard_Failure
@@ -49,15 +50,54 @@ def _copy_matches(original, result):
     return True
 
 
+def _certify_copied_chart_topology(original, copied, builder):
+    """Use OCCT's copy map to certify the actual four sides and vertices."""
+    from UI.model.form_bridge_quilt import _chart_boundary_edges
+
+    old, new = _chart_boundary_edges(original), _chart_boundary_edges(copied)
+    if (original.wrapped.IsPartner(copied.wrapped)
+            or BRep_Tool.Surface_s(original.wrapped) == BRep_Tool.Surface_s(copied.wrapped)):
+        return False
+
+    def mapped(source, target):
+        return (not source.wrapped.IsPartner(target.wrapped)
+                and builder.ModifiedShape(source.wrapped).IsSame(target.wrapped)
+                and source.wrapped.Orientation() == target.wrapped.Orientation()
+                and BRep_Tool.Tolerance_s(source.wrapped) == BRep_Tool.Tolerance_s(target.wrapped))
+
+    if not all(mapped(old[side], new[side]) and old[side].geom_type == new[side].geom_type
+               and abs(old[side].length - new[side].length) <= 1.e-9 for side in old):
+        return False
+    old_vertices, new_vertices = tuple(original.vertices()), tuple(copied.vertices())
+    if len(old_vertices) != 4 or len(new_vertices) != 4:
+        return False
+    matched = set()
+    for vertex in old_vertices:
+        candidates = tuple(index for index, target in enumerate(new_vertices)
+                           if mapped(vertex, target) and (vertex.center() - target.center()).length <= 1.e-10)
+        if len(candidates) != 1 or candidates[0] in matched:
+            return False
+        matched.add(candidates[0])
+    return len(matched) == 4
+
+
 def copy_exact_form_face(original, *, copy_error, match_error):
-    """Copy OCCT topology and certify the exact spline basis and placement."""
+    """Copy and certify the exact complete native spline chart and topology."""
+    from UI.model.form_bridge_quilt import _chart_boundary_edges, _SEAM_TOL
+    from UI.model.form_tolerance_findings import measured_face_tolerance
+
     try:
         _exact_spline(original)
+        if measured_face_tolerance(original, 'source', _SEAM_TOL) is not None:
+            raise ValueError('The original Form face exceeds the reviewed tolerance.')
+        _chart_boundary_edges(original)
         builder = BRepBuilderAPI_Copy(original.wrapped, True, False)
         if not builder.IsDone() or builder.Shape().IsNull():
             raise ValueError(copy_error)
         face = cad.Face(TopoDS.Face_s(builder.Shape()))
-        if original.is_same(face) or not _copy_matches(original, face):
+        if (measured_face_tolerance(face, 'copy', _SEAM_TOL) is not None
+                or BRep_Tool.Tolerance_s(original.wrapped) != BRep_Tool.Tolerance_s(face.wrapped)
+                or not (_copy_matches(original, face) and _certify_copied_chart_topology(original, face, builder))):
             raise ValueError(match_error)
     except Standard_Failure as error:
         raise ValueError(copy_error) from error

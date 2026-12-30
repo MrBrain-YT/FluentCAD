@@ -241,7 +241,8 @@ class NativeFrontCageSelectionTest(unittest.TestCase):
                 if errors:
                     raise errors[0]
                 self.assertTrue(accepted)
-                feature = manager.parametric_graph.features[-1]
+                from test_shared_form_atomic_finish import assert_finished_form
+                feature = assert_finished_form(self, manager.parametric_graph)
                 if extension:
                     self.assertTrue(feature.parameters[SHARED_EXTENDED_CAGE])
                     box = manager.current_part.bounding_box()

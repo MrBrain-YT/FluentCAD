@@ -7,11 +7,12 @@ from OCP.BRep import BRep_Tool
 from OCP.Standard import Standard_Failure
 from OCP.TopoDS import TopoDS
 
-from UI.model.form_box import FACE_LABELS, FormBoxPatchError, box_patches, native_form_box_volume
+from UI.model.form_box import FORM_BOX_KIND, FACE_LABELS, FormBoxPatchError, box_patches, native_form_box_volume
+from UI.model.form_box_solid_output import FORM_BOX_SOLID_KIND, _native_record, _unique_shapes
 from UI.model.form_bridge_quilt import FormQuiltBoundary, FormQuiltIssue, FormQuiltRejected, _face_sides
 from UI.model.form_plane import build_form_plane
 from UI.model.form_plane_output import _copy_matches
-from UI.model.form_tolerance_findings import FormToleranceFinding, ordered_tolerance_findings
+from UI.model.form_tolerance_findings import (FormToleranceFinding, measured_face_tolerance, ordered_tolerance_findings)
 from UI.model.form_shared_box import (
     SHARED_VOLUME_CAGE, SharedCageFoldError, native_shared_box_face, shared_box_chart, shared_box_volume,
 )
@@ -28,6 +29,7 @@ class FormBoxPreflight:
     paths: tuple = ()
     cage_bounds: tuple = ()
     findings: tuple = ()
+    verified_native: bool = False
 
 
 def _owner(feature_id, side):
@@ -65,7 +67,7 @@ def _box_faces(solid, owner, originals):
     return tuple(faces[group[0]] for group in candidates)
 
 
-def _box_seam_finding(solid, face_maps, owner):
+def _box_tolerance_findings(solid, faces, face_maps, owner):
     findings=[]
     for edge in solid.edges():
         incidents=tuple((side,direction) for side,row in enumerate(face_maps)
@@ -91,45 +93,54 @@ def _box_seam_finding(solid, face_maps, owner):
         owners=tuple(_owner(owner,side) for side in incidents)
         findings.append(FormToleranceFinding('corner',tolerance,_BOX_TOLERANCE,features=owners,
                                              point=tuple(vertex.center())))
+    for side, face in enumerate(faces):
+        finding = measured_face_tolerance(face, _owner(owner, side), _BOX_TOLERANCE)
+        if finding is not None:
+            findings.append(finding)
     findings=ordered_tolerance_findings(findings)
     if not findings:
         return None,(),()
-    vertex_owners=tuple(dict.fromkeys(owner for finding in findings for owner in finding.features))
+    named_owners=tuple(dict.fromkeys(owner for finding in findings for owner in finding.features))
     boundaries=tuple(side for finding in findings for side in finding.boundaries)
-    issue=FormQuiltIssue('box-tolerance','The saved Form Box exceeds the reviewed seam or corner tolerance.',
-                         vertex_owners,boundaries)
+    message = ('The saved Form Box exceeds the reviewed face, seam or corner tolerance.'
+               if any(item.kind == 'face' for item in findings) else
+               'The saved Form Box exceeds the reviewed seam or corner tolerance.')
+    issue=FormQuiltIssue('box-tolerance',message,named_owners,boundaries)
     return issue,tuple(finding.point for finding in findings if finding.point is not None),findings
 
 
-def _box_solid(graph, step):
-    result=graph.results.get(step.id)
+def _named_box_solid(graph, step_id, identity):
+    result=graph.results.get(step_id)
     if not isinstance(result,cad.Shape):
-        raise FormQuiltRejected('box-result','The saved Form Box solid must be rebuilt before review.',features=(step.id,))
+        raise FormQuiltRejected('box-result','The saved Form Box solid must be rebuilt before review.',features=(step_id,))
     solids=tuple(result.solids())
-    names=graph.body_names.get(step.id,())
-    own=f'body:{step.id}'
-    if len(names) != len(solids) or names.count(own) != 1:
-        raise FormQuiltRejected('box-owner','The saved Form Box has no unique original body identity.',features=(step.id,))
-    return solids[names.index(own)]
+    names=graph.body_names.get(step_id,())
+    if len(names) != len(solids) or names.count(identity) != 1:
+        raise FormQuiltRejected('box-owner','The saved Form Box has no unique original body identity.',features=(step_id,))
+    return solids[names.index(identity)]
 
 
-def inspect_form_box(graph, step):
+def inspect_form_box(graph, step, *, checked_solid=None):
     operands=()
+    verified_native = False
     try:
         originals,expected_volume=_original_faces(step.parameters)
         operands=tuple((_owner(step.id,side),label,face)
                        for side,(label,face) in enumerate(zip(FACE_LABELS,originals,strict=True)))
-        solid=_box_solid(graph,step)
+        solid=checked_solid if checked_solid is not None else _named_box_solid(graph,step.id,f'body:{step.id}')
         saved=_box_faces(solid,step.id,originals)
         sides=tuple(_face_sides(face,_owner(step.id,side),code='box-boundary') for side,face in enumerate(saved))
-        issue,points,findings=_box_seam_finding(solid,sides,step.id)
+        operands=tuple((_owner(step.id,side),label,face)
+                       for side,(label,face) in enumerate(zip(FACE_LABELS,saved,strict=True)))
+        verified_native = True
+        issue,points,findings=_box_tolerance_findings(solid,saved,sides,step.id)
         if issue is not None:
-            return FormBoxPreflight(issue,operands,points,findings=findings)
+            return FormBoxPreflight(issue,operands,points,findings=findings,verified_native=True)
         volume=native_form_box_volume(solid)
         if not math.isfinite(volume) or volume <= 0. or not math.isclose(volume,expected_volume,rel_tol=1.e-6,abs_tol=1.e-10):
             raise FormQuiltRejected('box-volume','The saved Form Box volume no longer matches the original native cage.')
     except FormQuiltRejected as error:
-        return FormBoxPreflight(error.issue,operands)
+        return FormBoxPreflight(error.issue,operands,verified_native=verified_native)
     except FormBoxPatchError as error:
         outlines=((*error.boundary,error.boundary[0]),) if error.boundary else ()
         identity=_owner(step.id,error.side)
@@ -140,5 +151,43 @@ def inspect_form_box(graph, step):
         return FormBoxPreflight(FormQuiltIssue('box-cage-bound',str(error)),paths=edges,
                                 cage_bounds=error.review.component_bounds)
     except (ValueError,RuntimeError,Standard_Failure) as error:
-        return FormBoxPreflight(FormQuiltIssue('box-recipe',str(error),(step.id,)),operands)
-    return FormBoxPreflight(operands=operands)
+        return FormBoxPreflight(FormQuiltIssue('box-recipe',str(error),(step.id,)),operands,verified_native=verified_native)
+    return FormBoxPreflight(operands=operands,verified_native=True)
+
+def inspect_finished_form_box(graph, step):
+    """Diagnose the actual ordinary result, not a reconstruction that hides damage."""
+    source = graph.feature_step(step.input_id)
+    body_id = f'body:{step.input_id}'
+
+    def rejected(code, text, operands=()):
+        owner = source.id if source is not None else step.id
+        return FormBoxPreflight(FormQuiltIssue(code, text, features=(owner,)), operands)
+
+    if (step.kind != FORM_BOX_SOLID_KIND or step.suppressed or source is None or source.suppressed
+            or source.kind != FORM_BOX_KIND or SHARED_VOLUME_CAGE not in source.parameters
+            or not graph.feature_precedes(source.id, step.id)
+            or step.parameters != {'body_id': body_id}):
+        return rejected('box-finish-missing', 'The finished body no longer has its original editable form.')
+    try:
+        # The panel may be opened from an earlier Timeline entry, but never
+        # draw its findings over a different current solid or a moved result.
+        finished = _named_box_solid(graph, step.id, body_id)
+        current = _named_box_solid(graph, graph.latest_solid_id, body_id)
+        if not current.is_same(finished):
+            return rejected('box-finish-stale', 'Roll the Timeline back to the finished Form body before checking it.')
+        original = _named_box_solid(graph, source.id, body_id)
+        original_shapes = _unique_shapes(original.wrapped)
+        if any(shape.IsPartner(member) for shape in _unique_shapes(finished.wrapped) for member in original_shapes):
+            return rejected('box-finish-alias', 'The finished body still shares native geometry with its editable form.')
+        original_review = inspect_form_box(graph, source, checked_solid=original)
+        if original_review.issue is not None:
+            return rejected('box-finish-source-unverified', 'Check the original Form Box before diagnosing its ordinary copy.')
+        measured = inspect_form_box(graph, source, checked_solid=finished)
+        if measured.issue is None and _native_record(finished) != _native_record(original):
+            return rejected('box-finish-mismatch', 'The finished body no longer matches the original exact Form Box.',
+                            measured.operands)
+        return measured
+    except FormQuiltRejected as error:
+        return FormBoxPreflight(error.issue)
+    except (ValueError, RuntimeError, Standard_Failure) as error:
+        return rejected('box-finish-review', str(error))

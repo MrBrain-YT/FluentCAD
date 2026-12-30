@@ -305,6 +305,17 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.offline_import.clicked.connect(self.import_offline_package)
         layout.addWidget(self.offline_import)
         self.offline_import.hide()
+        self._session_cloud_transports = {}
+        self.reference_checkout = QtWidgets.QPushButton('Keep Copy from Revision Service…')
+        self.reference_checkout.setObjectName('keepReferenceProjectCopy')
+        self.reference_checkout.clicked.connect(lambda: self.configure_reference_checkout())
+        layout.addWidget(self.reference_checkout)
+        self.reference_checkout.hide()
+        self.reference_new_file = QtWidgets.QPushButton('Upload as New File')
+        self.reference_new_file.setObjectName('uploadReferenceProjectFile')
+        self.reference_new_file.clicked.connect(self.upload_reference_new_file)
+        layout.addWidget(self.reference_new_file)
+        self.reference_new_file.hide()
         self.offline_path = self.settings.value('data_panel/offline_folder', '', type=str) if self.settings is not None else ''
         self.local_path = self.settings.value('data_panel/local_folder', '', type=str) if self.settings is not None else ''
         self.shared_path = self.settings.value('data_panel/shared_folder', '', type=str) if self.settings is not None else ''
@@ -712,6 +723,132 @@ class ProjectDataPanel(QtWidgets.QFrame):
         except (OSError, ValueError, RuntimeError) as exc:
             self.warn(title, tr(str(exc)))
             return False
+
+    def _cloud_offline_model(self, path):
+        from UI.main.cloud_offline_dialog import ERRORS
+        from UI.model.cloud_offline_checkout import CloudOfflineCheckouts
+
+        if not path or not self.offline_path or not self.showing_offline_folder():
+            return None
+        local = Path(path)
+        if not local.is_absolute() or local.parent != Path(self.offline_path):
+            return None
+        try:
+            model = CloudOfflineCheckouts(OfflineWorkspace.from_path(self.offline_path, self.shared_path))
+            return model if model.status(local) is not None else None
+        except ERRORS:
+            return None
+
+    def _transport_for_checkout(self, document):
+        if self.project_offline:
+            return None
+        bound = self._session_cloud_transports.get(document)
+        if bound is not None:
+            return bound
+        factory = getattr(self.owner, 'project_cloud_transport', None)
+        return factory(document) if callable(factory) else None
+
+    def upload_reference_new_file(self):
+        from UI.main.reference_project_upload_dialog import ReferenceProjectUploadDialog
+
+        if self.project_offline or not self.can_manage():
+            return False
+        initial = self.workspace_epoch, self.workspace.currentData()
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+
+        def current():
+            return (not self.project_offline and self.can_manage()
+                    and (self.workspace_epoch, self.workspace.currentData()) == initial)
+
+        dialog = ReferenceProjectUploadDialog(self, current=current, tr_text=tr)
+        try:
+            return dialog.exec() == QtWidgets.QDialog.Accepted
+        finally:
+            dialog.deleteLater()
+
+    def configure_reference_checkout(self, path=None):
+        from UI.main.cloud_offline_dialog import ERRORS
+        from UI.main.reference_checkout_dialog import ReferenceCheckoutDialog
+        from UI.model.cloud_offline_checkout import CloudOfflineCheckouts
+
+        if self.project_offline or not self.offline_path or not self.showing_offline_folder() or not self.can_manage():
+            return False
+        configuration = self.workspace_epoch, self.offline_path, self.shared_path
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        source = Path(path) if path is not None else None
+        try:
+            model = CloudOfflineCheckouts(OfflineWorkspace.from_path(self.offline_path, self.shared_path))
+            selected = model.checkout(source) if source is not None else None
+        except ERRORS as error:
+            self.warn(tr('Revision Service Checkout'), tr(str(error)))
+            return False
+
+        def current():
+            if (self.project_offline or not self.showing_offline_folder() or not self.can_manage()
+                    or (self.workspace_epoch, self.offline_path, self.shared_path) != configuration):
+                return False
+            try:
+                return selected is None or model.checkout(source) == selected
+            except ERRORS:
+                return False
+
+        def bind(transport):
+            self._session_cloud_transports[transport.document] = transport
+
+        dialog = ReferenceCheckoutDialog(self, model, current=current, bind=bind, tr_text=tr,
+                                         fixed_document=selected.baseline.document if selected else None)
+        try:
+            accepted = dialog.exec() == QtWidgets.QDialog.Accepted
+        finally:
+            dialog.deleteLater()
+        if accepted:
+            self.refresh()
+        return accepted
+
+    def show_cloud_offline_revision(self, path):
+        from UI.main.cloud_offline_dialog import CloudOfflineDialog, ERRORS
+
+        model = self._cloud_offline_model(path)
+        if model is None or not self.can_manage():
+            return False
+        documents = self.owner.documents
+        document = documents.current
+        source = Path(path)
+        configuration = self.workspace_epoch, self.offline_path, self.shared_path
+        revision = document.file_revision
+
+        def current():
+            return (self.showing_offline_folder() and self.can_manage()
+                    and (self.workspace_epoch, self.offline_path, self.shared_path) == configuration
+                    and self.owner.documents is documents and documents.current is document
+                    and document.path is not None and Path(document.path) == source
+                    and not document.dirty and document.file_revision == revision)
+
+        if not current():
+            return False
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        try:
+            origin = model.checkout(source).baseline.document
+        except ERRORS:
+            return False
+        has_factory = callable(getattr(self.owner, 'project_cloud_transport', None))
+        transport_for = (self._transport_for_checkout if not self.project_offline
+                         and (origin in self._session_cloud_transports or has_factory) else None)
+        def reconnect_transport_for(cloud_document):
+            if (self.project_offline or cloud_document != origin or not current()):
+                return None
+            # Reconnect never runs a factory again, which could choose a
+            # different origin or credential after authorization.
+            return self._session_cloud_transports.get(cloud_document)
+
+        reconnect = reconnect_transport_for if reconnect_transport_for(origin) is not None else None
+        dialog = CloudOfflineDialog(self, model, source, current=current, tr_text=tr, transport_for=transport_for,
+                                    reconnect_transport_for=reconnect)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+        return True
 
     def compare_offline_revision(self, path):
         from UI.main.offline_revision_review_dialog import OfflineRevisionReviewDialog
@@ -1145,6 +1282,10 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.local_folder_button.setVisible(local)
         self.offline_folder_button.setVisible(offline)
         self.offline_import.setVisible(offline)
+        self.reference_checkout.setVisible(offline and not self.project_offline)
+        self.reference_new_file.setVisible(not self.project_offline and (offline or local))
+        self.reference_new_file.setEnabled(not self.project_offline and (offline or local))
+        self.reference_checkout.setEnabled(False)
         self.offline_import.setEnabled(False)
         self.shared_import.setEnabled(False)
         self.subheading.setText('Offline Projects' if offline else 'Shared Projects' if shared else 'Example Projects' if examples else
@@ -1164,6 +1305,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 self.folder.show()
                 self.shared_import.setEnabled(shared)
                 self.offline_import.setEnabled(offline)
+                self.reference_checkout.setEnabled(offline and not self.project_offline)
                 if folder not in self.shared_watcher.directories():
                     self.shared_watcher.addPath(folder)
             except (OSError, ValueError) as exc:
@@ -1229,6 +1371,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self._reflect_project_mode()
             language.translate(self.offline_folder_button)
             language.translate(self.offline_import)
+            language.translate(self.reference_checkout)
+            language.translate(self.reference_new_file)
             language.translate(self.shared_select)
             language.translate(self.shared_import)
             for identity, label in (('local', 'Local Projects'), ('example', 'Example'),
@@ -1464,6 +1608,12 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 active = documents.current
                 action.setEnabled(bool(active.path and Path(active.path) == Path(path) and not active.dirty))
             local_path = Path(path)
+            if self._cloud_offline_model(local_path) is not None:
+                active = documents.current
+                action = menu.addAction(tr('Offline Cloud Revision…'), lambda: self.show_cloud_offline_revision(path))
+                action.setEnabled(bool(active.path and Path(active.path) == local_path and not active.dirty))
+                if not self.project_offline:
+                    menu.addAction(tr('Bind Revision Service…'), lambda: self.configure_reference_checkout(path))
             separately_publishable = self.offline_path and (
                 local_path.parent == Path(self.offline_path)
                 or OfflineWorkspace.package_candidate(self.offline_path, local_path))

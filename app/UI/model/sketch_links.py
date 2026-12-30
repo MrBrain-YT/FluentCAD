@@ -42,6 +42,11 @@ class LinkedSketchGeometry:
     endpoint_anchors: tuple = ()
     live: bool = True
     cylinder_spline_rim: str | None = None
+    planar_spline_boundary: bool = False
+    approximation_review: tuple | None = None
+    numerical_point_review: tuple | None = None
+    closed_revolution_section: bool = False
+    interior_reference_section: bool = False
 
 
 MAX_SKETCH_LINK_BYTES = 4 * 1024 * 1024

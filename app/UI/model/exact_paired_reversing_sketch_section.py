@@ -9,7 +9,7 @@ from UI.model.exact_reversing_sketch_section import (
     EXACT_REVERSING_SKETCH_SECTION, _MAX_BRANCHES, _PARAMETER_GAP, _TOL, _SectionEvent, _certify_interval,
     _points, _retained_pieces, _section_frames, valid_reversing_sketch_roles,
 )
-from UI.model.exact_multi_reversing_sketch_section import EXACT_MULTI_REVERSING_SKETCH_SECTION
+from UI.model.exact_multi_reversing_sketch_section import EXACT_MULTI_PROJECTIVE_SKETCH_SECTION, EXACT_MULTI_REVERSING_SKETCH_SECTION
 from UI.model.exact_projective_reversing_sketch_section import EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION
 from UI.model.parallel_sweep_native import _spans
 from UI.model.sweep_curved_rail import _casteljau
@@ -25,7 +25,7 @@ EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION = 'curtain_sketch_exact_projective_align
 EXACT_ALIGNED_PROJECTIVE_SKETCH_ARCHIVE = 859
 REVERSING_SKETCH_MODES = (EXACT_REVERSING_SKETCH_SECTION, EXACT_MULTI_REVERSING_SKETCH_SECTION,
                           EXACT_PAIRED_REVERSING_SKETCH_SECTION, EXACT_ALIGNED_REVERSING_SKETCH_SECTION,
-                          EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
+                          EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION, EXACT_MULTI_PROJECTIVE_SKETCH_SECTION, EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
                           EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION)
 
 _MAX_PIECES = 64

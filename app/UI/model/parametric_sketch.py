@@ -44,6 +44,10 @@ class ParametricSketch:
     reference_section_curves: frozenset = frozenset()
     origin_snap_points: tuple = ()
     live_cylinder_spline_rims: tuple = ()
+    live_planar_spline_boundaries: frozenset = frozenset()
+    unresolved_planar_spline_boundaries: frozenset = frozenset()
+    live_closed_revolution_sections: frozenset = frozenset()
+    interior_reference_sections: frozenset = frozenset()
 
     @cached_property
     def whole_sketch_extrude_indices(self):
@@ -781,6 +785,20 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
     rim_witnesses = tuple((name, result.cylinder_spline_rim)
                           for result in linked_geometry if result.live and result.spatial and result.cylinder_spline_rim
                           for name, _ in result.edges if name in off_plane)
+    planar_spline_boundaries = frozenset(name for result in linked_geometry
+                                         if result.live and result.spatial and result.planar_spline_boundary
+                                         for name,edge in result.edges
+                                         if name.endswith(':curve') and edge.geom_type.name=='BEZIER'
+                                         and edge.is_valid and not edge.is_closed)
+    unavailable_planar_spline_boundaries = frozenset(
+        name for result in linked_geometry if not result.live and result.spatial and result.planar_spline_boundary
+        for name,edge in result.edges if name.endswith(':curve') and edge.geom_type.name=='BEZIER')
+    closed_revolutions=frozenset(name for result in linked_geometry
+                                 if result.live and result.spatial and result.closed_revolution_section
+                                 for name,edge in result.edges if name in sections and edge.is_valid
+                                 and edge.geom_type.name=='BSPLINE' and edge.is_closed)
+    interior_references=frozenset(name for result in linked_geometry if result.interior_reference_section
+                                  for name,edge in result.edges if name in sections)
     normal = np.asarray(tuple(plane.z_dir))
     corner_edges, corner_sources = (), {}
     if corners is not None:
@@ -811,7 +829,9 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
     if offsets is not None:
         from UI.model.sketch_offset import rebuild_sketch_offsets
         offset_edges = rebuild_sketch_offsets(offsets, plane, entities, tools, normal, number, corner_edges)
-    boundary_edges = tuple((name, edge) for name, edge in (*links, *detached, *offset_edges) if name not in off_plane and name not in sections)
+    from UI.model.sketch_generic_trimmed_closest import is_generic_approximate_curve_name
+    boundary_edges = tuple((name, edge) for name, edge in (*links, *detached, *offset_edges)
+                           if name not in off_plane and name not in sections and not is_generic_approximate_curve_name(name))
     mirror_edges, mirror_points, mirror_construction = (), (), frozenset()
     if mirrors is not None:
         from UI.model.sketch_mirror import rebuild_sketch_mirrors
@@ -844,4 +864,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                             blend_projected_edges=blend_projections,
                             live_blend_projections=frozenset(live_blend_projections),
                             unresolved_section_curves=stale_sections, reference_section_curves=sections,
-                            origin_snap_points=tuple(origin_targets), live_cylinder_spline_rims=rim_witnesses)
+                            origin_snap_points=tuple(origin_targets), live_cylinder_spline_rims=rim_witnesses,
+                            live_planar_spline_boundaries=planar_spline_boundaries,
+                            unresolved_planar_spline_boundaries=unavailable_planar_spline_boundaries,
+                            live_closed_revolution_sections=closed_revolutions,interior_reference_sections=interior_references)

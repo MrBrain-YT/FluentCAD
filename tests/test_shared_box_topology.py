@@ -156,7 +156,8 @@ class SharedTopologyDialogTest(unittest.TestCase):
             return dialog.result()
         with patch('UI.main.form_shared_box_dialog.run_viewport_tool',side_effect=drive):
             self.assertTrue(open_shared_form_box(owner))
-        step=manager.parametric_graph.features[-1]
+        from test_shared_form_atomic_finish import assert_finished_form
+        step = assert_finished_form(self, manager.parametric_graph)
         self.assertEqual(step.parameters['spans'],[3,3,2])
         self.assertTrue(any(v for row in step.parameters[SHARED_VOLUME_CAGE] for v in row))
         self.assertTrue(manager.undo_solid())

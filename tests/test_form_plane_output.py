@@ -129,3 +129,42 @@ class FormPlaneOutputTest(TestCase):
                     writer.writestr(name, data)
             with self.assertRaisesRegex(ValueError, 'Form archive'):
                 load_snapshot(old)
+
+    def test_native_rectangular_trim_is_not_an_entire_authored_form_plane(self):
+        plate, shape, previous, _, _ = fixture()
+        graph = FeatureGraph([plate, shape, previous])
+        original = graph.results[shape.id].face
+        cropped = graph.results[previous.id].face
+        self.assertTrue(cropped.is_valid)
+        self.assertEqual(len(cropped.edges()), 4)
+        self.assertEqual(cropped.geom_type, cad.GeomType.BSPLINE)
+        self.assertLess(cropped.area, original.area)
+        fake = SurfaceBody(cropped, FORM_PLANE_KIND)
+        before = _brep(cropped)
+        with self.assertRaisesRegex(ValueError, 'full native side|parameter boundaries'):
+            build_form_plane_output(fake, {})
+        self.assertEqual(_brep(cropped), before)
+
+    def test_four_field_finished_surface_has_independent_copy_of_every_real_side_and_vertex(self):
+        from UI.model.form_bridge_quilt import _chart_boundary_edges
+        from UI.model.form_plane_local_lattice import extend_form_local_lattice
+        from test_form_plane_local_lattice import moved_lattice
+
+        support, _, _, _, _ = fixture()
+        plane = Feature.create('Четыре поля', FORM_PLANE_KIND,
+                               extend_form_local_lattice(moved_lattice(), 4, .81), support.id)
+        output = Feature.create('Готовая форма', FORM_PLANE_OUTPUT_KIND, {}, plane.id)
+        graph = FeatureGraph([support, plane, output])
+        original, finished = (graph.results[feature.id].face for feature in (plane, output))
+        first, second = _chart_boundary_edges(original), _chart_boundary_edges(finished)
+        for key, edge in first.items():
+            copy = second[key]
+            self.assertFalse(edge.wrapped.IsPartner(copy.wrapped))
+            self.assertEqual(BRep_Tool.Tolerance_s(edge.wrapped), BRep_Tool.Tolerance_s(copy.wrapped))
+            self.assertEqual(edge.wrapped.Orientation(), copy.wrapped.Orientation())
+            for station in (0., .13, .57, .81, 1.):
+                self.assertLess((edge.position_at(station) - copy.position_at(station)).length, 2.e-8)
+        for vertex in original.vertices():
+            target, = (point for point in finished.vertices() if (point.center() - vertex.center()).length < 1.e-10)
+            self.assertFalse(target.wrapped.IsPartner(vertex.wrapped))
+            self.assertEqual(BRep_Tool.Tolerance_s(target.wrapped), BRep_Tool.Tolerance_s(vertex.wrapped))

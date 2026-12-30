@@ -35,6 +35,10 @@ def unified_reference_details(designation, reference, translate=str):
             length=size)
     if reference.provisional_minor_limits:
         text += ' ' + translate('This edition notes a pending revision of the 1B and 2B minor diameter limits.')
+    if reference.uncoated_external_limits:
+        text += ' ' + translate('Uncoated 2A limits; additive finishes have other limits.')
+    if reference.three_place_minor_limits:
+        text += ' ' + translate('Minor diameter limits are printed to three decimal places in inches.')
     return text
 
 

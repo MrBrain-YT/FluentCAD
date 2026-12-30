@@ -168,7 +168,8 @@ class WeightedSharedCageTest(unittest.TestCase):
             self.assertFalse(any(name.startswith('shared-form-box-') for name in plotter.actors))
             if not accept:
                 self.assertIsNone(manager.parametric_graph)
-        form = manager.parametric_graph.features[-1]
+        from test_shared_form_atomic_finish import assert_finished_form
+        form = assert_finished_form(self, manager.parametric_graph)
         self.assertIn(SHARED_WEIGHTED_CAGE,form.parameters)
         self.assertEqual(form.parameters[SHARED_VOLUME_CAGE],initial[SHARED_VOLUME_CAGE])
         self.assertAlmostEqual(manager.current_part.volume,6219.,places=6)
@@ -176,4 +177,4 @@ class WeightedSharedCageTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertIsNone(manager.current_part)
         self.assertTrue(manager.redo_solid())
-        self.assertEqual(manager.parametric_graph.features[-1],form)
+        self.assertEqual(assert_finished_form(self, manager.parametric_graph),form)

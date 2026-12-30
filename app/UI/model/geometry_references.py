@@ -100,42 +100,117 @@ def _descriptor(frame, item, kind):
     return result
 
 
+
+class GeometryReferenceBatch:
+    """One ephemeral geometry lookup for one unchanged native shape.
+
+    Reuse native enumeration and normalization during a single synchronous
+    operation. Never retain this across a graph rebuild or geometry edit.
+    All matching, tolerances and ambiguity checks remain the existing resolver.
+    """
+    def __init__(self, shape):
+        self.shape = shape
+        self._entities_by_kind = {}
+        self._bodies = None
+        self._normalization = None
+        self._topology_counts = None
+        self._scopes = {}
+        self._kinds = {}
+        self._centers = {}
+        self._ends = {}
+
+    def entities(self, kind):
+        if kind not in self._entities_by_kind:
+            self._entities_by_kind[kind] = _entities(self.shape, kind)
+        return self._entities_by_kind[kind]
+
+    def bodies(self):
+        if self._bodies is None:
+            self._bodies = list(self.shape.solids())
+        return self._bodies
+
+    def body_scope(self, index, local_frame):
+        key = index, bool(local_frame)
+        if key not in self._scopes:
+            body = self.bodies()[index]
+            self._scopes[key] = GeometryReferenceBatch(body.located(cad.Location()) if local_frame else body)
+        return self._scopes[key]
+
+    def frame(self):
+        if self._normalization is None:
+            self._normalization = _frame(self.shape)
+        return self._normalization
+
+    def topology(self):
+        if self._topology_counts is None:
+            self._topology_counts = {'solids': len(self.bodies()), 'faces': len(self.entities('face')),
+                                     'edges': len(self.entities('edge'))}
+        return dict(self._topology_counts)
+
+    def geometry(self, kind, index):
+        key = kind, index
+        if key not in self._kinds:
+            self._kinds[key] = self.entities(kind)[index].geom_type.name
+        return self._kinds[key]
+
+    def center(self, kind, index):
+        key = kind, index
+        if key not in self._centers:
+            self._centers[key] = _vector(_normalised_in_frame(self.frame(), self.entities(kind)[index].center()), 'center')
+        return self._centers[key]
+
+    def edge_vertices(self, index):
+        if index not in self._ends:
+            self._ends[index] = _normalised_vertices(self.frame(), self.entities('edge')[index])
+        return self._ends[index]
+
+
+def _batch_for(shape, lookup):
+    if lookup is None:
+        return GeometryReferenceBatch(shape)
+    if lookup.shape is not shape:
+        raise ValueError('Geometry reference lookup belongs to a different shape.')
+    return lookup
+
+
 def make_reference(feature_id, shape, kind, index, body_names=None, *, body_frame=False, anchor=None,
-                   tolerance=0.05):
+                   tolerance=0.05, _lookup=None):
+    lookup = _batch_for(shape, _lookup)
     if not isinstance(feature_id, str) or not feature_id:
         raise ValueError('A source feature ID is required.')
-    candidates = _entities(shape, kind)
+    candidates = lookup.entities(kind)
     if type(index) is not int or not 0 <= index < len(candidates):
         raise ValueError('Invalid geometry index.')
     if body_names is not None:
-        bodies = list(shape.solids())
+        bodies = lookup.bodies()
         owners = [(i, body) for i, body in enumerate(bodies)
-                  if any(candidate.is_same(candidates[index]) for candidate in _entities(body, kind))]
+                  if any(candidate.is_same(candidates[index]) for candidate in lookup.body_scope(i, False).entities(kind))]
         if len(owners) == 1:
             body_index, body = owners[0]
             name = body_names[body_index] if body_index < len(body_names) else None
             if name is not None and list(body_names).count(name) == 1:
-                local = _entities(body, kind)
+                local = lookup.body_scope(body_index, False).entities(kind)
                 matches = [i for i, item in enumerate(local) if item.is_same(candidates[index])]
                 if len(matches) == 1:
                     # Strip the body's rigid placement while keeping its topology.
-                    local_shape = body.located(cad.Location()) if body_frame else body
+                    scope = lookup.body_scope(body_index, body_frame)
+                    local_shape = scope.shape
                     local_anchor = None if body_frame else anchor
                     reference = {'version': 3, 'feature_id': feature_id, 'kind': kind, 'body_id': name,
                                  'local': make_reference(feature_id, local_shape, kind, matches[0],
-                                                         anchor=local_anchor, tolerance=tolerance),
+                                                         anchor=local_anchor, tolerance=tolerance, _lookup=scope),
                                  'track_survivors': True}
                     if body_frame:
                         reference['body_frame'] = True
-                    if resolve_reference(reference, shape, feature_id, tolerance, body_names=body_names) == index:
+                    if resolve_reference(reference, shape, feature_id, tolerance, body_names=body_names, _lookup=lookup) == index:
                         return reference
-    frame = _frame(shape)
+    frame = lookup.frame()
     reference = {'version': 2, 'feature_id': feature_id, 'kind': kind,
-                 'topology': _topology(shape), **_descriptor(frame, candidates[index], kind)}
+                 'topology': lookup.topology(), **_descriptor(frame, candidates[index], kind)}
     witness = _witness(frame, candidates[index], kind, anchor)
     if witness:
         reference['witnesses'] = witness
-    if resolve_reference(reference, shape, feature_id, tolerance) != index:
+    if resolve_reference(reference, shape, feature_id, tolerance, _lookup=lookup) != index:
         raise ValueError('Geometry cannot be referenced unambiguously.')
     return reference
 
@@ -150,71 +225,79 @@ def _vector(value, label):
     return result
 
 
-class GeometryWitnessNotMatched(ValueError):
+class GeometryReferenceUnavailable(ValueError):
+    """A referenced native owner or geometry cannot be uniquely resolved."""
+
+
+class GeometryWitnessNotMatched(GeometryReferenceUnavailable):
     """No geometry agrees with a valid reference's shape witness."""
 
 
-def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=None, *, allow_topology=False):
+def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=None, *, allow_topology=False, _lookup=None):
+    lookup = _batch_for(shape, _lookup)
     if not isinstance(reference, dict) or reference.get('feature_id') != feature_id:
         raise ValueError('Geometry reference points to a different feature.')
     kind = reference.get('kind')
-    entities = _entities(shape, kind)
+    entities = lookup.entities(kind)
     version = reference.get('version', 1)
     if version == 3:
         name = reference.get('body_id')
         if not isinstance(name, str) or not name or not isinstance(body_names, (tuple, list)):
             raise ValueError('Body naming is unavailable for this reference.')
         matches = [i for i, candidate in enumerate(body_names) if candidate == name]
-        bodies = list(shape.solids())
+        bodies = lookup.bodies()
         if len(matches) != 1 or matches[0] >= len(bodies):
-            raise ValueError('Referenced body is missing or ambiguous after rebuild.')
+            raise GeometryReferenceUnavailable('Referenced body is missing or ambiguous after rebuild.')
         body = bodies[matches[0]]
         local = reference.get('local')
         if not isinstance(local, dict) or local.get('kind') != kind or local.get('version') != 2:
             raise ValueError('Invalid body-local geometry reference.')
-        local_shape = body.located(cad.Location()) if reference.get('body_frame') is True else body
+        scope = lookup.body_scope(matches[0], reference.get('body_frame') is True)
+        local_shape = scope.shape
         try:
             index = resolve_reference(local, local_shape, feature_id, tolerance,
-                                      allow_topology=reference.get('track_survivors') is True)
+                                      allow_topology=reference.get('track_survivors') is True, _lookup=scope)
         except GeometryWitnessNotMatched as exc:
             raise GeometryWitnessNotMatched(f'{kind.title()} of body {name}: {exc}') from exc
+        except GeometryReferenceUnavailable as exc:
+            raise GeometryReferenceUnavailable(f'{kind.title()} of body {name}: {exc}') from exc
         except ValueError as exc:
             raise ValueError(f'{kind.title()} of body {name}: {exc}') from exc
-        item = _entities(body, kind)[index]
+        item = lookup.body_scope(matches[0], False).entities(kind)[index]
         indices = [i for i, candidate in enumerate(entities) if candidate.is_same(item)]
         if len(indices) != 1:
-            raise ValueError('Referenced geometry is missing or shared ambiguously.')
+            raise GeometryReferenceUnavailable('Referenced geometry is missing or shared ambiguously.')
         return indices[0]
     if version not in (1, 2):
         raise ValueError('Unsupported geometry reference version.')
-    changed = version == 2 and reference.get('topology') != _topology(shape)
+    changed = version == 2 and reference.get('topology') != lookup.topology()
     if changed and not allow_topology:
-        raise ValueError('Source topology changed; reselect the referenced geometry.')
+        raise GeometryReferenceUnavailable('Source topology changed; reselect the referenced geometry.')
     frame = None
     if changed and reference.get('witnesses'):
-        frame = _frame(shape)
+        frame = lookup.frame()
         survivors = _survivors(reference, frame, entities)
         if len(survivors) == 1:
             return survivors.pop()
         if survivors:
-            raise ValueError('The reference point touches multiple results of the split. Reselect the geometry.')
+            raise GeometryReferenceUnavailable('The reference point touches multiple results of the split. Reselect the geometry.')
     center = _vector(reference.get('center'), 'center')
     geometry = reference.get('geometry')
     if changed and kind == 'face' and geometry != 'PLANE':
-        raise ValueError('Source topology changed; reselect the referenced curved face.')
+        raise GeometryReferenceUnavailable('Source topology changed; reselect the referenced curved face.')
     matches = []
     for index, item in enumerate(entities):
-        if item.geom_type.name != geometry:
+        if lookup.geometry(kind, index) != geometry:
             continue
         # Computing an exact OCC bounding box can traverse the entire
         # solid. The normalization frame is shared by every candidate.
         if frame is None:
-            frame = _frame(shape)
-        delta = _vector(_normalised_in_frame(frame, item.center()), 'center') - center
+            frame = lookup.frame()
+        delta = lookup.center(kind, index) - center
         if np.linalg.norm(delta) > tolerance:
             continue
         if version == 2 and kind == 'edge':
-            expected, actual = reference.get('vertices'), _normalised_vertices(frame, item)
+            expected, actual = reference.get('vertices'), lookup.edge_vertices(index)
             if not isinstance(expected, list) or len(expected) != len(actual):
                 continue
             expected = [_vector(point, 'vertex') for point in expected]
@@ -238,11 +321,11 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
                 continue
         matches.append(index)
     if not changed and allow_topology and len(matches) != 1 and reference.get('witnesses'):
-        survivors = _survivors(reference, frame if frame is not None else _frame(shape), entities)
+        survivors = _survivors(reference, frame if frame is not None else lookup.frame(), entities)
         if len(survivors) == 1:
             return survivors.pop()
     if not matches:
         raise GeometryWitnessNotMatched('Referenced geometry could not be matched after rebuild.')
     if len(matches) != 1:
-        raise ValueError('Geometry reference is ambiguous after rebuild.')
+        raise GeometryReferenceUnavailable('Geometry reference is ambiguous after rebuild.')
     return matches[0]

@@ -2,8 +2,11 @@
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND
+from UI.model.form_plane_mosaic import FORM_MOSAIC_KIND
+from UI.model.form_t_junction import FORM_T_JUNCTION_KIND
 from UI.model.form_bridge_output import FORM_BRIDGE_OUTPUT_KIND
 from UI.model.form_bridge_quilt import FORM_BRIDGE_QUILT_KIND
+from UI.model.form_chain_surface import FORM_CHAIN_SHELL_KIND, FORM_CHAIN_SURFACE_KIND
 from UI.model.form_plane_output import FORM_PLANE_OUTPUT_KIND
 from UI.model.native_surface_selection import SurfaceDisplaySource
 from UI.model.surface_body import SewnSurfaceBody
@@ -33,7 +36,7 @@ class SurfaceBodyScene:
                        and (step := graph.feature_step(identity)) is not None}
         self.form_outputs = {identity: (source,) for identity, source in face_copies.items()}
         for identity, result in visible_history:
-            if isinstance(result, SewnSurfaceBody) and result.operation in (FORM_BRIDGE_QUILT_KIND,FORM_BRIDGE_CHAIN_KIND):
+            if isinstance(result, SewnSurfaceBody) and result.operation in (FORM_BRIDGE_QUILT_KIND,FORM_BRIDGE_CHAIN_KIND,FORM_MOSAIC_KIND,FORM_T_JUNCTION_KIND):
                 # Visibility is presentation-only. A larger chain covers
                 # exact constituent copies and wholly contained small quilts,
                 # not an independent downstream trim or offset.
@@ -44,6 +47,16 @@ class SurfaceBodyScene:
                             and isinstance(other,SewnSurfaceBody) and other.operation==FORM_BRIDGE_QUILT_KIND
                             and set(other.source_ids)<members)
                 self.form_outputs[identity] = (*result.source_ids,*aliases,*small)
+        for identity, result in visible_history:
+            if not isinstance(result, SewnSurfaceBody) or result.operation != FORM_CHAIN_SHELL_KIND:
+                continue
+            step = graph.feature_step(identity)
+            parent = step.input_id
+            aliases = tuple(key for key, other in visible_history
+                            if other.operation == FORM_CHAIN_SURFACE_KIND
+                            and (face := graph.feature_step(key)).input_id == parent
+                            and face.parameters.get('source_face_id') in result.source_ids)
+            self.form_outputs[identity] = (parent, *self.form_outputs.get(parent, ()), *aliases)
         rows = self.visible_rows()
         active = {identity for identity, _, visible in rows if visible}
         desired = {identity: result for _, identity, _, result in bodies}

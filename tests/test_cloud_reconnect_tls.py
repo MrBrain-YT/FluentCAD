@@ -1,0 +1,155 @@
+"""Loopback HTTPS reconnect after a lost response and fail-closed certificate control."""
+from contextlib import contextmanager
+import os
+import shutil
+import ssl
+from threading import Event
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from PySide6 import QtTest
+
+from UI.main.cloud_offline_dialog import CloudOfflineDialog
+from UI.model import reference_revision_http as wire
+import test_cloud_offline_checkout as checkouts
+import test_cloud_offline_dialog as panels
+import test_reference_revision_tls as tls_fixture
+
+
+@skipUnless(shutil.which('openssl'), 'OpenSSL is needed for ephemeral test fixture certificates.')
+class CloudReconnectTLSTest(TestCase):
+    setUpClass = classmethod(panels.CloudOfflineDialogTest.setUpClass.__func__)
+    setUp = panels.CloudOfflineDialogTest.setUp
+    await_qt = panels.CloudOfflineDialogTest.await_qt
+
+    def use_fixture_certificate(self):
+        suite = tls_fixture.RevisionTLSTest()
+        self.addCleanup(suite.doCleanups)
+        suite.setUp()
+        return suite
+
+    def queue(self):
+        checkout = self.fixture.checkout()
+        data = self.fixture.save(checkout.local, 'Проверенная облачная редакция')
+        job = self.model.prepare_upload(self.model.review(checkout.local))
+        return checkout, data, job
+
+    def open_status(self, checkout, port):
+        client = wire.HTTPSRevisionTransport(
+            f'https://localhost:{port}', checkout.baseline.document, self.fixture_token)
+        dialog = CloudOfflineDialog(self.parent, self.model, checkout.local,
+                                    current=lambda: self.current, tr_text=self.lang.text,
+                                    transport_for=lambda _: client, reconnect_transport_for=lambda _: client)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.reject)
+        dialog.open()
+        return dialog
+
+    @contextmanager
+    def listened(self, suite, *, drop_receipt=False):
+        self.fixture_token = tls_fixture.token_urlsafe(32)
+        posts, gets, connections, failures = [], [], [], []
+        dropped = Event()
+        raw_handler, raw_connection = wire._handler, wire.HTTPSRevisionTransport._connection
+
+        def handler(bound, token):
+            original = raw_handler(bound, token)
+
+            class Observed(original):
+                def do_POST(self):
+                    posts.append(tuple(self.headers.get(name) for name in (
+                        'X-FluentCAD-Operation', 'X-FluentCAD-Version',
+                        'X-FluentCAD-Baseline-Digest', 'X-FluentCAD-Digest')))
+                    super().do_POST()
+
+                def do_GET(self):
+                    gets.append(self.path)
+                    super().do_GET()
+
+                def _respond(self, status, *, data=b'', revision=None, operation=None):
+                    if drop_receipt and status == 200 and operation is not None and not dropped.is_set():
+                        # The bound repository has committed and closed its
+                        # transaction. Return without transmitting the receipt.
+                        self.close_connection = True
+                        dropped.set()
+                        return
+                    super()._respond(status, data=data, revision=revision, operation=operation)
+
+            return Observed
+
+        def connection(transport):
+            actual = raw_connection(transport)
+            connect = actual.connect
+            connections.append(transport.origin)
+
+            def observe_connect():
+                try:
+                    connect()
+                except ssl.SSLCertVerificationError as error:
+                    failures.append(type(error))
+                    raise
+
+            actual.connect = observe_connect
+            return actual
+
+        with patch.object(wire, '_handler', handler), patch.object(wire.HTTPSRevisionTransport, '_connection', connection):
+            with wire.serve_loopback(self.fixture.service, self.fixture_token, tls_context=suite.context) as port:
+                yield port, posts, gets, connections, failures, dropped
+
+    def test_trusted_connection_recovers_exact_ack_despite_lost_response_and_moved_tip(self):
+        checkout, data, job = self.queue()
+        suite = self.use_fixture_certificate()
+        with patch.dict(os.environ, SSL_CERT_FILE=str(suite.cert)):
+            with self.listened(suite, drop_receipt=True) as (port, posts, gets, connections, failures, dropped):
+                dialog = self.open_status(checkout, port)
+                self.assertEqual(connections, [])
+                self.assertTrue(dialog.reconnect_button.isEnabled())
+                dialog.reconnect_button.click()
+                self.await_qt(lambda: 'той же версии' in dialog.review_text.text())
+                self.assertTrue(dropped.is_set())
+                self.assertEqual(len(posts), 1)
+                self.assertEqual(gets, [])
+                original_ack = self.fixture.service.head()
+                self.assertEqual(original_ack.data, data)
+                self.assertIsNone(self.model.queue.job(job.operation).saved)
+                later = self.fixture.save(checkout.local, 'Более свежий локальный чертёж')
+                peer_payload = self.fixture.save(self.fixture.root / 'Коллега.fcad', 'Правка коллеги')
+                peer = self.fixture.service.commit(
+                    original_ack.revision, uuid4().hex, peer_payload, checkouts.digest(peer_payload))
+                self.await_qt(lambda: dialog.reconnect_delivery is None)
+                request = (job.operation, job.baseline.version, job.baseline.digest, job.digest)
+                self.assertEqual(posts, [request, request])
+                self.assertEqual(gets, [wire._REVISION + original_ack.revision.version])
+                self.assertEqual(connections, [f'https://localhost:{port}'] * 3)
+                self.assertEqual(failures, [])
+                self.assertEqual(self.fixture.service.history(), (
+                    checkout.baseline, original_ack.revision, peer.revision))
+                self.assertEqual(self.model.checkout(checkout.local).baseline, original_ack.revision)
+                self.assertEqual(checkout.local.read_bytes(), later)
+                self.assertIn('не отправлены', dialog.status.text())
+                self.assertNotIn(self.fixture_token, dialog.status.text() + dialog.review_text.text())
+
+    def test_untrusted_certificate_makes_one_handshake_and_no_post_or_retry(self):
+        checkout, data, job = self.queue()
+        server = self.use_fixture_certificate()
+        unrelated = self.use_fixture_certificate()
+        with patch.dict(os.environ, SSL_CERT_FILE=str(unrelated.cert)):
+            with self.listened(server) as (port, posts, gets, connections, failures, _):
+                dialog = self.open_status(checkout, port)
+                self.assertEqual(connections, [])
+                dialog.reconnect_button.click()
+                self.await_qt(lambda: dialog.reconnect_delivery is None)
+                self.assertIn('Не удалось проверить сертификат сервиса', dialog.review_text.text())
+                self.assertIn('Автоматического повтора не будет', dialog.review_text.text())
+                self.assertFalse(dialog.reconnect_timer.isActive())
+                QtTest.QTest.qWait(1200)
+                self.assertEqual(connections, [f'https://localhost:{port}'])
+                self.assertEqual(failures, [ssl.SSLCertVerificationError])
+                self.assertEqual(posts, [])
+                self.assertEqual(gets, [])
+                self.assertEqual(self.fixture.service.history(), (self.fixture.base,))
+                self.assertIsNone(self.model.queue.job(job.operation).saved)
+                self.assertEqual(self.model.queue.retained_bytes(job.operation), data)
+                self.assertEqual(self.model.checkout(checkout.local), checkout)
+                self.assertNotIn(self.fixture_token, dialog.status.text() + dialog.review_text.text())

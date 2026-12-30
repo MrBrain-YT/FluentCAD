@@ -1,6 +1,8 @@
 """Review and select one exact circular inner rim with the native mouse."""
 from unittest import TestCase
 
+import numpy as np
+import pyvista as pv
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.sketch_intersection_review import SketchIntersectionReview
@@ -9,7 +11,10 @@ from UI.model.sketch_spline_elliptic_circular_rim import PLANAR_SPLINE_ELLIPTIC_
 from UI.model.sketch_spline_elliptic_closest import ELLIPTIC_SPLINE_WITNESS
 from UI.model.sketch_spline_elliptic_knot_rim import PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST
 from UI.model.sketch_spline_elliptic_inside_rim import PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST
-from UI.model.sketch_spline_elliptic_two_endpoint_rims import PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST
+from UI.model.sketch_spline_elliptic_two_endpoint_rims import (
+    PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,
+)
+from test_elliptic_spline_shared_endpoint_rim import shared_rim_scene, single_span_shared_rim_scene
 from test_elliptic_spline_two_endpoint_rims_links import two_endpoint_scene
 from UI.model.sketch_spline_elliptic_endpoint_rim import PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST
 from test_elliptic_spline_endpoint_rim_links import endpoint_rim_scene
@@ -53,7 +58,33 @@ class NativeEllipticSplineRimPickTest(TestCase):
         self.exercise_rim(two_endpoint_scene,(-4.,0.,0.),PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,
                           'Концы сплайна над разными круглыми отверстиями',3,((0,1),(2,3)))
 
-    def exercise_rim(self, fixture, hole_center, expected_mode, caption, count, arc_positions):
+    def test_same_opening_terminal_arcs_render_independently_and_leave_gap(self):
+        self.exercise_shared_rim(cancel=False)
+
+    def test_single_native_span_has_two_pickable_review_rows_and_one_material_piece(self):
+        self.exercise_rim(single_span_shared_rim_scene, (0., 0., 0.),
+                          PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST,
+                          'Оба конца сплайна над одним круглым отверстием', 3, ((0, 1), (2, 1)),
+                          unused_rim_point=(0., -1.8, 0.))
+
+    def test_same_opening_cancel_leaves_no_preview_or_saved_reference(self):
+        self.exercise_shared_rim(cancel=True)
+
+    def exercise_shared_rim(self, *, cancel):
+        self.exercise_rim(shared_rim_scene, (0., 0., 0.), PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST,
+                          'Оба конца сплайна над одним круглым отверстием', 4, ((0, 1), (3, 1)),
+                          unused_rim_point=(0., -1.8, 0.), cancel=cancel)
+
+    @staticmethod
+    def rendered_distance(actor, point):
+        mapper = actor.GetMapper()
+        mapper.Update()
+        mesh = pv.wrap(mapper.GetInput())
+        _, hit = mesh.find_closest_cell(point, return_closest_point=True)
+        return float(np.linalg.norm(hit - np.asarray(point)))
+
+    def exercise_rim(self, fixture, hole_center, expected_mode, caption, count, arc_positions, *,
+                     unused_rim_point=None, cancel=False):
         path, face, receiver = self.prepare(fixture)
         graph = self.manager.history_edit_graph
         before = graph.to_data()
@@ -77,7 +108,8 @@ class NativeEllipticSplineRimPickTest(TestCase):
         witness = link[ELLIPTIC_SPLINE_WITNESS]
         ordered_owners = (witness['visits'] if 'visits' in witness else witness.get('ends'))
         self.assertEqual([entry[0] for entry in ordered_owners] if ordered_owners is not None else [witness['opening']],
-                         list(dict.fromkeys(number for _, number in arc_positions)))
+                         [number for _, number in arc_positions] if ordered_owners is not None
+                         else list(dict.fromkeys(number for _, number in arc_positions)))
         review = panel.findChild(SketchIntersectionReview)
         item = review.rows.topLevelItem(0)
         self.assertEqual(item.childCount(), count)
@@ -95,8 +127,32 @@ class NativeEllipticSplineRimPickTest(TestCase):
             actor, = session.section_piece_actors[row.details[index].key]
             self.assertTrue(all(actor is not previous for previous in saw))
             saw.append(actor)
+        if unused_rim_point is not None:
+            self.assertIn('Начало сплайна', item.child(0).text(0))
+            self.assertIn('Конец сплайна', item.child(count - 1).text(0))
+            for index in range(1, count - 1):
+                self.assertNotIn('Начало сплайна', item.child(index).text(0))
+                self.assertNotIn('Конец сплайна', item.child(index).text(0))
+            geometry, = session.preview_geometry
+            for actor, (index, _) in zip(saw, arc_positions, strict=True):
+                edge = geometry.edges[index][1]
+                midpoint = tuple(edge.position_at(.5))
+                self.assertLess(self.rendered_distance(actor, midpoint), .002)
+                opposite = next(other for other in saw if other is not actor)
+                self.assertGreater(self.rendered_distance(opposite, midpoint), .1)
+            for detail in row.details:
+                actor, = session.section_piece_actors[detail.key]
+                self.assertGreater(self.rendered_distance(actor, unused_rim_point), .25)
         self.assertTrue(all(not actor.GetPickable() for actor in session.preview))
         self.assertEqual(self.manager.history_edit_graph.to_data(), before)
+        if cancel:
+            preview_actors = tuple(session.preview)
+            QtTest.QTest.mouseClick(panel.done_button, QtCore.Qt.LeftButton)
+            self.assertFalse(session.preview)
+            self.assertFalse(session.section_piece_actors)
+            self.assertTrue(all(not self.plotter.renderer.HasViewProp(actor) for actor in preview_actors))
+            self.assertEqual(self.manager.history_edit_graph.to_data(), before)
+            return
         self.capture()
         QtTest.QTest.mouseClick(panel.apply_button, QtCore.Qt.LeftButton)
         applied = self.manager.history_edit_graph

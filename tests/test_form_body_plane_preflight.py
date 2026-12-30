@@ -115,3 +115,85 @@ class FormBodyPlanePreflightTest(TestCase):
         self.assertFalse(report.operands)
         self.assertEqual(graph.to_data(),before)
         self.assertTrue(inspect_form_body(graph,plane.id).passed)
+
+    def test_finished_four_field_plane_reports_actual_corner_and_boundary_not_source(self):
+        from OCP.BRep import BRep_Tool
+        from UI.model.form_plane_local_lattice import extend_form_local_lattice
+        from test_form_plane_local_lattice import moved_lattice
+
+        support = Feature.create('Повернутая плоскость', 'datum_plane',
+                                 {'origin': [7., 4., 8.], 'normal': [1., 2., 3.], 'x_dir': [2., -1., 0.]})
+        plane = Feature.create('Форма с четырьмя полями', FORM_PLANE_KIND,
+                               extend_form_local_lattice(moved_lattice(), 4, .81), support.id)
+        output = Feature.create('Готовая поверхность формы', FORM_PLANE_OUTPUT_KIND, {}, plane.id)
+        graph = FeatureGraph([support, plane, output])
+        original = graph.to_data()
+        self.assertTrue(inspect_form_body(graph, output.id).passed)
+        face = graph.results[output.id].face
+        sides = _chart_boundary_edges(face)
+        edge = sides['v-']
+        corner, = (vertex for vertex in edge.vertices() if any(vertex.is_same(end) for end in sides['u+'].vertices()))
+        builder = BRep_Builder()
+        builder.UpdateEdge(edge.wrapped, 1.e-4)
+        builder.UpdateVertex(corner.wrapped, 2.e-4)
+        report = inspect_form_body(graph, output.id)
+        self.assertEqual(report.issue.code, 'plane-chart-tolerance')
+        side, point = report.findings
+        self.assertEqual((side.kind, point.kind), ('boundary', 'corner'))
+        self.assertEqual(side.boundaries, (FormQuiltBoundary(output.id, 'v-'),))
+        self.assertEqual(point.boundaries, (FormQuiltBoundary(output.id, 'u+'), FormQuiltBoundary(output.id, 'v-')))
+        self.assertEqual(side.measured_mm, BRep_Tool.Tolerance_s(edge.wrapped))
+        self.assertEqual(point.measured_mm, BRep_Tool.Tolerance_s(corner.wrapped))
+        self.assertLess((cad.Vector(*point.point) - corner.center()).length, 2.e-7)
+        self.assertEqual(report.points, (point.point,))
+        self.assertTrue(inspect_form_body(graph, plane.id).passed)
+        self.assertEqual(graph.to_data(), original)
+
+    def test_shallow_copy_with_shared_native_surface_and_not_same_face_is_not_independent(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+
+        graph, _, plane, output = plane_graph()
+        original = graph.results[plane.id].face
+        shallow = cad.Face(TopoDS.Face_s(BRepBuilderAPI_Copy(original.wrapped, False, False).Shape()))
+        self.assertFalse(original.is_same(shallow))
+        graph.results[output.id] = SurfaceBody(shallow, FORM_PLANE_OUTPUT_KIND)
+        report = inspect_form_body(graph, output.id)
+        self.assertEqual(report.issue.code, 'linked-plane-result')
+        self.assertFalse(report.findings)
+        self.assertFalse(report.points)
+
+    def test_native_face_tolerance_detects_excessive_face_separately_from_edges_and_corners(self):
+        from OCP.BRep import BRep_Tool
+        from UI.model.form_plane_output import build_form_plane_output
+
+        graph, _, plane, output = plane_graph()
+        original = graph.results[plane.id].face
+        native = graph.results[output.id].face
+        edges = tuple(BRep_Tool.Tolerance_s(edge.wrapped) for edge in native.edges())
+        vertices = tuple(BRep_Tool.Tolerance_s(vertex.wrapped) for vertex in native.vertices())
+        BRep_Builder().UpdateFace(native.wrapped, 1.e-4)
+        self.assertTrue(native.is_valid)
+        self.assertEqual(tuple(BRep_Tool.Tolerance_s(edge.wrapped) for edge in native.edges()), edges)
+        self.assertEqual(tuple(BRep_Tool.Tolerance_s(vertex.wrapped) for vertex in native.vertices()), vertices)
+        saved = inspect_form_body(graph, output.id)
+        self.assertFalse(saved.passed)
+        finding, = saved.findings
+        self.assertEqual(finding.kind, 'face')
+        self.assertEqual(finding.features, (output.id,))
+        self.assertEqual(finding.measured_mm, 1.e-4)
+        self.assertEqual(finding.limit_mm, 2.e-7)
+        self.assertFalse(finding.boundaries)
+        self.assertIsNone(finding.point)
+        self.assertTrue(inspect_form_body(graph, plane.id).passed)
+        before = _brep(original)
+        self.assertEqual(BRep_Tool.Tolerance_s(native.wrapped), 1.e-4)
+        self.assertEqual(_brep(original), before)
+        BRep_Builder().UpdateFace(original.wrapped, 2.e-4)
+        source = inspect_form_body(graph, plane.id)
+        self.assertEqual(source.findings[0].features, (plane.id,))
+        self.assertEqual(source.findings[0].measured_mm, 2.e-4)
+        self.assertEqual(inspect_form_body(graph, output.id).findings, source.findings)
+        with self.assertRaisesRegex(ValueError, 'original Form face exceeds'):
+            build_form_plane_output(graph.results[plane.id], {})
+        self.assertEqual(BRep_Tool.Tolerance_s(original.wrapped), 2.e-4)
+        self.assertEqual(BRep_Tool.Tolerance_s(native.wrapped), 1.e-4)

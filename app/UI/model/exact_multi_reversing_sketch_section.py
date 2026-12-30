@@ -7,10 +7,13 @@ from UI.model.exact_reversing_sketch_section import (
     _transverse_cut_events, valid_reversing_sketch_roles,
 )
 from UI.model.parallel_sweep_native import _spans
+from UI.model.exact_projective_reversing_sketch_section import _station_parameterized
 
 
 EXACT_MULTI_REVERSING_SKETCH_SECTION = 'curtain_sketch_exact_reversing_knot_spans'
 EXACT_MULTI_REVERSING_SKETCH_ARCHIVE = 850
+EXACT_MULTI_PROJECTIVE_SKETCH_SECTION = 'curtain_sketch_exact_reversing_knot_spans_projective_guide'
+EXACT_MULTI_PROJECTIVE_SKETCH_ARCHIVE = 868
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,8 +49,23 @@ def _ranked_events(driver, index, total, guide, axis, forward, counts):
 
 def exact_multi_reversing_sketch_intersection(driver_edge, driver_normal, guide_edge, guide_normal):
     """Keep contiguous native pieces at internal knots, never bridge a trim gap."""
-    drivers, guide, forward, axis, n1, n2, magnitude, origin = _section_frames(
-        driver_edge, driver_normal, guide_edge, guide_normal, multiple=True)
+    frames = _section_frames(driver_edge, driver_normal, guide_edge, guide_normal, multiple=True)
+    return _multi_branches(*frames)
+
+
+def exact_multi_projective_sketch_intersection(driver_edge, driver_normal, guide_edge, guide_normal):
+    """Combine several authored driver spans with one proved projective guide.
+
+    The guide's finite endpoints and the driver's original internal knots
+    retain their ownership. Authoring may choose this mode, but a legacy
+    affine record is never reinterpreted as this projective composition.
+    """
+    frames = _section_frames(driver_edge, driver_normal, guide_edge, guide_normal, multiple=True,
+                             single_guide_transform=_station_parameterized)
+    return _multi_branches(*frames)
+
+
+def _multi_branches(drivers, guide, forward, axis, n1, n2, magnitude, origin):
     total = len(drivers)
     counts = {'guide-start': 0, 'guide-end': 0}
     branches = []

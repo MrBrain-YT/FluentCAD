@@ -41,8 +41,16 @@ _TYPE_LABELS = {
 }
 
 
+_AXIAL_RIM_LABELS = {
+    'rim-lower': 'Original lower cylinder rim',
+    'rim-upper': 'Original upper cylinder rim',
+}
+
+
 def _piece_labels(translate, index, piece, openings):
-    if piece.role in openings:
+    if piece.axial_rim:
+        where = translate(_AXIAL_RIM_LABELS[piece.axial_rim])
+    elif piece.role in openings:
         where = translate('Elliptical opening {index}' if piece.native_type == 'ELLIPSE' else 'Circular opening {index}').format(
             index=openings[piece.role])
     elif piece.role == 'outer':
@@ -66,10 +74,14 @@ def _piece_labels(translate, index, piece, openings):
     # The opening identity is needed for choosing a rim, before the edge
     # type or piece number. Keep it visible when the dock elides a row.
     if piece.role in openings:
+        if piece.source_end in ('start', 'end'):
+            caption = translate('Circular opening {opening} · Spline start' if piece.source_end == 'start'
+                                else 'Circular opening {opening} · Spline end').format(opening=openings[piece.role])
+            return caption, f'{caption} · {detail}'
         short = translate('Elliptical opening {opening} · Piece {index}' if piece.native_type == 'ELLIPSE' else
                           'Circular opening {opening} · Piece {index}').format(opening=openings[piece.role],index=index)
         return short, detail
-    if piece.role in ('outer','ellipse_outer') or piece.role in _CLAMP_LABELS:
+    if piece.axial_rim or piece.role in ('outer','ellipse_outer') or piece.role in _CLAMP_LABELS:
         short = translate('{where} · Piece {index}').format(where=where, index=index)
         return short, detail
     return detail, detail
@@ -88,7 +100,7 @@ def _has_circular_boundary(row):
 
 
 def _shows_boundary_by_default(row):
-    return _has_circular_boundary(row) or (
+    return bool(row.axial_rims) or _has_circular_boundary(row) or (
         len(row.details) == 1 and (row.details[0].role in _SIDE_LABELS or row.details[0].role in _CLAMP_LABELS))
 
 
@@ -176,6 +188,10 @@ class SketchIntersectionReview(QtWidgets.QWidget):
         self.clear.clicked.connect(self.rows.clearSelection)
         self.clear.setEnabled(False)
         self.rows.itemSelectionChanged.connect(self._selection_changed)
+        self.rows.setMouseTracking(True)
+        self.rows.viewport().setMouseTracking(True)
+        self.rows.viewport().installEventFilter(self)
+        self.rows.itemEntered.connect(self._hover_item)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 3, 0, 0)
@@ -207,7 +223,9 @@ class SketchIntersectionReview(QtWidgets.QWidget):
             for row in rows:
                 tr = self.translate
                 reversing_role = (row.analytic_role or '').startswith('reversing-sketch/')
-                if reversing_role:
+                if row.axial_rims:
+                    label = tr('Cylinder path with original rims')
+                elif reversing_role:
                     label = tr('Exact spline branch {index}').format(index=row.branch)
                 elif row.analytic_role:
                     side, _, index = row.analytic_role.partition(':')
@@ -225,6 +243,7 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                         'tube-positive': ('Positive tube circle' if row.closed else 'Positive tube arc {index}'),
                         'cone-plane': ('Cone section ellipse' if row.closed else 'Cone section, elliptical arc {index}'),
                         'cylinder-plane': ('Cylinder section ellipse' if row.closed else 'Cylinder section, elliptical arc {index}'),
+                        'revolution-plane': ('Exact revolution section circle' if row.closed else 'Exact revolution section arc {index}'),
                         'cylinder-sector-window/sector-start-to-bottom': 'Sector start side to lower window rim',
                         'cylinder-sector-window/sector-start-to-top': 'Sector start side to upper window rim',
                         'cylinder-sector-window/top-island': 'Middle arc at upper window rim',
@@ -374,7 +393,46 @@ class SketchIntersectionReview(QtWidgets.QWidget):
                 if row.spline_endpoints:
                     detail = _spline_endpoint_detail(tr,row.spline_endpoints)
                     label = tr('Spline branch {index}: reviewed ends').format(index=row.branch)
-                if row.spline_endpoints or (row.analytic_role or '').startswith(('cylinder-two-window/','cone-window/')):
+                if row.tracked_trim_ends:
+                    endpoint_faces = (tr('first face'), tr('second face'))
+                    ends = [endpoint_faces[index] for index in row.tracked_trim_ends]
+                    label = tr('Exact circular arc {index}: original trim edges'
+                               if (row.analytic_role or '').startswith('revolution-plane:') else
+                               'Ellipse arc {index}: original trim edges' if row.tracked_ellipse_arc else
+                               'Curve {index}: original trim edges').format(index=row.branch)
+                    round_notes = []
+                    for endpoint, opening in enumerate(row.tracked_round_openings):
+                        if opening is None:
+                            continue
+                        number, kind = opening
+                        name = tr('Original circular opening {index}' if kind == 'CIRCLE'
+                                  else 'Original elliptical opening {index}').format(index=number)
+                        ends[endpoint] = f'{ends[endpoint]} / {name}'
+                        round_notes.append(name)
+                    if round_notes:
+                        label = ' · '.join((label, *round_notes))
+                        tips += (tr('The same opening number identifies the same saved physical edge on neighboring curves.'),)
+                    detail = tr('Start: {start}; end: {end}').format(start=ends[0], end=ends[1])
+                    if row.tracked_periodic_seams:
+                        label = tr('Curve {index}: original trims and periodic seam').format(index=row.branch)
+                        joins = ', '.join(endpoint_faces[number] for number in row.tracked_periodic_seams)
+                        detail += ' · ' + tr('Periodic seam joins: {faces}').format(faces=joins)
+                        tips += (tr('Purple marks the original periodic seam and its join.'),)
+                if row.tracked_closed_seam is not None:
+                    label = tr('Closed spline {index}: original periodic seam').format(index=row.branch)
+                    detail = tr('Single periodic anchor: {face}; closed curve has no open ends.').format(
+                        face=(tr('first face'), tr('second face'))[row.tracked_closed_seam])
+                    tips += (tr('Purple marks the original periodic seam and its single closed-curve anchor.'),)
+                if row.tracked_interior_reference:
+                    label = tr('Closed interior curve {index}: reference only').format(index=row.branch)
+                    detail = tr('Independent chart region; no physical seam or open ends.'
+                                if row.tracked_partitioned_reference else 'Unique closed crossing; no physical seam or open ends.')
+                    tips += (tr('The native parameter seam is not a physical anchor or Pipe path.'),)
+                if row.axial_rims:
+                    order = ' → '.join(tr(_AXIAL_RIM_LABELS[role]) for role in row.axial_rims)
+                    detail = f'{label} · {order}'
+                    tips += (tr('Along the cylinder axis: amber marks the lower rim, cyan the upper rim.'),)
+                if row.spline_endpoints or row.tracked_trim_ends or (row.analytic_role or '').startswith(('cylinder-two-window/','cone-window/')):
                     tips += (tr('Amber marks the start edge; cyan marks the end edge.'),)
                 item = self.rows.review_item(title=label, detail=detail, length=length, key=row.key,
                                              tooltip_lines=tips)
@@ -408,6 +466,19 @@ class SketchIntersectionReview(QtWidgets.QWidget):
             return
         path, measure = details
         self.note.setText(self.translate('{curve} · {length}').format(curve=path, length=measure))
+
+    def _hover_item(self, item, _column):
+        hover = getattr(self.session, 'hover_trim_section', None)
+        if hover is not None:
+            hover(item.data(0, QtCore.Qt.UserRole))
+
+    def eventFilter(self, watched, event):
+        if watched is self.rows.viewport() and event.type() in (QtCore.QEvent.Leave, QtCore.QEvent.MouseMove):
+            if event.type() == QtCore.QEvent.Leave or self.rows.itemAt(event.position().toPoint()) is None:
+                hover = getattr(self.session, 'hover_trim_section', None)
+                if hover is not None:
+                    hover(None)
+        return super().eventFilter(watched, event)
 
     def _selection_changed(self):
         self._refresh_selection_note()

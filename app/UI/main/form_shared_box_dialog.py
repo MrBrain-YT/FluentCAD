@@ -16,6 +16,8 @@ from UI.main.move_display_preview import MoveDisplayPreview
 from UI.main.panel_inputs import run_viewport_tool
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.direct_document_mode import direct_document_root
+from UI.model.form_box_solid_output import editable_form_box_stock_slot, finish_new_shared_form
 from UI.model.feature_graph import Feature,FeatureGraph
 from UI.model.form_box import FORM_BOX_KIND,FACE_LABELS,FORM_BOX_AXIS_KNOTS,FACE_AXES
 from UI.model.form_plane import MAX_SPANS,cage_selection,form_pick_sites
@@ -80,6 +82,9 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         owner.report_status(tr('Convert the current model to parametric history first.'))
         return False
     graph=original if original is not None else FeatureGraph()
+    if direct_document_root(graph) is not None:
+        owner.report_status(tr('Finish Form requires parametric modeling for the shared cage.'))
+        return False
     editing=graph.feature_step(edit_id) if edit_id is not None else None
     if edit_id is not None and (editing is None or editing.kind!=FORM_BOX_KIND or editing.suppressed):
         return False
@@ -104,15 +109,10 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     old_body=MoveDisplayPreview(manager,actor_prefix=_PREFIX+'before-') if editing is not None else None
     target_index=None
     if editing is not None:
-        name=f'body:{editing.id}'
-        names=graph.body_names.get(graph.latest_solid_id,())
-        made=graph.results.get(editing.id)
-        if names.count(name)!=1 or made is None or part is None:
-            owner.report_status(tr('The original Form Box body is unavailable at the current Timeline step.'))
-            return False
-        target_index=names.index(name)
-        if not part.solids()[target_index].is_same(made.solids()[-1]):
-            owner.report_status(tr('Roll the Timeline back before editing a Form Box changed by a later operation.'))
+        try:
+            target_index=editable_form_box_stock_slot(graph,editing.id,part)
+        except (ValueError,RuntimeError) as error:
+            owner.report_status(tr(str(error)))
             return False
     plotter=manager.plotter
     dialog=QtWidgets.QDialog(owner.window)
@@ -122,6 +122,9 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
     instructions=QtWidgets.QLabel(tr(
         'One shared 3D cage connects all six faces. Moving an edge or corner changes every incident face. '
         'The exact solid is checked for fold-free volume before Finish Form.'))
+    if editing is None:
+        instructions.setText(instructions.text()+'\n'+tr(
+            'Finish Form creates the ordinary body and keeps the editable cage in one Timeline change.'))
     instructions.setWordWrap(True)
     form.addRow(instructions)
 
@@ -1147,7 +1150,8 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         step=(Feature.create(tr('Shared Cage Form Box'),FORM_BOX_KIND,proposal,source) if editing is None
               else replace(editing,parameters=proposal))
         try:
-            next_graph=graph.inserting(len(graph.features),[step]) if editing is None else graph.replacing(step)
+            next_graph=(finish_new_shared_form(graph,step,result_name=tr('Finished Form Box Solid'))
+                        if editing is None else graph.replacing(step))
             if step.id not in next_graph.results or next_graph.blocked.keys()-graph.blocked.keys():
                 raise ValueError('A dependent feature would be unavailable.')
             candidate=next_graph
@@ -1204,7 +1208,16 @@ def open_shared_form_box(owner,*,edit_id=None,initial_args=None):
         dialog.deleteLater()
     if not approved or candidate is None or not intact(after=True) or candidate.to_data()==graph.to_data():
         return False
-    manager.install_parametric_graph(candidate,preserve_camera=part is not None,
-                                     initial_undo=graph if original is None else None)
-    owner.report_status(tr('Shared Cage Form Box saved as an editable solid.'))
+    try:
+        if manager.install_parametric_graph(candidate,preserve_camera=part is not None,
+                                            initial_undo=graph if original is None else None) is False:
+            return False
+    except (ValueError,RuntimeError) as error:
+        owner.report_status(tr(str(error)))
+        return False
+    tabs=getattr(owner,'tool_tabs',None)
+    if tabs is not None and tabs.currentWidget() is owner.tool_tabs_widgets.get('form'):
+        owner.leave_form_workspace()
+    owner.report_status(tr('Finished as an ordinary solid. The editable Form Box was kept.' if editing is None
+                           else 'Shared Cage Form Box saved as an editable solid.'))
     return True

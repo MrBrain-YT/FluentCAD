@@ -3,11 +3,9 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.sketch_redefine_plane import (
-    can_review_redefine_placements, compatible_redefine_face_supports, compatible_redefine_origin_supports,
-    compatible_redefine_later_datums, compatible_redefine_planes, redefine_sketch_plane, redefine_sketch_plane_from_face,
+    can_review_redefine_placements, collect_redefine_support_choices, redefine_sketch_plane, redefine_sketch_plane_from_face,
     redefine_sketch_plane_from_later_datum, redefine_sketch_plane_from_origin,
-    compatible_redefine_surface_supports, redefine_sketch_plane_from_surface,
-    compatible_redefine_later_surfaces, redefine_sketch_plane_from_later_surface,
+    redefine_sketch_plane_from_surface, redefine_sketch_plane_from_later_surface,
 )
 from UI.model.sketch_plane_reprojection import can_reproject_live_links
 from UI.model.sketch_reprojected_moves import ReprojectedMirror, ReprojectedScale, ReprojectedSupportMove
@@ -50,6 +48,8 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.setWindowTitle(translate('Redefine Sketch Plane'))
         self.setMinimumWidth(440)
         self.graph, self.sketch_id = graph, sketch_id
+        from UI.model.lost_sketch_support import has_lost_sketch_support
+        self.recovering_lost_support=has_lost_sketch_support(graph,sketch_id)
         self.component_occurrence = component_occurrence
         component = component_occurrence is not None
         self.plan = None
@@ -57,21 +57,16 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.preview = preview
         if self.preview is not None:
             self.finished.connect(lambda _result: self.preview(None))
-        review_options = dict(allow_reorient=True, allow_coplanar=True)
-        self.choices = compatible_redefine_planes(graph, sketch_id, component_occurrence=component_occurrence,
-                                                  **review_options)
-        self.face_choices = {choice.key: choice for choice in
-                             (() if component else compatible_redefine_face_supports(graph, sketch_id, **review_options))}
-        self.origin_choices = {choice.key: choice for choice in
-                               (() if component else compatible_redefine_origin_supports(graph, sketch_id, **review_options))}
-        self.surface_choices = {} if component else {choice.key: choice for choice in compatible_redefine_surface_supports(
-            graph, sketch_id, visible_ids=visible_surface_ids, **review_options)}
         self.protected_ids = frozenset(protected_ids)
-        self.later_choices = {choice.identifier: choice for choice in
-                              compatible_redefine_later_datums(graph, sketch_id, protected_ids=self.protected_ids,
-                                                               component_occurrence=component_occurrence, **review_options)}
-        self.later_surface_choices = {} if component else {choice.key: choice for choice in compatible_redefine_later_surfaces(
-            graph, sketch_id, visible_ids=visible_surface_ids, protected_ids=self.protected_ids, **review_options)}
+        reviewed = collect_redefine_support_choices(
+            graph, sketch_id, visible_surface_ids=visible_surface_ids, protected_ids=self.protected_ids,
+            component_occurrence=component_occurrence, allow_reorient=True, allow_coplanar=True)
+        self.choices = reviewed.datums
+        self.face_choices = {choice.key:choice for choice in reviewed.faces}
+        self.origin_choices = {choice.key:choice for choice in reviewed.origins}
+        self.surface_choices = {choice.key:choice for choice in reviewed.surfaces}
+        self.later_choices = {choice.identifier:choice for choice in reviewed.later_datums}
+        self.later_surface_choices = {choice.key:choice for choice in reviewed.later_surfaces}
         choices = (*self.choices, *self.face_choices.values(), *self.origin_choices.values(),
                    *self.later_choices.values(), *self.surface_choices.values(), *self.later_surface_choices.values())
         if not choices:
@@ -80,7 +75,9 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         current = features.get(features[sketch_id].input_id)
         form = QtWidgets.QFormLayout(self)
         form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
-        current_support = QtWidgets.QLabel(current.name if current else translate('Sketch datum plane'))
+        support_label=current.name if current else translate('Sketch datum plane')
+        if self.recovering_lost_support:support_label+=' ('+translate('Unavailable')+')'
+        current_support = QtWidgets.QLabel(support_label)
         current_support.setTextFormat(QtCore.Qt.PlainText)
         current_support.setWordWrap(True)
         form.addRow(translate('Current support'), current_support)
@@ -127,7 +124,9 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.allow_reproject = QtWidgets.QCheckBox(translate('Reproject linked geometry onto the new plane'))
         self.allow_reproject.setToolTip(translate(
             'Keep live links. Affected profiles and extrusions may change size; review the preview before applying.'))
-        if component:
+        if self.recovering_lost_support:
+            self.allow_reproject.setVisible(False)
+        elif component:
             from UI.model.component_origin_redefine import can_reproject_component_origins
 
             self.allow_reproject.setVisible(can_reproject_component_origins(graph, sketch_id))
@@ -143,11 +142,20 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
         self.allow_reproject.toggled.connect(self.review)
         form.addRow(self.allow_reproject)
         self.allow_placements = QtWidgets.QCheckBox(translate('Review downstream Move, Scale and Mirror'))
-        self.allow_placements.setVisible(not component and can_review_redefine_placements(graph, sketch_id))
+        self.allow_placements.setVisible(not component and not self.recovering_lost_support and can_review_redefine_placements(graph, sketch_id))
         self.allow_placements.setToolTip(translate(
             'Keep the world-space placement settings and review the resulting bodies before applying.'))
         self.allow_placements.toggled.connect(self.review)
         form.addRow(self.allow_placements)
+        from UI.model.sketch_native_chain_redefine import can_review_native_chain
+        self.allow_native_chain = QtWidgets.QCheckBox(translate('Review isolated downstream solid operations'))
+        self.allow_native_chain.setObjectName('sketchRedefineReviewNativeChain')
+        self.allow_native_chain.setToolTip(translate(
+            'Verify the original physical geometry references and rebuild the isolated solid history on an earlier datum.'))
+        self.allow_native_chain.setVisible(not component and not self.recovering_lost_support
+                                           and can_review_native_chain(graph,sketch_id))
+        self.allow_native_chain.toggled.connect(self.review)
+        form.addRow(self.allow_native_chain)
         self.plane = QtWidgets.QComboBox()
         self.plane.setAccessibleName(translate('New sketch plane'))
         form.addRow(translate('New support'), self.plane)
@@ -181,6 +189,12 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                 if other is not selected and other.isChecked():
                     with QtCore.QSignalBlocker(other):
                         other.setChecked(False)
+        if any(control.isChecked() for control in (self.use_later,self.use_later_surface)):
+            with QtCore.QSignalBlocker(self.allow_native_chain):
+                self.allow_native_chain.setChecked(False)
+            self.allow_native_chain.setEnabled(False)
+        else:
+            self.allow_native_chain.setEnabled(True)
         self.populate_planes()
 
     def allowed_choice(self, choice):
@@ -248,19 +262,33 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                 elif origin is not None:
                     self.plan = redefine_sketch_plane_from_origin(
                         self.graph, self.sketch_id, origin.name,
-                        support_name=self.translate('Sketch origin plane {plane}').format(plane=origin.name), **options)
+                        support_name=self.translate('Sketch origin plane {plane}').format(plane=origin.name),
+                        allow_native_chain=self.allow_native_chain.isChecked(), **options)
                 elif self.use_surface.isChecked():
                     source = self.surface_choices[plane]
                     self.plan = redefine_sketch_plane_from_surface(
                         self.graph, self.sketch_id, source.source_id,
-                        support_name=self.translate('Sketch surface support'), **options)
+                        support_name=self.translate('Sketch surface support'),
+                        allow_native_chain=self.allow_native_chain.isChecked(), **options)
                 elif support is not None:
                     self.plan = redefine_sketch_plane_from_face(
                         self.graph, self.sketch_id, support.source_id, support.index,
-                        support_name=self.translate('Sketch face support'), **options)
+                        support_name=self.translate('Sketch face support'),
+                        allow_native_chain=self.allow_native_chain.isChecked(), **options)
                 else:
                     self.plan = redefine_sketch_plane(self.graph, self.sketch_id, plane,
-                                                       component_occurrence=self.component_occurrence, **options)
+                                                       component_occurrence=self.component_occurrence,
+                                                       allow_native_chain=self.allow_native_chain.isChecked(), **options)
+                if self.plan.restored_lost_support:
+                    names=', '.join(self.plan.graph.feature_step(key).name for key in self.plan.recovered_ids)
+                    summary=self.translate('The old sketch support is unavailable. Only the restored sketch and rebuilt geometry are shown; no old position is reconstructed. Recovered: {features}.').format(features=names)
+                    if self.plan.recovered_link_ids:
+                        summary+=' '+self.translate('Rebuilt {count} live links from their original sources; no saved fallback was used.').format(count=len(self.plan.recovered_link_ids))
+                        from UI.model.sketch_generic_trimmed_closest import is_generic_approximate_curve_name
+                        if any(is_generic_approximate_curve_name(name) for name,_ in self.plan.graph.results[self.sketch_id].linked_edges):
+                            summary+=' '+self.translate('Approximate closest curves are shown as linked references, not profile boundaries.')
+                    self.review_summary.set_text(summary)
+                    self.confirm.setEnabled(True);self.update_preview();return
                 shift = ', '.join(f'{value / LENGTH_UNITS[self.units]:+.6g}' for value in self.plan.shift)
                 consumers = (*self.plan.extrusions, *self.plan.sweeps, *self.plan.revolutions, *self.plan.pipes,
                              *(item.name for item in self.plan.local_booleans))
@@ -272,10 +300,16 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                               if self.plan.fixed_curves else '')
                 if self.plan.fixed_live_curves:
                     stationary += '\n' + self.translate('Live spatial reference curves stay fixed in model coordinates.')
+                    from UI.model.sketch_generic_trimmed_closest import is_generic_approximate_curve_name
+                    if any(map(is_generic_approximate_curve_name,self.plan.fixed_live_curves)):
+                        stationary += '\n' + self.translate('Approximate closest curves stay fixed as references, not profile boundaries.')
+                    current_sketch = self.plan.graph.results[self.sketch_id]
+                    if set(self.plan.fixed_live_curves) & current_sketch.interior_reference_sections:
+                        stationary += '\n' + self.translate('Closed interior intersections stay fixed as references without a physical seam, not profile boundaries or Pipe paths.')
                 surface_points = (*self.plan.fixed_planar_projection_points, *self.plan.fixed_cylindrical_projection_points,
                                   *self.plan.fixed_conical_projection_points, *self.plan.fixed_spherical_projection_points,
                                   *self.plan.fixed_toroidal_projection_points, *self.plan.fixed_bezier_projection_points,
-                                  *self.plan.fixed_bspline_projection_points)
+                                  *self.plan.fixed_bspline_projection_points, *self.plan.fixed_numerical_projection_points)
                 if len(self.plan.fixed_live_points) > len(surface_points):
                     stationary += '\n' + self.translate('Live conical corner points stay fixed in model coordinates.')
                 if self.plan.fixed_planar_projection_points:
@@ -296,6 +330,8 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     stationary += '\n' + self.translate('Live point projections on B-spline faces stay fixed in model coordinates.')
                 if self.plan.fixed_bezier_projection_points:
                     stationary += '\n' + self.translate('Live point projections on Bézier faces stay fixed in model coordinates.')
+                if self.plan.fixed_numerical_projection_points:
+                    stationary += '\n' + self.translate('Live numerical closest points stay fixed in model coordinates.')
                 if self.plan.fixed_detached_points:
                     stationary += '\n' + self.translate('Detached 3D points stay at their current world positions.')
                 if self.plan.fixed_pipes:
@@ -398,18 +434,19 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     ).format(surface=advanced.name, old=advanced.old_position, new=advanced.new_position)
                 if self.plan.support_surface is not None:
                     summary += ' ' + self.translate('Purple shows the earlier planar surface.')
-                    if self.plan.surface_extrusion_ids and not self.plan.resized_extrusions:
-                        factor = LENGTH_UNITS[self.units] ** 3
-                        summary += ' ' + self.translate('Blue shows the rebuilt extrusion.')
-                        for identifier in self.plan.surface_extrusion_ids:
-                            previous = self.graph.results[identifier]
-                            result = self.plan.graph.results[identifier]
-                            summary += '\n' + self.translate('{name}: {old:.6g} → {new:.6g} {unit}³').format(
-                                name=self.graph.feature_step(identifier).name, old=previous.volume / factor,
-                                new=result.volume / factor, unit=self.units)
                 if self.plan.support_face is not None:
                     summary += '\n' + self.translate(
                         'Purple shows the source face. The new sketch plane stays linked to that face.')
+                shown_extrusions = (*self.plan.surface_extrusion_ids, *self.plan.face_extrusion_ids)
+                if shown_extrusions and not self.plan.resized_extrusions:
+                    factor = LENGTH_UNITS[self.units] ** 3
+                    summary += ' ' + self.translate('Blue shows the rebuilt extrusion.')
+                    for identifier in shown_extrusions:
+                        previous = self.graph.results[identifier]
+                        result = self.plan.graph.results[identifier]
+                        summary += '\n' + self.translate('{name}: {old:.6g} → {new:.6g} {unit}³').format(
+                            name=self.graph.feature_step(identifier).name, old=previous.volume / factor,
+                            new=result.volume / factor, unit=self.units)
                 if self.plan.moved_inline_curves:
                     summary += '\n' + self.translate(
                         'Embedded 3D curves that move with the sketch: {count}.').format(
@@ -467,6 +504,11 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                     summary += ' ' + self.translate('Blue shows the rebuilt Sweep, Revolve or Pipe bodies.')
                 if self.plan.retained_moves:
                     summary += ' ' + self.translate('Blue shows the final positioned bodies.')
+                if self.plan.native_chain_ids:
+                    names = ', '.join(self.plan.graph.feature_step(identity).name for identity in self.plan.native_chain_ids)
+                    summary += ' ' + self.translate(
+                        'Verified solid history: {features}. Rebound physical references: {count}. Blue shows the final body.'
+                    ).format(features=names,count=self.plan.rebound_native_references)
                 offset = self.translate('Origin shift X, Y, Z: {shift} {unit}.').format(shift=shift, unit=self.units)
                 self.review_summary.set_text(f'{offset}{rotation}\n{summary} {dependencies}{stationary}')
             except (ValueError, RuntimeError) as exc:

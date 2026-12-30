@@ -78,6 +78,16 @@ def check_component_sketch_redefinition(before, after, identifier, occurrence):
         return False
     owner = active_component_creation(before, occurrence)
     previous, revised = before.feature_step(identifier), after.feature_step(identifier)
+    from UI.model.lost_sketch_support import has_lost_sketch_support,recover_lost_sketch_plane
+    if has_lost_sketch_support(before,identifier):
+        if owner is None or previous is None or revised is None or revised.kind!='planar_sketch':return False
+        try:
+            plan=recover_lost_sketch_plane(before,identifier,revised.input_id,component_occurrence=occurrence)
+            return (plan.restored_lost_support and plan.graph.to_data()==after.to_data()
+                    and plan.graph.body_names==after.body_names and plan.graph.blocked==after.blocked
+                    and plan.graph.link_issues==after.link_issues and plan.graph.measurements==after.measurements
+                    and component_projection(plan.graph)==component_projection(after))
+        except (ValueError,RuntimeError,KeyError):return False
     if (owner is None or previous is None or revised is None or previous.kind != 'planar_sketch'
             or identifier not in before.results or identifier not in after.results
             or previous.input_id == revised.input_id

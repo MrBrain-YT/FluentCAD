@@ -687,7 +687,11 @@ class NativeSharedCageLoopTest(unittest.TestCase):
                 self.assertTrue(accepted)
                 self.assertNotIn(actor_name, viewport.actors)
                 result = manager.parametric_graph
-                feature = result.features[-1]
+                from test_shared_form_atomic_finish import assert_finished_form
+                feature = (assert_finished_form(self, result) if base_feature is None
+                           else result.feature_step(base_feature.id))
+                expected_count = (0 if baseline is None else len(baseline.features)) + (2 if base_feature is None else 0)
+                self.assertEqual(len(result.features), expected_count)
                 if uncrease:
                     expected_box=uncrease_shared_loop(args)
                     self.assertEqual(feature.id,base_feature.id)
@@ -698,31 +702,26 @@ class NativeSharedCageLoopTest(unittest.TestCase):
                     expected_crease=crease_shared_loop(args,5,2,1,'u_loop',-.12)
                     self.assertEqual(feature.parameters[SHARED_CREASE_CAGE],expected_crease[SHARED_CREASE_CAGE])
                     self.assertEqual(feature.parameters[FORM_BOX_AXIS_KNOTS],expected_crease[FORM_BOX_AXIS_KNOTS])
-                    self.assertEqual(len(result.features),1 if baseline is None else len(baseline.features)+1)
                     self.assertEqual(len(result.latest_solid.solids()),1)
                 elif both:
                     plan = plan_shared_loop_insertion(args,5,2,1,'u_loop',(-1,1),exact=True,fraction=.28)
                     self.assertEqual(feature.parameters[FORM_BOX_AXIS_KNOTS],plan.parameters[FORM_BOX_AXIS_KNOTS])
                     self.assertEqual(feature.parameters['spans'],plan.parameters['spans'])
                     self.assertNotIn('shared-form-box-loop-insertion',viewport.actors)
-                    self.assertEqual(len(result.features),1 if baseline is None else len(baseline.features)+1)
                 elif insertion:
                     reference, _ = insert_shared_loop_station(args, 5, 2, 1, 'u_loop', -1, exact=True)
                     self.assertEqual(feature.parameters[FORM_BOX_AXIS_KNOTS], reference[FORM_BOX_AXIS_KNOTS])
                     self.assertEqual(feature.parameters['spans'], reference['spans'])
-                    self.assertEqual(len(result.features), 1 if baseline is None else len(baseline.features)+1)
                     self.assertAlmostEqual(result.latest_solid.volume, build_shared_form_box(args).volume, places=6)
                 elif single:
                     reference=slide_shared_single_edge(args,5,2,1,'u_edge',-.08)
                     np.testing.assert_allclose(feature.parameters[SHARED_VOLUME_CAGE],reference[SHARED_VOLUME_CAGE],atol=1.e-12)
-                    self.assertEqual(len(result.features),1 if baseline is None else len(baseline.features)+1)
                     changes=np.linalg.norm(shared_box_chart(feature.parameters).points-chart.points,axis=-1)
                     self.assertEqual({tuple(key) for key in np.argwhere(changes>1.e-10)},set(expected))
                 elif slide:
                     reference = slide_shared_edge_loop(args,5,2,1,'u_loop',-.12)
                     np.testing.assert_allclose(feature.parameters[SHARED_VOLUME_CAGE],reference[SHARED_VOLUME_CAGE],atol=1.e-12)
                     self.assertEqual(feature.parameters['spans'],args['spans'])
-                    self.assertEqual(len(result.features),1 if baseline is None else len(baseline.features)+1)
                 else:
                     updated = np.array(feature.parameters[SHARED_VOLUME_CAGE]).reshape(chart.points.shape)
                     changed = {tuple(k) for k in np.argwhere(np.abs(updated[..., 2]) > 1.e-9)}

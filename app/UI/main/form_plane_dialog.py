@@ -403,6 +403,28 @@ def open_form_plane(owner, *, edit_id=None):
     if edit_id is not None and (editing is None or editing.kind != FORM_PLANE_KIND or editing.suppressed):
         return False
     if editing:
+        from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH
+        if FORM_PLANE_T_MESH in editing.parameters:
+            from UI.main.form_t_mesh_dialog import open_t_mesh
+            return open_t_mesh(owner,edit_id=editing.id)
+        from UI.model.form_plane_local_tensor_basis import FORM_PLANE_LOCAL_TENSOR_BASIS
+        from UI.model.form_plane_local_tensor_mesh import FORM_PLANE_LOCAL_TENSOR_MESH
+        if {FORM_PLANE_LOCAL_TENSOR_BASIS,FORM_PLANE_LOCAL_TENSOR_MESH}&editing.parameters.keys():
+            from UI.main.form_plane_local_tensor_basis_dialog import open_local_tensor_basis
+
+            return open_local_tensor_basis(owner,edit_id=editing.id)
+        from UI.model.form_plane_row_mesh import FORM_PLANE_ROW_MESH
+
+        if FORM_PLANE_ROW_MESH in editing.parameters:
+            from UI.main.form_plane_row_mesh_dialog import open_form_plane_row_mesh
+
+            return open_form_plane_row_mesh(owner,edit_id=editing.id)
+        from UI.model.form_plane_local_lattice import FORM_PLANE_LOCAL_LATTICE
+
+        if FORM_PLANE_LOCAL_LATTICE in editing.parameters:
+            from UI.main.form_plane_lattice_dialog import open_form_plane_lattice
+
+            return open_form_plane_lattice(owner, edit_id=editing.id)
         from UI.model.form_plane_cross_refinement import FORM_PLANE_LOCAL_CROSS
 
         if FORM_PLANE_LOCAL_CROSS in editing.parameters:

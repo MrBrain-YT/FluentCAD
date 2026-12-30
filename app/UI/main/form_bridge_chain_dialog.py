@@ -15,7 +15,8 @@ from UI.model.form_bridge_quilt import FormQuiltRejected
 
 
 def _available_bridges(graph):
-    reserved = set()
+    from UI.model.form_plane_mosaic import reserved_mosaic_sources
+    reserved = reserved_mosaic_sources(graph.features)
     for step in graph.features:
         if step.kind == FORM_BRIDGE_CHAIN_KIND and not step.suppressed:
             reserved.update(reserved_form_chain_owners(step.parameters['bridges'], graph.features))
@@ -73,7 +74,7 @@ class _ChainPreview:
                     actor.SetVisibility(True)
         self.hidden.clear()
 
-    def show(self, shell):
+    def show(self, shell, *, cover=()):
         mesh = b123d_to_pro_mesh(shell.shell)
         self.plotter.add_mesh(mesh, name=self.name, color='#f4a62a', opacity=.67,
                               show_edges=True, edge_color='#ffe0b0', pickable=False,
@@ -85,7 +86,7 @@ class _ChainPreview:
             identity for identity, sources in self.scene.form_outputs.items()
             if len(sources) == 1 and sources[0] in members
         }
-        covered = members | aliases | {
+        covered = set(cover) | members | aliases | {
             identity for identity, sources in self.scene.form_outputs.items()
             if len(sources) >= 3 and set(sources) <= members | aliases
         }

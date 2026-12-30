@@ -44,8 +44,8 @@ class HistoricalUnifiedCatalogTest(TestCase):
             for designation in UNIFIED_THREADS:
                 with self.subTest(designation=designation, internal=internal):
                     self.assertEqual(unified_thread_class_options(designation, internal=internal),
-                                     allowed if designation in COVERED or designation == '1/2-13 UNC' else ())
-            for wrong_pitch in ('1/2-12 UNC', '#10-24 UNC', '1/2-20 UNC', '3/8-16 UNF', '3/8-24 UNC'):
+                                     allowed if designation in COVERED or designation == '1/2-13 UNC' else allowed[1:])
+            for wrong_pitch in ('1/2-12 UNC', '#10-28 UNC', '1/2-20 UNC', '3/8-16 UNF', '3/8-24 UNC'):
                 self.assertEqual(unified_thread_class_options(wrong_pitch, internal=internal), ())
         self.assertEqual(len(COVERED), 17)
 

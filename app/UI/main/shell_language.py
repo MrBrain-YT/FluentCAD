@@ -3460,6 +3460,62 @@ _RU = {
     'Face Normal': 'По нормали грани',
     'Along Vector': 'Вдоль вектора',
     'Closest Point': 'Ближайшая точка',
+    'Closest Point (approximate curve)': 'Ближайшая точка (приближённая кривая)',
+    'Closest Point (numerical)': 'Ближайшая точка (численный расчёт)',
+    'Numerical support face {number}': 'Грань для численного расчёта {number}',
+    'Click a bounded native face for the numerical closest point.': 'Выберите ограниченную исходную грань для численного расчёта ближайшей точки.',
+    'Choose a source point and a bounded native face for the numerical closest point.':
+        'Выберите исходную точку и ограниченную грань для численного расчёта ближайшей точки.',
+    'Numerical closest points must remain linked references.': 'Численные ближайшие точки должны оставаться связанными.',
+    'The numerical closest point is a linked reference, not a certified exact point.':
+        'Численная ближайшая точка является связанной ссылкой, а не аналитически подтверждённой точной точкой.',
+    'Numerical closest point ({role}): X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm; distance {distance:.6g} mm.':
+        'Численная ближайшая точка ({role}): X {x:.3f}, Y {y:.3f}, Z {z:.3f} мм; расстояние {distance:.6g} мм.',
+    'face interior': 'внутри грани',
+    'original trim edge': 'исходная кромка',
+    'original trim vertex': 'исходная вершина',
+    'Invalid numerical closest point recipe.': 'Недопустимые параметры численной ближайшей точки.',
+    'Restore the original native boundary topology of the independent projection surface.':
+        'Восстановите исходную топологию границ независимой поверхности проекции.',
+    'Invalid saved numerical closest point.': 'Недопустимая сохранённая численная ближайшая точка.',
+    'Restore the original point source and finite face for the numerical closest point.':
+        'Восстановите исходную точку и ограниченную грань для численной ближайшей точки.',
+    'Approximation tolerance': 'Допуск приближения',
+    'The original closed boundary is divided only at its parameter seam.':
+        'Исходная замкнутая граница разделена только по её параметрическому шву.',
+    'A stationary interval at an original corner creates no degenerate curve.':
+        'Неподвижный участок на исходной вершине не создаёт вырожденной кривой.',
+    'Approximate linked reference only. The error is measured at reviewed stations; not an exact profile or Pipe path.':
+        'Только приближённая связанная кривая. Ошибка измеряется в проверенных точках; это не точный профиль или траектория трубы.',
+    'Approximate closest reference: measured {error:.6g} mm at {count} stations; tolerance {tolerance:.6g} mm. Click Apply Projection.':
+        'Приближённая кривая: измеренная ошибка {error:.6g} мм в {count} точках; допуск {tolerance:.6g} мм. Нажмите «Применить проекцию».',
+    'Approximate closest reference: measured {error:.6g} mm at {count} stations; tolerance {tolerance:.6g} mm. Select the face.':
+        'Приближённая кривая: измеренная ошибка {error:.6g} мм в {count} точках; допуск {tolerance:.6g} мм. Выберите грань.',
+    'Approximate closest reference added. Continue selecting or click Done.':
+        'Приближённая связанная кривая добавлена. Продолжите выбор или нажмите «Готово».',
+    'Select at most 8 curve and face pairs for approximate closest projection.':
+        'Для приближённой проекции выберите не более 8 пар кривых и граней.',
+    'The approximate closest curve is a linked reference, not exact profile or Pipe geometry.':
+        'Приближённая кривая является связанной ссылкой, а не точным профилем или траекторией трубы.',
+    'Restore the original named source and finite face for the approximate closest curve.':
+        'Восстановите исходную именованную кривую и ограниченную грань приближённой проекции.',
+    'Choose a finite, valid native face within the generic closest-point limits.':
+        'Выберите допустимую ограниченную исходную грань в пределах сложности общего режима.',
+    'The native nearest-point witnesses disagree or did not converge.':
+        'Результаты численного поиска ближайшей точки не совпадают или не сошлись.',
+    'The original trimmed face has distinct competing nearest points.':
+        'Исходная ограниченная грань имеет разные конкурирующие ближайшие точки.',
+    'The finite nearest-point path could not be reviewed at the requested approximation tolerance.':
+        'Не удалось проверить траекторию ближайших точек с заданным допуском приближения.',
+    'The approximate nearest-point path leaves or splits at an original face trim.':
+        'Приближённая траектория выходит за границу исходной грани или разрывается на ней.',
+    'Invalid approximate closest curve tolerance.': 'Недопустимый допуск приближённой проекции.',
+    'Invalid approximate closest curve recipe.': 'Недопустимые параметры приближённой проекции.',
+    'Invalid approximate periodic chart recipe.': 'Недопустимые параметры периодической приближённой проекции.',
+    'Restore the original reviewed periodic chart of the approximate closest curve.':
+        'Восстановите исходную периодическую параметризацию грани приближённой проекции.',
+    'Invalid saved approximate closest curve.': 'Недопустимая сохранённая приближённая кривая.',
+
     'Apply Intersection': 'Применить пересечение',
     'Select a cylindrical, spherical or conical solid face for Closest Point.': 'Для режима «Ближайшая точка» выберите цилиндрическую, сферическую или коническую грань тела.',
     'Closest Point requires a complete conical side with two circular rims.': 'Для режима «Ближайшая точка» нужна полная коническая грань с двумя круговыми кромками.',
@@ -3881,6 +3937,74 @@ _RU = {
     'bridge': 'мост',
     'end surface': 'конечная поверхность',
     'Open a root design with two available neighboring Form Bridges.': 'Откройте корневую модель как минимум с двумя доступными соседними мостами формы.',
+    'Saved Form mosaic checked: {faces} verified charts, {seams} shared seams and {free} free sides.': 'Мозаика формы проверена: {faces} участков, {seams} общих швов и {free} свободных сторон.',
+    'A saved Form mosaic face, edge or junction exceeds the reviewed tolerance.': 'Грань, ребро или узел сохранённой мозаики превышает допустимую погрешность.',
+    'Restore all original Form mosaic charts before reviewing its shell.': 'Восстановите все исходные участки формы перед проверкой оболочки.',
+    'Pick shared joint in canvas': 'Выбрать общий узел в 3D',
+    'Show the mosaic or use the authored joint list.': 'Покажите мозаику или воспользуйтесь списком исходных узлов.',
+    'Click a visible shared seam or junction of the mosaic.': 'Щёлкните по видимому общему шву или узлу мозаики.',
+    'The visible Form mosaic changed. Reopen the selection.': 'Видимая мозаика формы изменилась. Откройте выбор заново.',
+    'No visible shared mosaic joint was picked.': 'Не выбран видимый общий шов или узел мозаики.',
+    'The displayed mosaic does not have a certified face map.': 'Отображаемая мозаика не имеет проверенной карты граней.',
+    'The displayed mosaic does not identify its original charts.': 'Отображаемая мозаика не определяет исходные участки.',
+    'No supported original mosaic joints are available.': 'Нет доступных общих узлов исходных каркасов.',
+    'Joint mosaic editing requires supported original regular or additive local cages; unsupported refinements are not baked.': 'Совместное изменение требует исходных регулярных каркасов или аддитивных локальных уточнений; неподдерживаемые каркасы не преобразуются.',
+    'The original local fields did not retain the exact coupled height change.': 'Исходные локальные поля не сохранили точное совместное перемещение.',
+    'The coupled edit changed the original native refinement basis.': 'Совместное изменение нарушило исходный базис локального уточнения.',
+    'Edit Shared Form Joint…': 'Изменить общий узел формы…',
+    'Choose an active finished Form mosaic for a coupled edit.': 'Выберите активную готовую мозаику формы для совместного изменения.',
+    'Move a reviewed shared seam or junction normal to its support. All incident original cages change together.': 'Переместите проверенный общий шов или узел по нормали к опоре. Все примыкающие исходные каркасы изменятся вместе.',
+    'Choose a Form mosaic': 'Выберите мозаику формы',
+    'Form mosaic': 'Мозаика формы',
+    'Shared seam or junction': 'Общий шов или узел',
+    'Normal height change': 'Перемещение по нормали',
+    'Review coupled height change': 'Проверить совместное перемещение',
+    'Apply coupled edit': 'Применить совместное изменение',
+    'Choose a reviewed original mosaic seam or junction.': 'Выберите проверенный общий шов или узел мозаики.',
+    'Review the exact height change before applying.': 'Проверьте точное перемещение перед применением.',
+    'No supported regular original mosaic joints are available.': 'Нет доступных общих узлов исходных регулярных каркасов.',
+    'Exact shared joint preserved. {count} original cages will change together.': 'Точное соединение сохранено. Исходных каркасов будет изменено вместе: {count}.',
+    'Shared Form joint updated. Original cages remain editable.': 'Общий узел формы изменён. Исходные каркасы остаются редактируемыми.',
+    'Enter a nonzero finite mosaic height change within 10000 mm.': 'Введите ненулевое конечное перемещение до 10000 мм.',
+    'Joint mosaic editing requires regular original Form Plane cages; refined cages are not baked.': 'Совместное изменение требует исходных регулярных каркасов; уточнённые каркасы не преобразуются.',
+    'Restore the reviewed original mosaic topology before a coupled edit.': 'Перед совместным изменением восстановите проверенную топологию мозаики.',
+    'The coupled mosaic edit would leave a dependent feature unavailable.': 'Совместное изменение сделает зависимый элемент недоступным.',
+    'The coupled mosaic edit did not preserve the exact reviewed seams and junctions.': 'Совместное изменение не сохраняет точные проверенные швы и узлы.',
+    'Junction': 'Узел',
+    'Seam': 'Шов',
+    'Closed B-spline branch': 'Замкнутая ветвь B-сплайна',
+    'This closed spline requires 100% path length.': 'Для замкнутого сплайна требуется 100% длины пути.',
+    'A closed native spline Pipe requires one complete closed path, Circular and New Body.': 'Для трубы по замкнутому сплайну необходим полный замкнутый путь, круглое сечение и новое тело.',
+    'Use the complete closed native spline mode for this Pipe.': 'Используйте режим полного замкнутого сплайна для этой трубы.',
+    'The closed spline Pipe did not produce the reviewed complete closed tube.': 'Не удалось получить проверенную полностью замкнутую трубу по сплайну.',
+    'Choose one complete regular directed closed native B-spline for this Pipe.': 'Выберите один полный регулярный ориентированный замкнутый B-сплайн для трубы.',
+    'The closed spline has uncertified nonlocal self-clearance.': 'Нельзя подтвердить отсутствие сближения удалённых участков замкнутого сплайна.',
+    'Closed spline {index}: original periodic seam': 'Замкнутый сплайн {index}: исходный периодический шов',
+    'Single periodic anchor: {face}; closed curve has no open ends.': 'Единственная привязка на периодическом шве: {face}; у замкнутой кривой нет открытых концов.',
+    'Purple marks the original periodic seam and its single closed-curve anchor.': 'Фиолетовым отмечены исходный периодический шов и единственная привязка замкнутой кривой.',
+    'Restore the original closed revolution crossing and its single periodic seam.': 'Восстановите исходное замкнутое пересечение поверхности вращения и его единственный периодический шов.',
+    'Finish Form Mosaic…': 'Завершить мозаику формы…',
+    'Open Form Mosaic': 'Открытая мозаика формы',
+    'Open a root design with two available original Form Planes.': 'Откройте корневую модель с двумя доступными исходными плоскостями формы.',
+    'Choose original Form Planes. Review their grid and exact shared sides before finishing.': 'Выберите исходные плоскости формы. Перед завершением проверьте сетку и общие стороны.',
+    'Pick original Form Planes in canvas': 'Выбрать исходные плоскости формы в 3D',
+    'Review exact mosaic': 'Проверить точную мозаику',
+    'Finish as Open Form Mosaic': 'Создать открытую мозаику формы',
+    'Review the exact mosaic before applying.': 'Проверьте точную мозаику перед применением.',
+    'Choose two to sixteen original Form Plane charts for a mosaic.': 'Выберите от двух до шестнадцати исходных участков формы.',
+    'Grid row {row}, column {column}: {name}': 'Строка {row}, столбец {column}: {name}',
+    'Exact Form mosaic: {faces} charts, {seams} shared seams, {free} free sides.': 'Точная мозаика: {faces} участков, {seams} общих швов, {free} свободных сторон.',
+    'Open Form Mosaic created. All original Form features remain editable.': 'Открытая мозаика создана. Все исходные формы остаются редактируемыми.',
+    'Show original Form Planes or use the original chart list.': 'Покажите исходные плоскости формы или воспользуйтесь списком.',
+    'Click inside a visible original Form Plane. Click again to remove it.': 'Щёлкните внутри видимой плоскости формы. Повторный щелчок отменит выбор.',
+    'The visible Form Planes changed. Reopen the selection.': 'Видимые плоскости формы изменились. Откройте выбор заново.',
+    'No visible available original Form Plane was picked.': 'Не выбрана видимая доступная исходная плоскость формы.',
+    'An original chart already belongs to an active finished Form shell.': 'Исходный участок уже входит в активную готовую оболочку формы.',
+    'The two original mosaic boundary splines do not match exactly.': 'Две исходные граничные кривые мозаики не совпадают точно.',
+    'All Form mosaic tiles need the same original support plane.': 'Все участки мозаики должны иметь общую исходную опорную плоскость.',
+    'The Form mosaic must be connected by complete sides.': 'Участки мозаики должны соединяться полными сторонами.',
+    'Adjacent mosaic grid stations must share their complete boundary.': 'Соседние участки сетки должны иметь общую полную границу.',
+    'Each original chart and mosaic grid cell must occur exactly once.': 'Каждый исходный участок и ячейка сетки должны встречаться только один раз.',
     'Finish Form Bridge Chain…': 'Завершить цепочку мостов формы…',
     'Choose the bridges in their original direction. Each next bridge must start on the previous end Form Plane.': 'Выберите мосты в исходном направлении. Каждый следующий мост должен начинаться на плоскости формы, где заканчивается предыдущий.',
     'Number of bridges': 'Количество мостов',
@@ -3906,6 +4030,21 @@ _RU = {
     'Pick inside the chart, away from its shared seam.': 'Выберите точку внутри грани, подальше от общего шва.',
     'Clear Form chart selection': 'Снять выделение',
     'Original charts selected: {count} of {total}.': 'Выбрано исходных граней: {count} из {total}.',
+    'Copy Form Chain Shell…': 'Копировать оболочку цепочки формы…',
+    'This Form chain already has a linked ordinary shell.': 'У этой цепочки формы уже есть связанная обычная оболочка.',
+    'Linked Form Shell': 'Связанная оболочка формы',
+    'Source Form chain': 'Исходная цепочка формы',
+    'One linked open shell: {faces} faces, {seams} shared seams, {free} perimeter edges.':
+        'Одна связанная открытая оболочка: граней {faces}, общих швов {seams}, рёбер периметра {free}.',
+    'The original Form chain stays editable. The copy follows it without sewing again.':
+        'Исходная цепочка остаётся редактируемой. Копия обновляется без повторного сшивания.',
+    'Create Linked Shell': 'Создать связанную оболочку',
+    'Linked ordinary shell created. The original Form chain was kept.':
+        'Связанная обычная оболочка создана. Исходная цепочка формы сохранена.',
+    'The ordinary shell would change the original Form chain topology.':
+        'Обычная оболочка изменила бы топологию исходной цепочки формы.',
+    'The finished Form chain no longer has the saved complete chart route.':
+        'Завершённая цепочка формы больше не содержит сохранённую последовательность граней.',
     'Copy Original Form Charts…': 'Копировать исходные грани цепочки формы…',
     'Copy Original Form Charts': 'Копировать исходные грани цепочки формы',
     'Copy selected original charts as linked ordinary surfaces. The Form chain is kept.': 'Скопируйте выбранные исходные грани как связанные обычные поверхности. Цепочка формы сохранится.',
@@ -3984,8 +4123,11 @@ _RU = {
     'The exact Form quilt model could not be certified.': 'Не удалось подтвердить точность открытой оболочки.',
     'Faces to check: {faces}.': 'Грани для проверки: {faces}.',
     'Highlighted original sides: {sides}.': 'Подсвечены исходные границы: {sides}.',
+    'Highlighted saved result sides: {sides}.': 'Подсвечены границы готового результата: {sides}.',
     'The completed quilt changed which Form faces own its two seams.': 'У двух стыков оболочки изменились исходные грани.',
     'The completed Form quilt merged distinct seams.': 'При построении оболочки разные стыки объединились.',
+    'The completed Form shell exceeds the reviewed face or edge tolerance.':
+        'В готовой оболочке формы превышен допуск грани или ребра.',
     'The completed quilt has an unreviewed shared edge or excessive tolerance.': 'В оболочке есть непроверенное общее ребро или превышен допуск.',
     'The completed quilt changed its open perimeter.': 'При построении оболочки изменился открытый периметр.',
     'Form Bridge requires a complete native cubic source boundary.': 'Для моста нужна полная граница исходной кубической поверхности.',
@@ -4002,6 +4144,38 @@ _RU = {
     'Form Plane': 'Плоскость формы',
     'Form Box': 'Параллелепипед формы',
     'Finish Form': 'Завершить форму',
+    'Finish Form as Surface': 'Завершить форму как поверхность',
+    'Verified the actual linked surface before finishing.': 'Связанная поверхность проверена перед завершением формы.',
+    'Finish Form Box as Solid…': 'Завершить форму как тело…',
+    'Editable Form Box': 'Редактируемая форма',
+    'Finished Form Box Solid': 'Тело из замкнутой формы',
+    'Edit Original Form…': 'Редактировать исходную форму…',
+    'The finished body no longer has its original editable form.':
+        'Исходная редактируемая форма этого тела недоступна.',
+    'Finish Form requires parametric modeling for the shared cage.':
+        'Для завершения формы с общим каркасом нужен параметрический режим.',
+    'Finish Form creates the ordinary body and keeps the editable cage in one Timeline change.':
+        'Завершение формы создаёт обычное тело и сохраняет редактируемый каркас одним изменением истории.',
+    'Restore the original directed cylindrical rim edges for this linked projection.':
+        'Восстановите исходные торцевые кромки цилиндра для этой связанной проекции.',
+    'The angular projection no longer reaches its original cylindrical trim edges.':
+        'Проекция больше не попадает на исходные границы цилиндра. Восстановите исходные границы.',
+    'Closest Point is ambiguous between the two angular sector boundaries.':
+        'Ближайшая точка неоднозначна между двумя угловыми границами сектора.',
+
+    'Finish as Solid': 'Завершить как тело',
+    'Make the original shared-cage Form Box the active visible solid to finish it.':
+        'Для завершения сделайте исходную форму с общим каркасом активным видимым телом.',
+    'The active Form Box changed. Review it again before finishing.':
+        'Активная форма изменилась. Проверьте её ещё раз перед завершением.',
+    'The ordinary Form Box solid could not be prepared.': 'Не удалось подготовить обычное тело из замкнутой формы.',
+    '{faces} spline faces, {seams} closed seams, volume {volume} mm³.':
+        'Сплайновых граней: {faces}. Замкнутых швов: {seams}. Объём: {volume} мм³.',
+    'The current body is replaced in place. The original Form Box stays editable in the Timeline.':
+        'Тело заменяется на месте. Исходная форма остаётся доступной для редактирования в истории.',
+    'Finished as an ordinary solid. The editable Form Box was kept.':
+        'Обычное тело создано. Исходная редактируемая форма сохранена.',
+
     'U edge': 'Ребро U',
     'V edge': 'Ребро V',
     'Control face': 'Ячейка каркаса',
@@ -4031,6 +4205,192 @@ _RU = {
     'V Face Strip': 'Полоса ячеек V',
     'Double-click an edge marker to select its row. In face mode, click one cell and double-click its neighbor for a strip.': 'Дважды щёлкните маркер ребра, чтобы выделить ряд. В режиме ячеек щёлкните одну ячейку, затем дважды соседнюю, чтобы выделить полосу.',
     'Repair Body…': 'Исправление тела…',
+    'Original feature to edit': 'Исходный элемент для редактирования',
+    'Choose an original feature': 'Выберите исходный элемент',
+    'Open Original Form Editor': 'Открыть редактор исходной формы',
+    'Local Form Lattice…': 'Локальная решётка формы…',
+    'Independent Local Form Rows…': 'Независимые локальные ряды формы…',
+    'Closed interior curve {index}: reference only': 'Замкнутая внутренняя кривая {index}: только ссылка',
+    'Independent chart region; no physical seam or open ends.': 'Независимая область исходной поверхности; нет физического шва и открытых концов.',
+    'Unique closed crossing; no physical seam or open ends.': 'Единственное замкнутое пересечение; нет физического шва и открытых концов.',
+    'The native parameter seam is not a physical anchor or Pipe path.': 'Параметрический шов ядра не является физической привязкой или траекторией трубы.',
+    'Restore the original independently bounded closed interior intersection branches.': 'Восстановите исходные независимые замкнутые внутренние ветви пересечения.',
+    'Independent closed interior intersections: {chains} linked references without physical seams. Click Apply Intersection.': 'Независимые замкнутые внутренние пересечения: {chains} связанных ссылок без физических швов. Примените пересечение.',
+    'Independent closed interior intersections: {chains} linked references without physical seams. Click to select.': 'Независимые замкнутые внутренние пересечения: {chains} связанных ссылок без физических швов. Щёлкните для выбора.',
+    'Restore the unique interior closed intersection of the original convex chart and plane.': 'Восстановите единственное внутреннее замкнутое пересечение исходной выпуклой поверхности и плоскости.',
+    'The closed interior intersection is a linked reference without a physical seam.': 'Замкнутое внутреннее пересечение является связанной ссылкой без физического шва.',
+    'Unique closed interior intersection: linked reference without a physical seam. Click Apply Intersection.': 'Единственное замкнутое внутреннее пересечение: связанная ссылка без физического шва. Примените пересечение.',
+    'Unique closed interior intersection: linked reference without a physical seam. Click to select.': 'Единственное замкнутое внутреннее пересечение: связанная ссылка без физического шва. Щёлкните для выбора.',
+    'Finish Form T Junction…': 'Завершить Т-соединение формы…',
+    'Edit Form T Junction…': 'Изменить Т-соединение формы…',
+    'Three-chart T vertex': 'Общая Т-вершина трёх поверхностей',
+    'First original half seam': 'Первый исходный участок шва',
+    'Second original half seam': 'Второй исходный участок шва',
+    'Move the midpoint of one original half seam. The other half, T vertex and exterior boundaries stay fixed. Review any exact shape-preserving knot insertions before applying.':
+        'Переместите середину одного исходного участка шва. Другой участок, Т-вершина и внешние границы остаются неподвижными. Проверьте точное добавление узлов без изменения формы перед применением.',
+    'Added shape-preserving {axis} knots: {stations}': 'Добавляются узлы {axis} без изменения формы: {stations}',
+    'No new knots': 'Без новых узлов',
+    'Exact half seam preserved. Two original cages will change together; the other half, T vertex and seven exterior boundaries remain fixed.':
+        'Точный участок шва сохранён. Два исходных каркаса изменятся вместе; другой участок, Т-вершина и семь внешних границ останутся неподвижными.',
+    'Choose the first or second original Form T half seam.': 'Выберите первый или второй исходный участок Т-шва.',
+    'Enter a nonzero finite Form T half seam height change within 10000 mm.':
+        'Введите ненулевое конечное изменение высоты участка Т-шва в пределах 10000 мм.',
+    'The original Form T half seam cannot be changed in its exact regular cubic cages.':
+        'Невозможно изменить исходный участок Т-шва в его точных обычных кубических каркасах.',
+    'The actual Form T half seam did not move by the reviewed midpoint height.':
+        'Исходный участок Т-шва не переместился на проверенную высоту середины.',
+    'Choose an active finished Form T junction for a coupled edit.': 'Выберите активное завершённое Т-соединение формы для совместного изменения.',
+    'Choose a Form T junction': 'Выберите Т-соединение формы',
+    'Form T junction': 'Т-соединение формы',
+    'Move the unique three-chart T vertex normal to the original support. All three original cages change together; exterior boundaries stay fixed.':
+        'Переместите общую Т-вершину трёх поверхностей по нормали к исходной опоре. Три исходных каркаса изменяются вместе, внешние границы остаются неподвижными.',
+    'Exact T vertex preserved. Three original cages will change together; seven exterior boundaries remain fixed.':
+        'Точная Т-вершина сохранена. Три исходных каркаса изменятся вместе; семь внешних границ останутся неподвижными.',
+    'Form T vertex updated. All three original cages remain editable.': 'Т-вершина формы обновлена. Все три исходных каркаса остаются редактируемыми.',
+    'Restore the reviewed original three-chart Form T junction before a coupled edit.':
+        'Восстановите проверенное исходное Т-соединение из трёх поверхностей перед совместным изменением.',
+    'Enter a nonzero finite Form T junction height change within 10000 mm.':
+        'Введите ненулевое конечное изменение высоты Т-вершины в пределах 10000 мм.',
+    'The coupled Form T junction change exceeds the supported height range.':
+        'Совместное изменение Т-вершины выходит за допустимый диапазон высоты.',
+    'The coupled Form T junction edit would leave a dependent feature unavailable.':
+        'Совместное изменение Т-вершины приведёт к потере зависимой операции.',
+    'The actual three-owner Form T vertex did not move by the reviewed height.':
+        'Общая Т-вершина трёх поверхностей не переместилась на проверенную высоту.',
+    'Open Form T Junction': 'Открытое Т-соединение формы',
+    'Choose one long chart, then the two shorter original charts in increasing transverse order. Review the exact shared seams before finishing.': 'Выберите длинную поверхность, затем две короткие по возрастанию поперечной координаты. Проверьте точные общие швы перед завершением.',
+    'Long original chart': 'Длинная исходная поверхность',
+    'First short original chart': 'Первая короткая поверхность',
+    'Second short original chart': 'Вторая короткая поверхность',
+    'Choose an original chart': 'Выберите исходную поверхность',
+    'Pick original chart': 'Выбрать поверхность в виде',
+    'Long chart side': 'Сторона длинной поверхности',
+    'Review exact T junction': 'Проверить точное Т-соединение',
+    'Open a root design with three available original Form Planes.': 'Откройте корневую модель с тремя доступными исходными плоскостями формы.',
+    'Pick the visible original chart for the armed T junction role.': 'Выберите видимую исходную поверхность для активной роли Т-соединения.',
+    'Review the exact T junction before applying.': 'Проверьте точное Т-соединение перед применением.',
+    'Choose three distinct original Form charts.': 'Выберите три разные исходные поверхности формы.',
+    'Exact Form T junction: {faces} charts, {seams} shared seams, {free} free sides.': 'Точное Т-соединение: поверхностей — {faces}, общих швов — {seams}, свободных рёбер — {free}.',
+    'Open Form T Junction created. All three original charts remain editable.': 'Создано открытое Т-соединение. Все три исходные поверхности остаются редактируемыми.',
+    'Saved Form T junction checked: {faces} verified charts, {seams} shared seams and {free} free sides.': 'Проверено сохранённое Т-соединение: поверхностей — {faces}, общих швов — {seams}, свободных рёбер — {free}.',
+    'Highlighted exact saved T junction segments: {sides}.': 'Подсвечены точные участки сохранённого Т-соединения: {sides}.',
+    'The verified T junction lost its three original shared seams.': 'Проверенное Т-соединение потеряло три исходных общих шва.',
+    'Choose an original long Form chart and two distinct short charts in physical order.': 'Выберите исходную длинную поверхность и две короткие в физическом порядке.',
+    'The two short Form charts must exactly partition one full original long side.': 'Две короткие поверхности должны точно разделять исходную длинную сторону.',
+    'The two exact original Form T junction seam segments do not match.': 'Точные исходные участки шва Т-соединения не совпадают.',
+    'The exact original Form T junction cannot be certified.': 'Не удалось подтвердить точность исходного Т-соединения.',
+    'A saved Form T junction exceeds the reviewed native tolerance.': 'Сохранённое Т-соединение превышает проверенный допуск.',
+    'Restore all three original editable Form T junction charts.': 'Восстановите все три исходные редактируемые поверхности Т-соединения.',
+    'All three Form T junction charts need the same original support plane.': 'Для трёх поверхностей Т-соединения требуется одна исходная опорная плоскость.',
+    'A Form T junction boundary needs an affine original physical parameter.': 'Граница Т-соединения должна иметь исходный линейный физический параметр.',
+    'The original T junction is too close to an end of the long chart.': 'Т-соединение слишком близко к концу длинной поверхности.',
+    'U rows': 'Ряды U',
+    'V columns': 'Столбцы V',
+    'Local refinement direction': 'Направление локального уточнения',
+    'Original sequence for insertion': 'Исходная последовательность для вставки',
+    'Original control sequence': 'Исходная управляющая последовательность',
+    'Keep the original independent local Form direction.': 'Сохраните исходное направление независимых локальных управляющих точек формы.',
+    'Choose an original control sequence with truly local transverse support.': 'Выберите исходную последовательность с локальной поперечной опорой.',
+    'Separate the combined local knots and keep at most eight native spans in the selected direction.': 'Разнесите локальные узлы; не более восьми участков в выбранном направлении.',
+    'Select an original local Form control sequence.': 'Выберите исходную локальную управляющую последовательность.',
+    'Choose the original V direction for independent local Form columns.': 'Выберите исходное направление V для независимых локальных столбцов формы.',
+    'Refine original rows independently. Exact insertion preserves the surface; move only an authored control point.': 'Уточняйте исходные ряды независимо. Точная вставка сохраняет поверхность; перемещайте только исходные управляющие точки.',
+    'Original row for insertion': 'Исходный ряд для вставки',
+    'Internal knot': 'Внутренний узел',
+    'Insert exact local row knot': 'Точно вставить локальный узел',
+    'Original control row': 'Исходный управляющий ряд',
+    'Authored control point': 'Управляющая точка ряда',
+    'Choose a fresh control point': 'Выберите управляющую точку заново',
+    'Local offset {axis}': 'Локальное смещение {axis}',
+    'Move selected controls': 'Переместить выбранные точки',
+    'Keep last verified shape': 'Оставить проверенную форму',
+    'Click a visible authored control point.': 'Выберите видимую управляющую точку.',
+    'No unique visible authored control point.': 'Нет однозначной видимой управляющей точки.',
+    'The Form Plane changed. Reopen the independent local row editor.': 'Плоскость формы изменилась. Откройте редактор независимых рядов заново.',
+    'Verified native surface: {count} authored controls.': 'Проверенная поверхность: {count} исходных управляющих точек.',
+    'Last verified shape retained.': 'Последняя проверенная форма сохранена.',
+    'Choose an editable Form Plane with independent local row support.': 'Выберите редактируемую плоскость формы с локальными рядами.',
+    'The independent local rows would leave a dependent feature unresolved.': 'Независимые локальные ряды нарушат связанную операцию.',
+    'Independent local Form rows saved.': 'Независимые локальные ряды формы сохранены.',
+    'Control point': 'Управляющая точка',
+    'Pick Pole in Viewport': 'Выбрать точку в 3D',
+    'Stop picking pole': 'Завершить выбор точки',
+    'Click a visible pole of the selected original sequence.': 'Нажмите видимую точку выбранного исходного ряда.',
+    'No unique visible pole in the armed sequence.': 'Нет однозначной видимой точки в выбранном ряду.',
+    'Selected authored pole {number}.': 'Выбрана исходная точка №{number}.',
+
+    'The cage shows the original grid and its three local control sequences, not the derived tensor net.':
+        'Каркас показывает исходную сетку и три локальных ряда, а не вычисленную тензорную решётку.',
+
+    'Refine two original U rows and one V column. Insertion alone does not move the surface.':
+        'Уточните две исходные строки U и один столбец V. Вставка не изменяет поверхность.',
+    'Refine original U rows and V columns. Insertion alone does not move the surface.':
+        'Уточните исходные строки U и столбцы V. Вставка узлов не сдвигает поверхность.',
+    'Original U row {number}': 'Исходная строка U №{number}',
+    'Original V column {number}': 'Исходный столбец V №{number}',
+    'Choose a finite set of original local lattice sequences.': 'Выберите конечный набор исходных локальных рядов.',
+    'Insert the second original V column before extending the lattice.': 'Сначала вставьте второй исходный столбец V.',
+    'Choose distinct original V columns.': 'Выберите разные исходные столбцы V.',
+    'Choose distinct original U rows.': 'Выберите разные исходные строки U.',
+    'Choose a U row or V column.': 'Выберите строку U или столбец V.',
+    'Choose a different original sequence with available knot capacity.':
+        'Выберите другой исходный ряд с возможностью вставки узла.',
+    'Separate all U insertions and keep at most eight native U spans.':
+        'Разнесите все узлы U и оставьте не более восьми интервалов U.',
+    'Separate all V insertions and keep at most eight native V spans.':
+        'Разнесите все узлы V и оставьте не более восьми интервалов V.',
+    'Choose no more local lattice poles than there are original sequences.':
+        'Число выбранных точек не должно превышать число исходных рядов.',
+    'First original U row': 'Первая исходная строка U',
+    'Second original U row': 'Вторая исходная строка U',
+    'Original V column': 'Исходный столбец V',
+    'Optional second V column': 'Дополнительный столбец V',
+    'Refine two original U rows and one or two V columns. Insertion alone does not move the surface.':
+        'Уточните две исходные строки U и один или два столбца V. Вставка узлов не сдвигает поверхность.',
+    'The cage shows the original grid and its local control sequences, not the derived tensor net.':
+        'Каркас показывает исходную сетку и локальные управляющие последовательности, а не вычисленную сетку.',
+    'Choose two different original V columns.':
+        'Выберите два разных исходных столбца V.',
+    'Choose a different original V column with available knot capacity.':
+        'Выберите другой исходный столбец V с возможностью вставки узла.',
+    'Separate both V insertions and keep at most eight native V spans.':
+        'Разнесите обе вставки V и сохраните не более восьми интервалов V.',
+    'Choose one to four local lattice poles to move together.':
+        'Выберите от одной до четырёх локальных точек для совместного смещения.',
+    'Knot station': 'Положение узла',
+    'Review Local Lattice': 'Проверить локальную решётку',
+    'Save Local Lattice': 'Сохранить локальную решётку',
+    'Select the original sequences and review the local lattice.':
+        'Выберите исходные строки и столбец, затем проверьте решётку.',
+    'The Form Plane changed. Reopen the local lattice editor.':
+        'Плоскость формы изменилась. Откройте редактор решётки заново.',
+    'Verified local lattice: {u} U spans and {v} V spans. The original sequences remain editable.':
+        'Локальная решётка проверена: участков U — {u}, V — {v}. Исходные ряды сохранены.',
+    'Choose an editable Form Plane with room for two local U rows and a V column.':
+        'Выберите плоскость формы, где можно уточнить две строки U и один столбец V.',
+    'The local lattice would leave a dependent feature unresolved.':
+        'После уточнения один из зависимых элементов не сможет перестроиться.',
+    'Local Form lattice saved.': 'Локальная решётка формы сохранена.',
+    'Local pole displacement': 'Смещение локальных точек',
+    'Choose up to one pole per sequence. Review all displacements together in the local XYZ frame.':
+        'Выберите до одной точки в каждом ряду. Проверьте все смещения вместе в локальных координатах XYZ.',
+    'Review Pole Displacements': 'Проверить смещения точек',
+    'Review Shorter Displacements': 'Показать уменьшенные смещения',
+    'Use Shorter Displacements': 'Выбрать уменьшенные смещения',
+    'Shorter preview: {percent:.2f}% of each requested displacement.':
+        'Предпросмотр: {percent:.2f}% от каждого заданного смещения.',
+    'Do not move': 'Не смещать',
+    'Pole {number}': 'Точка №{number}',
+    'Review the changed pole displacements before saving.': 'Проверьте изменённые смещения перед сохранением.',
+    'Verified all {count} local pole displacements together.': 'Совместно проверены смещения точек: {count}.',
+    'Reviewed the lattice without additional pole movement.': 'Решётка проверена без дополнительных смещений.',
+
+    'Choose two different U rows in their original cage order.':
+        'Выберите две разные строки U в порядке исходной решётки.',
+    'Separate both U insertions and keep at most eight native U spans.':
+        'Разнесите оба узла U и оставьте не более восьми участков U.',
+
+
     'Activate Root and choose a supported Form feature.':
         'Активируйте корневой компонент и выберите поддерживаемый элемент Form.',
     'Choose an active supported Form feature to inspect.':
@@ -4041,6 +4401,16 @@ _RU = {
     'All measured problems': 'Все измеренные проблемы',
     'Seam tolerance': 'Допуск шва',
     'Corner tolerance': 'Допуск угла',
+    'Face tolerance': 'Допуск грани',
+    'A native Form face has an invalid tolerance.': 'У грани формы недопустимое значение допуска.',
+    'The original Form face exceeds the reviewed tolerance.': 'Допуск исходной грани формы превышает проверенный предел.',
+    'An original Form face exceeds the reviewed tolerance.': 'Допуск исходной грани формы превышает проверенный предел.',
+    'A native Form Plane face, boundary or corner exceeds the reviewed tolerance.':
+        'Допуск грани, границы или угла плоскости формы превышает проверенный предел.',
+    'The saved Form Bridge exceeds the reviewed face, boundary or corner tolerance.':
+        'Допуск грани, границы или угла сохранённой перемычки превышает проверенный предел.',
+    'Highlighted saved result faces: {faces}.': 'Выделены грани сохранённого результата: {faces}.',
+    'Highlighted original faces: {faces}.': 'Выделены исходные грани: {faces}.',
     'Boundary tolerance': 'Допуск границы',
     'Native tolerance: {measured} mm. Reviewed limit: {limit} mm.':
         'Фактический допуск: {measured} мм. Предел проверки: {limit} мм.',
@@ -4052,6 +4422,15 @@ _RU = {
         'У угла сохранённой коробки Form недопустимое значение допуска.',
     'A native Form Plane boundary has an invalid tolerance.':
         'У исходной границы плоскости Form недопустимое значение допуска.',
+    'Finished solid checked against its original Form: six native faces, twelve closed seams and verified volume.':
+        'Готовое тело сверено с исходной формой: шесть исходных граней, двенадцать замкнутых швов, объём проверен.',
+    'Original editable Form: {name}': 'Исходная редактируемая форма: {name}',
+    'Roll the Timeline back to the finished Form body before checking it.':
+        'Перед проверкой верните историю к шагу завершения формы.',
+    'The finished body still shares native geometry with its editable form.':
+        'Готовое тело использует ту же геометрию, что и редактируемая форма.',
+    'The finished body no longer matches the original exact Form Box.':
+        'Готовое тело больше не совпадает с исходной замкнутой формой.',
     'Saved Form Box checked: six native faces, twelve closed seams and verified volume.':
         'Сохранённая коробка Form проверена: шесть исходных граней, двенадцать замкнутых швов и подтверждённый объём.',
     'Unverified cage bounds: X {x:.3f}, Y {y:.3f}, Z {z:.3f}. The highlighted edges do not prove a fold.':
@@ -4064,6 +4443,12 @@ _RU = {
         'Шов сохранённой коробки Form не соединяет две исходные соседние грани.',
     'A saved Form Box corner does not retain its three original faces.':
         'Угол сохранённой коробки Form не принадлежит трём исходным граням.',
+    'A Form Box face exceeds the native geometry tolerance.':
+        'Допуск грани коробки Form превышает допустимый предел.',
+    'The saved Form Box exceeds the reviewed face, seam or corner tolerance.':
+        'В сохранённой коробке Form превышен допуск грани, шва или угла.',
+    'Check the original Form Box before diagnosing its ordinary copy.':
+        'Перед проверкой обычной копии проверьте исходную коробку Form.',
     'The saved Form Box exceeds the reviewed seam or corner tolerance.':
         'В сохранённой коробке Form превышен допуск на шве или в углу.',
     'The saved Form Box solid must be rebuilt before review.':
@@ -4090,6 +4475,32 @@ _RU = {
         'На исходной границе плоскости Form превышен допуск.',
     'The highlighted edges indicate a failed bound, not a confirmed fold.':
         'Подсветка показывает, где не выполнена проверка. Наличие складки не подтверждено.',
+    'Check the original Form chain before diagnosing its ordinary copy.':
+        'Сначала проверьте исходную цепочку формы, затем её готовую копию.',
+    'Linked ordinary Form shell checked: {faces} verified faces, {seams} shared seams and {free} open edges.':
+        'Проверена связанная оболочка: граней {faces}, общих швов {seams}, открытых рёбер {free}.',
+    'Saved Form Bridge surface checked: one independent face with four verified sides and corners.':
+        'Проверена готовая поверхность перемычки: независимая грань, четыре стороны и четыре угла.',
+    'The saved Form Bridge surface has no active original bridge.':
+        'У готовой поверхности нет активной исходной перемычки формы.',
+    'The saved Form Bridge surface is unavailable.':
+        'Готовая поверхность перемычки недоступна.',
+    'The saved Form Bridge surface no longer matches the original exact chart.':
+        'Готовая поверхность не совпадает с исходной гранью перемычки формы.',
+    'The saved Form Bridge surface shares its original topology.':
+        'Готовая поверхность использует ту же топологию, что и исходная перемычка формы.',
+    'The saved Form Bridge lost a verified corner.':
+        'Не удалось подтвердить один из углов готовой поверхности перемычки.',
+    'A saved Form Bridge boundary has an invalid native tolerance.':
+        'Для края готовой поверхности перемычки задан недопустимый допуск.',
+    'The Form Plane lost a verified native corner.': 'Плоскость формы потеряла проверенную исходную вершину.',
+    'A native Form Plane corner has an invalid tolerance.': 'Не удалось измерить допуск исходной вершины плоскости формы.',
+    'A native Form Plane boundary or corner exceeds the reviewed tolerance.':
+        'Кромка или вершина плоскости формы превышает проверенный допуск.',
+    'A saved Form Bridge corner has an invalid native tolerance.':
+        'Для угла готовой поверхности перемычки задан недопустимый допуск.',
+    'The saved Form Bridge exceeds the reviewed boundary or corner tolerance.':
+        'Край или угол готовой поверхности перемычки превышает проверяемый допуск.',
     'Choose an active Form Bridge or linked Form quilt to inspect.':
         'Выберите активный мост Form или связанную оболочку для проверки.',
     'The model changed while checking the Form body. Close and reopen the check.':
@@ -4861,6 +5272,15 @@ _RU = {
         'Угол рабочей плоскости задан. Укажите точку в области рисования.',
     'Next work plane offset': 'Смещение рабочей плоскости',
     'Exact sketch intersection': 'Точное пересечение эскизов',
+    'Cylinder path with original rims': 'Проекция на цилиндр с исходными кромками',
+    'Original lower cylinder rim': 'Исходная нижняя кромка',
+    'Original upper cylinder rim': 'Исходная верхняя кромка',
+    'Along the cylinder axis: amber marks the lower rim, cyan the upper rim.':
+        'Вдоль оси цилиндра: янтарная кромка — нижняя, голубая — верхняя.',
+    'Exact arc tied to its original cylinder boundaries. Click Apply Projection.':
+        'Точная дуга привязана к исходным границам цилиндра. Нажмите «Применить проекцию».',
+    'Exact arc tied to its original cylinder boundaries. Click the face to select it.':
+        'Точная дуга привязана к исходным границам цилиндра. Щёлкните грань, чтобы выбрать её.',
     'Exact intersection through a shared weighted spline knot: {chains} branches. Click Apply Intersection.':
         'Точное пересечение через общий узел взвешенных сплайнов: ветвей {chains}. Нажмите «Применить пересечение».',
     'Exact intersection through a shared weighted spline knot: {chains} branches. Click the second curve to select it.':
@@ -4877,6 +5297,8 @@ _RU = {
         'При смене плоскости сохраните исходный сплайн и его независимую эллиптическую поверхность.',
     'Keep both original independent sketch supports when redefining this plane.':
         'При смене плоскости сохраните оба исходных независимых эскиза пересечения.',
+    'Exact intersection through driver knots with a projective guide: {chains} branches. Click Apply Intersection.': 'Точное пересечение через узлы первого сплайна с проективной направляющей: ветвей — {chains}. Нажмите «Применить пересечение».',
+    'Exact intersection through driver knots with a projective guide: {chains} branches. Click the second curve to select it.': 'Точное пересечение через узлы первого сплайна с проективной направляющей: ветвей — {chains}. Нажмите на вторую кривую, чтобы выбрать её.',
     'The weighted guide needs two to eight native spans and at least one certified projective station.':
         'Нужна направляющая из 2–8 исходных участков, хотя бы один с подтверждённой проективной параметризацией.',
     'Exact intersection with a projective spline guide: {chains} branches. Click Apply Intersection.':
@@ -5107,6 +5529,12 @@ _RU = {
         'Восстановите связь проекции точки на грань B-сплайна перед сменой плоскости эскиза.',
     'The linked B-spline-face point no longer matches its saved world position.':
         'Связанная точка на грани B-сплайна больше не совпадает с сохранённым положением в координатах модели.',
+    'Restore the live numerical closest point before changing the sketch plane.':
+        'Восстановите связанную численную ближайшую точку перед сменой плоскости эскиза.',
+    'The numerical closest point no longer matches its saved world position.':
+        'Численная ближайшая точка больше не совпадает с сохранённым положением в модели.',
+    'Live numerical closest points stay fixed in model coordinates.':
+        'Связанные численные ближайшие точки сохраняют положение в координатах модели.',
     'Live point projections on B-spline faces stay fixed in model coordinates.':
         'Связанные проекции точек на грани B-сплайна остаются на своих местах в модели.',
     'Restore the live Bézier-face point projection before changing the sketch plane.': 'Восстановите связь проекции точки на грань Безье перед сменой плоскости эскиза.',
@@ -5129,6 +5557,95 @@ _RU = {
     'Live point projections on planar faces stay fixed in model coordinates.': 'Связанные проекции точек на плоских гранях останутся в координатах модели.',
     'Live conical corner points stay fixed in model coordinates.':
         'Связанные угловые точки конуса останутся в координатах модели.',
+    'Restore the live approximate closest curve before changing the sketch plane.':
+        'Восстановите связанную приближённую кривую ближайшей проекции перед сменой плоскости эскиза.',
+    'Restore the original ordered nearest-projection trim owners.':
+        'Восстановите исходные упорядоченные границы ближайшей проекции.',
+    'The nearest projection crosses an unreviewed face trim or an ambiguous closest boundary.':
+        'Ближайшая проекция пересекает непроверенную границу поверхности или имеет неоднозначную ближайшую границу.',
+    'Invalid closed approximate source recipe.': 'Недопустимый рецепт замкнутой приближённой проекции.',
+    'Restore the original reviewed closure of the approximate closest curve source.':
+        'Восстановите проверенную замкнутость исходной кривой приближённой ближайшей проекции.',
+    'Approximate closest curves stay fixed as references, not profile boundaries.':
+        'Приближённые кривые ближайшей проекции остаются неподвижными ссылками, а не границами профиля.',
+    'Closed interior intersections stay fixed as references without a physical seam, not profile boundaries or Pipe paths.':
+        'Замкнутые внутренние пересечения остаются неподвижными ссылками без физического шва, а не границами профиля или траекториями труб.',
+    'Restore the original closed interior reference before changing the sketch plane.':
+        'Восстановите исходное замкнутое внутреннее пересечение перед сменой плоскости эскиза.',
+    'Edit T-spline Mesh…': 'Редактировать T-сплайновую сетку…',
+    'Create partial knot lines between actual mesh edges. Cyan points are T-junctions; edit original anchors, not derived tensor poles.': 'Добавьте локальные узловые линии между реальными рёбрами сетки. Голубые точки — Т-соединения; редактируйте исходные узлы, а не производные полюса.',
+    'Partial knot line direction': 'Направление локальной линии',
+    'Perpendicular knot station': 'Положение поперечного узла',
+    'First existing knot': 'Первый существующий узел',
+    'Last existing knot': 'Последний существующий узел',
+    'Insert partial T-mesh line': 'Вставить локальную линию T-сетки',
+    'Original T-mesh anchor': 'Исходный узел T-сетки',
+    'Local knots U {u}; V {v}.': 'Локальные узлы U {u}; V {v}.',
+    'T-junction {u}, {v}': 'Т-соединение {u}, {v}',
+    'Anchor {u}, {v}': 'Узел {u}, {v}',
+    'Verified {authored} anchors, {junctions} T-junctions and {native} native derived poles.': 'Проверено исходных узлов: {authored}, Т-соединений: {junctions}; производных полюсов ядра: {native}.',
+    'Choose a partial knot line to create an original T-mesh.': 'Выберите локальную узловую линию для создания исходной T-сетки.',
+    'Original T-mesh saved.': 'Исходная T-сетка сохранена.',
+    'Choose an independent rectangular bicubic T-mesh with nonintersecting perpendicular T-junction extensions.': 'Выберите независимую прямоугольную бикубическую T-сетку без пересечений перпендикулярных продолжений Т-соединений.',
+    'Choose an editable regular Form Plane before creating a T-mesh.': 'Перед созданием T-сетки выберите редактируемую регулярную плоскость формы.',
+    'A bicubic T-mesh needs an original regular Form chart without other modes.': 'Бикубической T-сетке нужна исходная регулярная форма без других режимов.',
+    'The T-mesh must tile its entire chart with rectangular faces and no dangling internal edges.': 'T-сетка должна полностью покрывать область прямоугольными гранями без висячих внутренних рёбер.',
+    'A T-mesh line cannot terminate without its perpendicular edge.': 'Линия T-сетки не может завершаться без перпендикулярного ребра.',
+    'Terminate each T-mesh segment on original intersecting knot lines.': 'Завершайте каждый сегмент T-сетки на пересекающихся узловых линиях.',
+    'Keep distinct T-mesh knot lines within eight native spans in each direction.': 'Разделяйте узловые линии T-сетки, не более восьми интервалов в каждом направлении.',
+    'Keep the original T-mesh segments in canonical order.': 'Сохраняйте установленный порядок исходных сегментов T-сетки.',
+    'Separate or merge touching segments on the same T-mesh knot line.': 'Разделите или объедините соприкасающиеся сегменты одной линии T-сетки.',
+    'Use at least one actual T-junction instead of a new global tensor cage.': 'Используйте хотя бы одно настоящее Т-соединение вместо новой глобальной сетки.',
+    'This T-mesh lacks a certified positive partition of unity.': 'У T-сетки нет подтверждённого положительного разбиения единицы.',
+    'The original Form surface is not exactly representable in this T-mesh.': 'Исходная поверхность формы не представляется точно в этой T-сетке.',
+    'Enter finite XYZ offsets for original T-mesh anchor identities only.': 'Введите конечные смещения XYZ только для исходных узлов T-сетки.',
+    'Keep distinct T-mesh anchor offsets in canonical order.': 'Сохраняйте разные смещения узлов T-сетки в установленном порядке.',
+    'Choose original T-mesh anchor identities and finite XYZ displacement.': 'Выберите исходные узлы T-сетки и конечное смещение XYZ.',
+    'Choose an original T-mesh anchor instead of transforming the derived cage.': 'Выберите исходный узел T-сетки вместо преобразования производной сетки.',
+    'Independent Local Form Basis…': 'Независимый локальный базис формы…',
+    'Choose an editable regular Form Plane with independent two-axis local support.':
+        'Выберите обычную редактируемую плоскость формы с независимой локальной опорой по двум осям.',
+    'Refine original local bases in both directions. Each parent has four independent child controls, initially coincident; choose their exact authored identities, not derived tensor poles.':
+        'Уточняйте исходные локальные базисы по двум направлениям. У каждого родителя четыре независимые дочерние точки, изначально совпадающие; выбирайте исходные идентификаторы, а не производные полюса тензорной сетки.',
+    'Add another exact local basis parent': 'Добавить ещё один точный локальный базис',
+    'Parent {row}, {column} · child {index}': 'Базис {row}, {column} · дочерняя точка {index}',
+    'Choose distinct original local Form basis parents with independently editable children.':
+        'Выберите различные исходные локальные базисы формы с независимо редактируемыми дочерними точками.',
+    'Separate the combined local Form basis knots and keep at most eight native spans in each direction.':
+        'Разделите объединённые узлы локальных базисов формы и оставьте не более восьми нативных интервалов в каждом направлении.',
+    'A local Form basis parent did not split into the exact original weighted basis.':
+        'Исходный локальный базис формы не был точно разложен на исходный взвешенный базис.',
+    'Choose an existing independent local Form basis before adding another parent.':
+        'Перед добавлением другого родителя выберите существующий независимый локальный базис формы.',
+    'Original parent basis': 'Исходный родительский базис',
+    'Internal {axis} knot': 'Внутренний узел {axis}',
+    'Insert exact two-axis local basis': 'Вставить точный двухосный локальный базис',
+    'Move selected control': 'Переместить выбранную точку',
+    'Child weight {weight:.6g}; U [{u0:.6g}, {u1:.6g}], V [{v0:.6g}, {v1:.6g}].':
+        'Вес дочерней точки {weight:.6g}; U [{u0:.6g}, {u1:.6g}], V [{v0:.6g}, {v1:.6g}].',
+    'Local basis child {index}': 'Дочерняя точка базиса {index}',
+    'Original control {row}, {column}': 'Исходная точка {row}, {column}',
+    'The Form Plane changed. Reopen the local basis editor.': 'Плоскость формы изменилась. Откройте редактор локального базиса снова.',
+    'The independent local Form basis would leave a dependent feature unresolved.': 'Независимый локальный базис формы приведёт к потере зависимой операции.',
+    'Verified {authored} independent controls; {native} native derived poles.':
+        'Проверено: независимых контрольных точек — {authored}; производных полюсов — {native}.',
+    'Select the original interior basis for exact no-op insertion.': 'Выберите исходный внутренний базис для точной вставки без изменения формы.',
+    'Independent local Form basis saved.': 'Независимый локальный базис формы сохранён.',
+    'Choose an independent interior local Form basis with nondegenerate U and V support.':
+        'Выберите независимый внутренний локальный базис формы с невырожденной опорой U и V.',
+    'Enter exactly four finite local Form basis child displacements.': 'Введите четыре конечных смещения дочерних точек локального базиса формы.',
+    'The local Form basis does not retain an exact positive partition of unity.': 'Локальный базис формы не сохраняет точное положительное разбиение единицы.',
+    'The local Form basis children are not independently editable.': 'Дочерние точки локального базиса нельзя редактировать независимо.',
+    'The local Form basis insertion did not preserve the original surface.': 'Вставка локального базиса формы не сохранила исходную поверхность.',
+    'The local two-axis Form basis needs an original regular unrefined cage.': 'Для двухосного локального базиса формы необходим исходный обычный неуточнённый каркас.',
+    'Choose an original local Form basis child and finite XYZ displacement.': 'Выберите исходную дочернюю точку локального базиса и конечное смещение XYZ.',
+    'Choose a surviving original local Form control, not the replaced parent.': 'Выберите сохранённую исходную точку локального базиса, а не заменённую родительскую.',
+    'Keep the original independent two-axis Form basis controls; do not bake them into the derived tensor cage.':
+        'Сохраните исходные независимые точки двухосного базиса формы, не преобразовывайте их в производную тензорную сетку.',
+    'Choose an original local Form basis child instead of transforming the derived cage.':
+        'Выберите исходную дочернюю точку локального базиса вместо преобразования производного каркаса.',
+    'The standard Form Plane editor cannot safely edit these independently refined rows yet.':
+        'Стандартный редактор Form Plane пока не поддерживает безопасное редактирование этих независимо уточнённых рядов.',
     'Live spatial reference curves stay fixed in model coordinates.':
         'Связанные пространственные кривые останутся на прежнем месте в модели.',
     'The support crosses {count} Pipe entries in the Timeline; their paths stay fixed.':
@@ -5566,6 +6083,7 @@ _RU = {
     'Choose an origin plane: XY, XZ or YZ.': 'Выберите базовую плоскость XY, XZ или YZ.',
     'Choose a different origin frame or enable the required rotation or shift.': 'Выберите другую базовую плоскость или разрешите нужный поворот или сдвиг.',
     'No compatible sketch support is available.': 'Нет подходящей опоры эскиза.',
+    'The model changed while reviewing sketch supports.': 'Модель изменилась во время проверки опор эскиза.',
     'Use a planar face from before the sketch': 'Плоская грань тела до эскиза',
     'Use a face from the solid as it existed before this sketch. Later geometry is not eligible.': 'Выберите грань тела в состоянии до эскиза. Более поздняя геометрия недоступна.',
     'No compatible earlier datum plane or planar face is available.': 'Нет подходящей плоскости или плоской грани до эскиза.',
@@ -5574,9 +6092,21 @@ _RU = {
     'Choose an earlier planar face. Nothing moves until Redefine.': 'Выберите плоскую грань до эскиза. Геометрия изменится только после подтверждения.',
     'Sketch face support': 'Грань-опора эскиза',
     'Purple shows the source face. The new sketch plane stays linked to that face.': 'Фиолетовым показана исходная грань. Плоскость эскиза сохранит связь с ней.',
+    'Choose an earlier independent solid that is not an original section donor.':
+        'Выберите более раннее независимое тело, не участвующее в исходном пересечении.',
     'Choose a face on the solid evaluated before this sketch.': 'Выберите грань тела в состоянии до эскиза.',
     'The selected sketch support must be a nondegenerate planar face.': 'Опора эскиза должна быть невырожденной плоской гранью.',
     'Choose a different face plane or allow rotated or tilted supports.': 'Выберите другую грань или разрешите повёрнутые и наклонные опоры.',
+    'The old sketch support is unavailable. Only the restored sketch and rebuilt geometry are shown; no old position is reconstructed. Recovered: {features}.':
+        'Исходная опора эскиза недоступна. Показаны только восстановленный эскиз и перестроенная геометрия; прежнее положение не восстанавливается. Восстановлены: {features}.',
+    'Approximate closest curves are shown as linked references, not profile boundaries.':
+        'Приближённые кривые показаны как связанные ссылки, а не границы профиля.',
+    'Rebuilt {count} live links from their original sources; no saved fallback was used.':
+        'Повторно построены живые связи ({count}) по исходным объектам; сохранённый кэш не использован.',
+    'The original sketch support face is unavailable. Redefine Sketch Plane.':
+        'Исходная грань опоры эскиза недоступна. Переопределите плоскость эскиза.',
+    'The unavailable sketch support was replaced and its dependent geometry rebuilt.':
+        'Недоступная опора эскиза заменена, зависимая геометрия перестроена.',
     'Redefine Sketch Plane': 'Переопределить плоскость эскиза',
     'Redefine Sketch Plane…': 'Переопределить плоскость эскиза…',
     'Current support': 'Текущая опора',
@@ -5719,11 +6249,23 @@ _RU = {
     'Projection {coordinate}: bound {bound:.3f}. Native cage edges: {edges}.': 'Проекция {coordinate}: оценка {bound:.3f}. Рёбра расчётной сетки: {edges}.',
     '{publication}, table {table}, p. {page}.': '{publication}, таблица {table}, стр. {page}.',
     'NBS Circular 479 (1949)': 'Циркуляр NBS 479 (1949)',
+    'NBS Handbook H28 (1969), Part I': 'Справочник NBS H28 (1969), часть I',
+    'Uncoated 2A limits; additive finishes have other limits.': 'Пределы 2A без покрытия; для покрытий действуют другие пределы.',
+    'Minor diameter limits are printed to three decimal places in inches.': 'Пределы малого диаметра приведены с тремя знаками после запятой в дюймах.',
     'NBS Handbook H28 (1957), Part I': 'Справочник NBS H28 (1957), часть I',
     'This edition notes a pending revision of the 1B and 2B minor diameter limits.':
         'В этом издании отмечено, что пределы малого диаметра для 1B и 2B ожидали пересмотра.',
     'Historical 1949 limits for nominal-diameter engagement ({length:.3f} mm).':
         'Исторические значения 1949 года для длины свинчивания, равной номинальному диаметру ({length:.3f} мм).',
+    'Model historical class pitch target': 'Моделировать исторический класс допуска',
+    'Use the NBS 1949 class limits at nominal diameter engagement; ideal CAD profile, not current gage certification.': 'Пределы NBS 1949 для длины свинчивания, равной номинальному диаметру. Идеальный профиль САПР, не современная калибровая аттестация.',
+    'Historical modeled pitch target {target:.4f} mm (class {low:.4f}–{high:.4f} mm). Root target {root:.4f} mm. Ideal CAD geometry, not gage certification.': 'Исторический средний диаметр модели {target:.4f} мм (допуск {low:.4f}–{high:.4f} мм). Диаметр впадины {root:.4f} мм. Идеальная геометрия САПР, не аттестация калибром.',
+    'A modeled historical class requires a reviewed NBS size, class, and complete cylinder.': 'Для исторического класса модели выберите проверенные размер и класс NBS и полный цилиндр.',
+    'The modeled thread failed its native axial pitch and flank geometry review.': 'Геометрия модели не прошла проверку среднего диаметра и боковых сторон в осевом сечении.',
+    'The selected cylinder is outside the historical class crest limits.': 'Диаметр выбранного цилиндра выходит за исторические пределы класса.',
+    'The class target does not fit a non-overlapping axial thread profile.': 'Целевой диаметр класса не позволяет построить осевой профиль без наложения витков.',
+    'A verified historical modeled class requires between 4 and 40 complete turns.': 'Проверенная историческая резьба должна содержать от 4 до 40 полных витков.',
+    'Invalid historical modeled class archive version.': 'Недопустимая версия архива исторического класса модели.',
     'Reference shaft {major_low:.3f}–{major_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.': 'Справочный диаметр вала {major_low:.3f}–{major_high:.3f} мм, средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная.',
     'Reference bore {minor_low:.3f}–{minor_high:.3f} mm · pitch diameter {low:.3f}–{high:.3f} mm. Cosmetic only.': 'Справочный диаметр отверстия {minor_low:.3f}–{minor_high:.3f} мм, средний диаметр {low:.3f}–{high:.3f} мм. Резьба условная.',
     'This class does not match the selected face and designation.': 'Этот класс не подходит выбранной грани и обозначению резьбы.',
@@ -5842,6 +6384,18 @@ _RU = {
         'Сплайн контура выходит за допустимые пределы степени, числа опорных точек или весов.',
     'The native trimmed planar face has more than one nearest point.':
         'У обрезанной плоской грани несколько равноудалённых ближайших точек.',
+    'Could not certify one continuous nearest path along the original planar spline boundary.':
+        'Не удалось однозначно проверить ближайшую кривую вдоль исходной сплайновой границы.',
+    'Only a native spline closest path can store its planar boundary witness.':
+        'Только ближайшая сплайновая кривая может хранить ссылку на исходную плоскую границу.',
+    'Relink must retain the original planar spline boundary.':
+        'При восстановлении связи необходимо сохранить исходную плоскую сплайновую границу.',
+    'Keep the earlier sketch segment and its original independent planar spline boundary.':
+        'Сохраните исходный отрезок эскиза и его независимую плоскую сплайновую границу.',
+    'Closest Point needs a planar region bounded by lines, conic arcs or supported native splines.':
+        'Для ближайшей точки нужна плоская область с прямыми, коническими дугами или поддерживаемыми сплайнами.',
+    'Could not isolate every nearest station of the native planar spline boundary.':
+        'Не удалось однозначно определить все ближайшие точки на сплайновой границе плоскости.',
     'Closest Point needs a planar region bounded by lines, circular arcs or elliptical arcs.':
         'Для ближайшей точки нужны плоские границы из отрезков, дуг окружностей или эллипсов.',
     'Could not verify the nearest point on the exact trimmed planar face.':
@@ -6070,6 +6624,20 @@ _RU = {
     'Exact elliptical section of a cone': 'Точное эллиптическое сечение конуса',
     'Cone section ellipse': 'Эллипс сечения конуса',
     'Cone section, elliptical arc {index}': 'Сечение конуса, эллиптическая дуга {index}',
+    'Exact circular section of a revolution': 'Точное круговое сечение поверхности вращения',
+    'Keep native circles or arcs at a unique axis-normal section, clipped to both original faces.':
+        'Сохраняет точные окружности или дуги в единственном сечении поперёк оси между границами исходных граней.',
+    'Exact revolution section circle': 'Точная окружность сечения поверхности вращения',
+    'Exact revolution section arc {index}': 'Точная дуга сечения поверхности вращения {index}',
+    'Exact circular arc {index}: original trim edges': 'Точная круговая дуга {index}: исходные кромки',
+    'Restore the original revolution, axis-normal plane and directed physical trim boundaries.':
+        'Восстановите исходную поверхность вращения, плоскость поперёк оси и направленные физические кромки.',
+    'The section plane must be perpendicular to the actual revolution axis.':
+        'Плоскость сечения должна быть перпендикулярна фактической оси вращения.',
+    'The full trimmed meridian is not certified strictly monotone in height.':
+        'Не удалось подтвердить строго монотонную высоту всего ограниченного меридиана.',
+    'The axis-normal plane does not cut strictly inside the finite meridian.':
+        'Плоскость поперёк оси не пересекает внутреннюю часть ограниченного меридиана.',
     'Exact inclined section of a cylinder': 'Точное наклонное сечение цилиндра',
     'Keep one native ellipse or elliptical arc within the two face trims.': 'Сохраняет один точный эллипс или его дугу между границами граней.',
     'Cylinder section ellipse': 'Эллипс сечения цилиндра',
@@ -6365,6 +6933,11 @@ _RU = {
         'Для проверки требуется корректное тело с числом граней не больше 96.',
     'The moving Boolean needs a finite nonzero extrusion distance.':
         'Для проверки нужна конечная ненулевая длина выдавливания.',
+    'Review isolated downstream solid operations': 'Проверить зависимые операции с телом',
+    'Verify the original physical geometry references and rebuild the isolated solid history on an earlier datum.': 'Проверить исходные геометрические ссылки и перестроить независимую цепочку операций на более ранней плоскости.',
+    'Verified solid history: {features}. Rebound physical references: {count}. Blue shows the final body.': 'Проверена история тела: {features}. Восстановлено геометрических ссылок: {count}. Синим показано итоговое тело.',
+    'The dependent solid history cannot be rebuilt with its original physical references.': 'Не удалось перестроить зависимую историю тела с исходными геометрическими ссылками.',
+    'Review the isolated native dependency chain separately from placement or projection changes.': 'Проверьте независимую цепочку операций отдельно от перемещений и перепроецирования.',
     'Review downstream Move, Scale and Mirror': 'Проверить последующие перемещение, масштабирование и отражение',
     'Keep the world-space placement settings and review the resulting bodies before applying.':
         'Сохраняет настройки в мировых координатах и показывает итоговое положение тел до применения.',
@@ -9399,6 +9972,22 @@ _RU = {
         'Выбранные грани стали отдельными точными поверхностями. Оболочка сохранена.',
     'Inspect Open Shell': 'Проверить открытую оболочку',
     'Inspect Open Shell…': 'Проверить открытую оболочку…',
+    'The saved linked shell is independent of its Form source. The open perimeter is expected.':
+        'Сохранённая оболочка независима от исходной формы. Открытый периметр предусмотрен.',
+    'Choose an active linked ordinary Form shell to inspect.':
+        'Выберите активную связанную обычную оболочку формы для проверки.',
+    'The original finished Form chain is unavailable.': 'Исходная завершённая цепочка формы недоступна.',
+    'The linked ordinary shell has no matching saved native result.':
+        'У связанной обычной оболочки нет соответствующего сохранённого результата.',
+    'The linked ordinary shell shares native topology with its Form source.':
+        'Связанная обычная оболочка использует ту же топологию, что и исходная форма.',
+    'The linked ordinary shell no longer matches its saved charts or perimeter.':
+        'Связанная обычная оболочка больше не соответствует сохранённым граням или периметру.',
+    'The saved linked ordinary shell could not be verified.':
+        'Не удалось проверить сохранённую связанную оболочку.',
+    'Shell sides to check: {sides}.': 'Стороны оболочки для проверки: {sides}.',
+    '{faces} faces, {seams} shared seams, {edges} open boundary edges.':
+        'Граней: {faces}. Общих швов: {seams}. Открытых рёбер: {edges}.',
     '{faces} faces, one shared seam, {edges} open boundary edges.':
         'Граней: {faces}. Один общий шов. Открытых граничных рёбер: {edges}.',
     'Show the shell to highlight its open edges.': 'Включите видимость оболочки, чтобы подсветить открытые рёбра.',
@@ -10305,6 +10894,14 @@ _RU = {
     'End side boundary': 'Конечная боковая граница',
     'Lower boundary': 'Нижняя граница',
     'Upper boundary': 'Верхняя граница',
+    'Circular opening {opening} · Spline start': 'Отверстие №{opening} · Начало сплайна',
+    'Circular opening {opening} · Spline end': 'Отверстие №{opening} · Конец сплайна',
+    'Both spline ends over one circular opening: {pieces} native edges. Click Apply Projection.':
+        'Оба конца сплайна над одним круглым отверстием: {pieces} точных рёбер. Нажмите «Применить проекцию».',
+    'Both spline ends over one circular opening: {pieces} native edges. Click the face to select it.':
+        'Оба конца сплайна над одним круглым отверстием: {pieces} точных рёбер. Нажмите на грань для выбора.',
+    'Relink must keep the shared circular opening and both directed endpoint arcs.':
+        'Перепривязка должна сохранить общее круглое отверстие и направление обеих концевых дуг.',
     'Spline ends over two separate circular openings: {pieces} native edges. Click Apply Projection.':
         'Концы сплайна над разными круглыми отверстиями: точных рёбер {pieces}. Нажмите «Применить проекцию».',
     'Spline ends over two separate circular openings: {pieces} native edges. Click the face to select it.':
@@ -11423,6 +12020,138 @@ _RU = {
     'The shared Timeline order changed.': 'Изменён общий порядок операций.',
     'No changes found in the compared project history.': 'В сравниваемой истории проекта изменений нет.',
     'Different edits on both sides: {count}.': 'Разных изменений с двух сторон: {count}.',
+    'Keep Copy from Revision Service…': 'Создать автономную копию из сервиса версий…',
+    'Bind Revision Service…': 'Подключить сервис версий…',
+    'Upload as New File': 'Загрузить как новый файл',
+    'Create a separate file in the selected HTTPS project. No existing version will be changed.':
+        'Создаётся отдельный файл в выбранном проекте HTTPS. Существующие версии не изменятся.',
+    'New-file credential': 'Ключ для загрузки новых файлов',
+    'Local project path': 'Путь к локальному проекту',
+    'Choose Saved File…': 'Выбрать сохранённый файл…',
+    'Review File and Destination': 'Проверить файл и место загрузки',
+    'Retry Same New File': 'Повторить загрузку того же файла',
+    'Check the HTTPS origin, project ID and new-file credential.':
+        'Проверьте адрес HTTPS, идентификатор проекта и ключ для новых файлов.',
+    'Could not review the selected saved project file.': 'Не удалось проверить выбранный сохранённый проект.',
+    'File: {name}\nLocal path: {path}\nProject ID: {project}\nService ID: {provider}\nHTTPS origin: {origin}\nSize: {size} bytes\nFile digest: {digest}':
+        'Файл: {name}\nЛокальный путь: {path}\nID проекта: {project}\nID сервиса: {provider}\nАдрес HTTPS: {origin}\nРазмер: {size} байт\nКонтрольная сумма: {digest}',
+    'The file has not been sent.': 'Файл ещё не отправлен.',
+    'The upload destination changed. Review the file again.': 'Место загрузки изменилось. Проверьте файл ещё раз.',
+    'The file or destination changed. Review it again.': 'Файл или место загрузки изменились. Проверьте их ещё раз.',
+    'Creating the new file in the reviewed project…': 'Создаётся новый файл в проверенном проекте…',
+    'No creation receipt. Retry only the same file and destination, or close without assuming success.':
+        'Подтверждение не получено. Повторите отправку того же файла в тот же проект или закройте окно. Результат пока неизвестен.',
+    'This name is already in use. No version was changed.': 'Это имя уже занято. Ни одна версия не изменена.',
+    'The project grant or the service certificate was rejected.': 'Ключ проекта или сертификат сервиса отклонён.',
+    'Created file: {name}\nProject ID: {project}\nItem ID: {item}\nFirst version: {version}':
+        'Создан файл: {name}\nID проекта: {project}\nID файла: {item}\nПервая версия: {version}',
+    'The service confirmed the new file.': 'Сервис подтвердил создание нового файла.',
+    'Revision Service Checkout': 'Автономная копия из сервиса версий',
+    'Use a trusted service. The credential stays in this session.':
+        'Используйте доверенный сервис. Ключ доступа хранится только до закрытия приложения.',
+    'Local Test Service (127.0.0.1)': 'Локальный тестовый сервис (127.0.0.1)',
+    'Trusted HTTPS Service': 'Доверенный HTTPS-сервис',
+    'Connection type': 'Тип подключения',
+    'HTTPS origin': 'Адрес HTTPS-сервиса',
+    'Verified service: {endpoint}\nVersion: {version}\nFile digest: {digest}':
+        'Проверенный сервис: {endpoint}\nВерсия: {version}\nКонтрольная сумма файла: {digest}',
+    'Keep Copy from Local Test Service…': 'Создать копию из локального тестового сервиса…',
+    'Bind Local Test Service…': 'Подключить локальный тестовый сервис…',
+    'Local Revision Test Service': 'Локальный тестовый сервис версий',
+    'Test service on 127.0.0.1 only. The credential stays in this session.':
+        'Только тестовый сервис на 127.0.0.1. Ключ доступа хранится до закрытия приложения.',
+    'Local service port': 'Локальный порт сервиса',
+    'Service ID': 'Идентификатор сервиса',
+    'Cloud project ID': 'Идентификатор облачного проекта',
+    'Cloud document ID': 'Идентификатор облачного документа',
+    'Session credential': 'Ключ доступа на сеанс',
+    'Offline copy filename': 'Имя файла автономной копии',
+    'Read Selected Service Revision': 'Прочитать выбранную версию',
+    'Bind for This Session': 'Подключить на этот сеанс',
+    'Keep Reviewed Offline Copy': 'Сохранить проверенную автономную копию',
+    'Enter a valid service identity, credential and local filename.':
+        'Проверьте реквизиты сервиса, ключ доступа и имя локального файла.',
+    'Reading the selected service revision…': 'Читаем выбранную версию из сервиса…',
+    'Could not verify the selected revision service.': 'Не удалось проверить выбранный сервис версий.',
+    'Verified version: {version}\nFile digest: {digest}':
+        'Проверенная версия: {version}\nКонтрольная сумма файла: {digest}',
+    'Send Queued Revision': 'Отправить версию из очереди',
+    'Send This Revision and Retry': 'Отправить эту версию с повторными попытками',
+    'Stop Automatic Attempts': 'Остановить повторы',
+    'The service certificate could not be verified. No automatic retry will be made.':
+        'Не удалось проверить сертификат сервиса. Автоматического повтора не будет.',
+    'Try only the queued revision while this window is open. Later edits are not sent.':
+        'Пока окно открыто, отправляется только версия из очереди. Более поздние правки не отправляются.',
+    'The queued revision or configured service changed. Review it again.':
+        'Версия в очереди или настроенный сервис изменились. Проверьте их ещё раз.',
+    'Automatic attempts are active for this revision only, while this window is open.':
+        'Повторные попытки действуют только для этой версии и только пока открыто окно.',
+    'Waiting to retry the same queued revision. Later edits have not been sent.':
+        'Ожидается повторная отправка той же версии из очереди. Поздние правки не отправлялись.',
+    'Automatic attempts stopped. Check the connection and the queued revision.':
+        'Повторные попытки остановлены. Проверьте связь и версию в очереди.',
+    'The time for automatic attempts ended. Check the queued revision.':
+        'Время повторных попыток истекло. Проверьте версию в очереди.',
+    'Automatic attempts stopped because the project or configured service changed.':
+        'Повторные попытки остановлены: проект или настроенный сервис изменились.',
+    'Automatic attempts stopped. A request already sent may still be acknowledged.':
+        'Повторные попытки остановлены. Для уже отправленного запроса ещё может прийти подтверждение.',
+
+    'Retry Same Queued Revision': 'Повторить отправку той же версии',
+    'Record Acknowledged Revision': 'Записать подтверждённую версию',
+    'The service did not authorize this cloud document.': 'Сервис не разрешил доступ к этому облачному документу.',
+    'The service result could not be verified. Your local revision is preserved.':
+        'Не удалось проверить результат отправки. Локальная версия сохранена.',
+    'The exact queued version was acknowledged.': 'Отправка выбранной версии подтверждена.',
+    'There are newer local edits that have not been sent.': 'Есть более новые локальные правки, которые не отправлены.',
+    'Could not verify the current local save.': 'Не удалось сверить текущий локальный файл.',
+    'No configured service for this exact cloud document.': 'Для этого облачного документа сервис не настроен.',
+    'Checking the selected queued revision with the service…': 'Проверяем выбранную версию в сервисе…',
+    'Ellipse arc {index}: original trim edges': 'Эллиптическая дуга {index}: исходные кромки',
+    'Curve {index}: original trims and periodic seam': 'Кривая {index}: исходные кромки и периодический шов',
+    'Periodic seam joins: {faces}': 'Соединения на периодическом шве: {faces}',
+    'Purple marks the original periodic seam and its join.': 'Фиолетовым выделены исходный периодический шов и точка соединения.',
+    'Curve {index}: original trim edges': 'Кривая {index}: исходные кромки',
+    'Original circular opening {index}': 'Исходное круглое отверстие {index}',
+    'Original elliptical opening {index}': 'Исходное эллиптическое отверстие {index}',
+    'The same opening number identifies the same saved physical edge on neighboring curves.':
+        'Одинаковый номер отверстия обозначает одну и ту же сохранённую кромку у соседних кривых.',
+    'Start: {start}; end: {end}': 'Начало: {start}; конец: {end}',
+    'first face': 'первая грань',
+    'second face': 'вторая грань',
+    'The tracked inclined ellipse needs two to six directed elliptical arcs.': 'Для связанного наклонного сечения нужны от двух до шести направленных эллиптических дуг.',
+    'The tracked trim section needs three to sixteen directed straight branches.': 'Для связанного пересечения нужны от трёх до шестнадцати направленных прямых ветвей.',
+    'Restore the original physical boundaries and periodic section seam joins.':
+        'Восстановите исходные физические границы и соединения на периодических швах пересечения.',
+    'Restore the original physical boundaries and directed native crossing branches.':
+        'Восстановите исходные физические границы и направленные ветви пересечения.',
+    'Restore the original physical trim edges to rebuild this tracked intersection.':
+        'Восстановите исходные кромки граней, чтобы перестроить связанное пересечение.',
+    'Offline Cloud Revision…': 'Автономная облачная версия…',
+    'Offline Cloud Revision': 'Автономная облачная версия',
+    'Review Saved Local Edits': 'Проверить сохранённые правки',
+    'Queue Reviewed Revision Locally': 'Поставить версию в локальную очередь',
+    'There is no upload prepared for this checkout.': 'Отправка этой копии ещё не подготовлена.',
+    'A reviewed revision is queued locally. Nothing has been sent.':
+        'Проверенная версия в локальной очереди. Ничего не отправлено.',
+    'The previous attempt had no verified response. Keep the queued revision.':
+        'Подтверждение предыдущей попытки не получено. Версия сохранена в очереди.',
+    'The cloud version changed. The queued local revision is preserved.':
+        'Версия в облаке изменилась. Локальная версия сохранена в очереди.',
+    'The upload was acknowledged. The checkout baseline still needs updating.':
+        'Отправка подтверждена. Исходную версию для сверки ещё нужно обновить.',
+    'The last acknowledged version is recorded. You can review new saved edits.':
+        'Подтверждённая версия сохранена. Можно проверить новые правки.',
+    'Another checkout of this cloud document owns the pending upload.':
+        'Отправку этого документа подготовили из другой автономной копии.',
+    'Project: {project}\nDocument: {item}\nCheckout version: {version}':
+        'Проект: {project}\nДокумент: {item}\nИсходная версия: {version}',
+    'Queued revision: {digest}': 'Контрольная сумма в очереди: {digest}',
+    'Conflicting version: {version}': 'Конфликтующая версия: {version}',
+    'Saved edits: added {added}, changed {changed}, removed {removed}.':
+        'Сохранённые правки: добавлено {added}, изменено {changed}, удалено {removed}.',
+    'The selected offline project changed.': 'Выбранный автономный проект изменился.',
+    'This local file has no registered cloud checkout.': 'Этот локальный файл не связан с облачной копией.',
     'Publish Offline Revision…': 'Сохранить локальную правку в общую папку…',
     'Open and save this offline project before publishing a revision.': 'Откройте и сохраните этот локальный проект перед публикацией версии.',
     'Choose the related shared project': 'Выберите связанный проект в общей папке',

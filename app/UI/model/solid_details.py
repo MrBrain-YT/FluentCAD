@@ -156,7 +156,14 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
 
 def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, modeled=True, *,
                 designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric',
-                station_start=None, station_end=None):
+                station_start=None, station_end=None, legacy_unified_modeled_profile=None):
+    if legacy_unified_modeled_profile is not None:
+        from UI.model.modeled_unified_class import NBS_PITCH_MIDPOINT,cut_modeled_class
+        if (legacy_unified_modeled_profile!=NBS_PITCH_MIDPOINT or modeled is not True
+                or standard!='unified_inch' or end_plane is not None):
+            raise ValueError('A modeled historical class requires a reviewed NBS size, class, and complete cylinder.')
+        return cut_modeled_class(shape,face,offset,length,left,designation=designation,tolerance=tolerance,
+                                 reverse=reverse,station_start=station_start,station_end=station_end)
     axis, start, radius, original_radius, internal, pitch, depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
         standard=standard, station_start=station_start, station_end=station_end, cosmetic=not modeled)
@@ -324,7 +331,10 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
         from UI.model.transforms import apply_to_body
         from UI.model.unified_internal_classes import uses_unified_bore_thread_class
 
-        if uses_unified_bore_thread_class(args) and args.get('modeled') is not False:
+        from UI.model.modeled_unified_class import MODELED_UNIFIED_CLASS,validate_modeled_class_recipe
+
+        reviewed_class=validate_modeled_class_recipe(args)
+        if uses_unified_bore_thread_class(args) and args.get('modeled') is not False and not reviewed_class:
             raise ValueError('Unified internal classes require a complete cylindrical bore and cosmetic Thread.')
         designation = args.get('designation')
         values = (number(args['pitch']) if designation is None else None,
@@ -334,6 +344,8 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
         options = dict(designation=designation, tolerance=args.get('tolerance'),
                        reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric'),
                        **resolve_thread_stations(args, results))
+        if reviewed_class:
+            options[MODELED_UNIFIED_CLASS]=args[MODELED_UNIFIED_CLASS]
         if thread_face_set_used(args):
             return apply_thread_face_set(shape, selection, *values, **options)
         if len(faces) != 1:

@@ -254,6 +254,16 @@ def _bound_component_origins(params):
 
 
 def lost_projections(graph, sketch_id):
+    from UI.model.tracked_generic_trim_sections import TRACKED_GENERIC_TRIM
+    from UI.model.tracked_physical_open_sections import TRACKED_PHYSICAL_OPEN_SECTION
+    from UI.model.tracked_physical_seam_sections import TRACKED_PHYSICAL_SEAM_SECTION
+    from UI.model.tracked_closed_revolution_section import TRACKED_CLOSED_REVOLUTION_SECTION
+    from UI.model.tracked_convex_interior_section import INTERIOR_REFERENCE_MODES
+    from UI.model.exact_revolution_plane_section import EXACT_REVOLUTION_PLANE_SECTION
+    from UI.model.sketch_generic_trimmed_closest import GENERIC_APPROXIMATE_CURVE_CLOSEST,GENERIC_NUMERICAL_POINT_MODES
+    from UI.model.cylinder_arc_clamp_link import CYLINDER_ARC_CLAMP_MODE
+    from UI.model.cylinder_axial_projection_link import CYLINDER_AXIAL_RIM_WITNESS
+
     if graph is None or sketch_id not in graph.results:
         return ()
     features = {step.id: step for step in graph.features}
@@ -300,8 +310,11 @@ def lost_projections(graph, sketch_id):
                 and (is_reviewed_point_ray(link) or link.get('direction_mode') in PLANAR_GEOMETRY_VECTOR_MODES)
                 and (_lost_ray_support(graph,link) or _live_ray_source(graph,link) is None)):
             missing_direction = None
-        rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink and missing_direction is None,
+        rows.append(LostProjection(identifier, link['kind'], name, issues[identifier], relink and missing_direction is None
+                                   and link.get('direction_mode') not in (TRACKED_GENERIC_TRIM, TRACKED_PHYSICAL_OPEN_SECTION, TRACKED_PHYSICAL_SEAM_SECTION, TRACKED_CLOSED_REVOLUTION_SECTION, *INTERIOR_REFERENCE_MODES, EXACT_REVOLUTION_PLANE_SECTION, GENERIC_APPROXIMATE_CURVE_CLOSEST, *GENERIC_NUMERICAL_POINT_MODES, CYLINDER_ARC_CLAMP_MODE)
+                                   and CYLINDER_AXIAL_RIM_WITNESS not in link,
                                    identifier not in bound_origins and
+                                   link.get('direction_mode') not in (*INTERIOR_REFERENCE_MODES,GENERIC_APPROXIMATE_CURVE_CLOSEST,*GENERIC_NUMERICAL_POINT_MODES) and
                                    _can_freeze(fallback, linked_edges, surface_projection=surface_projection,
                                                exact_surface_point=_allows_exact_surface_point(link)),
                                    surface_projection, link.get('direction_mode', ''), missing_direction))
@@ -392,6 +405,19 @@ def _review_replacement(row, original, replacement, geometry, sketch):
                sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in geometry.edges)):
         raise ValueError('Choose a replacement with the same curve type and projection topology.')
     if row.surface_projection:
+        from UI.model.tracked_generic_trim_sections import GENERIC_TRIM_ENDPOINTS
+
+        from UI.model.tracked_physical_seam_sections import PHYSICAL_SEAM_JOINS
+        from UI.model.tracked_closed_revolution_section import CLOSED_REVOLUTION_ANCHOR
+
+        if (replacement.get(GENERIC_TRIM_ENDPOINTS) != original.get(GENERIC_TRIM_ENDPOINTS)
+                or replacement.get(PHYSICAL_SEAM_JOINS) != original.get(PHYSICAL_SEAM_JOINS)
+                or replacement.get(CLOSED_REVOLUTION_ANCHOR) != original.get(CLOSED_REVOLUTION_ANCHOR)):
+            raise ValueError('Relink must retain the original directed physical trim boundaries.')
+        from UI.model.sketch_planar_spline_boundary_path import PLANAR_SPLINE_BOUNDARY_WITNESS
+
+        if replacement.get(PLANAR_SPLINE_BOUNDARY_WITNESS) != original.get(PLANAR_SPLINE_BOUNDARY_WITNESS):
+            raise ValueError('Relink must retain the original planar spline boundary.')
         if replacement.get('direction_reference') != original.get('direction_reference'):
             raise ValueError('Relink must keep the original construction direction.')
         fields = ('direction_mode', 'section_topology') if original.get('direction_reference') else (
@@ -720,6 +746,17 @@ def detach_sketch_links(graph, sketch_id, identifiers):
 
 def _freeze_projection_records(graph, sketch_id, params, records):
     before = graph.results[sketch_id]
+    from UI.model.sketch_generic_trimmed_closest import (
+        GENERIC_APPROXIMATE_CURVE_CLOSEST,GENERIC_APPROXIMATE_REFERENCE_ONLY,
+        GENERIC_NUMERICAL_POINT_MODES,GENERIC_NUMERICAL_POINT_REFERENCE_ONLY,
+    )
+    from UI.model.tracked_convex_interior_section import INTERIOR_REFERENCE_MODES,CONVEX_INTERIOR_REFERENCE_ONLY
+    if any(link.get('direction_mode') in INTERIOR_REFERENCE_MODES for link in records):
+        raise ValueError(CONVEX_INTERIOR_REFERENCE_ONLY)
+    if any(link.get('direction_mode')==GENERIC_APPROXIMATE_CURVE_CLOSEST for link in records):
+        raise ValueError(GENERIC_APPROXIMATE_REFERENCE_ONLY)
+    if any(link.get('direction_mode') in GENERIC_NUMERICAL_POINT_MODES for link in records):
+        raise ValueError(GENERIC_NUMERICAL_POINT_REFERENCE_ONLY)
     matched = {link['id'] for link in records}
     if matched & _bound_component_origins(params):
         raise ValueError('Remove the line endpoint constraint before breaking its component origin link.')

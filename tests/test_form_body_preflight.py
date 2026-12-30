@@ -59,7 +59,10 @@ class FormBodyPreflightTest(TestCase):
         self.assertEqual(set(report.issue.boundaries),
                          {FormQuiltBoundary(first.id,'u+'),FormQuiltBoundary(bridge.id,'u-')})
         operands={key:face for key,_,face in report.operands}
-        self.assertLessEqual(BRep_Tool.Tolerance_s(_chart_boundary_edges(operands[first.id])['u+'].wrapped),2.e-7)
+        self.assertTrue(report.saved_geometry)
+        self.assertTrue(_chart_boundary_edges(operands[first.id])['u+'].is_same(side))
+        self.assertLessEqual(BRep_Tool.Tolerance_s(
+            _chart_boundary_edges(graph.results[first.id].face)['u+'].wrapped), 2.e-7)
         self.assertGreater(BRep_Tool.Tolerance_s(side.wrapped),2.e-7)
         self.assertTrue(inspect_form_bridge_body(graph,bridge.id).passed)
 
@@ -120,3 +123,34 @@ class FormBodyPreflightTest(TestCase):
         self.assertEqual([key for key,_,_ in report.operands],[first.id,last.id])
         self.assertEqual(graph.to_data(),before)
         self.assertNotIn(request.id,graph.results)
+
+    def test_face_measurements_use_actual_certified_quilt_owners_and_reject_false_record(self):
+        graph, first, last, bridge, quilt = finished()
+        saved = graph.results[quilt.id]
+        before = graph.to_data()
+        originals = tuple(_brep(graph.results[key].face) for key in saved.source_ids)
+        edge_tolerances = tuple(BRep_Tool.Tolerance_s(edge.wrapped) for edge in saved.shell.edges())
+        BRep_Builder().UpdateFace(saved.source_faces[0].wrapped, 1.e-4)
+        BRep_Builder().UpdateFace(saved.source_faces[2].wrapped, 2.e-4)
+        self.assertEqual(tuple(BRep_Tool.Tolerance_s(edge.wrapped) for edge in saved.shell.edges()), edge_tolerances)
+        self.assertTrue(saved.shell.is_valid)
+        measured = inspect_form_bridge_body(graph, quilt.id)
+        self.assertFalse(measured.passed)
+        self.assertTrue(measured.saved_geometry)
+        self.assertEqual(measured.issue.code, 'shell-face-tolerance')
+        self.assertFalse(measured.issue.boundaries)
+        self.assertEqual({row.features: row.measured_mm for row in measured.findings},
+                         {(first.id,): 1.e-4, (last.id,): 2.e-4})
+        for row in measured.findings:
+            self.assertEqual(row.kind, 'face')
+            self.assertIsNone(row.point)
+        for (_, _, face), native in zip(measured.operands, saved.source_faces, strict=True):
+            self.assertTrue(face.is_same(native))
+        self.assertTrue(inspect_form_bridge_body(graph, bridge.id).passed)
+        self.assertEqual(tuple(_brep(graph.results[key].face) for key in saved.source_ids), originals)
+        self.assertEqual(graph.to_data(), before)
+        graph.results[quilt.id] = replace(saved, source_faces=saved.source_faces[::-1])
+        refused = inspect_form_bridge_body(graph, quilt.id)
+        self.assertEqual(refused.issue.code, 'quilt-record')
+        self.assertFalse(refused.findings)
+        self.assertFalse(refused.saved_geometry)

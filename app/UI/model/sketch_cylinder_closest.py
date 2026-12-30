@@ -1,4 +1,5 @@
 """Exact rational closest-point image of an oblique straight sketch segment."""
+from dataclasses import dataclass
 import math
 
 import build123d as cad
@@ -148,3 +149,62 @@ def closest_projection_of_oblique_segment(edge, face):
             or any((result.position_at(float(i)) - expected(float(i))).length > tolerance for i in (0, 1))):
         raise ValueError('Could not construct an exact oriented closest-point curve.')
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class CylinderAxialProjectionPiece:
+    interval: tuple[float, float]
+    role: str
+    edge: cad.Edge
+
+
+def closest_projection_across_cylinder_rims(edge, face):
+    """Split an oblique segment at exact source stations of finite axial rims.
+
+    Each branch uses the native single-interval closest construction: circular
+    on a clamp plateau, rational in the axial interior. A regular cylindrical
+    sector is allowed only if its angular limits do not participate. Do not
+    turn a non-unique or collapsed interval into a silently shortened path.
+    """
+    if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE or not edge.is_valid:
+        raise ValueError('Axial-rim Closest Point needs a valid straight segment.')
+    cylinder, _, _, _, _ = cylindrical_rectangle(face)
+    support = BRepAdaptor_Surface(face.wrapped, True)
+    low, high = support.FirstVParameter(), support.LastVParameter()
+    axis = cad.Vector(cylinder.Axis().Direction().Coord())
+    center = cad.Vector(cylinder.Location().Coord())
+    first, last = (edge.position_at(t) for t in (0., 1.))
+    span = last - first
+    z0 = (first - center).dot(axis)
+    travel = span.dot(axis)
+    tolerance = max(1.e-7, 1.e-9 * cylinder.Radius())
+    reach = max((first - center).length, (last - center).length, abs(low), abs(high), cylinder.Radius())
+    if not math.isfinite(reach) or reach > _MAX_MM:
+        raise ValueError('The geometry exceeds the bounded cylinder range.')
+    if abs(travel) <= tolerance:
+        raise ValueError('The straight segment does not cross a finite cylinder rim.')
+    from UI.model.sketch_piecewise_cylinder_closest import closest_piecewise_cylinder
+
+    crossings = tuple((rim - z0) / travel for rim in (low, high))
+    interior = tuple(station for station in crossings if 0. < station < 1.)
+    if not interior:
+        raise ValueError('The straight segment does not cross a finite cylinder rim.')
+    stations = (0., *sorted(interior), 1.)
+    if any((b - a) * abs(travel) <= tolerance for a, b in zip(stations[:-1], stations[1:], strict=True)):
+        raise ValueError('The axial crossing is too close to a segment endpoint or another rim.')
+    path = closest_piecewise_cylinder(edge, face)
+    roles = {'inside-bottom': 'lower-rim', 'inside-middle': 'side', 'inside-top': 'upper-rim'}
+    if any(piece.role not in roles for piece in path.pieces):
+        raise ValueError('The oblique closest-point curve leaves the angular sector.')
+    if len(path.pieces) != len(stations) - 1:
+        raise ValueError('The segment projects to a point on one of the cylindrical rims.')
+    output = []
+    for piece, interval in zip(path.pieces, zip(stations[:-1], stations[1:], strict=True), strict=True):
+        role = roles[piece.role]
+        native = piece.edge
+        expected = cad.GeomType.BEZIER if role == 'side' else cad.GeomType.CIRCLE
+        if (native.geom_type != expected or any(abs(given - wanted) > 4.e-13
+                                               for given, wanted in zip(piece.domain, interval, strict=True))):
+            raise ValueError('The straight segment does not produce a nondegenerate rim-and-side path.')
+        output.append(CylinderAxialProjectionPiece(interval, role, native))
+    return tuple(output)

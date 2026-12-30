@@ -169,7 +169,8 @@ class SharedRepairDialogTest(unittest.TestCase):
             self.assertFalse(any(name.startswith('shared-form-box-') for name in plotter.actors))
             if not accept:self.assertIsNone(manager.parametric_graph)
             dispose_viewport_test_widget(run_tool.call_args.args[1])
-        step=manager.parametric_graph.features[-1]
+        from test_shared_form_atomic_finish import assert_finished_form
+        step = assert_finished_form(self, manager.parametric_graph)
         bounds=shared_box_review(step.parameters).component_bounds
         self.assertLess(max(bounds),.85)
         self.assertGreater(max(bounds),.8)

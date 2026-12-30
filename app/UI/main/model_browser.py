@@ -607,7 +607,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
                 if surface.operation == FORM_BRIDGE_CHAIN_KIND:
                     entries[:0] = [('Select Shell Region…', 'select_region'),
-                                   ('Copy Original Form Charts…', 'copy_form_charts')]
+                                   ('Copy Original Form Charts…', 'copy_form_charts'),
+                                   ('Copy Form Chain Shell…', 'copy_form_shell')]
                 from UI.model.hinged_surface_extension import hinged_surface_choices
                 try:
                     hinged_surface_choices(surface)
@@ -939,7 +940,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             feature = next((feat for feat in graph.features if feat.id == key[1]), None) if graph else None
             command('Edit Sketch', 'edit_sketch', 'sketch', feature is not None and feature.id in graph.results
                     and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
-            if feature is not None and feature.kind == 'planar_sketch' and feature.id in graph.results:
+            from UI.model.lost_sketch_support import has_lost_sketch_support
+            if feature is not None and feature.kind == 'planar_sketch' and (feature.id in graph.results or has_lost_sketch_support(graph,feature.id)):
                 command(self._translate('Redefine Sketch Plane…'), 'redefine_sketch_plane')
             if feature is not None and feature.kind == DERIVE_SKETCH_KIND and feature.id in graph.results:
                 for label, op, icon in (('Update Derived Sketch from File…', 'update', 'derive_sketch'),

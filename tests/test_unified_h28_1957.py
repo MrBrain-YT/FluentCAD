@@ -53,7 +53,7 @@ class H28ReviewedClassTest(TestCase):
             old = getter('1/2-20 UNF', classes[1])
             self.assertTrue(old.reference.nominal_engagement)
             self.assertIn('Circular 479', old.reference.publication)
-            for invalid in ('1/2-12 UNC', '#4-40 UNC', '#12-28 UNF'):
+            for invalid in ('1/2-12 UNC', '#4-48 UNC', '#12-24 UNF'):
                 self.assertEqual(unified_thread_class_options(invalid, internal=inner), ())
 
     def test_oversize_for_3b_and_hot_rolled_alternate_are_not_admitted(self):

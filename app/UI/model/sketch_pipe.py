@@ -20,6 +20,8 @@ NATIVE_C1_PIPE_ARCHIVE = 653
 NATIVE_C1_PIPE_PATH = 'native_c1_spline_pipe_path'
 NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE = 693
 NATIVE_PERIODIC_TRIM_PIPE_PATH = 'native_periodic_trim_pipe_path'
+NATIVE_CLOSED_SPLINE_PIPE_ARCHIVE = 896
+NATIVE_CLOSED_SPLINE_PIPE_PATH = 'native_closed_spline_pipe_path'
 NATIVE_PARABOLA_PIPE_ARCHIVE = 710
 NATIVE_PARABOLA_PIPE_PATH = 'native_parabola_pipe_path'
 NATIVE_HYPERBOLA_PIPE_ARCHIVE = 711
@@ -49,6 +51,7 @@ NATIVE_SPLINE_PIPE_KINDS = {
     NATIVE_BEZIER_PIPE_PATH: cad.GeomType.BEZIER,
     NATIVE_C1_PIPE_PATH: cad.GeomType.BSPLINE,
     NATIVE_PERIODIC_TRIM_PIPE_PATH: cad.GeomType.BSPLINE,
+    NATIVE_CLOSED_SPLINE_PIPE_PATH: cad.GeomType.BSPLINE,
 }
 NATIVE_SPLINE_PIPE_OPTIONS = frozenset({
     'path', 'operation', 'section', 'size', 'percent', 'reverse', 'thickness', 'base_id', *NATIVE_SPLINE_PIPE_KINDS,
@@ -120,6 +123,13 @@ def section_pipe_paths(sketch_id, sketch, eligible):
         members = tuple(ref for _, ref in sorted(path))
         if all(ref in eligible for ref in members) and len(set(members)) == len(members):
             paths.append(members)
+    # A witnessed planar closest curve has a stable single-curve name,
+    # not a section group. Only the live replay marker may add it here.
+    boundaries = getattr(sketch,'live_planar_spline_boundaries',())
+    for name in sorted(boundaries):
+        ref=(sketch_id,'derived:'+name)
+        if name.endswith(':curve') and name not in sections and ref in eligible:
+            paths.append((ref,))
     return tuple(paths)
 
 
@@ -214,6 +224,8 @@ def native_spline_pipe_marker(edge):
     if edge.geom_type == cad.GeomType.BEZIER:
         return NATIVE_BEZIER_PIPE_PATH
     if edge.geom_type == cad.GeomType.BSPLINE:
+        if edge.is_closed:
+            return NATIVE_CLOSED_SPLINE_PIPE_PATH
         curve, _, _ = native_curve(edge)
         return NATIVE_PERIODIC_TRIM_PIPE_PATH if curve.IsPeriodic() else NATIVE_C1_PIPE_PATH
     return None
@@ -225,6 +237,9 @@ def _certified_radius(edge):
     if edge.geom_type == cad.GeomType.BEZIER:
         return certified_bezier_pipe_radius(edge)
     if edge.geom_type == cad.GeomType.BSPLINE:
+        if edge.is_closed:
+            from UI.model.closed_spline_pipe_certificate import certified_closed_spline_pipe_radius
+            return certified_closed_spline_pipe_radius(edge)
         return certified_bspline_pipe_radius(edge)
     raise ValueError('Choose an open native Bézier or C1 B-spline intersection branch.')
 
@@ -232,10 +247,13 @@ def _certified_radius(edge):
 def native_spline_section_candidates(sketch_id, sketch, *, family=None):
     """Expose complete live single-edge branches with a whole-path proof."""
     families = NATIVE_SPLINE_PIPE_KINDS.values() if family is None else (family,)
-    sources = getattr(sketch, 'reference_section_curves', ())
+    sources = set(getattr(sketch, 'reference_section_curves', ()))
+    sources.update(getattr(sketch,'live_planar_spline_boundaries',()))
     unresolved = getattr(sketch, 'unresolved_section_curves', ())
+    closed_sources=getattr(sketch,'live_closed_revolution_sections',())
     eligible = {(sketch_id, 'derived:' + name): edge for name, edge in getattr(sketch, 'linked_edges', ())
-                if name in sources and name not in unresolved and edge.geom_type in families}
+                if name in sources and name not in unresolved and edge.geom_type in families
+                and (not edge.is_closed or name in closed_sources and edge.geom_type==cad.GeomType.BSPLINE)}
     accepted = {}
     for branch in section_pipe_paths(sketch_id, sketch, eligible):
         if len(branch) != 1:
@@ -361,7 +379,13 @@ def _regular_bend_radius(edge):
 
 
 def build_pipe_on_edges(edges, *, section='circular', size=10., thickness=None, percent=100., section_axis=None,
-                        native_spline_kind=None, native_parabola=False, native_hyperbola=False):
+                        native_spline_kind=None, native_parabola=False, native_hyperbola=False,
+                        native_closed_spline=False):
+    if native_closed_spline and (native_spline_kind!=cad.GeomType.BSPLINE or section!='circular'
+            or len(edges)!=1 or not edges[0].is_closed or _positive_number(percent,'Path percentage')!=100.):
+        raise ValueError('A closed native spline Pipe requires one complete closed path, Circular and New Body.')
+    if native_spline_kind is not None and not native_closed_spline and any(edge.is_closed for edge in edges):
+        raise ValueError('Use the complete closed native spline mode for this Pipe.')
     if native_parabola and native_hyperbola:
         raise ValueError('Choose only one exact open-conic Pipe path mode.')
     conic_mode = (NATIVE_PARABOLA_PIPE_PATH if native_parabola else
@@ -408,6 +432,16 @@ def build_pipe_on_edges(edges, *, section='circular', size=10., thickness=None, 
         raise ValueError('The selected pipe would not form a valid solid.') from exc
     if len(solid.solids()) != 1 or not solid.is_valid or not math.isfinite(solid.volume) or solid.volume <= 1e-9:
         raise ValueError('The selected pipe would not form one valid solid.')
+    if native_closed_spline:
+        inner=radius-thickness if thickness is not None else 0.
+        expected=math.pi*(radius**2-inner**2)*native_path_length(edges[0])
+        # A complete tube must have no planar end caps and must be a closed
+        # native shell with independently checked material volume.
+        if (not path_wire.is_closed or any(face.geom_type==cad.GeomType.PLANE for face in solid.faces())
+                or len(solid.shells())!=(1 if thickness is None else 2)
+                or any(not shell.wrapped.Closed() for shell in solid.shells())
+                or not math.isclose(solid.volume,expected,rel_tol=1.e-5,abs_tol=1.e-8)):
+            raise ValueError('The closed spline Pipe did not produce the reviewed complete closed tube.')
     return solid
 
 
@@ -639,6 +673,7 @@ def pipe_tool(args,results,number,all_body_names):
         native_spline_kind=NATIVE_SPLINE_PIPE_KINDS.get(native_spline_pipe_mode(args)),
         native_parabola=NATIVE_PARABOLA_PIPE_PATH in args,
         native_hyperbola=NATIVE_HYPERBOLA_PIPE_PATH in args,
+        native_closed_spline=NATIVE_CLOSED_SPLINE_PIPE_PATH in args,
         section=args.get('section', 'circular'),
         size=size,
         thickness=number(args['thickness']) if 'thickness' in args else None,

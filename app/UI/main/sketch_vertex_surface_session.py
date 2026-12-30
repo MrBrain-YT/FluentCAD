@@ -5,6 +5,7 @@ from UI.main.sketch_point_surface_panel import PointSurfaceSession, planar_suppo
 from UI.model.project_to_surface import (
     make_planar_vertex_projection_on_face_reference, make_referenced_planar_vertex_projection,
     make_referenced_round_vertex_projection, make_round_vertex_projection_on_face_reference, resolve_projection_face,
+    make_referenced_generic_numerical_vertex_projection,
 )
 from UI.model.sketch_lost_projections import lost_vertex_projection_repair
 from UI.model.sketch_round_vertex_projection import (
@@ -13,6 +14,7 @@ from UI.model.sketch_round_vertex_projection import (
     round_vertex_family, round_vertex_family_for_face,
 )
 from UI.model.sketch_projection_support import projection_support_faces
+from UI.model.sketch_generic_trimmed_closest import GENERIC_NUMERICAL_POINT_REFERENCE_ONLY
 from UI.model.sketch_planar_vertex_projection import (
     pin_projection_vertex, resolve_projection_vertex, resolve_projection_vertex_index,
 )
@@ -147,6 +149,10 @@ class VertexSurfaceSession(PointSurfaceSession):
         identifier = self.repair_id if link_id is None else link_id
         source_info = source, graph.results.get(source), graph.body_names.get(source), reference
         target_shape, target_names = graph.results.get(target), graph.body_names.get(target)
+        if self.numerical_mode:
+            if self.repair_id is not None or self.panel is not None and not self.panel.keep_link.isChecked():
+                raise ValueError(GENERIC_NUMERICAL_POINT_REFERENCE_ONLY)
+            return make_referenced_generic_numerical_vertex_projection(*source_info,target,target_shape,face_index,target_names,link_id=identifier)
         if self.locked_face is not None:
             if target != self.locked_face['feature_id'] or face_index not in self.targets[target][1]:
                 raise ValueError('Relink only the lost vertex and retain the original target face.')

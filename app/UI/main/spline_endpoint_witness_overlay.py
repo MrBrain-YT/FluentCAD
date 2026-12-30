@@ -16,12 +16,22 @@ class SplineEndpointWitnessOverlay:
             self.plotter.remove_actor(actor,render=False)
         self.actors=()
 
-    def show(self,ends):
+    def show(self,ends,*,joins=()):
         self.clear()
-        if len(ends)!=2:
+        if len(ends)!=2 or len(joins)>15:
             return
+        slots=(*self._slots, *(f'join-{index}' for index in range(1,len(joins)+1)))
+        palettes=(*self._colors, *(('#c59cf5','#e8d1ff') for _ in joins))
+        self._draw((*ends,*joins),slots,palettes)
+
+    def show_closed_anchor(self,point,edge):
+        """One actual periodic seam anchor, with no fictitious open ends."""
+        self.clear()
+        self._draw(((point,(edge,)),),('closed-seam',),(('#c59cf5','#e8d1ff'),))
+
+    def _draw(self,witnesses,slots,palettes):
         prepared=[]
-        for point,edges in ends:
+        for point,edges in witnesses:
             if not 1<=len(edges)<=2:
                 return
             marker=np.asarray([tuple(point)],dtype=float)
@@ -38,7 +48,7 @@ class SplineEndpointWitnessOverlay:
                 indices=np.concatenate(([len(stations)],np.arange(len(stations),dtype=np.int64)))
                 traces.append(PolyData(points,lines=indices))
             prepared.append((marker,traces))
-        for slot,colors,(marker,traces) in zip(self._slots,self._colors,prepared,strict=True):
+        for slot,colors,(marker,traces) in zip(slots,palettes,prepared,strict=True):
             for i,trace in enumerate(traces,1):
                 actor=self.plotter.add_mesh(trace,name=f'section-spline-{slot}-edge-{i}',
                     color=colors[0],line_width=4.,lighting=False,pickable=False,reset_camera=False,render=False)

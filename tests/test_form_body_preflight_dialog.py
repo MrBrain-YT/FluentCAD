@@ -183,3 +183,141 @@ class FormBodyPreflightDialogTest(TestCase):
             self.assertIn(FormBridgeQuiltRejectionPreview.name,self.plotter.actors)
 
         self.choose(graph,box.id,drive)
+
+    def test_selected_saved_plane_corner_marks_original_world_point_then_clears(self):
+        graph, _, plane, output = plane_graph()
+        face = graph.results[output.id].face
+        sides = _chart_boundary_edges(face)
+        edge = sides['v-']
+        corner, = (vertex for vertex in edge.vertices() if any(vertex.is_same(end) for end in sides['u+'].vertices()))
+        builder = BRep_Builder()
+        builder.UpdateEdge(edge.wrapped, 1.e-4)
+        builder.UpdateVertex(corner.wrapped, 2.e-4)
+
+        def drive(selector, result):
+            pane = self.owner.panel_inputs.active_dialog
+            measured = pane.findChild(QtWidgets.QComboBox, 'formBodyPreflightFinding')
+            self.assertEqual(measured.count(), 3)
+            measured.setCurrentIndex(1)
+            self.assertIn('0.0001 мм', result.text())
+            self.assertIn('Подсвечены границы готового результата', result.text())
+            mark = self.plotter.actors[FormBridgeQuiltRejectionPreview.name]
+            self.assertFalse(mark.GetPickable())
+            self.assertEqual(mark.mapper.dataset.n_lines, 1)
+            self.assertNotIn(FormBodyMarksPreview.point_name, self.plotter.actors)
+            measured.setCurrentIndex(2)
+            self.assertIn('0.0002 мм', result.text())
+            point = self.plotter.actors[FormBodyMarksPreview.point_name]
+            self.assertFalse(point.GetPickable())
+            self.assertLess((cad.Vector(*point.mapper.dataset.points[0]) - corner.center()).length, 2.e-7)
+            selector.setCurrentIndex(selector.findData(plane.id))
+            self.assertNotIn(FormBodyMarksPreview.point_name, self.plotter.actors)
+
+        self.choose(graph, output.id, drive)
+
+    def test_saved_plane_reports_source_damage_with_original_not_result_caption(self):
+        graph, _, plane, output = plane_graph()
+        side = _chart_boundary_edges(graph.results[plane.id].face)['v-']
+        BRep_Builder().UpdateEdge(side.wrapped, 1.e-4)
+
+        def drive(selector, result):
+            self.assertIn('Подсвечены исходные границы', result.text())
+            self.assertNotIn('Подсвечены границы готового результата', result.text())
+            pane = self.owner.panel_inputs.active_dialog
+            measured = pane.findChild(QtWidgets.QComboBox, 'formBodyPreflightFinding')
+            measured.setCurrentIndex(1)
+            self.assertIn(plane.name, result.text())
+            self.assertIn('Подсвечены исходные границы', result.text())
+            self.assertNotIn('Подсвечены границы готового результата', result.text())
+
+        self.choose(graph, output.id, drive)
+
+    def test_face_tolerance_highlight_uses_actual_saved_owner_and_no_boundary_claim(self):
+        from OCP.BRep import BRep_Tool
+        graph, _, plane, output = plane_graph()
+        native = graph.results[output.id].face
+        BRep_Builder().UpdateFace(native.wrapped, 1.e-4)
+        BRep_Builder().UpdateEdge(_chart_boundary_edges(native)['u+'].wrapped, 2.e-4)
+        name = FormBridgeQuiltRejectionPreview.face_name + ':' + output.id
+        source_name = FormBridgeQuiltRejectionPreview.face_name + ':' + plane.id
+
+        def drive(selector, result):
+            pane = self.owner.panel_inputs.active_dialog
+            measured = pane.findChild(QtWidgets.QComboBox, 'formBodyPreflightFinding')
+            self.assertEqual(measured.count(), 3)
+            self.assertIn(name, self.plotter.actors)
+            self.assertNotIn(source_name, self.plotter.actors)
+            self.assertIn('Выделены грани сохранённого результата', result.text())
+            measured.setCurrentIndex(1)
+            self.assertIn('0.0002 мм', result.text())
+            self.assertNotIn(name, self.plotter.actors)
+            self.assertIn(FormBridgeQuiltRejectionPreview.name, self.plotter.actors)
+            measured.setCurrentIndex(2)
+            self.assertIn('Допуск грани', measured.currentText())
+            self.assertIn('0.0001 мм', result.text())
+            self.assertIn('Выделены грани сохранённого результата', result.text())
+            self.assertNotIn(FormBridgeQuiltRejectionPreview.name, self.plotter.actors)
+            self.assertNotIn(FormBodyMarksPreview.point_name, self.plotter.actors)
+            actor = self.plotter.actors[name]
+            self.assertFalse(actor.GetPickable())
+            self.assertFalse(actor.GetUseBounds())
+            self.assertGreater(actor.mapper.dataset.n_cells, 0)
+            for vertex in native.vertices():
+                self.assertLess(min((cad.Vector(*map(float, point)) - vertex.center()).length
+                                     for point in actor.mapper.dataset.points), 1.e-5)
+            selector.setCurrentIndex(selector.findData(plane.id))
+            self.assertNotIn(name, self.plotter.actors)
+            self.assertNotIn(source_name, self.plotter.actors)
+            self.assertIn('с четырьмя проверенными сторонами', result.text())
+            selector.setCurrentIndex(selector.findData(output.id))
+            self.assertIn(name, self.plotter.actors)
+
+        self.choose(graph, output.id, drive)
+        self.assertNotIn(name, self.plotter.actors)
+        self.assertEqual(BRep_Tool.Tolerance_s(native.wrapped), 1.e-4)
+
+    def test_quilt_native_face_finding_marks_only_saved_chart_and_not_original_editor(self):
+        graph, first, last, bridge, quilt = finished()
+        body = graph.results[quilt.id]
+        BRep_Builder().UpdateFace(body.source_faces[0].wrapped, 1.e-4)
+        BRep_Builder().UpdateFace(body.source_faces[2].wrapped, 2.e-4)
+        BRep_Builder().UpdateEdge(_chart_boundary_edges(body.source_faces[1])['u+'].wrapped, 3.e-4)
+        prefix = FormBridgeQuiltRejectionPreview.face_name + ':'
+        first_name, last_name = prefix + first.id, prefix + last.id
+
+        def drive(selector, result):
+            pane = self.owner.panel_inputs.active_dialog
+            measured = pane.findChild(QtWidgets.QComboBox, 'formBodyPreflightFinding')
+            edit = pane.findChild(QtWidgets.QPushButton, 'formBodyPreflightOpenOriginal')
+            self.assertEqual(measured.count(), 4)
+            self.assertTrue({first_name, last_name} <= self.plotter.actors.keys())
+            self.assertNotIn(prefix + bridge.id, self.plotter.actors)
+            self.assertTrue(edit.isHidden())
+            self.assertIn('Выделены грани сохранённого результата', result.text())
+            for step, actor_name, actual in ((first, first_name, body.source_faces[0]),
+                                            (last, last_name, body.source_faces[2])):
+                index = next(i for i in range(1, measured.count()) if step.name in measured.itemText(i)
+                             and 'Допуск грани' in measured.itemText(i))
+                measured.setCurrentIndex(index)
+                self.assertEqual({key for key in self.plotter.actors if key.startswith(prefix)}, {actor_name})
+                self.assertNotIn(FormBridgeQuiltRejectionPreview.name, self.plotter.actors)
+                self.assertTrue(edit.isHidden())
+                actor = self.plotter.actors[actor_name]
+                self.assertFalse(actor.GetPickable())
+                self.assertFalse(actor.GetUseBounds())
+                for vertex in actual.vertices():
+                    self.assertLess(min((cad.Vector(*map(float, p)) - vertex.center()).length
+                                        for p in actor.mapper.dataset.points), 1.e-5)
+            seam_index = next(i for i in range(1, measured.count()) if '+U' in measured.itemText(i))
+            measured.setCurrentIndex(seam_index)
+            self.assertFalse(any(key.startswith(prefix) for key in self.plotter.actors))
+            self.assertIn(FormBridgeQuiltRejectionPreview.name, self.plotter.actors)
+            self.assertIn('0.0003 мм', result.text())
+            self.assertIn('Подсвечены границы готового результата', result.text())
+            selector.setCurrentIndex(selector.findData(bridge.id))
+            self.assertFalse(any(key.startswith(prefix) for key in self.plotter.actors))
+            self.assertNotIn(FormBridgeQuiltRejectionPreview.name, self.plotter.actors)
+            self.assertIn('можно собрать открытую оболочку', result.text())
+
+        self.choose(graph, quilt.id, drive)
+        self.assertFalse(any(key.startswith(prefix) for key in self.plotter.actors))

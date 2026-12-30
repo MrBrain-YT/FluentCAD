@@ -74,6 +74,9 @@ from UI.model.sketch_round_vertex_projection import (
     CHAMFERED_RATIONAL_BSPLINE_VERTEX_CLOSEST, CHAMFERED_RATIONAL_BSPLINE_VERTEX_ARCHIVE,
     OPENED_CHAMFERED_BSPLINE_VERTEX_CLOSEST,
 )
+from UI.model.tracked_generic_trim_sections import (
+    GENERIC_TRIM_ENDPOINTS, GENERIC_TRIM_SECTION_ARCHIVE, MULTI_OPENING_TRIM_SECTION_ARCHIVE, DENSE_OPENING_TRIM_SECTION_ARCHIVE, GENERIC_ROUND_OPENING_WITNESSES, ROUND_OPENING_TRIM_SECTION_ARCHIVE, GENERIC_TRIM_PLATE_ELLIPSE, PLATE_ELLIPSE_TRIM_ARCHIVE, PLATE_ELLIPSE_ROUND_TRIM_ARCHIVE, TRACKED_GENERIC_TRIM,
+)
 from UI.model.tracked_generic_cylinder_rails import TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_CYLINDER_RAILS_ARCHIVE
 from UI.model.tracked_generic_spherical_arcs import TRACKED_GENERIC_SPHERICAL_ARCS, TRACKED_GENERIC_SPHERICAL_ARCS_ARCHIVE
 from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS, SPHERICAL_SEAM_NORMALIZED_ARCHIVE
@@ -96,7 +99,13 @@ from UI.model.sketch_spherical_sector_point import SPHERICAL_SECTOR_POINT_ARCHIV
 from UI.model.sketch_toroidal_point_projection import TOROIDAL_POINT_ARCHIVE, TOROIDAL_POINT_MODES
 from UI.model.sketch_planar_elliptic_point import PLANAR_ELLIPTIC_POINT_ARCHIVE, PLANAR_ELLIPTIC_POINT_REGION
 from UI.model.sketch_planar_native_ray import PLANAR_NATIVE_RAY_ARCHIVE, PLANAR_NATIVE_RAY_REGION
-from UI.model.sketch_planar_native_closest import PLANAR_NATIVE_CLOSEST_ARCHIVE, PLANAR_NATIVE_CLOSEST_REGION
+from UI.model.sketch_planar_spline_boundary_path import (
+    PLANAR_SPLINE_BOUNDARY_ARCHIVE, PLANAR_SPLINE_BOUNDARY_WITNESS, PLANAR_SPLINE_BOUNDARY_PIPE_ARCHIVE,
+)
+from UI.model.sketch_planar_native_closest import (
+    PLANAR_NATIVE_CLOSEST_ARCHIVE, PLANAR_NATIVE_CLOSEST_REGION, PLANAR_SPLINE_CLOSEST_ARCHIVE,
+    native_planar_closest_uses_splines,
+)
 from UI.model.sketch_planar_round_point import PLANAR_ROUND_POINT_ARCHIVE, PLANAR_ROUND_POINT_REGION
 from UI.model.sketch_planar_point_projection import (
     PLANAR_DATUM_POINT_CLOSEST, PLANAR_DATUM_POINT_CLOSEST_ARCHIVE, PLANAR_POINT_CLOSEST, PLANAR_POINT_CLOSEST_ARCHIVE,
@@ -111,6 +120,8 @@ from UI.model.sketch_spline_meridian_closest import (
     SPHERE_MERIDIAN_CLAMP, SPHERE_MERIDIAN_CLAMP_ARCHIVE,
 )
 from UI.model.sketch_trimmed_round_closest import NEW_ROUND_PATCH_ARCHIVE_MODES, ROUND_PATCH_PROJECTION_VERSION
+from UI.model.cylinder_arc_clamp_link import CYLINDER_ARC_CLAMP_ARCHIVE, CYLINDER_ARC_CLAMP_MODE
+from UI.model.cylinder_axial_projection_link import CYLINDER_AXIAL_RIM_ARCHIVE, CYLINDER_AXIAL_RIM_WITNESS
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
 from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
@@ -165,6 +176,7 @@ from UI.model.sketch_spline_elliptic_circular_rim import PLANAR_SPLINE_ELLIPTIC_
 from UI.model.sketch_spline_elliptic_knot_rim import PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_ARCHIVE, PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST
 from UI.model.sketch_spline_elliptic_two_endpoint_rims import (
     PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_ARCHIVE, PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,
+    PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_ARCHIVE, PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST,
 )
 from UI.model.sketch_spline_elliptic_endpoint_rim import (
     PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_ARCHIVE, PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST,
@@ -1160,6 +1172,7 @@ from UI.model.exact_spline_line_sketch_section import (
     EXACT_SPLINE_LINE_RAIL_ARCHIVE, EXACT_SPLINE_LINE_RAIL_SECTION,
 )
 from UI.model.exact_multi_reversing_sketch_section import (
+    EXACT_MULTI_PROJECTIVE_SKETCH_ARCHIVE, EXACT_MULTI_PROJECTIVE_SKETCH_SECTION,
     EXACT_MULTI_REVERSING_SKETCH_ARCHIVE, EXACT_MULTI_REVERSING_SKETCH_SECTION,
 )
 from UI.model.exact_paired_reversing_sketch_section import (
@@ -1323,6 +1336,23 @@ from UI.model.sketch_piecewise_torus_closest import (
 from UI.model.material_body_identity import MATERIAL_IDENTITY_ARCHIVE, material_identity_archive_used
 
 
+from UI.model.tracked_physical_open_sections import TRACKED_PHYSICAL_OPEN_SECTION, TRACKED_PHYSICAL_OPEN_ARCHIVE
+from UI.model.tracked_physical_seam_sections import TRACKED_PHYSICAL_SEAM_SECTION, TRACKED_PHYSICAL_SEAM_ARCHIVE
+from UI.model.tracked_closed_revolution_section import TRACKED_CLOSED_REVOLUTION_SECTION, TRACKED_CLOSED_REVOLUTION_ARCHIVE
+from UI.model.tracked_convex_interior_section import (TRACKED_CONVEX_INTERIOR_SECTION, CONVEX_INTERIOR_ARCHIVE,
+    TRACKED_CONVEX_GRAPH_SECTION, CONVEX_GRAPH_ARCHIVE)
+from UI.model.tracked_partitioned_interior_section import TRACKED_PARTITIONED_INTERIOR_SECTION, PARTITIONED_INTERIOR_ARCHIVE
+from UI.model.exact_revolution_plane_section import EXACT_REVOLUTION_PLANE_SECTION, EXACT_REVOLUTION_PLANE_ARCHIVE
+from UI.model.sketch_generic_trimmed_closest import (
+    GENERIC_APPROXIMATE_CURVE_CLOSEST,GENERIC_APPROXIMATE_CURVE_ARCHIVE,
+    GENERIC_NUMERICAL_POINT_MODES,GENERIC_NUMERICAL_POINT_ARCHIVE,
+    GENERIC_INDEPENDENT_TRIM_WITNESS,GENERIC_INDEPENDENT_TRIM_ARCHIVE,
+    GENERIC_APPROXIMATE_PERIODIC_CHART,GENERIC_APPROXIMATE_PERIODIC_ARCHIVE,
+    GENERIC_APPROXIMATE_CLOSED_SOURCE,GENERIC_APPROXIMATE_CLOSED_ARCHIVE,
+)
+
+from UI.model.sketch_generic_closest_runs import GENERIC_APPROXIMATE_TRIM_RUNS,GENERIC_APPROXIMATE_TRIM_RUNS_ARCHIVE
+
 _PROJECTION_ARCHIVE_MODES = (
     (94, ('closest',)),
     (95, ('intersection',)),
@@ -1374,6 +1404,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (PLANAR_CONIC_REGION_ARCHIVE,(PLANAR_CONIC_REGION_CLOSEST,)),
     (PLANAR_CONIC_PIERCED_ARCHIVE,(PLANAR_CONIC_PIERCED_CLOSEST,)),
     (PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_ARCHIVE, (PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,)),
+    (PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_ARCHIVE, (PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST,)),
     (PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_ARCHIVE, (PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST,)),
     (PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_ARCHIVE, (PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST,)),
     (PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_ARCHIVE, (PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST,)),
@@ -1411,6 +1442,17 @@ _PROJECTION_ARCHIVE_MODES = (
     (TOROIDAL_POINT_ARCHIVE, TOROIDAL_POINT_MODES),
     (BEZIER_POINT_ARCHIVE, BEZIER_POINT_MODES),
     (RECTANGULAR_BEZIER_POINT_ARCHIVE, RECTANGULAR_BEZIER_POINT_MODES),
+    (GENERIC_TRIM_SECTION_ARCHIVE, (TRACKED_GENERIC_TRIM,)),
+    (TRACKED_PHYSICAL_OPEN_ARCHIVE, (TRACKED_PHYSICAL_OPEN_SECTION,)),
+    (TRACKED_PHYSICAL_SEAM_ARCHIVE, (TRACKED_PHYSICAL_SEAM_SECTION,)),
+    (TRACKED_CLOSED_REVOLUTION_ARCHIVE, (TRACKED_CLOSED_REVOLUTION_SECTION,)),
+    (CONVEX_INTERIOR_ARCHIVE, (TRACKED_CONVEX_INTERIOR_SECTION,)),
+    (CONVEX_GRAPH_ARCHIVE, (TRACKED_CONVEX_GRAPH_SECTION,)),
+    (PARTITIONED_INTERIOR_ARCHIVE, (TRACKED_PARTITIONED_INTERIOR_SECTION,)),
+    (EXACT_REVOLUTION_PLANE_ARCHIVE, (EXACT_REVOLUTION_PLANE_SECTION,)),
+    (GENERIC_APPROXIMATE_CURVE_ARCHIVE, (GENERIC_APPROXIMATE_CURVE_CLOSEST,)),
+    (GENERIC_NUMERICAL_POINT_ARCHIVE, GENERIC_NUMERICAL_POINT_MODES),
+    (CYLINDER_ARC_CLAMP_ARCHIVE, (CYLINDER_ARC_CLAMP_MODE,)),
     (TRACKED_GENERIC_CYLINDER_RAILS_ARCHIVE, (TRACKED_GENERIC_CYLINDER_RAILS,)),
     (TRACKED_GENERIC_SPHERICAL_ARCS_ARCHIVE, (TRACKED_GENERIC_SPHERICAL_ARCS,)),
     (SPHERICAL_SEAM_NORMALIZED_ARCHIVE, (SPHERICAL_SEAM_NORMALIZED_ARCS,)),
@@ -1476,6 +1518,7 @@ _PROJECTION_ARCHIVE_MODES = (
     (EXACT_PIECEWISE_PROJECTIVE_SKETCH_ARCHIVE, (EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,)),
     (EXACT_PROJECTIVE_REVERSING_SKETCH_ARCHIVE, (EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION,)),
     (EXACT_REVERSING_SKETCH_ARCHIVE, (EXACT_REVERSING_SKETCH_SECTION,)),
+    (EXACT_MULTI_PROJECTIVE_SKETCH_ARCHIVE, (EXACT_MULTI_PROJECTIVE_SKETCH_SECTION,)),
     (EXACT_MULTI_REVERSING_SKETCH_ARCHIVE, (EXACT_MULTI_REVERSING_SKETCH_SECTION,)),
     (EXACT_PAIRED_REVERSING_SKETCH_ARCHIVE, (EXACT_PAIRED_REVERSING_SKETCH_SECTION,)),
     (EXACT_ALIGNED_REVERSING_SKETCH_ARCHIVE, (EXACT_ALIGNED_REVERSING_SKETCH_SECTION,)),
@@ -1588,7 +1631,8 @@ from UI.model.sketch_point_ray_guide import POINT_RAY_GEOMETRY_GUIDE_ARCHIVE
 from UI.model.sketch_rational_ray_recipes import RATIONAL_SURFACE_RAY_MODES
 
 
-_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, SPLINE_SECTION_BOUNDARY_ARCHIVE, SPLINE_SECTION_ENDPOINT_ARCHIVE, SPLINE_SECTION_OUTER_CHAMFER_ARCHIVE, SPLINE_SECTION_CHAMFER_OPENINGS_ARCHIVE, POINT_RAY_GEOMETRY_GUIDE_ARCHIVE, PLANAR_ROUND_POINT_ARCHIVE, PLANAR_ELLIPTIC_POINT_ARCHIVE, PLANAR_NATIVE_RAY_ARCHIVE, PLANAR_NATIVE_CLOSEST_ARCHIVE, PROJECTION_DIRECTION_ARCHIVE, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
+_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, GENERIC_INDEPENDENT_TRIM_ARCHIVE, GENERIC_APPROXIMATE_PERIODIC_ARCHIVE, GENERIC_APPROXIMATE_CLOSED_ARCHIVE, GENERIC_APPROXIMATE_TRIM_RUNS_ARCHIVE, SPLINE_SECTION_BOUNDARY_ARCHIVE, SPLINE_SECTION_ENDPOINT_ARCHIVE, SPLINE_SECTION_OUTER_CHAMFER_ARCHIVE, SPLINE_SECTION_CHAMFER_OPENINGS_ARCHIVE, POINT_RAY_GEOMETRY_GUIDE_ARCHIVE, PLANAR_ROUND_POINT_ARCHIVE, PLANAR_ELLIPTIC_POINT_ARCHIVE, PLANAR_NATIVE_RAY_ARCHIVE, PLANAR_NATIVE_CLOSEST_ARCHIVE, PLANAR_SPLINE_CLOSEST_ARCHIVE, PLANAR_SPLINE_BOUNDARY_ARCHIVE, PLANAR_SPLINE_BOUNDARY_PIPE_ARCHIVE, PROJECTION_DIRECTION_ARCHIVE, SURFACE_SUPPORT_PROJECTION_ARCHIVE, NESTED_CONIC_SECTION_ARCHIVE, NESTED_NATIVE_SECTION_ARCHIVE,
+                                          MULTI_OPENING_TRIM_SECTION_ARCHIVE, DENSE_OPENING_TRIM_SECTION_ARCHIVE, ROUND_OPENING_TRIM_SECTION_ARCHIVE, PLATE_ELLIPSE_TRIM_ARCHIVE, PLATE_ELLIPSE_ROUND_TRIM_ARCHIVE, CYLINDER_AXIAL_RIM_ARCHIVE,
                                           *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
 
 
@@ -1675,6 +1719,7 @@ from UI.model.sketch_pipe import (
     EMBEDDED_PIPE_ARCHIVE, EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_ARCHIVE, FIXED_SECTION_PIPE_AXIS,
     NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_PATH, NATIVE_C1_PIPE_ARCHIVE, NATIVE_C1_PIPE_PATH,
     NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE, NATIVE_PERIODIC_TRIM_PIPE_PATH, STOCKED_FIXED_SECTION_PIPE_ARCHIVE,
+    NATIVE_CLOSED_SPLINE_PIPE_ARCHIVE, NATIVE_CLOSED_SPLINE_PIPE_PATH,
     NATIVE_PARABOLA_PIPE_ARCHIVE, NATIVE_PARABOLA_PIPE_PATH, NATIVE_HYPERBOLA_PIPE_ARCHIVE, NATIVE_HYPERBOLA_PIPE_PATH,
     CYLINDER_SPLINE_RIM_PIPE_ARCHIVE, CYLINDER_SPLINE_RIM_PIPE,
 )
@@ -1725,6 +1770,16 @@ def _advanced_projection_archive_version(manifest):
     detached_group_version = 261 if _has_detached_intersection_group(manifest) else 0
     version = max((version for version, modes in _PROJECTION_ARCHIVE_MODES
                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), default=0)
+    if any(isinstance(links := args.get('links'), list) and any(
+            isinstance(link, dict) and link.get('direction_mode') == TRACKED_GENERIC_TRIM
+            and isinstance(owners := link.get(GENERIC_TRIM_ENDPOINTS), list) and len(owners) > 3
+            for link in links) for args in _feature_records(manifest, 'planar_sketch')):
+        version = max(version, MULTI_OPENING_TRIM_SECTION_ARCHIVE)
+    if any(isinstance(links := args.get('links'), list) and any(
+            isinstance(link, dict) and link.get('direction_mode') == TRACKED_GENERIC_TRIM
+            and isinstance(owners := link.get(GENERIC_TRIM_ENDPOINTS), list) and len(owners) > 5
+            for link in links) for args in _feature_records(manifest, 'planar_sketch')):
+        version = max(version, DENSE_OPENING_TRIM_SECTION_ARCHIVE)
     surface_support_version = SURFACE_SUPPORT_PROJECTION_ARCHIVE if _uses_independent_surface_projection(manifest) else 0
     freeform_pair_version = FREEFORM_SECTION_ARCHIVE if _uses_face_pair_kinds(manifest,FREEFORM_SECTION_KINDS) else 0
     generated_pair_version=GENERATED_SECTION_ARCHIVE if _uses_face_pair_kinds(manifest,GENERATED_SECTION_KINDS) else 0
@@ -1738,6 +1793,30 @@ def _advanced_projection_archive_version(manifest):
                             (PLANAR_NATIVE_CLOSEST_REGION, PLANAR_NATIVE_CLOSEST_ARCHIVE)):
         if _uses_surface_projection_field(manifest, field):
             version = max(version, revision)
+    if any(isinstance(links := args.get('links'),list) and any(
+            isinstance(link,dict) and link.get('operation') == 'project_surface'
+            and PLANAR_NATIVE_CLOSEST_REGION in link
+            and native_planar_closest_uses_splines(link[PLANAR_NATIVE_CLOSEST_REGION])
+            for link in links) for args in _feature_records(manifest,'planar_sketch')):
+        version = max(version, PLANAR_SPLINE_CLOSEST_ARCHIVE)
+    if _uses_surface_projection_field(manifest,GENERIC_APPROXIMATE_PERIODIC_CHART):
+        version=max(version,GENERIC_APPROXIMATE_PERIODIC_ARCHIVE)
+    if _uses_surface_projection_field(manifest,GENERIC_APPROXIMATE_CLOSED_SOURCE):
+        version=max(version,GENERIC_APPROXIMATE_CLOSED_ARCHIVE)
+    if _uses_surface_projection_field(manifest,GENERIC_APPROXIMATE_TRIM_RUNS):
+        version=max(version,GENERIC_APPROXIMATE_TRIM_RUNS_ARCHIVE)
+    if _uses_surface_projection_field(manifest,GENERIC_INDEPENDENT_TRIM_WITNESS):
+        version=max(version,GENERIC_INDEPENDENT_TRIM_ARCHIVE)
+    if _uses_surface_projection_field(manifest, PLANAR_SPLINE_BOUNDARY_WITNESS):
+        version = max(version, PLANAR_SPLINE_BOUNDARY_ARCHIVE)
+    if _uses_surface_projection_field(manifest, GENERIC_ROUND_OPENING_WITNESSES):
+        version = max(version, ROUND_OPENING_TRIM_SECTION_ARCHIVE)
+    if _uses_surface_projection_field(manifest, GENERIC_TRIM_PLATE_ELLIPSE):
+        version = max(version, PLATE_ELLIPSE_TRIM_ARCHIVE)
+    if _uses_surface_projection_field(manifest, GENERIC_TRIM_PLATE_ELLIPSE, GENERIC_ROUND_OPENING_WITNESSES):
+        version = max(version, PLATE_ELLIPSE_ROUND_TRIM_ARCHIVE)
+    if _uses_surface_projection_field(manifest, CYLINDER_AXIAL_RIM_WITNESS):
+        version = max(version, CYLINDER_AXIAL_RIM_ARCHIVE)
     if _uses_surface_projection_field(manifest, SPLINE_SECTION_BOUNDARY_IDENTITY):
         version = max(version, SPLINE_SECTION_BOUNDARY_ARCHIVE)
     if _uses_surface_projection_field(manifest, SPLINE_SECTION_ENDPOINT_OWNERS):
@@ -1768,8 +1847,15 @@ def _advanced_projection_archive_version(manifest):
             version = max(version, revision)
     if any(NATIVE_BEZIER_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
         version = max(version, NATIVE_BEZIER_PIPE_ARCHIVE)
+    if any(NATIVE_BEZIER_PIPE_PATH in args and isinstance(path := args.get('path'),list)
+           and len(path)==1 and isinstance(ref := path[0],list) and len(ref)==2
+           and isinstance(ref[1],str) and ref[1].startswith('derived:') and ref[1].endswith(':curve')
+           for args in _feature_records(manifest,'pipe')):
+        version = max(version, PLANAR_SPLINE_BOUNDARY_PIPE_ARCHIVE)
     if any(NATIVE_C1_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
         version = max(version, NATIVE_C1_PIPE_ARCHIVE)
+    if any(NATIVE_CLOSED_SPLINE_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
+        version=max(version,NATIVE_CLOSED_SPLINE_PIPE_ARCHIVE)
     if any(NATIVE_PERIODIC_TRIM_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
         version = max(version, NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE)
     if any(NATIVE_PARABOLA_PIPE_PATH in args for args in _feature_records(manifest, 'pipe')):
@@ -1849,7 +1935,8 @@ from UI.model.reverse_spatial_path import (
     REVERSE_PATH_ARCHIVE, REVERSE_PATH_END, REVERSE_SINGLE_ARCHIVE, REVERSE_SINGLE_END,
 )
 
-_CONSTRUCTION_ARCHIVE_VERSIONS = (REVERSE_SINGLE_ARCHIVE, REVERSE_PATH_ARCHIVE, SPLINE_SPATIAL_PATH_ARCHIVE, MIXED_SPATIAL_PATH_ARCHIVE, INLINE_CHAIN_ARCHIVE, INLINE_PATH_ARCHIVE, 115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, TWO_NATIVE_SPLINE_POINT_ARCHIVE, REVIEWED_CIRCLE_PAIR_ARCHIVE, REVIEWED_LINE_CONIC_ARCHIVE, REVIEWED_NONPARALLEL_CONICS_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, PROJECTED_ORIGIN_SNAP_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE, SURFACE_AXIS_ARCHIVE, CURVED_SURFACE_AXIS_ARCHIVE, SURFACE_SKETCH_ARCHIVE, SURFACE_OFFSET_ARCHIVE, SURFACE_SUPPORT_CONSTRUCTION_ARCHIVE, SURFACE_ANGLE_ARCHIVE, SURFACE_TANGENT_ARCHIVE, SURFACE_EDGE_CONSTRUCTION_ARCHIVE, SURFACE_CENTER_POINT_ARCHIVE, SURFACE_SPLIT_PLANES_ARCHIVE, SURFACE_PLANE_MIRROR_ARCHIVE, INDEPENDENT_SURFACE_MIRROR_ARCHIVE)
+from UI.model.lost_sketch_face_support import PRESERVED_LOST_FACE_SUPPORT, LOST_FACE_SUPPORT_ARCHIVE
+_CONSTRUCTION_ARCHIVE_VERSIONS = (LOST_FACE_SUPPORT_ARCHIVE, REVERSE_SINGLE_ARCHIVE, REVERSE_PATH_ARCHIVE, SPLINE_SPATIAL_PATH_ARCHIVE, MIXED_SPATIAL_PATH_ARCHIVE, INLINE_CHAIN_ARCHIVE, INLINE_PATH_ARCHIVE, 115, 116, 117, 118, 173, 177, 178, 179, 184, 185, 204, 206, 207, CONTEXT_SEGMENT_ARCHIVE, CONTEXT_ARC_ARCHIVE, CONTEXT_CIRCLE_ARCHIVE, SPLINE_NORMAL_ARCHIVE, SPLINE_POINT_ARCHIVE, LINE_SPLINE_POINT_ARCHIVE, CONIC_SPLINE_POINT_ARCHIVE, TWO_NATIVE_SPLINE_POINT_ARCHIVE, REVIEWED_CIRCLE_PAIR_ARCHIVE, REVIEWED_LINE_CONIC_ARCHIVE, REVIEWED_NONPARALLEL_CONICS_ARCHIVE, EXTENDED_LINE_POINT_ARCHIVE, EXTENDED_LINE_CONIC_ARCHIVE, EXTENDED_ARC_LINE_ARCHIVE, CONIC_CENTER_ARCHIVE, CONIC_FACE_CENTER_ARCHIVE, PROJECTED_ORIGIN_SNAP_ARCHIVE, CLOSED_PATH_POINT_ARCHIVE, CLOSED_PATH_PLANE_ARCHIVE, CLOSED_SPLINE_ARCHIVE, CLOSED_FIT_ARCHIVE, CLOSED_MIXED_ARCHIVE, CLOSED_SOLID_CHAIN_ARCHIVE, SURFACE_AXIS_ARCHIVE, CURVED_SURFACE_AXIS_ARCHIVE, SURFACE_SKETCH_ARCHIVE, SURFACE_OFFSET_ARCHIVE, SURFACE_SUPPORT_CONSTRUCTION_ARCHIVE, SURFACE_ANGLE_ARCHIVE, SURFACE_TANGENT_ARCHIVE, SURFACE_EDGE_CONSTRUCTION_ARCHIVE, SURFACE_CENTER_POINT_ARCHIVE, SURFACE_SPLIT_PLANES_ARCHIVE, SURFACE_PLANE_MIRROR_ARCHIVE, INDEPENDENT_SURFACE_MIRROR_ARCHIVE)
 
 
 def _sketch_construction_archive_version(manifest):
@@ -1910,6 +1997,8 @@ def _sketch_construction_archive_version(manifest):
         ('spatial_sketch', CONTEXT_CIRCLE_METHOD): CONTEXT_CIRCLE_ARCHIVE,
     }
     version = MULTI_CONTEXT_ARCHIVE if _assembly_context_point_count(manifest) > 1 else 0
+    if any(PRESERVED_LOST_FACE_SUPPORT in args for args in _feature_records(manifest, 'datum_plane')):
+        version=max(version,LOST_FACE_SUPPORT_ARCHIVE)
     if any(surface_split_tool_ids(args) for args in _feature_records(manifest, 'split_body')):
         version = max(version, SURFACE_SPLIT_PLANES_ARCHIVE)
     if any(isinstance(support := args.get('support'), dict) and support.get('kind') == SURFACE_PLANE
@@ -1951,12 +2040,25 @@ def _sketch_construction_archive_version(manifest):
 from UI.model.form_box import (FORM_BOX_INWARD_UV, FORM_BOX_INWARD_UV_ARCHIVE,
                                FORM_BOX_AXIS_KNOTS, FORM_BOX_AXIS_KNOTS_ARCHIVE)
 
+from UI.model.form_box_solid_output import FORM_BOX_SOLID_ARCHIVE, FORM_BOX_SOLID_KIND
+
 from UI.model.form_plane_cross_refinement import FORM_PLANE_LOCAL_CROSS, FORM_PLANE_LOCAL_CROSS_ARCHIVE
+from UI.model.form_plane_local_lattice import (FORM_PLANE_LOCAL_LATTICE, FORM_PLANE_LOCAL_LATTICE_ARCHIVE,
+                                                FORM_PLANE_DOUBLE_COLUMN_ARCHIVE, FORM_PLANE_EXTENDED_LATTICE_ARCHIVE, lattice_archive)
 from UI.model.form_bridge_output import FORM_BRIDGE_OUTPUT_KIND, FORM_BRIDGE_OUTPUT_ARCHIVE
 from UI.model.form_bridge_chain import FORM_BRIDGE_CHAIN_KIND, FORM_BRIDGE_CHAIN_ARCHIVE
-from UI.model.form_chain_surface import FORM_CHAIN_SURFACE_KIND, FORM_CHAIN_SURFACE_ARCHIVE
+from UI.model.form_chain_surface import (
+    FORM_CHAIN_SHELL_ARCHIVE, FORM_CHAIN_SHELL_KIND, FORM_CHAIN_SURFACE_ARCHIVE, FORM_CHAIN_SURFACE_KIND,
+)
 from UI.model.form_bridge_quilt import FORM_BRIDGE_QUILT_KIND, FORM_BRIDGE_QUILT_ARCHIVE
 from UI.model.form_plane_output import FORM_PLANE_OUTPUT_KIND, FORM_PLANE_OUTPUT_ARCHIVE
+from UI.model.form_plane_mosaic import FORM_MOSAIC_KIND, FORM_MOSAIC_ARCHIVE
+from UI.model.form_t_junction import FORM_T_JUNCTION_KIND, FORM_T_JUNCTION_ARCHIVE
+from UI.model.form_plane_local_tensor_basis import FORM_PLANE_LOCAL_TENSOR_BASIS,FORM_PLANE_LOCAL_TENSOR_ARCHIVE
+from UI.model.form_plane_local_tensor_mesh import FORM_PLANE_LOCAL_TENSOR_MESH,FORM_PLANE_LOCAL_TENSOR_MESH_ARCHIVE
+from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH, FORM_PLANE_T_MESH_ARCHIVE
+from UI.model.form_plane_row_mesh import (FORM_PLANE_ROW_MESH, FORM_PLANE_ROW_MESH_ARCHIVE,
+                                          FORM_PLANE_ROW_MESH_AXIS, FORM_PLANE_COLUMN_MESH_ARCHIVE)
 from UI.model.form_plane import (
     FORM_PLANE_WEIGHTED_ARCHIVE, FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE, FORM_PLANE_WEIGHTED_POINT_ARCHIVE,
     FORM_PLANE_LOCAL_COLUMN, FORM_PLANE_LOCAL_COLUMN_ARCHIVE,
@@ -1985,7 +2087,7 @@ from UI.model.multi_rail_patch import (MULTI_RAILS, MULTI_RAIL_PATCH_ARCHIVE, RA
 
 _FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211, SHIFTED_INTERIOR_FORM_ARCHIVE, INDEPENDENT_FORM_POINT_ARCHIVE, DIRECTIONAL_FORM_POINT_ARCHIVE, POINT_PAIR_ARCHIVE, POINT_PAIR_AXIS_ARCHIVE, POINT_PAIR_OBLIQUE_ARCHIVE, POINT_PAIR_JOINT_ARCHIVE, FORM_BOX_INWARD_UV_ARCHIVE,
                            FORM_BOX_AXIS_KNOTS_ARCHIVE, WARPED_BRIDGE_ARCHIVE, CURVATURE_BRIDGE_ARCHIVE, DONOR_CREASE_BRIDGE_ARCHIVE, TRANSVERSE_DONOR_CREASE_ARCHIVE, MIXED_DONOR_CREASE_ARCHIVE, SHARED_BOX_ARCHIVE, MULTI_RAIL_PATCH_ARCHIVE, RAIL_POINT_PATCH_ARCHIVE, NATIVE_RAIL_PATCH_ARCHIVE, SHARED_EXTENDED_ARCHIVE, SHARED_CREASE_ARCHIVE, SHARED_PARALLEL_CREASE_ARCHIVE, SHARED_CROSSED_CREASE_ARCHIVE, SHARED_LOCAL_CREASE_ARCHIVE, SHARED_PAIRED_LOCAL_CREASE_ARCHIVE, SHARED_CROSSED_LOCAL_CREASE_ARCHIVE, SHARED_WEIGHTED_ARCHIVE, FORM_PLANE_WEIGHTED_ARCHIVE, FORM_PLANE_WEIGHTED_LOCAL_ARCHIVE, FORM_PLANE_WEIGHTED_POINT_ARCHIVE,
-                           FORM_PLANE_LOCAL_COLUMN_ARCHIVE, FORM_PLANE_LOCAL_CROSS_ARCHIVE, FORM_PLANE_OUTPUT_ARCHIVE, FORM_BRIDGE_OUTPUT_ARCHIVE, FORM_BRIDGE_QUILT_ARCHIVE, FORM_BRIDGE_CHAIN_ARCHIVE, FORM_CHAIN_SURFACE_ARCHIVE)
+                           FORM_PLANE_LOCAL_COLUMN_ARCHIVE, FORM_PLANE_LOCAL_CROSS_ARCHIVE, FORM_PLANE_OUTPUT_ARCHIVE, FORM_BRIDGE_OUTPUT_ARCHIVE, FORM_BRIDGE_QUILT_ARCHIVE, FORM_BRIDGE_CHAIN_ARCHIVE, FORM_CHAIN_SURFACE_ARCHIVE, FORM_CHAIN_SHELL_ARCHIVE, FORM_PLANE_LOCAL_LATTICE_ARCHIVE, FORM_PLANE_DOUBLE_COLUMN_ARCHIVE, FORM_PLANE_EXTENDED_LATTICE_ARCHIVE, FORM_BOX_SOLID_ARCHIVE, FORM_MOSAIC_ARCHIVE, FORM_PLANE_ROW_MESH_ARCHIVE, FORM_PLANE_COLUMN_MESH_ARCHIVE, FORM_T_JUNCTION_ARCHIVE, FORM_PLANE_LOCAL_TENSOR_ARCHIVE, FORM_PLANE_LOCAL_TENSOR_MESH_ARCHIVE, FORM_PLANE_T_MESH_ARCHIVE)
 
 
 def _form_archive_version(manifest):
@@ -2017,7 +2119,13 @@ def _form_archive_version(manifest):
                             FORM_BOX_AXIS_KNOTS_ARCHIVE if FORM_BOX_AXIS_KNOTS in args else
                             FORM_BOX_INWARD_UV_ARCHIVE if FORM_BOX_INWARD_UV in args else 151)
             elif kind == 'form_plane':
-                required = (FORM_PLANE_LOCAL_CROSS_ARCHIVE if FORM_PLANE_LOCAL_CROSS in args else
+                required = (FORM_PLANE_T_MESH_ARCHIVE if FORM_PLANE_T_MESH in args else
+                            FORM_PLANE_LOCAL_TENSOR_MESH_ARCHIVE if FORM_PLANE_LOCAL_TENSOR_MESH in args else
+                            FORM_PLANE_LOCAL_TENSOR_ARCHIVE if FORM_PLANE_LOCAL_TENSOR_BASIS in args else
+                            FORM_PLANE_COLUMN_MESH_ARCHIVE if FORM_PLANE_ROW_MESH_AXIS in args else
+                            FORM_PLANE_ROW_MESH_ARCHIVE if FORM_PLANE_ROW_MESH in args else
+                            lattice_archive(args) if FORM_PLANE_LOCAL_LATTICE in args else
+                            FORM_PLANE_LOCAL_CROSS_ARCHIVE if FORM_PLANE_LOCAL_CROSS in args else
                             FORM_PLANE_LOCAL_COLUMN_ARCHIVE if FORM_PLANE_LOCAL_COLUMN in args else
                             weighted_level if (weighted_level := weighted_form_plane_archive(args)) else
                             pair_axis_archive(args) if POINT_PAIR_AXIS in args else
@@ -2026,6 +2134,12 @@ def _form_archive_version(manifest):
                             INDEPENDENT_FORM_POINT_ARCHIVE if moved_interior_form_point(args) else
                             SHIFTED_INTERIOR_FORM_ARCHIVE if shifted_interior_form_point(args) else
                             211 if 'extension_side' in args else 193 if 'creases' in args else 151)
+            elif kind == FORM_BOX_SOLID_KIND:
+                required = FORM_BOX_SOLID_ARCHIVE
+            elif kind == FORM_MOSAIC_KIND:
+                required = FORM_MOSAIC_ARCHIVE
+            elif kind == FORM_T_JUNCTION_KIND:
+                required = FORM_T_JUNCTION_ARCHIVE
             elif kind == FORM_PLANE_OUTPUT_KIND:
                 required = FORM_PLANE_OUTPUT_ARCHIVE
             elif kind == FORM_BRIDGE_OUTPUT_KIND:
@@ -2034,6 +2148,8 @@ def _form_archive_version(manifest):
                 required = FORM_BRIDGE_QUILT_ARCHIVE
             elif kind == FORM_BRIDGE_CHAIN_KIND:
                 required = FORM_BRIDGE_CHAIN_ARCHIVE
+            elif kind == FORM_CHAIN_SHELL_KIND:
+                required = FORM_CHAIN_SHELL_ARCHIVE
             elif kind == FORM_CHAIN_SURFACE_KIND:
                 required = FORM_CHAIN_SURFACE_ARCHIVE
             elif kind == 'form_bridge':
@@ -2234,6 +2350,12 @@ from UI.model.unified_internal_classes import (
     uses_unified_bore_thread_class, uses_unified_internal_class,
 )
 from UI.model.unified_external_classes import UNIFIED_EXTERNAL_CLASS_ARCHIVE, uses_unified_external_class
+from UI.model.modeled_unified_class import MODELED_UNIFIED_CLASS_ARCHIVE, MODELED_UNIFIED_CLASS
+from UI.model.unified_numbered_classes import NUMBERED_CLASS_ARCHIVE, uses_numbered_unified_class
+
+
+def _uses_modeled_unified_class(manifest):
+    return any(MODELED_UNIFIED_CLASS in args for args in _feature_records(manifest, 'thread'))
 
 
 def _uses_unified_internal_class(manifest):
@@ -2246,6 +2368,11 @@ def _uses_unified_bore_thread_class(manifest):
 
 def _uses_unified_external_class(manifest):
     return any(uses_unified_external_class(args) for args in _feature_records(manifest, 'thread'))
+
+
+def _uses_numbered_unified_class(manifest):
+    return (any(uses_numbered_unified_class(args, hole=True) for args in _feature_records(manifest, 'hole'))
+            or any(uses_numbered_unified_class(args) for args in _feature_records(manifest, 'thread')))
 
 
 def _uses_advanced_tap(manifest):
@@ -3570,9 +3697,11 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _REFERENCED_MOVE_ARCHIVE_VERSION if _uses_referenced_move(manifest) else 0,
                               _PROJECTED_FACE_SPLIT_ARCHIVE_VERSION if _uses_projected_face_split(manifest) else 0,
                               _ADVANCED_TAP_ARCHIVE_VERSION if _uses_advanced_tap(manifest) else 0,
+                              NUMBERED_CLASS_ARCHIVE if _uses_numbered_unified_class(manifest) else 0,
                               UNIFIED_INTERNAL_CLASS_ARCHIVE if _uses_unified_internal_class(manifest) else 0,
                               UNIFIED_BORE_THREAD_ARCHIVE if _uses_unified_bore_thread_class(manifest) else 0,
                               UNIFIED_EXTERNAL_CLASS_ARCHIVE if _uses_unified_external_class(manifest) else 0,
+                              MODELED_UNIFIED_CLASS_ARCHIVE if _uses_modeled_unified_class(manifest) else 0,
                               _FLAT_SPIRAL_ARCHIVE_VERSION if _uses_flat_spiral(manifest) else 0,
                               _LINKED_COIL_ARCHIVE_VERSION if _uses_linked_coil(manifest) else 0,
                               _TRI_CORNER_ARCHIVE_VERSION if _uses_trihedral_corner(manifest) else 0,
@@ -3926,7 +4055,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), FACETED_SURFACE_ARCHIVE, *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
-                                                                         ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, FIXED_SECTION_PIPE_ARCHIVE, STOCKED_FIXED_SECTION_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_C1_PIPE_ARCHIVE, NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE, NATIVE_PARABOLA_PIPE_ARCHIVE, NATIVE_HYPERBOLA_PIPE_ARCHIVE, CYLINDER_SPLINE_RIM_PIPE_ARCHIVE, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN_ARCHIVE, BREP_BLEND_ENDS_ARCHIVE, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE, *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
+                                                                         ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, FIXED_SECTION_PIPE_ARCHIVE, STOCKED_FIXED_SECTION_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_C1_PIPE_ARCHIVE, NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE, NATIVE_CLOSED_SPLINE_PIPE_ARCHIVE, NATIVE_PARABOLA_PIPE_ARCHIVE, NATIVE_HYPERBOLA_PIPE_ARCHIVE, CYLINDER_SPLINE_RIM_PIPE_ARCHIVE, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN_ARCHIVE, BREP_BLEND_ENDS_ARCHIVE, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE, *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS, SPLINE_SURFACE_EXTRUDE_ARCHIVE, SPLINE_SURFACE_REVOLVE_ARCHIVE, SURFACE_EXTRUDE_CHAIN_ARCHIVE, SURFACE_EXTRUDE_EXTENT_ARCHIVE, EXTRUDE_TO_OBJECT_ARCHIVE, EXTRUDE_TO_ANGLED_OBJECT_ARCHIVE, EXTRUDE_TO_RULED_TARGET_ARCHIVE, EXTRUDE_TO_SOLID_TARGET_ARCHIVE, SURFACE_EXTRUDE_OFFSET_ARCHIVE,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
                                                                          _GROUND_ARCHIVE_VERSION,
@@ -4005,7 +4134,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                                                                          _ROUND_FACE_EDIT_ARCHIVE_VERSION,
                                                                          _EXACT_FACE_OFFSET_ARCHIVE_VERSION,
                                                                          _MULTI_PLANE_SPLIT_ARCHIVE_VERSION,
-                                                                         _ADVANCED_TAP_ARCHIVE_VERSION, UNIFIED_INTERNAL_CLASS_ARCHIVE, UNIFIED_EXTERNAL_CLASS_ARCHIVE, UNIFIED_BORE_THREAD_ARCHIVE,
+                                                                         _ADVANCED_TAP_ARCHIVE_VERSION, UNIFIED_INTERNAL_CLASS_ARCHIVE, UNIFIED_EXTERNAL_CLASS_ARCHIVE, UNIFIED_BORE_THREAD_ARCHIVE, NUMBERED_CLASS_ARCHIVE, MODELED_UNIFIED_CLASS_ARCHIVE,
                                                                          _FLAT_SPIRAL_ARCHIVE_VERSION,
                                                                          _LINKED_COIL_ARCHIVE_VERSION,
                                                                          _TRI_CORNER_ARCHIVE_VERSION,
@@ -4729,6 +4858,12 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
             if (version <= _FLAT_SPIRAL_ARCHIVE_VERSION
                     and _uses_flat_spiral(manifest) != (version == _FLAT_SPIRAL_ARCHIVE_VERSION)):
                 raise ValueError('Invalid flat spiral archive version.')
+            if (version <= NUMBERED_CLASS_ARCHIVE
+                    and _uses_numbered_unified_class(manifest) != (version == NUMBERED_CLASS_ARCHIVE)):
+                raise ValueError('Invalid numbered Unified class archive version.')
+            if (version <= MODELED_UNIFIED_CLASS_ARCHIVE
+                    and _uses_modeled_unified_class(manifest) != (version == MODELED_UNIFIED_CLASS_ARCHIVE)):
+                raise ValueError('Invalid historical modeled class archive version.')
             if (version <= UNIFIED_BORE_THREAD_ARCHIVE
                     and _uses_unified_bore_thread_class(manifest) != (version == UNIFIED_BORE_THREAD_ARCHIVE)):
                 raise ValueError('Invalid Unified internal Thread archive version.')
@@ -4921,7 +5056,7 @@ def _snapshot_archive(path, *, manifest_limit=MAX_ENTRY_BYTES):
                 raise ValueError('Unsupported native surface archive data.')
             projection_version = _advanced_projection_archive_version(manifest)
             if (version < projection_version or
-                    ((version in _PROJECTION_ARCHIVE_VERSIONS or version in (ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, FIXED_SECTION_PIPE_ARCHIVE, STOCKED_FIXED_SECTION_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_C1_PIPE_ARCHIVE, NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE, NATIVE_PARABOLA_PIPE_ARCHIVE, NATIVE_HYPERBOLA_PIPE_ARCHIVE, CYLINDER_SPLINE_RIM_PIPE_ARCHIVE, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN_ARCHIVE, BREP_BLEND_ENDS_ARCHIVE, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE))
+                    ((version in _PROJECTION_ARCHIVE_VERSIONS or version in (ROUND_FACE_RELINK_ARCHIVE, ROUND_FACE_SUPPORT_ARCHIVE, ROUND_FACE_MULTI_ARCHIVE, EMBEDDED_PIPE_ARCHIVE, FIXED_SECTION_PIPE_ARCHIVE, STOCKED_FIXED_SECTION_PIPE_ARCHIVE, NATIVE_BEZIER_PIPE_ARCHIVE, NATIVE_C1_PIPE_ARCHIVE, NATIVE_PERIODIC_TRIM_PIPE_ARCHIVE, NATIVE_CLOSED_SPLINE_PIPE_ARCHIVE, NATIVE_PARABOLA_PIPE_ARCHIVE, NATIVE_HYPERBOLA_PIPE_ARCHIVE, CYLINDER_SPLINE_RIM_PIPE_ARCHIVE, EXACT_ORTHOGRAPHIC_CONIC_ARCHIVE, EXACT_ORTHOGRAPHIC_SPLINE_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_ARCHIVE, EXACT_ORTHOGRAPHIC_PERIODIC_SPAN_ARCHIVE, BREP_BLEND_ENDS_ARCHIVE, ORTHOGRAPHIC_CONIC_SHADOW_ARCHIVE))
                      and version != projection_version)):
                 raise ValueError('Unsupported surface projection archive data.')
             if (version < construction_version or

@@ -118,3 +118,34 @@ class FormBoxPreflightTest(TestCase):
         self.assertEqual(report.issue.code,'box-cage-bound')
         self.assertTrue(report.cage_bounds)
         self.assertTrue(report.paths)
+
+    def test_native_face_tolerance_has_its_own_canonical_box_owner_without_false_seams(self):
+        for shared in (False, True):
+            with self.subTest(shared=shared):
+                graph, box = box_graph(shared=shared, stock=True)
+                stock, native = graph.results[box.id].solids()
+                before = graph.to_data()
+                stock_bytes = _brep(stock)
+                checked = inspect_form_box(graph, box)
+                self.assertTrue(checked.verified_native)
+                by_label = {label: (key, face) for key, label, face in checked.operands}
+                minus, top = (by_label[label] for label in ('-X', '+Z'))
+                self.assertTrue(any(minus[1].is_same(face) for face in native.faces()))
+                edge_tolerances = tuple(BRep_Tool.Tolerance_s(edge.wrapped) for edge in native.edges())
+                vertex_tolerances = tuple(BRep_Tool.Tolerance_s(vertex.wrapped) for vertex in native.vertices())
+                BRep_Builder().UpdateFace(minus[1].wrapped, 1.e-4)
+                BRep_Builder().UpdateFace(top[1].wrapped, 2.e-4)
+                self.assertTrue(native.is_valid)
+                self.assertEqual(tuple(BRep_Tool.Tolerance_s(edge.wrapped) for edge in native.edges()), edge_tolerances)
+                self.assertEqual(tuple(BRep_Tool.Tolerance_s(vertex.wrapped) for vertex in native.vertices()), vertex_tolerances)
+                damaged = _brep(native)
+                report = inspect_form_box(graph, box)
+                self.assertEqual(report.issue.code, 'box-tolerance')
+                self.assertTrue(report.verified_native)
+                self.assertFalse(report.points)
+                self.assertFalse(report.issue.boundaries)
+                self.assertEqual({row.features: row.measured_mm for row in report.findings},
+                                 {(minus[0],): 1.e-4, (top[0],): 2.e-4})
+                self.assertTrue(all(row.kind == 'face' and row.limit_mm == 5.e-6 for row in report.findings))
+                self.assertEqual(graph.to_data(), before)
+                self.assertEqual((_brep(stock), _brep(native)), (stock_bytes, damaged))

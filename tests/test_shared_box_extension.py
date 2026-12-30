@@ -109,7 +109,8 @@ class SharedExtensionDialogTest(unittest.TestCase):
             return dialog.result()
         with patch('UI.main.form_shared_box_dialog.run_viewport_tool',side_effect=drive):
             self.assertTrue(open_shared_form_box(owner))
-        step=manager.parametric_graph.features[-1]
+        from test_shared_form_atomic_finish import assert_finished_form
+        step=assert_finished_form(self,manager.parametric_graph)
         self.assertTrue(step.parameters[SHARED_EXTENDED_CAGE])
         self.assertAlmostEqual(manager.current_part.volume,30.*25.*23.,places=5)
         self.assertTrue(manager.undo_solid())
@@ -268,7 +269,8 @@ class NativeSharedExtensionGestureTest(unittest.TestCase):
                     raise errors[0]
                 self.assertTrue(accepted)
                 committed = manager.parametric_graph
-                step = committed.features[-1]
+                from test_shared_form_atomic_finish import assert_finished_form
+                step = assert_finished_form(self, committed)
                 self.assertTrue(step.parameters[SHARED_EXTENDED_CAGE])
                 self.assertEqual(tuple(step.parameters['spans']),(2,2,5))
                 self.assertAlmostEqual(committed.latest_solid.bounding_box().max.Z,21.25,places=5)
@@ -279,7 +281,8 @@ class NativeSharedExtensionGestureTest(unittest.TestCase):
                     np.testing.assert_allclose(evaluate(chart,(u,v,w)),evaluate(after,(u,v,w*ratio)),atol=2.e-8)
                 out = Path(loc,'Native extension.fcad')
                 save_snapshot(out,committed.latest_solid,[],[],feature_graph=committed)
-                self.assertEqual(archive_version(out),SHARED_EXTENDED_ARCHIVE)
+                from UI.model.form_box_solid_output import FORM_BOX_SOLID_ARCHIVE
+                self.assertEqual(archive_version(out),FORM_BOX_SOLID_ARCHIVE)
                 self.assertEqual(load_snapshot(out,include_feature_graph=True)[-1].to_data(),committed.to_data())
                 self.assertEqual(len(manager.graph_undo),1)
                 self.assertTrue(manager.undo_solid())

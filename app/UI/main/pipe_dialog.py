@@ -9,6 +9,7 @@ from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.pipe_distance_handle import PipeDistanceHandle
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.closed_spline_pipe_preview import closed_spline_pipe_preview
 from UI.model.expressions import model_expression
 from UI.model.feature_graph import Feature
 from UI.model.component_extrude_scope import active_extrude_targets
@@ -16,7 +17,7 @@ from UI.model.component_pipe_scope import COMPONENT_PIPE_TARGET
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
     CYLINDER_SPLINE_RIM_PIPE, cylinder_spline_rim_pipe_candidates,
-    EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, NATIVE_HYPERBOLA_PIPE_PATH, NATIVE_OPEN_CONIC_PIPE_KINDS,
+    EMBEDDED_PIPE_PATH, FIXED_SECTION_PIPE_AXIS, NATIVE_HYPERBOLA_PIPE_PATH, NATIVE_OPEN_CONIC_PIPE_KINDS, NATIVE_CLOSED_SPLINE_PIPE_PATH,
     NATIVE_PARABOLA_PIPE_PATH, PIPE_CURVE_TYPES, PIPE_KIND, is_embedded_pipe_path, native_open_conic_pipe_mode,
     native_open_conic_section_candidates, native_spline_pipe_mode, native_spline_pipe_marker,
     native_spline_section_candidates, pipe_input_edges,
@@ -333,7 +334,8 @@ class PipeDialog(QtWidgets.QDialog):
                     label = self.translate('Open hyperbolic branch' if self.open_conics[path[0]] == NATIVE_HYPERBOLA_PIPE_PATH
                                            else 'Open parabolic branch')
                 elif len(path) == 1 and path[0] in self.native_splines:
-                    label = self.translate('Open Bézier branch' if edges[0].geom_type == cad.GeomType.BEZIER
+                    label = self.translate('Closed B-spline branch' if self.native_splines[path[0]] == NATIVE_CLOSED_SPLINE_PIPE_PATH
+                                           else 'Open Bézier branch' if edges[0].geom_type == cad.GeomType.BEZIER
                                            else 'Open B-spline branch')
                 else:
                     label = self.translate('Closed curve') if closed else self.translate('Open curve')
@@ -487,6 +489,8 @@ class PipeDialog(QtWidgets.QDialog):
         return params
 
     def _station_plane(self, params, edges, source_id):
+        if NATIVE_CLOSED_SPLINE_PIPE_PATH in params:
+            return None  # The complete native loop is indivisible in this mode.
         if 'path' in params:
             source = self.source.results[source_id]
             names = {'derived:' + name for name in source.reference_section_curves}
@@ -547,7 +551,9 @@ class PipeDialog(QtWidgets.QDialog):
                 source_id = pipe_input_id(params)
                 edges = pipe_input_edges(params, self.source.results, self.source.body_names)
                 plane = self._station_plane(params, edges, source_id)
-                self.percent.setToolTip(self.translate('Enter a percentage or drag the gold endpoint on the path.'
+                self.percent.setToolTip(self.translate('This closed spline requires 100% path length.'
+                                                       if NATIVE_CLOSED_SPLINE_PIPE_PATH in params else
+                                                       'Enter a percentage or drag the gold endpoint on the path.'
                                                        if plane else 'Enter a percentage for this spatial path.'))
                 if plane is not None:
                     self.distance_handle.show(edges, plane)
@@ -567,8 +573,15 @@ class PipeDialog(QtWidgets.QDialog):
                 new_body = params['operation'] == 'new_body'
                 if self.show_preview.isChecked():
                     preview = list(shape.solids())[-1] if new_body else shape
+                    # Evaluate the complete native sweep chart for the nonpickable
+                    # preview, with bounded refinement and OCC fallback. Keep the
+                    # actual candidate solid and ordinary committed mesh unchanged.
+                    if NATIVE_CLOSED_SPLINE_PIPE_PATH in params:
+                        preview_mesh=closed_spline_pipe_preview(preview)
+                    else:
+                        preview_mesh=b123d_to_pro_mesh(preview)
                     self.preview = self.manager.plotter.add_mesh(
-                        b123d_to_pro_mesh(preview), color='#1ca989', opacity=.44, pickable=False,
+                        preview_mesh, color='#1ca989', opacity=.44, pickable=False,
                         reset_camera=False, render=False, show_edges=True)
                     if self.history_view.actor is not None and not new_body:
                         self.history_view.actor.SetVisibility(False)

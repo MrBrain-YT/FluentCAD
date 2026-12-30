@@ -72,10 +72,13 @@ class FormBodyChainPreflightTest(TestCase):
         self.assertTrue(all(finding.limit_mm == 2.e-7 for finding in review.findings))
         self.assertEqual(BRep_Tool.Tolerance_s(seam.wrapped), 1.e-4)
         self.assertEqual(BRep_Tool.Tolerance_s(perimeter.wrapped), 3.e-4)
-        originals = {key: face for key, _, face in review.operands}
+        self.assertTrue(review.saved_geometry)
+        actual = {key: face for key, _, face in review.operands}
         for witness in review.issue.boundaries:
-            source = _chart_boundary_edges(originals[witness.feature_id])[witness.side]
+            source = _chart_boundary_edges(graph.results[witness.feature_id].face)[witness.side]
             self.assertLessEqual(BRep_Tool.Tolerance_s(source.wrapped), 2.e-7)
+            measured = _chart_boundary_edges(actual[witness.feature_id])[witness.side]
+            self.assertTrue(measured.is_same(seam) or measured.is_same(perimeter))
 
     def test_absence_wrong_owner_order_and_bad_record_are_never_passed_as_new_shell(self):
         graph, planes, _, chain = finished_chain()
@@ -113,6 +116,37 @@ class FormBodyChainPreflightTest(TestCase):
         self.assertFalse(report.issue.boundaries)
         self.assertFalse(report.findings)
         self.assertNotIn(chain.id, graph.results)
+
+
+    def test_face_tolerance_in_saved_chain_uses_proven_actual_native_chart_and_blocks_copy(self):
+        from UI.model.form_bridge_chain import check_saved_form_bridge_chain
+        from UI.model.form_bridge_quilt import FormQuiltRejected
+
+        graph, planes, bridges, chain = finished_chain('v', 5)
+        saved = graph.results[chain.id]
+        before = graph.to_data()
+        source_bytes = tuple(_brep(graph.results[key].face) for key in saved.source_ids)
+        BRep_Builder().UpdateFace(saved.source_faces[3].wrapped, 1.e-4)
+        BRep_Builder().UpdateFace(saved.source_faces[7].wrapped, 2.e-4)
+        self.assertTrue(all(BRep_Tool.Tolerance_s(edge.wrapped) <= 2.e-7 for edge in saved.shell.edges()))
+        review = inspect_form_body(graph, chain.id)
+        self.assertTrue(review.saved_geometry)
+        self.assertFalse(review.passed)
+        self.assertEqual(review.issue.code, 'shell-face-tolerance')
+        self.assertEqual({row.features: row.measured_mm for row in review.findings},
+                         {(bridges[1].id,): 1.e-4, (bridges[3].id,): 2.e-4})
+        self.assertTrue(all(face.is_same(native) for (_, _, face), native in zip(review.operands, saved.source_faces, strict=True)))
+        self.assertTrue(inspect_form_body(graph, bridges[1].id).passed)
+        self.assertEqual(tuple(_brep(graph.results[key].face) for key in saved.source_ids), source_bytes)
+        with self.assertRaises(FormQuiltRejected) as error:
+            check_saved_form_bridge_chain(chain, graph.features, graph.results)
+        self.assertEqual(error.exception.findings, review.findings)
+        self.assertEqual(graph.to_data(), before)
+        graph.results[chain.id] = replace(saved, free_edges=(*saved.free_edges[1:], saved.free_edges[-1]))
+        rejected = inspect_form_body(graph, chain.id)
+        self.assertEqual(rejected.issue.code, 'chain-record')
+        self.assertFalse(rejected.saved_geometry)
+        self.assertFalse(rejected.findings)
 
 
 class FormBodyChainPreflightDialogTest(TestCase):

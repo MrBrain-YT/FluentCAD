@@ -16,6 +16,7 @@ from test_elliptic_spline_inside_rim_links import inside_rim_scene
 from test_elliptic_spline_knot_rim_links import knot_rim_scene
 from test_elliptic_spline_multi_rim_links import multi_rim_scene
 from test_elliptic_spline_projection_links import scene
+from test_elliptic_spline_shared_endpoint_rim import shared_rim_scene
 from test_sketch_independent_surface_projection import projection
 import test_sketch_redefine_weighted_sections as weighted
 
@@ -126,6 +127,52 @@ class RedefineEllipticProjectionsTest(TestCase):
         with self.assertRaisesRegex(ValueError, 'Restore the live spatial reference|Resolve the lost projections'):
             redefine_sketch_plane(graph, receiver.id, level.id, allow_reorient=True)
         self.assertEqual(graph.to_data(), before)
+
+    def test_same_rim_ends_remain_pinned_after_patch_then_datum_and_restore(self):
+        graph, receiver, spline, ellipse, level, _, patch, extrude = design(shared_rim_scene)
+        initial = graph.results[receiver.id]
+        link, = graph.feature_step(receiver.id).parameters['links']
+        self.assertEqual(link['section_roles'], ['opening:1', 'projected', 'projected', 'opening:1'])
+        snapshot = graph.to_data()
+        self.assertEqual([choice.source_id for choice in compatible_redefine_surface_supports(
+            graph, receiver.id, visible_ids=(patch.id,), allow_reorient=True)], [patch.id])
+        first = redefine_sketch_plane_from_surface(graph, receiver.id, patch.id, allow_reorient=True)
+        changed = first.graph
+        self.assert_stationary(initial, changed.results[receiver.id])
+        self.assertEqual(first.surface_extrusion_ids, (extrude.id,))
+        self.assertEqual(first.fixed_live_curves, tuple(name for name, _ in initial.linked_edges))
+        self.assertEqual(changed.results[receiver.id].profile_keys, initial.profile_keys)
+        self.assertEqual(changed.body_names[extrude.id], graph.body_names[extrude.id])
+        self.assertGreater((changed.results[extrude.id].center() - graph.results[extrude.id].center()).length, 1.)
+        for donor in (spline, ellipse):
+            self.assertEqual(changed.feature_step(donor.id), graph.feature_step(donor.id))
+        self.assertEqual(graph.to_data(), snapshot)
+        with TemporaryDirectory() as work:
+            path = Path(work, 'same-rim-plane-change.fcad')
+            save_snapshot(path, changed.latest_solid, [], [], feature_graph=changed)
+            loaded = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(loaded.to_data(), changed.to_data())
+        self.assert_stationary(initial, loaded.results[receiver.id])
+        center = tuple(loaded.results[extrude.id].center())
+        loaded.set_parameters({'bore': 1.9})
+        refreshed = loaded.results[receiver.id]
+        self.assertFalse(loaded.link_issues)
+        self.assertEqual(tuple(name for name, _ in refreshed.linked_edges), first.fixed_live_curves)
+        for i in (0, 3):
+            self.assertAlmostEqual(refreshed.linked_edges[i][1].radius, 1.9)
+        self.assertEqual(tuple(loaded.results[extrude.id].center()), center)
+        loaded.set_parameters({'bore': 1.1})
+        self.assertIn(link['id'], loaded.link_issues[receiver.id])
+        self.assert_stationary(refreshed, loaded.results[receiver.id])
+        before_failed = loaded.to_data()
+        with self.assertRaisesRegex(ValueError, 'Restore the live spatial reference|Resolve the lost projections'):
+            redefine_sketch_plane(loaded, receiver.id, level.id, allow_reorient=True)
+        self.assertEqual(loaded.to_data(), before_failed)
+        loaded.set_parameters({'bore': 1.9})
+        second = redefine_sketch_plane(loaded, receiver.id, level.id, allow_reorient=True)
+        self.assert_stationary(refreshed, second.graph.results[receiver.id])
+        self.assertAlmostEqual(second.graph.results[extrude.id].volume, graph.results[extrude.id].volume, places=8)
+        self.assertEqual(second.graph.body_names[extrude.id], graph.body_names[extrude.id])
 
     def test_broken_hole_owner_and_cached_world_curves_do_not_permit_redefinition(self):
         graph, receiver, _, _, _, tilt, _, _ = design()

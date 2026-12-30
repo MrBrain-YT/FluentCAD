@@ -23,18 +23,18 @@ def finite_point(value):
                     for n in value))
 
 
-def donor_index(reference, shape, names):
-    return resolve_reference(reference, shape, reference['feature_id'], tolerance=_TOL, body_names=names)
+def donor_index(reference, shape, names, *, lookup=None):
+    return resolve_reference(reference, shape, reference['feature_id'], tolerance=_TOL, body_names=names, _lookup=lookup)
 
 
-def pin_edge(edge, owner, shape, names):
-    matches = [index for index, candidate in enumerate(shape.edges()) if candidate.is_same(edge)]
+def pin_edge(edge, owner, shape, names, *, lookup=None):
+    matches = [index for index, candidate in enumerate(shape.edges() if lookup is None else lookup.entities('edge')) if candidate.is_same(edge)]
     if len(matches) != 1:
         raise ValueError('An endpoint donor is not a unique edge on the named solid.')
     reference = make_reference(owner['feature_id'], shape, 'edge', matches[0], names,
-                               body_frame=True, tolerance=_TOL)
+                               body_frame=True, tolerance=_TOL, _lookup=lookup)
     reference['track_survivors'] = False
-    if donor_index(reference, shape, names) != matches[0]:
+    if donor_index(reference, shape, names, lookup=lookup) != matches[0]:
         raise ValueError('An endpoint donor could not be pinned exactly.')
     return reference
 

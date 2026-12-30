@@ -102,6 +102,29 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.owner.documents.remember(str(path))
         return path
 
+    def test_new_file_upload_opens_from_project_folder_but_not_work_offline(self):
+        panel = self.owner.data_panel
+        self.owner.data_panel_toggle.click()
+        panel.workspace.setCurrentIndex(panel.workspace.findData('folder'))
+        self.app.processEvents()
+        self.assertTrue(panel.reference_new_file.isVisible())
+        observed = []
+
+        def close_upload():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, QtWidgets.QDialog):
+                observed.append(dialog.objectName())
+                dialog.reject()
+
+        QtCore.QTimer.singleShot(0, close_upload)
+        panel.reference_new_file.click()
+        self.assertEqual(observed, ['referenceProjectUploadDialog'])
+        with patch.object(panel, 'offline_path', str(self.directory)):
+            panel.set_project_offline(True)
+            self.assertTrue(panel.project_offline)
+            self.assertFalse(panel.reference_new_file.isVisible())
+            self.assertFalse(panel.upload_reference_new_file())
+
     def test_every_recent_project_gets_its_own_thumbnail_without_selection(self):
         paths = {str(self.snapshot(folder, x)) for folder, x in (
             ('first', 2), ('second', 4), ('third', 7), ('last', 9))}

@@ -149,3 +149,37 @@ class IntersectionReviewReadabilityTest(TestCase):
         self.assertFalse(table.topLevelItem(0).isExpanded())
         self.assertFalse(self.review.clear.isEnabled())
         self.assertIn('1',self.review.note.text())
+
+    def test_round_opening_identity_is_shared_and_accessible_on_adjacent_rows(self):
+        rows = (SectionPreviewRow('a',1,1,False,1,2.1,tracked_trim_ends=(0,1),
+                                  tracked_round_openings=(None,(4,'ELLIPSE'))),
+                SectionPreviewRow('b',1,2,False,1,3.8,tracked_trim_ends=(1,0),
+                                  tracked_round_openings=((4,'ELLIPSE'),None)),
+                SectionPreviewRow('c',1,3,False,1,1.3,tracked_trim_ends=(0,1),
+                                  tracked_round_openings=(None,(5,'CIRCLE'))))
+        self.review.set_rows(rows)
+        self.settle(264)
+        table = self.review.rows
+        for index in (0,1):
+            item = table.topLevelItem(index)
+            table.setCurrentItem(item)
+            self.assertIn('Исходное эллиптическое отверстие 4', self.review.note.text())
+            self.assertIn('Исходное эллиптическое отверстие 4', item.toolTip(0))
+            self.assertIn('Одинаковый номер отверстия', item.toolTip(0))
+            self.assertNotIn('отверстие 5', self.review.note.text())
+        table.setCurrentItem(table.topLevelItem(2))
+        self.assertIn('Исходное круглое отверстие 5', self.review.note.text())
+        self.assertNotIn('отверстие 4', self.review.note.text())
+        self.review.set_rows(rows)
+        self.assertEqual(table.currentItem(),table.topLevelItem(2))
+
+    def test_closed_revolution_row_names_one_periodic_anchor_without_open_ends(self):
+        row=SectionPreviewRow('closed',1,1,True,1,27.785,tracked_closed_seam=1)
+        self.review.set_rows((row,));self.settle(288)
+        item=self.review.rows.topLevelItem(0)
+        self.assertIn('Замкнутый сплайн',item.text(0))
+        self.review.rows.setCurrentItem(item)
+        self.assertIn('вторая грань',self.review.note.text())
+        self.assertIn('нет открытых концов',self.review.note.text())
+        self.assertNotIn('Начало:',self.review.note.text())
+        self.assertIn('Фиолетовым',item.toolTip(0))

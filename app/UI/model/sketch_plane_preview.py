@@ -1,5 +1,6 @@
 """Small non-pickable viewport overlays for a checked sketch plane transfer."""
 import numpy as np
+import build123d as cad
 import pyvista as pv
 
 from UI.model.sketch_projection_curves import projectable_sketch_curves
@@ -34,7 +35,8 @@ def _wire_preview(curves):
 
 def _terminal_placement_geometry(plan):
     parents = {stage.input_id for stage in (*plan.retained_moves, *plan.local_booleans)}
-    stage_ids = (*plan.surface_extrusion_ids, *plan.rigid_consumer_ids, *(stage.identifier for stage in (*plan.retained_moves, *plan.local_booleans)))
+    stage_ids = tuple(dict.fromkeys((*plan.surface_extrusion_ids, *plan.face_extrusion_ids, *plan.rigid_consumer_ids,
+                                    *(stage.identifier for stage in (*plan.retained_moves, *plan.local_booleans)))))
     # A generated body superseded by a reviewed placement is not a second output.
     last = tuple(identifier for identifier in stage_ids if identifier not in parents)
     fixed_tube_moves = {stage.identifier: stage.targets for stage in plan.retained_moves
@@ -45,6 +47,8 @@ def _terminal_placement_geometry(plan):
         names = plan.graph.body_names[identifier]
         bodies = plan.graph.results[identifier].solids()
         curves += tuple(edge for target in targets for edge in bodies[names.index(target)].edges())
+    if plan.native_chain_ids:
+        curves += tuple(plan.graph.results[plan.native_chain_ids[-1]].edges())
     for identifier, body_index in plan.owned_consumer_bodies:
         curves += tuple(plan.graph.results[identifier].solids()[body_index].edges())
     return _wire_preview(curves)
@@ -159,6 +163,39 @@ class SketchPlanePreview:
         self.stationary_geometry = None
         if plan is not None:
             try:
+                if plan.restored_lost_support:
+                    # No valid old sketch/pose exists. Draw only the real
+                    # recovered sketch and terminal dependent solid(s).
+                    sketch=plan.graph.results[self.sketch_id]
+                    self.original=None;self._original_key=None
+                    self.pending=sketch_plane_preview_geometry(sketch)
+                    self._draw(self.pending,'#48cdbb');self._draw_axes(sketch,self.pending)
+                    from UI.model.sketch_generic_trimmed_closest import is_generic_approximate_curve_name
+                    reference_edges=tuple(edge for name,edge in sketch.linked_edges if is_generic_approximate_curve_name(name))
+                    if reference_edges:
+                        # Reference-only curves intentionally do not enter
+                        # the local projectable/profile preview. Display the
+                        # actually recovered model geometry separately.
+                        self.stationary_geometry=_wire_preview(reference_edges)
+                        self._add(self.stationary_geometry,color='#a887e3',lines=True)
+                    recovered=set(plan.recovered_ids)
+                    from UI.model.feature_graph import feature_dependencies
+                    consumed=set().union(*(feature_dependencies(step) for step in plan.graph.features
+                                         if step.id in recovered))
+                    if plan.owned_consumer_bodies:
+                        curves=tuple(edge for key,index in plan.owned_consumer_bodies
+                                     for edge in plan.graph.results[key].solids()[index].edges())
+                    else:
+                        curves=tuple(edge for key in plan.recovered_ids if key not in consumed
+                                     for shape in (plan.graph.results[key],) if isinstance(shape,cad.Shape)
+                                     for edge in shape.edges())
+                    self.moved_geometry=_wire_preview(curves)
+                    self._add(self.moved_geometry,color='#75b5ff',lines=True)
+                    if (support:=plan.support_face) is not None:
+                        face=self.graph.results[support.source_id].faces()[support.index]
+                        self._add(_wire_preview(tuple(face.edges())),color='#a88bdd',lines=True)
+                    self.plotter.render()
+                    return
                 old_slots,new_slots,fixed_points = stationary_redefine_preview_points(
                     self.graph,self.sketch_id,plan)
                 omit = frozenset(f'derived:{name}' for name in plan.fixed_curves)
@@ -182,7 +219,8 @@ class SketchPlanePreview:
                     self.stationary_geometry = pv.PolyData(np.asarray(fixed_points,dtype=float))
                     self._add(self.stationary_geometry,color=STATIONARY_POINT_COLOR,point_size=11.)
                 self._draw_axes(sketch, self.pending)
-                if plan.surface_extrusion_ids or plan.retained_moves or plan.rigid_consumer_ids or plan.local_booleans or plan.owned_consumer_bodies:
+                if (plan.surface_extrusion_ids or plan.face_extrusion_ids or plan.retained_moves
+                        or plan.rigid_consumer_ids or plan.local_booleans or plan.owned_consumer_bodies or plan.native_chain_ids):
                     self.moved_geometry = _terminal_placement_geometry(plan)
                     self._add(self.moved_geometry, color='#75b5ff', lines=True)
             except (ValueError, RuntimeError):

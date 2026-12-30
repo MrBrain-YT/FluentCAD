@@ -50,8 +50,8 @@ class UnifiedInternalClassTest(TestCase):
                     self.assertAlmostEqual(record.minor_maximum, high * 25.4)
                     self.assertAlmostEqual(record.pitch_minimum, pitch * 25.4)
                     self.assertAlmostEqual(record.pitch_maximum, upper * 25.4)
-        self.assertEqual(available_unified_internal_classes('#10-24 UNC'), ())
-        for name, tag in (('#10-24 UNC', '2B'), ('1/4-20 UNC', '2A'), ('1/4-20 UNC', '6H')):
+        self.assertEqual(available_unified_internal_classes('#10-24 UNC'), ('2B', '3B'))
+        for name, tag in (('#10-24 UNC', '1B'), ('1/4-20 UNC', '2A'), ('1/4-20 UNC', '6H')):
             with self.subTest(name=name, tag=tag), self.assertRaisesRegex(ValueError, 'supported Unified internal class'):
                 unified_internal_class(name, tag)
 
@@ -78,7 +78,7 @@ class UnifiedInternalClassTest(TestCase):
         for name, tag, modeled, reason in (
             ('1/4-20 UNC', '2B', True, 'cosmetic Hole only'),
             ('1/4-20 UNC', '2A', False, 'supported Unified internal class'),
-            ('#10-24 UNC', '2B', False, 'supported Unified internal class'),
+            ('#10-24 UNC', '1B', False, 'supported Unified internal class'),
         ):
             with self.subTest(name=name, tag=tag), self.assertRaisesRegex(ValueError, reason):
                 _build_holes(shape, opening, 2., 8., designation=name, tolerance=tag, modeled=modeled,
@@ -133,8 +133,8 @@ class NativeUnifiedClassHoleTest(dialog_fixture.HoleReferenceDialogTest):
         self.assertIn('5.646', dialog.tap_profile.text())
         size.setCurrentIndex(size.findData('#10-24 UNC'))
         dialog.update_preview()
-        self.assertEqual(field.count(), 1)
-        self.assertIsNone(field.currentData())
+        self.assertEqual(tuple(field.itemData(i) for i in range(field.count())), (None, '2B', '3B'))
+        self.assertEqual(field.currentData(), '2B')
         size.setCurrentIndex(size.findData('1/4-20 UNC'))
         dialog.update_preview()
         field.setCurrentIndex(field.findData('2B'))

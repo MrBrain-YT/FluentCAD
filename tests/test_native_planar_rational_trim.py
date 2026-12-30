@@ -25,7 +25,7 @@ class NativePlanarRationalTrimTest(TestCase):
         opening = cad.Edge.make_spline([(-.9, 0., 0.), (0., .8, 0.), (.85, .08, 0.), (0., -.9, 0.)],
                                        periodic=True)
         base = mixed_face(top, openings=(cad.Wire([opening]),))
-        self.assertFalse(has_native_planar_closest_trim(base))
+        self.assertTrue(has_native_planar_closest_trim(base))
         record = native_planar_ray_region(base)
         self.assertIn(['BEZIER', False], record['outer'])
         self.assertEqual(record['openings'], [[['BSPLINE', True]]])

@@ -646,8 +646,8 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertEqual(owner.workspace_switcher.text(), 'FORM')
         commands = {key for group in form.findChildren(RibbonGroup) for key in group.commands}
         self.assertTrue({'form_plane', 'form_box', 'form_edit', 'form_bridge',
-                         'form_bridge_chain', 'form_body_preflight', 'form_return'} <= commands)
-        for key in ('form_body_preflight', 'form_bridge_chain'):
+                         'form_bridge_chain', 'form_mosaic', 'form_mosaic_joint', 'form_body_preflight', 'form_local_rows', 'form_local_tensor_basis', 'form_t_junction', 'form_t_junction_joint', 'form_return'} <= commands)
+        for key in ('form_body_preflight', 'form_bridge_chain', 'form_mosaic', 'form_mosaic_joint', 'form_local_rows', 'form_local_tensor_basis', 'form_t_junction', 'form_t_junction_joint'):
             action = next(group.commands[key] for group in form.findChildren(RibbonGroup)
                           if key in group.commands)
             self.assertTrue(action.property('requiresRootContext'))

@@ -325,6 +325,10 @@ def feature_dependencies(feature):
         dependencies.update(axis for link in args['links'] if (axis := projection_direction_dependency(link)))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
+    if feature.kind == 'form_plane_t_junction_result' and isinstance(owners := args.get('owners'),list):
+        dependencies.update(key for key in owners if isinstance(key,str))
+    if feature.kind == 'form_plane_mosaic_result' and isinstance(tiles := args.get('tiles'),list):
+        dependencies.update(tile['id'] for tile in tiles if isinstance(tile,dict) and isinstance(tile.get('id'),str))
     if feature.kind == 'form_bridge_chain_result' and isinstance(bridges := args.get('bridges'),list):
         dependencies.update(key for key in bridges if isinstance(key,str))
     if feature.kind == 'patch_rectangular_bezier_rail':
@@ -436,6 +440,8 @@ def feature_dependencies(feature):
         dependencies.add(second)
     if feature.kind in ('unstitch_surface_face', 'copy_form_chain_chart') and isinstance(source_face := args.get('source_face_id'), str):
         dependencies.add(source_face)
+    if feature.kind == 'copy_form_chain_shell' and isinstance(route := args.get('source_face_ids'), list):
+        dependencies.update(member for member in route if isinstance(member, str))
     if feature.kind == 'patch_interior_point' and isinstance(point := args.get('point_id'), str):
         dependencies.add(point)
     if feature.kind == 'stitch_closed_solid' and isinstance(surfaces := args.get('surface_ids'), list):
@@ -1463,8 +1469,39 @@ class FeatureGraph:
                         raise ValueError('An open Form quilt requires only an earlier editable Form Bridge.')
                     if any(item.kind == feature.kind and item.input_id == feature.input_id for item in prefix):
                         raise ValueError('This Form Bridge already has an open quilt result.')
+                    from UI.model.form_plane_mosaic import reserved_mosaic_sources
+                    if {bridge_step.input_id, bridge_step.parameters.get('end')} & reserved_mosaic_sources(prefix):
+                        raise ValueError('An original chart already belongs to an active finished Form shell.')
                     try:
                         result = build_form_bridge_quilt(bridge_step, prefix, results)
+                    except ValueError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'form_plane_t_junction_result':
+                    from UI.model.form_t_junction import t_junction_ids, build_form_t_junction
+                    from UI.model.form_plane_mosaic import mosaic_unavailable_sources
+
+                    prefix=features[:index];members=set(t_junction_ids(args))
+                    if feature.input_id is not None or not members <= {item.id for item in prefix if item.kind=='form_plane'}:
+                        raise ValueError('A Form T junction requires three earlier original editable Form Planes.')
+                    if members & mosaic_unavailable_sources(prefix):
+                        raise ValueError('An original chart already belongs to an active finished Form shell.')
+                    try:
+                        result=build_form_t_junction(args,prefix,results)
+                    except ValueError as error:
+                        blocked[feature.id]=str(error)
+                        continue
+                elif feature.kind == 'form_plane_mosaic_result':
+                    from UI.model.form_plane_mosaic import mosaic_tiles, build_form_mosaic, mosaic_unavailable_sources
+
+                    prefix = features[:index]
+                    members = {tile.owner for tile in mosaic_tiles(args)}
+                    if feature.input_id is not None or not members <= {item.id for item in prefix if item.kind == 'form_plane'}:
+                        raise ValueError('A Form mosaic requires earlier original editable Form Planes.')
+                    if members & mosaic_unavailable_sources(prefix):
+                        raise ValueError('An original chart already belongs to an active finished Form shell.')
+                    try:
+                        result = build_form_mosaic(args,prefix,results)
                     except ValueError as error:
                         blocked[feature.id] = str(error)
                         continue
@@ -1489,11 +1526,38 @@ class FeatureGraph:
                     except ValueError as error:
                         blocked[feature.id] = str(error)
                         continue
+                    from UI.model.form_plane_mosaic import reserved_mosaic_sources
+                    if reserved_mosaic_sources(prefix).intersection(step.id for step in members):
+                        raise ValueError('An original chart already belongs to an active finished Form shell.')
                     if active_members.intersection(step.id for step in members):
                         raise ValueError('An original Form Plane already belongs to another active open chain.')
                     try:
                         result = sew_form_bridge_chain(chain_ids,prefix,results)
                     except ValueError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'copy_form_chain_shell':
+                    from UI.model.form_bridge_chain import (
+                        FORM_BRIDGE_CHAIN_KIND, authored_form_chain_members, bridge_chain_ids, check_saved_form_bridge_chain,
+                    )
+                    from UI.model.form_chain_surface import chain_shell_route, copy_chain_shell
+
+                    route = chain_shell_route(args)
+                    prefix = features[:index]
+                    parent = next((item for item in prefix if item.id == feature.input_id
+                                   and item.kind == FORM_BRIDGE_CHAIN_KIND), None)
+                    if parent is None:
+                        raise ValueError('Choose an earlier finished Form chain.')
+                    if any(item.kind == feature.kind and item.input_id == parent.id and item.id in results
+                           for item in prefix):
+                        raise ValueError('This Form chain already has a linked ordinary shell.')
+                    try:
+                        axis, members, _ = authored_form_chain_members(bridge_chain_ids(parent.parameters), prefix)
+                        if parent.id not in checked_form_chains:
+                            checked_form_chains[parent.id] = check_saved_form_bridge_chain(
+                                parent, prefix, results, source_ids=tuple(member.id for member in members))
+                        result = copy_chain_shell(checked_form_chains[parent.id], axis, route)
+                    except (ValueError, RuntimeError) as error:
                         blocked[feature.id] = str(error)
                         continue
                 elif feature.kind == 'copy_form_chain_chart':
@@ -2261,12 +2325,32 @@ class FeatureGraph:
                         continue
                     result = build_construction(feature.kind, args, results, body_names, number)
                 elif feature.kind == 'datum_plane':
+                    from UI.model.lost_sketch_face_support import (PRESERVED_LOST_FACE_SUPPORT, LOST_FACE_SUPPORT_MESSAGE,
+                        is_reviewable_planar_support_reference, recoverable_face_support_loss)
+                    prior = previous.feature_step(feature.id) if previous is not None else None
+                    if PRESERVED_LOST_FACE_SUPPORT in args and (args[PRESERVED_LOST_FACE_SUPPORT] is not True
+                            or not is_reviewable_planar_support_reference(args.get('face'),feature.input_id)):
+                        raise ValueError('Invalid preserved lost sketch support reference.')
                     origin = tuple(number(x) for x in args.get('origin', (0, 0, 0)))
                     normal = tuple(number(x) for x in args.get('normal', (0, 0, 1)))
                     if 'face' in args:
                         if source is None or not feature.input_id or args['face'].get('kind') != 'face':
                             raise ValueError('Face-supported plane requires a solid face reference.')
-                        index = resolve_reference(args['face'], source, feature.input_id, body_names=body_names.get(feature.input_id))
+                        from UI.model.geometry_references import GeometryReferenceUnavailable
+                        try:
+                            index = resolve_reference(args['face'], source, feature.input_id, body_names=body_names.get(feature.input_id))
+                        except GeometryReferenceUnavailable:
+                            if not recoverable_face_support_loss(feature, features[index+1:], previous, args['face']):
+                                raise
+                            feature.parameters[PRESERVED_LOST_FACE_SUPPORT] = True
+                            blocked[feature.id] = LOST_FACE_SUPPORT_MESSAGE
+                            continue
+                        # A new marker is authorized only by the actual unavailable
+                        # native reference above. Redo may replay that loss from an
+                        # unmarked prior graph; a live resolved face cannot claim it.
+                        if (PRESERVED_LOST_FACE_SUPPORT in args and previous is not None
+                                and (prior is None or prior.parameters.get(PRESERVED_LOST_FACE_SUPPORT) is not True)):
+                            raise ValueError('Invalid preserved lost sketch support reference.')
                         face = list(source.faces())[index]
                         if face.geom_type != cad.GeomType.PLANE: raise ValueError('Sketch support must remain planar.')
                         origin, normal = tuple(face.center()), tuple(face.normal_at())
@@ -2362,8 +2446,9 @@ class FeatureGraph:
                                     raise
                                 geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
                                 from UI.model.sketch_tilted_ellipse_cone import TILTED_CONE_CORNER_POINT_MODES
+                                from UI.model.sketch_generic_trimmed_closest import GENERIC_NUMERICAL_POINT_MODES
 
-                                point_mode = link['direction_mode'] in (*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, *ROUND_POINT_MODES,
+                                point_mode = link['direction_mode'] in (*GENERIC_NUMERICAL_POINT_MODES,*TILTED_CONE_CORNER_POINT_MODES, *PLANAR_POINT_MODES, *ROUND_POINT_MODES,
                                                                           *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES,
                                                                           *RATIONAL_SURFACE_RAY_MODES)
                                 valid_cache = (not geometry.edges and len(geometry.points) == 1 if point_mode
@@ -2373,6 +2458,23 @@ class FeatureGraph:
                                 if link['direction_mode'] in SECTION_GROUP_MODES:
                                     from UI.model.sketch_intersection_groups import verify_cached_section
                                     verify_cached_section(link, geometry)
+                                from UI.model.tracked_convex_interior_section import INTERIOR_REFERENCE_MODES
+                                if link['direction_mode'] in INTERIOR_REFERENCE_MODES:
+                                    geometry=replace(geometry,interior_reference_section=True)
+                                from UI.model.sketch_generic_trimmed_closest import (
+                                    GENERIC_APPROXIMATE_CURVE_CLOSEST, verify_generic_approximate_cache,
+                                )
+                                if link['direction_mode'] == GENERIC_APPROXIMATE_CURVE_CLOSEST:
+                                    verify_generic_approximate_cache(link,geometry)
+                                from UI.model.sketch_planar_spline_boundary_path import PLANAR_SPLINE_BOUNDARY_WITNESS
+                                if PLANAR_SPLINE_BOUNDARY_WITNESS in link:
+                                    if (len(geometry.edges)!=1 or geometry.edges[0][0]!=f"{link['id']}:curve"
+                                            or geometry.edges[0][1].geom_type!=cad.GeomType.BEZIER
+                                            or geometry.edges[0][1].is_closed):
+                                        raise ValueError('Invalid saved planar spline boundary geometry.') from exc
+                                    # Mark the exact unavailable reference, but keep it
+                                    # non-live: it can never become an eligible Pipe path.
+                                    geometry=replace(geometry,planar_spline_boundary=True)
                                 if link['direction_mode'] in RATIONAL_REPLAY_VECTOR_MODES:
                                     if (len(geometry.edges) != 1 or geometry.edges[0][0] != f"{link['id']}:section"
                                             or geometry.edges[0][1].geom_type not in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE)):
@@ -2440,7 +2542,13 @@ class FeatureGraph:
                                 or not item['id'] or item['id'] in detached_ids):
                             raise ValueError('Invalid or duplicate detached sketch geometry.')
                         detached_ids.add(item['id'])
-                        independent.append(restore_sketch_geometry(item.get('geometry'), source, item['id']))
+                        restored=restore_sketch_geometry(item.get('geometry'),source,item['id'])
+                        from UI.model.sketch_generic_trimmed_closest import (
+                            GENERIC_APPROXIMATE_REFERENCE_ONLY, is_generic_approximate_curve_name,
+                        )
+                        if any(is_generic_approximate_curve_name(name) for name,_ in restored.edges):
+                            raise ValueError(GENERIC_APPROXIMATE_REFERENCE_ONLY)
+                        independent.append(restored)
                     result = build_sketch(source, args.get('entities'), number, args.get('points'), args.get('constraints'),
                                           linked, independent, offsets=args.get('offsets'), corners=args.get('corners'),
                                           mirrors=args.get('mirrors'), patterns=args.get('patterns'),
@@ -3139,6 +3247,14 @@ class FeatureGraph:
                             not a.is_same(b) for a, b in zip(output, (*stock, solid), strict=True)):
                         raise ValueError('Form Box could not preserve the exact previous bodies.')
                     reviewed_pattern_names = (*previous_names, f'body:{feature.id}')
+                elif feature.kind == 'finish_form_box_solid':
+                    from UI.model.form_box_solid_output import finish_form_box_stock
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Finish Form Box requires its original Form Box as the active stock.')
+                    original = next((step for step in features[:index] if step.id == feature.input_id), None)
+                    result, reviewed_pattern_names = finish_form_box_stock(
+                        original, source, body_names.get(feature.input_id, ()), feature.parameters)
                 elif feature.kind == 'placed_primitive':
                     from UI.model.placed_primitive import primitive_dependencies, rebuild_placed_primitive
 

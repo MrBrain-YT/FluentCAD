@@ -17,6 +17,9 @@ from UI.model.exact_face_offset import EXACT_OFFSET_FLAG
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
 from UI.model.geometry_references import make_reference
+from UI.model.modeled_unified_class import (
+    MODELED_UNIFIED_CLASS, NBS_PITCH_MIDPOINT, modeled_class_available, modeled_class_profile,
+)
 from UI.model.thread_library import (
     THREAD_LIBRARIES, group_thread_sizes, match_library_thread, thread_definition, unified_thread_class_options,
 )
@@ -210,6 +213,10 @@ class SolidDetailDialog(ExtrudeDialog):
                     self.form.setRowVisible(station, bool(available or key in saved))
             checkbox('left', 'Left hand')
             checkbox('modeled', 'Modeled thread', True)
+            checkbox(MODELED_UNIFIED_CLASS, 'Model historical class pitch target')
+            self.controls[MODELED_UNIFIED_CLASS].setObjectName('threadHistoricalClassModeledProfile')
+            self.controls[MODELED_UNIFIED_CLASS].setToolTip(
+                'Use the NBS 1949 class limits at nominal diameter engagement; ideal CAD profile, not current gage certification.')
             self.remember_thread_size = QtWidgets.QCheckBox('Remember Size')
             self.remember_thread_size.setChecked(bool(remembered.get('designation')))
             self.remember_thread_size.setVisible(settings is not None and editing is None)
@@ -351,6 +358,18 @@ class SolidDetailDialog(ExtrudeDialog):
         if tolerance not in self._unified_thread_class_options(designation):
             self.external_class_summary.setText(tr('This class does not match the selected face and designation.'))
             return
+        if self.controls.get(MODELED_UNIFIED_CLASS) is not None and self.controls[MODELED_UNIFIED_CLASS].isChecked():
+            try:
+                diameter,internal=self.selected_thread_cylinder()
+                profile=modeled_class_profile(designation,tolerance,internal,diameter)
+                limits=unified_internal_class(designation,tolerance) if internal else unified_external_class(designation,tolerance)
+                summary=tr(
+                    'Historical modeled pitch target {target:.4f} mm (class {low:.4f}–{high:.4f} mm). Root target {root:.4f} mm. Ideal CAD geometry, not gage certification.'
+                ).format(target=profile.target_pitch,low=profile.pitch_minimum,high=profile.pitch_maximum,root=profile.target_root)
+                self.external_class_summary.setText(summary+' '+unified_reference_details(designation,limits.reference,tr))
+            except ValueError as exc:
+                self.external_class_summary.setText(tr(str(exc)))
+            return
         if tolerance in UNIFIED_INTERNAL_CLASSES:
             limits = unified_internal_class(designation, tolerance)
             summary = tr(
@@ -414,6 +433,14 @@ class SolidDetailDialog(ExtrudeDialog):
         unified_class = self.refresh_unified_thread_class(designation if inch else None)
         self.update_unified_class_summary(designation, unified_class)
         self.form.setRowVisible(self.unified_external_tolerance, inch)
+        historical=self.controls[MODELED_UNIFIED_CLASS]
+        try:
+            _,internal=self.selected_thread_cylinder()
+        except ValueError:
+            internal=None
+        available=inch and modeled_class_available(designation,unified_class,internal)
+        self.form.setRowVisible(historical,available or historical.isChecked())
+        historical.setEnabled(available or historical.isChecked())
         self.form.setRowVisible(self.external_class_summary, inch and unified_class is not None)
         for key in ('pitch', 'depth'):
             self.form.setRowVisible(self.controls[key], designation is None)
@@ -614,6 +641,8 @@ class SolidDetailDialog(ExtrudeDialog):
             if not params['parting']:
                 params.pop('opposite')
         if self.kind == 'thread':
+            if params.pop(MODELED_UNIFIED_CLASS, False):
+                params[MODELED_UNIFIED_CLASS]=NBS_PITCH_MIDPOINT
             if not params[THREAD_FACE_SET]:
                 params.pop(THREAD_FACE_SET)
             params.update({key: control.currentData() for key, control in self.thread_stations.items()

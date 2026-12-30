@@ -67,7 +67,15 @@ from UI.model.sketch_round_vector import (
     VECTOR_CYLINDER_MODES, VECTOR_SPHERE_MODES as FULL_VECTOR_SPHERE_MODES, complete_sphere as _complete_sphere,
     project_line_along_vector_to_cylinder, project_line_along_vector_to_sphere,
 )
+from UI.model.cylinder_axial_projection_link import (
+    CYLINDER_AXIAL_RIM_WITNESS, pin_cylinder_axial_rims, prove_cylinder_axial_rims, validate_axial_rim_witness,
+)
+from UI.model.cylinder_arc_clamp_link import (
+    CYLINDER_ARC_CLAMP_MODE, CYLINDER_ARC_CLAMP_WITNESS, pin_cylinder_arc_clamp,
+    replay_cylinder_arc_clamp, validate_cylinder_arc_clamp_witness,
+)
 from UI.model.sketch_trimmed_round_closest import (
+    closest_angular_clamped_cylinder_arc,
     CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, SPHERE_PATCH_CIRCLE_CLOSEST, SPHERE_PATCH_LINE_CLOSEST,
     TORUS_CIRCLE_CLOSEST, TORUS_LINE_CLOSEST, VECTOR_PATCH_SPHERE_MODES, closest_circle_on_radial_patch,
     closest_on_sphere_patch, closest_on_torus, vector_on_sphere_patch,
@@ -107,6 +115,8 @@ from UI.model.sketch_spline_elliptic_multi_rim import (
 from UI.model.sketch_spline_elliptic_two_endpoint_rims import (
     PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST, elliptic_spline_two_endpoint_rims_projection,
     valid_elliptic_spline_two_endpoint_rims_witness,
+    PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST, elliptic_spline_shared_endpoint_rim_projection,
+    valid_elliptic_spline_shared_endpoint_rim_witness,
 )
 from UI.model.sketch_spline_elliptic_endpoint_rim import (
     PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST, elliptic_spline_endpoint_rim_projection,
@@ -233,6 +243,9 @@ from UI.model.sketch_planar_round_point import (
     PLANAR_ROUND_POINT_REGION, PLANAR_ROUND_POINT_REGIONS, closest_planar_round_point,
     directed_planar_round_point, planar_round_point_kind,
 )
+from UI.model.sketch_planar_spline_boundary_path import (
+    PLANAR_SPLINE_BOUNDARY_WITNESS, native_spline_boundary_geometry, validate_planar_spline_boundary_witness,
+)
 from UI.model.sketch_planar_native_closest import (
     PLANAR_NATIVE_CLOSEST_REGION, closest_native_planar_point, has_native_planar_closest_trim,
     native_planar_closest_region, parse_native_planar_closest_region,
@@ -312,7 +325,8 @@ from UI.model.exact_spline_spline_section import (
 )
 
 from UI.model.exact_multi_reversing_sketch_section import (
-    EXACT_MULTI_REVERSING_SKETCH_SECTION, exact_multi_reversing_sketch_intersection, multi_reversing_sketch_witness,
+    EXACT_MULTI_PROJECTIVE_SKETCH_SECTION, EXACT_MULTI_REVERSING_SKETCH_SECTION,
+    exact_multi_projective_sketch_intersection, exact_multi_reversing_sketch_intersection, multi_reversing_sketch_witness,
     valid_multi_reversing_sketch_roles,
 )
 from UI.model.exact_paired_reversing_sketch_section import (
@@ -373,7 +387,47 @@ from UI.model.tracked_generic_spherical_arcs import (
 )
 from UI.model.spherical_seam_normalization import SPHERICAL_SEAM_NORMALIZED_ARCS, normalized_spherical_arc_geometry
 
-_GENERIC_FACE_PAIR_MODES = (FACE_PAIR_GROUP, TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS)
+from UI.model.native_section_owner_references import reference_kind
+from UI.model.tracked_generic_trim_sections import (
+    GENERIC_TRIM_ENDPOINTS, GENERIC_TRIM_LOST, GENERIC_ROUND_OPENING_WITNESSES, GENERIC_TRIM_PLATE_ELLIPSE, TRACKED_GENERIC_TRIM,
+    SectionOperand, tracked_trim_geometry, tracked_plate_ellipse_geometry, validate_round_opening_witnesses,
+    tracked_trim_scope, valid_tracked_trim_layout, validate_generic_trim_endpoints,
+)
+
+from UI.model.tracked_physical_open_sections import (
+    TRACKED_PHYSICAL_OPEN_SECTION, PHYSICAL_OPEN_LOST, open_section_scope,
+    tracked_physical_open_geometry, validate_physical_open_link,
+)
+
+from UI.model.tracked_physical_seam_sections import (
+    TRACKED_PHYSICAL_SEAM_SECTION, PHYSICAL_SEAM_LOST, PHYSICAL_SEAM_JOINS,
+    tracked_physical_seam_geometry, validate_physical_seam_link,
+)
+
+from UI.model.exact_revolution_plane_section import (
+    EXACT_REVOLUTION_PLANE_SECTION, REVOLUTION_SECTION_LOST,
+    validate_revolution_section_link, exact_revolution_link_geometry,
+)
+
+from UI.model.tracked_closed_revolution_section import (
+    TRACKED_CLOSED_REVOLUTION_SECTION,CLOSED_REVOLUTION_LOST,CLOSED_REVOLUTION_ANCHOR,
+    closed_revolution_scope,tracked_closed_revolution_geometry,validate_closed_revolution_link,
+)
+
+from UI.model.tracked_convex_interior_section import (
+    TRACKED_CONVEX_INTERIOR_SECTION, CONVEX_INTERIOR_LOST, CONVEX_OPERAND,
+    convex_interior_scope, convex_interior_geometry, validate_convex_interior_link,
+    TRACKED_CONVEX_GRAPH_SECTION, CONVEX_GRAPH_ALIGNMENT, CONVEX_GRAPH_LOST,
+    convex_graph_scope, convex_graph_geometry, validate_convex_graph_link,
+)
+
+from UI.model.tracked_partitioned_interior_section import (
+    TRACKED_PARTITIONED_INTERIOR_SECTION, PARTITIONED_CHART, PARTITIONED_INTERIOR_LOST,
+    partitioned_scope, partitioned_geometry, validate_partitioned_link,
+)
+
+_GENERIC_FACE_PAIR_MODES = (EXACT_REVOLUTION_PLANE_SECTION, FACE_PAIR_GROUP, TRACKED_GENERIC_CYLINDER_RAILS, TRACKED_GENERIC_SPHERICAL_ARCS,
+                            TRACKED_GENERIC_TRIM, TRACKED_PHYSICAL_OPEN_SECTION, TRACKED_PHYSICAL_SEAM_SECTION, TRACKED_CLOSED_REVOLUTION_SECTION, TRACKED_CONVEX_INTERIOR_SECTION, TRACKED_CONVEX_GRAPH_SECTION, TRACKED_PARTITIONED_INTERIOR_SECTION)
 from UI.model.exact_cylinder_rail_section import CYLINDER_RAIL_SECTION, exact_cylinder_rails, valid_rail_roles
 from UI.model.exact_coaxial_round_section import (
     COAXIAL_ROUND_SECTION, exact_coaxial_round_sections, valid_circular_section_roles,
@@ -500,9 +554,10 @@ PIERCED_POLYGON_MODES = (PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_SPLINE_PIERCED_C
 CIRCULAR_BOUNDARY_ROLE_MODES = (*PIERCED_POLYGON_MODES, *ECCENTRIC_PLANAR_MODES)
 ELLIPTIC_SPLINE_RIM_MODES = (PLANAR_SPLINE_ELLIPTIC_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_KNOT_RIM_CLOSEST,
                             PLANAR_SPLINE_ELLIPTIC_MULTI_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_INSIDE_RIM_CLOSEST,
-                            PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST)
+                            PLANAR_SPLINE_ELLIPTIC_ENDPOINT_RIM_CLOSEST, PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST,
+                            PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST)
 ELLIPTIC_SPLINE_MODES = (PLANAR_SPLINE_ELLIPTIC_CLOSEST, *ELLIPTIC_SPLINE_RIM_MODES)
-SECTION_GROUP_MODES = (*CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *ECCENTRIC_PLANAR_MODES, *PIECEWISE_ROUND_CLOSEST_MODES, *EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,*ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, TRACKED_TWO_SKETCH_SECTION, *EXACT_SKETCH_PAIR_MODES, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
+SECTION_GROUP_MODES = (CYLINDER_ARC_CLAMP_MODE, *CYLINDER_SPATIAL_SPLINE_MIXED_MODES, *CENTRAL_SPLINE_SPHERE_SECTION_MODES, *ECCENTRIC_PLANAR_MODES, *PIECEWISE_ROUND_CLOSEST_MODES, *EXACT_OPENED_CURTAIN_MODES, *ROUND_SPLINE_MODES, *PLANAR_SPLINE_ROUND_MODES,*PLANAR_CONIC_ROUND_MODES,*ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST,PLANAR_SPLINE_REGION_CLOSEST,PLANAR_SPLINE_PIERCED_CLOSEST,PLANAR_SEGMENT_PIERCED_CLOSEST,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*CURTAIN_GROUP_MODES, SKETCH_PAIR_GROUP, TRACKED_TWO_SKETCH_SECTION, *EXACT_SKETCH_PAIR_MODES, *FACE_PAIR_MODES, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST)
 INTERSECTION_MODES = (*ANALYTIC_INTERSECTION_MODES, *CURTAIN_MODES, *CURTAIN_GROUP_MODES,
                       *EXACT_SPLINE_SECTION_MODES, *SKETCH_PAIR_MODES, *FACE_PAIR_MODES)
 SKEW_CURVE_MODES = ('normal_skew_curve', 'vector_skew_curve')
@@ -525,7 +580,7 @@ _CIRCULAR_CLOSEST_TARGET_MODES = {
     cad.GeomType.TORUS: TORUS_CIRCLE_CLOSEST,
 }
 CIRCULAR_CLOSEST_MODES = (*TILTED_ELLIPSE_CONE_MODES, TILTED_ELLIPSE_SECTOR_CORNERS_CLOSEST, TILTED_ELLIPSE_CYLINDER_CLOSEST, TILTED_ELLIPSE_CYLINDER_SECTOR_CLOSEST, *TILTED_ELLIPSE_SECTOR_CLIPPED_MODES, *TILTED_ELLIPSE_MIXED_CYLINDER_MODES, *TILTED_ELLIPSE_SINGLE_RIM_MODES, ECCENTRIC_CONIC_CLOSEST, PIECEWISE_TORUS_ARC_CLOSEST, *PLANAR_CONIC_ROUND_MODES,PLANAR_CONIC_CONVEX_CLOSEST,PLANAR_CONIC_REGION_CLOSEST,PLANAR_CONIC_PIERCED_CLOSEST,*_CIRCULAR_CLOSEST_TARGET_MODES.values(), SPHERE_PATCH_CIRCLE_CLOSEST,
-                          CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, ELLIPTICAL_CYLINDER_CLOSEST,
+                          CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST, CYLINDER_ARC_CLAMP_MODE, ELLIPTICAL_CYLINDER_CLOSEST,
                           ECCENTRIC_CIRCLE_CYLINDER_CLOSEST, *CONIC_CYLINDER_COVERAGE_MODES, CENTRAL_CONIC_SPHERE_CLOSEST, CONIC_SPHERE_SECTOR_CLOSEST, CONIC_SPHERE_BAND_CLOSEST,
                           *SPHERE_CONIC_RIM_COVERAGE_MODES, *CONE_CONIC_RIM_MODES, *TORUS_CONIC_RIM_MODES)
 _LINEAR_CLOSEST_TARGET_MODES = {
@@ -1158,8 +1213,136 @@ def _exact_face_reference(target):
             and target.get('track_survivors') is False)
 
 
+from UI.model.sketch_generic_trimmed_closest import (
+    GENERIC_APPROXIMATE_CURVE_CLOSEST, GENERIC_APPROXIMATE_TOLERANCE, GENERIC_APPROXIMATE_SUFFIX,
+    GENERIC_APPROXIMATE_LOST, valid_generic_approximate_tolerance, approximate_generic_trimmed_curve,
+    GENERIC_NUMERICAL_NAMED_POINT_CLOSEST,GENERIC_NUMERICAL_DATUM_POINT_CLOSEST,
+    GENERIC_NUMERICAL_VERTEX_CLOSEST,GENERIC_NUMERICAL_POINT_MODES,GENERIC_NUMERICAL_POINT_LOST,
+    closest_generic_trimmed_point,GENERIC_INDEPENDENT_TRIM_WITNESS,GENERIC_INDEPENDENT_TRIM_LOST,
+    generic_independent_trim_witness,validate_generic_independent_trim_witness,
+    GENERIC_APPROXIMATE_PERIODIC_CHART,uses_periodic_closest_chart,GENERIC_APPROXIMATE_CLOSED_SOURCE,approximate_reference_names,
+)
+
+
+from UI.model.sketch_generic_closest_runs import (
+    GENERIC_APPROXIMATE_TRIM_RUNS,TRIM_RUN_LOST,validate_trim_runs,approximate_generic_trimmed_runs,
+)
+
+
+def _validate_generic_independent_support(link,required):
+    target=link.get('target_face')
+    if valid_surface_support_reference(target):
+        required.add(GENERIC_INDEPENDENT_TRIM_WITNESS)
+        validate_generic_independent_trim_witness(link.get(GENERIC_INDEPENDENT_TRIM_WITNESS))
+    elif GENERIC_INDEPENDENT_TRIM_WITNESS in link:
+        raise ValueError(GENERIC_INDEPENDENT_TRIM_LOST)
+
+
+def _pin_generic_independent_trim(link,target_shape,target_names):
+    if valid_surface_support_reference(link['target_face']):
+        face=resolve_projection_face(link['target_face'],target_shape,target_names)
+        link[GENERIC_INDEPENDENT_TRIM_WITNESS]=generic_independent_trim_witness(face)
+
+
+def _replay_generic_independent_trim(link,face):
+    if GENERIC_INDEPENDENT_TRIM_WITNESS in link and (
+            generic_independent_trim_witness(face)!=link[GENERIC_INDEPENDENT_TRIM_WITNESS]):
+        raise ValueError(GENERIC_INDEPENDENT_TRIM_LOST)
+
+
 def validate_surface_projection(link):
     mode = link.get('direction_mode')
+    if mode in GENERIC_NUMERICAL_POINT_MODES:
+        required={'id','source_id','operation','kind','target_face','direction_mode'}
+        target=link.get('target_face')
+        kind,extra={
+            GENERIC_NUMERICAL_NAMED_POINT_CLOSEST:(POINT_KIND,'point_name'),
+            GENERIC_NUMERICAL_DATUM_POINT_CLOSEST:(DATUM_POINT_KIND,None),
+            GENERIC_NUMERICAL_VERTEX_CLOSEST:('vertex','source_vertex'),
+        }[mode]
+        if extra is not None:
+            required.add(extra)
+        _validate_generic_independent_support(link,required)
+        if (not required<=set(link)<=required|{'fallback'}
+                or link.get('operation')!=PROJECT_SURFACE or link.get('kind')!=kind
+                or not all(isinstance(link.get(key),str) and link[key] for key in ('id','source_id'))
+                or not _exact_face_reference(target)
+                or target['feature_id']==link['source_id']
+                or kind==POINT_KIND and not valid_point_name(link.get('point_name'))
+                or kind=='vertex' and not valid_projection_vertex(link.get('source_vertex'),link.get('source_id'))):
+            raise ValueError('Invalid numerical closest point recipe.')
+        if 'fallback' in link:
+            saved=link['fallback']
+            if (not isinstance(saved,dict) or set(saved)!={'space','edges','points'}
+                    or saved['space']!='model' or saved['edges']!=[]
+                    or not isinstance(saved['points'],list) or len(saved['points'])!=1
+                    or not isinstance(saved['points'][0],list) or len(saved['points'][0])!=3
+                    or any(type(value) not in (int,float) or not math.isfinite(value) or abs(value)>100000.
+                           for value in saved['points'][0])):
+                raise ValueError('Invalid saved numerical closest point.')
+        return
+    if mode == GENERIC_APPROXIMATE_CURVE_CLOSEST:
+        required={'id','source_id','operation','kind','curve','target_face','direction_mode',GENERIC_APPROXIMATE_TOLERANCE}
+        target=link.get('target_face')
+        _validate_generic_independent_support(link,required)
+        if GENERIC_APPROXIMATE_PERIODIC_CHART in link:
+            if link[GENERIC_APPROXIMATE_PERIODIC_CHART] is not True:
+                raise ValueError('Invalid approximate periodic chart recipe.')
+            required.add(GENERIC_APPROXIMATE_PERIODIC_CHART)
+        if GENERIC_APPROXIMATE_CLOSED_SOURCE in link:
+            if link[GENERIC_APPROXIMATE_CLOSED_SOURCE] is not True:
+                raise ValueError('Invalid closed approximate source recipe.')
+            required.add(GENERIC_APPROXIMATE_CLOSED_SOURCE)
+        if GENERIC_APPROXIMATE_TRIM_RUNS in link:
+            validate_trim_runs(link[GENERIC_APPROXIMATE_TRIM_RUNS])
+            required.add(GENERIC_APPROXIMATE_TRIM_RUNS)
+        if (not required<=set(link)<=required|{'fallback'}
+                or link.get('operation')!=PROJECT_SURFACE or link.get('kind')!='sketch_curve'
+                or not all(isinstance(link.get(key),str) and link[key] for key in ('id','source_id','curve'))
+                or not _exact_face_reference(target)
+                or target['feature_id']==link['source_id']
+                or not valid_generic_approximate_tolerance(link.get(GENERIC_APPROXIMATE_TOLERANCE))):
+            raise ValueError('Invalid approximate closest curve recipe.')
+        if 'fallback' in link:
+            saved=link['fallback']
+            if (not isinstance(saved,dict) or set(saved)!={'space','edges','points'}
+                    or saved['space']!='model' or saved['points']!=[]
+                    or not isinstance(saved['edges'],list)
+                    or any(not isinstance(row,list) or len(row)!=2 or not isinstance(row[1],str) for row in saved['edges'])
+                    or tuple(row[0] for row in saved['edges'])!=approximate_reference_names(link)):
+                raise ValueError('Invalid saved approximate closest curve.')
+        return
+    if GENERIC_INDEPENDENT_TRIM_WITNESS in link:
+        raise ValueError(GENERIC_INDEPENDENT_TRIM_LOST)
+    if GENERIC_APPROXIMATE_PERIODIC_CHART in link:
+        raise ValueError('Invalid approximate periodic chart recipe.')
+    if GENERIC_APPROXIMATE_CLOSED_SOURCE in link:
+        raise ValueError('Invalid closed approximate source recipe.')
+    if GENERIC_APPROXIMATE_TRIM_RUNS in link:
+        raise ValueError(TRIM_RUN_LOST)
+    if GENERIC_APPROXIMATE_TOLERANCE in link:
+        raise ValueError('Only the generic approximate closest curve can store its approximation tolerance.')
+    if PLANAR_SPLINE_BOUNDARY_WITNESS in link:
+        if mode != PLANAR_CLOSEST:
+            raise ValueError('Only a native spline closest path can store its planar boundary witness.')
+        validate_planar_spline_boundary_witness(link)
+    if mode == CYLINDER_ARC_CLAMP_MODE:
+        validate_cylinder_arc_clamp_witness(link)
+    elif CYLINDER_ARC_CLAMP_WITNESS in link:
+        raise ValueError('Only a pinned cylindrical arc can store its physical angular trim witnesses.')
+    if CYLINDER_AXIAL_RIM_WITNESS in link:
+        if mode != PIECEWISE_CYLINDER_CLOSEST:
+            raise ValueError('Only a piecewise cylinder path can store axial rim donors.')
+        validate_axial_rim_witness(link)
+    if (GENERIC_TRIM_ENDPOINTS in link and mode not in (TRACKED_GENERIC_TRIM, TRACKED_PHYSICAL_OPEN_SECTION, TRACKED_PHYSICAL_SEAM_SECTION, EXACT_REVOLUTION_PLANE_SECTION)
+            or PHYSICAL_SEAM_JOINS in link and mode != TRACKED_PHYSICAL_SEAM_SECTION
+            or CLOSED_REVOLUTION_ANCHOR in link and mode != TRACKED_CLOSED_REVOLUTION_SECTION
+            or CONVEX_OPERAND in link and mode != TRACKED_CONVEX_INTERIOR_SECTION
+            or CONVEX_GRAPH_ALIGNMENT in link and mode != TRACKED_CONVEX_GRAPH_SECTION
+            or PARTITIONED_CHART in link and mode != TRACKED_PARTITIONED_INTERIOR_SECTION
+            or any(field in link for field in (GENERIC_ROUND_OPENING_WITNESSES, GENERIC_TRIM_PLATE_ELLIPSE))
+            and mode != TRACKED_GENERIC_TRIM):
+        raise ValueError('Only the tracked trim section may store original directed physical boundaries.')
     if GUIDE_STATION_LAWS in link and mode not in (EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION, EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION):
         raise ValueError('Only the exact weighted guide section can store original guide station laws.')
     if ELLIPTIC_SPLINE_WITNESS in link and mode not in ELLIPTIC_SPLINE_MODES:
@@ -1361,6 +1544,8 @@ def validate_surface_projection(link):
     if mode in SECTION_GROUP_MODES:
         topology = link.get('section_topology')
         validate_section_topology(topology, open_conics=mode == OPEN_CONE_SECTION)
+        if mode == CYLINDER_ARC_CLAMP_MODE and topology != [{'closed': False, 'types': ['CIRCLE']}]:
+            raise ValueError('A pinned cylindrical arc must keep exactly one open native circle.')
         if SPLINE_SECTION_ENDPOINT_OWNERS in link:
             validate_spline_section_endpoint_owners(link)
         if mode != FACE_PAIR_GROUP and has_nested_section_topology(topology):
@@ -1420,6 +1605,9 @@ def validate_surface_projection(link):
         if mode == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST and not valid_elliptic_spline_two_endpoint_rims_witness(
                 topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
             raise ValueError('Invalid two-end circular opening witness.')
+        if mode == PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST and not valid_elliptic_spline_shared_endpoint_rim_witness(
+                topology, link.get(ELLIPTIC_SPLINE_WITNESS), link.get('section_roles')):
+            raise ValueError('Invalid shared circular endpoint witness.')
         if mode in ELLIPTIC_CLOSEST_MODES and (len(topology) != 1 or topology[0]['closed']
                 or not valid_elliptic_roles(topology[0]['types'],link.get('section_roles'),
                                            pierced=mode != PLANAR_ELLIPTIC_DISK_CLOSEST,
@@ -1447,6 +1635,7 @@ def validate_surface_projection(link):
             EXACT_ALIGNED_PROJECTIVE_SKETCH_SECTION: lambda roles, topology: valid_piecewise_projective_witness(
                 roles, topology, link.get(GUIDE_STATION_LAWS), aligned_knots=True),
             EXACT_MULTI_REVERSING_SKETCH_SECTION: valid_multi_reversing_sketch_roles,
+            EXACT_MULTI_PROJECTIVE_SKETCH_SECTION: valid_multi_reversing_sketch_roles,
             EXACT_PAIRED_REVERSING_SKETCH_SECTION: valid_paired_reversing_sketch_roles,
             EXACT_ALIGNED_REVERSING_SKETCH_SECTION: lambda roles, topology: valid_paired_reversing_sketch_roles(
                 roles, topology, aligned_knots=True),
@@ -1809,6 +1998,34 @@ def validate_surface_projection(link):
             raise ValueError('Face section needs two exact faces from different body features.')
         if mode == PLATE_CLIPPED_SECTOR_SECTION:
             validate_plate_end_owners(link)
+        if mode == EXACT_REVOLUTION_PLANE_SECTION:
+            validate_revolution_section_link(link)
+        if mode == TRACKED_PHYSICAL_SEAM_SECTION:
+            validate_physical_seam_link(link)
+        if mode == TRACKED_CLOSED_REVOLUTION_SECTION:
+            validate_closed_revolution_link(link)
+        if mode == TRACKED_CONVEX_INTERIOR_SECTION:
+            validate_convex_interior_link(link)
+        if mode == TRACKED_CONVEX_GRAPH_SECTION:
+            validate_convex_graph_link(link)
+        if mode == TRACKED_PARTITIONED_INTERIOR_SECTION:
+            validate_partitioned_link(link)
+        if mode == TRACKED_PHYSICAL_OPEN_SECTION:
+            validate_physical_open_link(link)
+        if mode == TRACKED_GENERIC_TRIM:
+            owners = link.get(GENERIC_TRIM_ENDPOINTS)
+            ellipse = link.get(GENERIC_TRIM_PLATE_ELLIPSE) is True
+            if GENERIC_TRIM_PLATE_ELLIPSE in link and not ellipse:
+                raise ValueError(GENERIC_TRIM_LOST)
+            if not valid_tracked_trim_layout(topology, owners, ellipse=ellipse):
+                raise ValueError('The tracked inclined ellipse needs two to six directed elliptical arcs.' if ellipse else
+                                 'The tracked trim section needs three to sixteen directed straight branches.')
+            validate_generic_trim_endpoints(owners, (first, second))
+            if GENERIC_ROUND_OPENING_WITNESSES in link:
+                validate_round_opening_witnesses(link)
+            elif ellipse and any(reference_kind(owner['edge']) in ('CIRCLE','ELLIPSE')
+                                 for pair in owners for owner in pair):
+                raise ValueError(GENERIC_TRIM_LOST)
         return
     if link.get('kind') != 'sketch_curve' or 'source_face' in link:
         raise ValueError('Project to Surface requires a named sketch curve.')
@@ -1866,7 +2083,7 @@ def same_surface_projection(first, second):
     fields = ('source_id', 'curve', 'point_name', 'source_vertex', 'target_face', 'direction_mode',
               PLANAR_ROUND_POINT_REGION, PLANAR_ELLIPTIC_POINT_REGION, TOROIDAL_POINT_REGION, ROUND_VERTEX_FAMILY,
               RATIONAL_BSPLINE_RAY_OPENINGS, PLANAR_NATIVE_RAY_REGION, PLANAR_NATIVE_CLOSEST_REGION,
-              CHAMFERED_BSPLINE_POINT_TRIM, OPENED_CHAMFERED_BSPLINE_TRIM)
+              PLANAR_SPLINE_BOUNDARY_WITNESS, CHAMFERED_BSPLINE_POINT_TRIM, OPENED_CHAMFERED_BSPLINE_TRIM, GENERIC_APPROXIMATE_TOLERANCE, GENERIC_INDEPENDENT_TRIM_WITNESS, GENERIC_APPROXIMATE_PERIODIC_CHART)
     if not all(first.get(key) == second.get(key) for key in fields):
         return False
     a_ref, b_ref = (link.get(PROJECTION_DIRECTION_REFERENCE) for link in (first, second))
@@ -2190,6 +2407,8 @@ def _pair_group(link, sketch, other_sketch, *, creating=False):
                     exact_projective_reversing_sketch_intersection, reversing_sketch_witness),
                 EXACT_MULTI_REVERSING_SKETCH_SECTION: (
                     exact_multi_reversing_sketch_intersection, multi_reversing_sketch_witness),
+                EXACT_MULTI_PROJECTIVE_SKETCH_SECTION: (
+                    exact_multi_projective_sketch_intersection, multi_reversing_sketch_witness),
                 EXACT_PAIRED_REVERSING_SKETCH_SECTION: (
                     exact_paired_reversing_sketch_intersection, paired_reversing_sketch_witness),
                 EXACT_ALIGNED_REVERSING_SKETCH_SECTION: (
@@ -2286,6 +2505,8 @@ def _planar_closest_group(link, source, plane, face, *, creating=False):
                 section, roles, witness = elliptic_spline_endpoint_rim_projection(source, face)
             elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST:
                 section, roles, witness = elliptic_spline_two_endpoint_rims_projection(source, face)
+            elif link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST:
+                section, roles, witness = elliptic_spline_shared_endpoint_rim_projection(source, face)
             else:
                 section, witness = elliptic_spline_projection(source, face)
             topology = section_topology_record(section.topology)
@@ -2296,6 +2517,9 @@ def _planar_closest_group(link, source, plane, face, *, creating=False):
                     link['section_roles'] = roles
             elif (topology, witness, roles) != (
                     link['section_topology'], link[ELLIPTIC_SPLINE_WITNESS], link.get('section_roles')):
+                if link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST:
+                    raise SurfaceProjectionReferenceLost(
+                        'The projected spline changed its shared circular opening or directed endpoint arcs.')
                 if link['direction_mode'] == PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST:
                     raise SurfaceProjectionReferenceLost(
                         'The projected spline changed one of its original circular end owners or directed spans.')
@@ -2427,6 +2651,7 @@ def make_sketch_curve_intersection(source_id, sketch, key, target_id, other_sket
             except ValueError as old_error:
                 weighted_mode = {
                     EXACT_REVERSING_SKETCH_SECTION: EXACT_PROJECTIVE_REVERSING_SKETCH_SECTION,
+                    EXACT_MULTI_REVERSING_SKETCH_SECTION: EXACT_MULTI_PROJECTIVE_SKETCH_SECTION,
                     EXACT_PAIRED_REVERSING_SKETCH_SECTION: EXACT_PIECEWISE_PROJECTIVE_SKETCH_SECTION,
                 }.get(link['direction_mode'])
                 if weighted_mode is None:
@@ -2527,14 +2752,27 @@ def live_spherical_section_source(graph, link):
 
 def _two_face_group(link, source_shape, source_names, target_shape, target_names, *, creating=False,
                     track_new_generic=False, recognize_round_slots=False):
-    first, first_body = _resolve_section_face(link['source_face'], source_shape, source_names)
-    second, second_body = _resolve_section_face(link['target_face'], target_shape, target_names)
+    mode = link['direction_mode']
     try:
+        first, first_body = _resolve_section_face(link['source_face'], source_shape, source_names)
+        second, second_body = _resolve_section_face(link['target_face'], target_shape, target_names)
         if (reference_support_identity(link['source_face']) == reference_support_identity(link['target_face'])
                 or first_body.is_same(second_body)):
             raise ValueError('Choose support faces owned by two separate bodies.')
         plane = cad.Plane(first_body.location)
-        mode = link['direction_mode']
+        if mode == EXACT_REVOLUTION_PLANE_SECTION:
+            operands = (SectionOperand(link['source_face'], source_shape, source_names, first),
+                        SectionOperand(link['target_face'], target_shape, target_names, second))
+            return exact_revolution_link_geometry(link, operands, creating=creating)
+        if (mode == TRACKED_GENERIC_TRIM and link.get(GENERIC_TRIM_PLATE_ELLIPSE) is True
+                or creating and track_new_generic and mode == FACE_PAIR_GROUP):
+            operands = (SectionOperand(link['source_face'], source_shape, source_names, first),
+                        SectionOperand(link['target_face'], target_shape, target_names, second))
+            try:
+                return tracked_plate_ellipse_geometry(link, operands, creating=creating)
+            except (ValueError, RuntimeError) as error:
+                if mode == TRACKED_GENERIC_TRIM:
+                    raise SurfaceProjectionReferenceLost(GENERIC_TRIM_LOST) from error
         if mode in CONE_WINDOW_LINK_MODES:
             return cone_window_link_geometry(link,(first,second),
                                              ((source_shape,source_names),(target_shape,target_names)),
@@ -2610,6 +2848,83 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
                                                    planar_region=mode in EXACT_SPLINE_REGION_PAIR_MODES)
         else:
             pieces = intersect_trimmed_faces(first, second)
+        if mode == TRACKED_GENERIC_TRIM or (creating and track_new_generic and mode == FACE_PAIR_GROUP
+                                            and tracked_trim_scope(first, second, pieces)):
+            operands = (
+                SectionOperand(link['source_face'], source_shape, source_names, first),
+                SectionOperand(link['target_face'], target_shape, target_names, second),
+            )
+            try:
+                return tracked_trim_geometry(link, pieces, operands, creating=creating)
+            except (ValueError, RuntimeError) as exc:
+                if mode == TRACKED_GENERIC_TRIM:
+                    raise SurfaceProjectionReferenceLost(GENERIC_TRIM_LOST) from exc
+                # Unsupported trim ownership leaves the existing generic recipe unchanged.
+        if (mode == TRACKED_CLOSED_REVOLUTION_SECTION or
+                creating and track_new_generic and mode == FACE_PAIR_GROUP
+                and closed_revolution_scope(first,second,pieces)
+                and all(ref.get('version') == 3 and ref.get('body_frame') is True
+                        for ref in (link['source_face'],link['target_face']))):
+            operands=(SectionOperand(link['source_face'],source_shape,source_names,first),
+                      SectionOperand(link['target_face'],target_shape,target_names,second))
+            try:
+                return tracked_closed_revolution_geometry(link,pieces,operands,creating=creating)
+            except (ValueError,RuntimeError) as exc:
+                if mode==TRACKED_CLOSED_REVOLUTION_SECTION:
+                    raise SurfaceProjectionReferenceLost(CLOSED_REVOLUTION_LOST) from exc
+                # New unsupported closed cuts retain the existing generic recipe.
+        if (mode == TRACKED_PARTITIONED_INTERIOR_SECTION or creating and track_new_generic and mode == FACE_PAIR_GROUP
+                and partitioned_scope(first,second,pieces)
+                and all(ref.get('version')==3 and ref.get('body_frame') is True
+                        for ref in (link['source_face'],link['target_face']))):
+            try:
+                return partitioned_geometry(link,pieces,(first,second),(first_body,second_body),creating=creating)
+            except (ValueError,RuntimeError) as exc:
+                if mode==TRACKED_PARTITIONED_INTERIOR_SECTION:
+                    raise SurfaceProjectionReferenceLost(PARTITIONED_INTERIOR_LOST) from exc
+        if (mode == TRACKED_CONVEX_GRAPH_SECTION or creating and track_new_generic and mode == FACE_PAIR_GROUP
+                and convex_graph_scope(first,second,pieces)
+                and all(ref.get('version')==3 and ref.get('body_frame') is True
+                        for ref in (link['source_face'],link['target_face']))):
+            try:
+                return convex_graph_geometry(link,pieces,(first,second),(first_body,second_body),creating=creating)
+            except (ValueError,RuntimeError) as exc:
+                if mode==TRACKED_CONVEX_GRAPH_SECTION:
+                    raise SurfaceProjectionReferenceLost(CONVEX_GRAPH_LOST) from exc
+        if (mode == TRACKED_CONVEX_INTERIOR_SECTION or creating and track_new_generic and mode == FACE_PAIR_GROUP
+                and convex_interior_scope(first,second,pieces)
+                and all(ref.get('version')==3 and ref.get('body_frame') is True
+                        for ref in (link['source_face'],link['target_face']))):
+            try:
+                return convex_interior_geometry(link,pieces,(first,second),(first_body,second_body),creating=creating)
+            except (ValueError,RuntimeError) as exc:
+                if mode==TRACKED_CONVEX_INTERIOR_SECTION:
+                    raise SurfaceProjectionReferenceLost(CONVEX_INTERIOR_LOST) from exc
+        if (mode == TRACKED_PHYSICAL_SEAM_SECTION or
+                creating and track_new_generic and mode == FACE_PAIR_GROUP and len(pieces) > 1
+                and open_section_scope(first, second, pieces)
+                and all(ref.get('version') == 3 and ref.get('body_frame') is True
+                        for ref in (link['source_face'], link['target_face']))):
+            operands = (SectionOperand(link['source_face'], source_shape, source_names, first),
+                        SectionOperand(link['target_face'], target_shape, target_names, second))
+            try:
+                return tracked_physical_seam_geometry(link, pieces, operands, creating=creating)
+            except (ValueError, RuntimeError) as exc:
+                if mode == TRACKED_PHYSICAL_SEAM_SECTION:
+                    raise SurfaceProjectionReferenceLost(PHYSICAL_SEAM_LOST) from exc
+        if (mode == TRACKED_PHYSICAL_OPEN_SECTION or
+                creating and track_new_generic and mode == FACE_PAIR_GROUP
+                and open_section_scope(first, second, pieces)
+                and all(ref.get('version') == 3 and ref.get('body_frame') is True
+                        for ref in (link['source_face'], link['target_face']))):
+            operands = (SectionOperand(link['source_face'], source_shape, source_names, first),
+                        SectionOperand(link['target_face'], target_shape, target_names, second))
+            try:
+                return tracked_physical_open_geometry(link, pieces, operands, creating=creating)
+            except (ValueError, RuntimeError) as exc:
+                if mode == TRACKED_PHYSICAL_OPEN_SECTION:
+                    raise SurfaceProjectionReferenceLost(PHYSICAL_OPEN_LOST) from exc
+                # Unsupported physical identities remain the older generic recipe.
         if mode == SPHERICAL_SEAM_NORMALIZED_ARCS:
             try:
                 roles, geometry, _proof = normalized_spherical_arc_geometry(
@@ -2685,11 +3000,41 @@ def _two_face_group(link, source_shape, source_names, target_shape, target_names
         if creating:
             raise
         raise SurfaceProjectionReferenceLost(str(exc)) from exc
-    except SurfaceProjectionReferenceLost:
+    except SurfaceProjectionReferenceLost as exc:
+        if mode == EXACT_REVOLUTION_PLANE_SECTION and str(exc) != REVOLUTION_SECTION_LOST:
+            raise SurfaceProjectionReferenceLost(REVOLUTION_SECTION_LOST) from exc
+        if mode == TRACKED_PARTITIONED_INTERIOR_SECTION and str(exc) != PARTITIONED_INTERIOR_LOST:
+            raise SurfaceProjectionReferenceLost(PARTITIONED_INTERIOR_LOST) from exc
+        if mode == TRACKED_CONVEX_GRAPH_SECTION and str(exc) != CONVEX_GRAPH_LOST:
+            raise SurfaceProjectionReferenceLost(CONVEX_GRAPH_LOST) from exc
+        if mode == TRACKED_CONVEX_INTERIOR_SECTION and str(exc) != CONVEX_INTERIOR_LOST:
+            raise SurfaceProjectionReferenceLost(CONVEX_INTERIOR_LOST) from exc
+        if mode == TRACKED_CLOSED_REVOLUTION_SECTION and str(exc) != CLOSED_REVOLUTION_LOST:
+            raise SurfaceProjectionReferenceLost(CLOSED_REVOLUTION_LOST) from exc
+        if mode == TRACKED_PHYSICAL_SEAM_SECTION and str(exc) != PHYSICAL_SEAM_LOST:
+            raise SurfaceProjectionReferenceLost(PHYSICAL_SEAM_LOST) from exc
+        if mode == TRACKED_PHYSICAL_OPEN_SECTION and str(exc) != PHYSICAL_OPEN_LOST:
+            raise SurfaceProjectionReferenceLost(PHYSICAL_OPEN_LOST) from exc
+        if mode == TRACKED_GENERIC_TRIM and str(exc) != GENERIC_TRIM_LOST:
+            raise SurfaceProjectionReferenceLost(GENERIC_TRIM_LOST) from exc
         raise
     except (ValueError, RuntimeError) as exc:
         if creating:
             raise
+        if mode == EXACT_REVOLUTION_PLANE_SECTION:
+            raise SurfaceProjectionReferenceLost(REVOLUTION_SECTION_LOST) from exc
+        if mode == TRACKED_PARTITIONED_INTERIOR_SECTION:
+            raise SurfaceProjectionReferenceLost(PARTITIONED_INTERIOR_LOST) from exc
+        if mode == TRACKED_CONVEX_GRAPH_SECTION:
+            raise SurfaceProjectionReferenceLost(CONVEX_GRAPH_LOST) from exc
+        if mode == TRACKED_CONVEX_INTERIOR_SECTION:
+            raise SurfaceProjectionReferenceLost(CONVEX_INTERIOR_LOST) from exc
+        if mode == TRACKED_CLOSED_REVOLUTION_SECTION:
+            raise SurfaceProjectionReferenceLost(CLOSED_REVOLUTION_LOST) from exc
+        if mode == TRACKED_PHYSICAL_SEAM_SECTION:
+            raise SurfaceProjectionReferenceLost(PHYSICAL_SEAM_LOST) from exc
+        if mode == TRACKED_PHYSICAL_OPEN_SECTION:
+            raise SurfaceProjectionReferenceLost(PHYSICAL_OPEN_LOST) from exc
         if link['direction_mode'] in (SPHERE_PAIR_SECTION, SPHERICAL_PATCH_PAIR_SECTION, PLATE_CLIPPED_SECTOR_SECTION, *TWO_WINDOW_SECTION_MODES, *CONE_WINDOW_LINK_MODES):
             raise SurfaceProjectionReferenceLost(str(exc)) from exc
         raise SurfaceProjectionReferenceLost('The linked intersection no longer has distinguishable crossing curves.') from exc
@@ -2786,13 +3131,16 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
                                 exact_sphere_pair=False, exact_spherical_patch_pair=False, preserve_sphere_pair=None,
                                 exact_two_window_sector=False, exact_two_window_plate=False,
                                 exact_cone_window=False, exact_cone_two_window=False,
-                                exact_cone_clipped_window=False, exact_cone_clipped_two_window=False):
+                                exact_cone_clipped_window=False, exact_cone_clipped_two_window=False,
+                                exact_revolution_plane=False):
     if not isinstance(source_id, str) or not isinstance(target_id, str) or not source_id or not target_id or source_id == target_id:
         raise ValueError('Face section needs two exact faces from different body features.')
-    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair, exact_spherical_patch_pair, exact_two_window_sector, exact_two_window_plate, exact_cone_window, exact_cone_two_window, exact_cone_clipped_window, exact_cone_clipped_two_window)
+    options = (exact_spline, exact_extruded, exact_spline_spline, exact_cylinder, exact_coaxial, exact_toroidal, exact_cross, exact_oblique_cross, exact_conic, exact_open_cone, exact_inclined_torus, exact_inclined_torus_crossing, exact_inclined_torus_one_contact, exact_inclined_torus_two_open_contacts, exact_inclined_torus_mixed_contacts, exact_sphere_plane, exact_sphere_plane_arcs, exact_sphere_sector_arcs, exact_sphere_band_arcs, exact_cylinder_plane, exact_cylinder_opening_plane, exact_cylinder_sector_opening_plane, exact_plate_clipped_sector, exact_cone_ellipse, exact_torus_meridian, exact_torus_axial, exact_torus_axial_arcs, exact_torus_meridian_arcs, normalize_spherical_seams, exact_sphere_pair, exact_spherical_patch_pair, exact_two_window_sector, exact_two_window_plate, exact_cone_window, exact_cone_two_window, exact_cone_clipped_window, exact_cone_clipped_two_window, exact_revolution_plane)
     if (any(type(flag) is not bool for flag in options) or sum(options) > 1
             or preserve_exact_pair is not None and any(options[1:])):
         raise ValueError('Choose one exact face section mode.')
+    if exact_revolution_plane and link_id is not None:
+        raise ValueError(REVOLUTION_SECTION_LOST)
     spherical_pair = exact_sphere_pair or exact_spherical_patch_pair
     valid_pair_roles = valid_spherical_patch_pair_roles if exact_spherical_patch_pair else valid_sphere_pair_roles
     if preserve_sphere_pair is not None and (
@@ -2846,7 +3194,8 @@ def make_face_pair_intersection(source_id, source_shape, source_names, face_inde
             raise ValueError('Keep the original live face of the spherical section.')
         source_ref = deepcopy(locked_sphere_plane_source)
     target_ref = _pin_section_face(target_id, target_shape, target_names, target_index)
-    mode = ((preserve_spline_spline or EXACT_SPLINE_SPLINE_SECTION) if exact_spline_spline else
+    mode = (EXACT_REVOLUTION_PLANE_SECTION if exact_revolution_plane else
+            (preserve_spline_spline or EXACT_SPLINE_SPLINE_SECTION) if exact_spline_spline else
             (preserve_exact_extruded or EXACT_EXTRUDED_FACE_SECTION) if exact_extruded else
             CYLINDER_RAIL_SECTION if exact_cylinder else COAXIAL_ROUND_SECTION if exact_coaxial else
             TOROIDAL_ROUND_SECTION if exact_toroidal else CROSS_CYLINDER_SECTION if exact_cross else
@@ -2968,6 +3317,48 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
     from UI.model.sketch_links import LinkedSketchGeometry
 
     mode = link['direction_mode']
+    if mode in GENERIC_NUMERICAL_POINT_MODES:
+        try:
+            if mode==GENERIC_NUMERICAL_VERTEX_CLOSEST:
+                point=resolve_projection_vertex(link['source_vertex'],link['source_id'],sketch,source_names)
+            elif mode==GENERIC_NUMERICAL_NAMED_POINT_CLOSEST:
+                point=named_planar_source_point(sketch,link['point_name'])
+            else:
+                point=native_datum_source_point(sketch)
+            if point is None:
+                raise ValueError(GENERIC_NUMERICAL_POINT_LOST)
+            face=resolve_projection_face(link['target_face'],target_shape,target_names)
+            _replay_generic_independent_trim(link,face)
+            foot=closest_generic_trimmed_point(point,face)
+        except (ValueError,RuntimeError) as error:
+            raise SurfaceProjectionReferenceLost(str(error)) from error
+        return LinkedSketchGeometry((),(foot.point,),spatial=True,
+                                    numerical_point_review=(foot.role,foot.distance))
+    if mode == GENERIC_APPROXIMATE_CURVE_CLOSEST:
+        source=dict(named_surface_projection_curves(sketch)).get(link['curve'])
+        if source is None:
+            raise SurfaceProjectionReferenceLost(GENERIC_APPROXIMATE_LOST)
+        face=resolve_projection_face(link['target_face'],target_shape,target_names)
+        try:
+            _replay_generic_independent_trim(link,face)
+            periodic=link.get(GENERIC_APPROXIMATE_PERIODIC_CHART) is True
+            if periodic != uses_periodic_closest_chart(face):
+                raise ValueError('Restore the original reviewed periodic chart of the approximate closest curve.')
+            closed=link.get(GENERIC_APPROXIMATE_CLOSED_SOURCE) is True
+            if bool(source.is_closed)!=closed:
+                raise ValueError('Restore the original reviewed closure of the approximate closest curve source.')
+            if GENERIC_APPROXIMATE_TRIM_RUNS in link:
+                path=approximate_generic_trimmed_runs(source,face,tolerance=link[GENERIC_APPROXIMATE_TOLERANCE],
+                                                     allow_periodic=periodic,allow_closed=closed)
+                if tuple(link[GENERIC_APPROXIMATE_TRIM_RUNS])!=path.recipe:
+                    raise ValueError(TRIM_RUN_LOST)
+                return _generic_run_geometry(link,path)
+            path=approximate_generic_trimmed_curve(source,face,tolerance=link[GENERIC_APPROXIMATE_TOLERANCE],
+                                                   allow_periodic=periodic,allow_closed=closed)
+        except (ValueError,RuntimeError) as error:
+            raise SurfaceProjectionReferenceLost(str(error)) from error
+        return LinkedSketchGeometry(((link['id']+GENERIC_APPROXIMATE_SUFFIX,path.edge),),(),spatial=True,
+                                    approximation_review=(path.tolerance,path.max_reviewed_error,path.reviewed_stations))
     if mode in FACE_PAIR_MODES:
         return _two_face_group(link, sketch, source_names, target_shape, target_names)
     if mode in (*PLANAR_POINT_MODES, *ROUND_POINT_MODES, *VERTEX_CLOSEST_MODES, *PLANAR_POINT_VECTOR_MODES,
@@ -3056,6 +3447,11 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
         return LinkedSketchGeometry(((f"{link['id']}:section", edge),), (), spatial=True)
     face = resolve_projection_face(link['target_face'], target_shape, target_names)
     if mode in PIECEWISE_ROUND_CLOSEST_MODES:
+        if CYLINDER_AXIAL_RIM_WITNESS in link:
+            try:
+                prove_cylinder_axial_rims(link, source, face, target_shape, target_names)
+            except (ValueError, RuntimeError) as error:
+                raise SurfaceProjectionReferenceLost(str(error)) from error
         return _piecewise_round_closest_group(link,source,face)
     if mode in (*ECCENTRIC_PLANAR_MODES, *PLANAR_SPLINE_ROUND_MODES, *PLANAR_CONIC_ROUND_MODES, *ELLIPTIC_SPLINE_MODES, PLANAR_SPLINE_CONVEX_CLOSEST, PLANAR_SPLINE_REGION_CLOSEST, PLANAR_SPLINE_PIERCED_CLOSEST, PLANAR_SEGMENT_PIERCED_CLOSEST, PLANAR_CONIC_CONVEX_CLOSEST, PLANAR_CONIC_REGION_CLOSEST, PLANAR_CONIC_PIERCED_CLOSEST, PLANAR_RECTANGLE_CLOSEST, PLANAR_DISK_CLOSEST, *ELLIPTIC_CLOSEST_MODES, PLANAR_CONVEX_CLOSEST, PLANAR_POLYGON_CLOSEST, PLANAR_ANNULUS_CLOSEST):
         return _planar_closest_group(link, source, sketch.plane, face)
@@ -3103,6 +3499,11 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
         result, _ = project_line_along_vector_to_sphere(
             source, face, _direction(link['vector']), expected_mode=mode)
     elif mode == PLANAR_CLOSEST:
+        if PLANAR_SPLINE_BOUNDARY_WITNESS in link:
+            try:
+                return native_spline_boundary_geometry(link,source,face,target_shape,target_names)
+            except (ValueError,RuntimeError) as error:
+                raise SurfaceProjectionReferenceLost(str(error)) from error
         if face.geom_type != cad.GeomType.PLANE:
             raise ValueError('Planar Closest Point requires a planar face.')
         result = project_curve_to_plane(source, tuple(sketch.plane.z_dir), face, face.normal_at())
@@ -3120,6 +3521,12 @@ def _rebuild_surface_projection_geometry(link, sketch, target_shape, target_name
         result = closest_on_torus(source, face, circle=mode == TORUS_CIRCLE_CLOSEST)
     elif mode in (SPHERE_PATCH_LINE_CLOSEST, SPHERE_PATCH_CIRCLE_CLOSEST):
         result = closest_on_sphere_patch(source, face, circle=mode == SPHERE_PATCH_CIRCLE_CLOSEST)
+    elif mode == CYLINDER_ARC_CLAMP_MODE:
+        try:
+            result = replay_cylinder_arc_clamp(link, source, face, target_shape, target_names)
+        except (ValueError, RuntimeError) as exc:
+            raise SurfaceProjectionReferenceLost(str(exc)) from exc
+        return LinkedSketchGeometry(((f"{link['id']}:section:1:1", result),), (), spatial=True)
     elif mode in (CONE_PATCH_CIRCLE_CLOSEST, CYLINDER_PATCH_CIRCLE_CLOSEST):
         expected = cad.GeomType.CONE if mode == CONE_PATCH_CIRCLE_CLOSEST else cad.GeomType.CYLINDER
         if face.geom_type != expected:
@@ -3632,13 +4039,88 @@ def make_round_vertex_projection_on_face_reference(source_id, source_shape, sour
     return link, rebuild_surface_projection(link, source_shape, target_shape, target_names, source_names=source_names)
 
 
+def make_generic_numerical_point_projection(source_id,source,target_id,target_shape,face_index,target_names,
+                                            *,point_name=None,link_id=None):
+    """Explicit numerical nearest point, separate from certified families."""
+    link=_make_exact_point_recipe(source_id,target_id,target_shape,face_index,target_names,link_id)
+    if point_name is None:
+        link.update(kind=DATUM_POINT_KIND,direction_mode=GENERIC_NUMERICAL_DATUM_POINT_CLOSEST)
+    else:
+        link.update(kind=POINT_KIND,direction_mode=GENERIC_NUMERICAL_NAMED_POINT_CLOSEST,point_name=point_name)
+    _pin_generic_independent_trim(link,target_shape,target_names)
+    return link,rebuild_surface_projection(link,source,target_shape,target_names)
+
+
+def make_generic_numerical_vertex_projection(source_id,source_shape,source_names,vertex_index,
+                                             target_id,target_shape,face_index,target_names,*,link_id=None):
+    reference=pin_projection_vertex(source_id,source_shape,source_names,vertex_index)
+    return make_referenced_generic_numerical_vertex_projection(
+        source_id,source_shape,source_names,reference,target_id,target_shape,face_index,target_names,link_id=link_id)
+
+
+def make_referenced_generic_numerical_vertex_projection(source_id,source_shape,source_names,reference,
+                                                        target_id,target_shape,face_index,target_names,*,link_id=None):
+    link=_make_exact_point_recipe(source_id,target_id,target_shape,face_index,target_names,link_id)
+    link.update(kind='vertex',direction_mode=GENERIC_NUMERICAL_VERTEX_CLOSEST,source_vertex=deepcopy(reference))
+    _pin_generic_independent_trim(link,target_shape,target_names)
+    return link,rebuild_surface_projection(link,source_shape,target_shape,target_names,source_names=source_names)
+
+
+def _generic_run_geometry(link,path):
+    from UI.model.sketch_links import LinkedSketchGeometry
+    return LinkedSketchGeometry(tuple(zip(approximate_reference_names(link),path.edges,strict=True)),(),spatial=True,
+                                approximation_review=(path.tolerance,path.max_reviewed_error,path.reviewed_stations))
+
+
+def make_generic_closest_curve_projection(source_id,sketch,key,target_id,target_shape,face_index,target_names,
+                                          *,tolerance=.01,allow_periodic=False):
+    """Explicit approximate reference; never an implicit fallback from exact modes."""
+    from UI.model.sketch_links import LinkedSketchGeometry
+    if type(allow_periodic) is not bool or not valid_generic_approximate_tolerance(tolerance):
+        raise ValueError('Invalid approximate closest curve tolerance.')
+    link={'id':uuid4().hex,'source_id':source_id,'operation':PROJECT_SURFACE,
+          'kind':'sketch_curve','curve':key,'direction_mode':GENERIC_APPROXIMATE_CURVE_CLOSEST,
+          'target_face':_pin_projection_face(target_id,target_shape,target_names,face_index),
+          GENERIC_APPROXIMATE_TOLERANCE:float(tolerance)}
+    face=resolve_projection_face(link['target_face'],target_shape,target_names)
+    if allow_periodic and uses_periodic_closest_chart(face):
+        link[GENERIC_APPROXIMATE_PERIODIC_CHART]=True
+    source=dict(named_surface_projection_curves(sketch)).get(key)
+    if source is not None and source.is_closed:
+        link[GENERIC_APPROXIMATE_CLOSED_SOURCE]=True
+    _pin_generic_independent_trim(link,target_shape,target_names)
+    validate_surface_projection(link)
+    if source is None:raise SurfaceProjectionReferenceLost(GENERIC_APPROXIMATE_LOST)
+    periodic=link.get(GENERIC_APPROXIMATE_PERIODIC_CHART) is True
+    closed=link.get(GENERIC_APPROXIMATE_CLOSED_SOURCE) is True
+    try:
+        # At NEW authoring time insist that any actual physical trim foot
+        # use its owner run even if a smooth fit could hide the transition.
+        # Older saved one-edge references replay without this new gate.
+        path=approximate_generic_trimmed_curve(source,face,tolerance=float(tolerance),
+                                                allow_periodic=periodic,allow_closed=closed,require_interior=True)
+        return link,LinkedSketchGeometry(((link['id']+GENERIC_APPROXIMATE_SUFFIX,path.edge),),(),spatial=True,
+                                    approximation_review=(path.tolerance,path.max_reviewed_error,path.reviewed_stations))
+    except (ValueError,RuntimeError) as original_error:
+        # A saved link never silently changes topology.
+        try:
+            path=approximate_generic_trimmed_runs(source,face,tolerance=float(tolerance),
+                                                  allow_periodic=periodic,allow_closed=closed)
+            link[GENERIC_APPROXIMATE_TRIM_RUNS]=list(path.recipe)
+            validate_surface_projection(link)
+            return link,_generic_run_geometry(link,path)
+        except (ValueError,RuntimeError) as error:
+            raise SurfaceProjectionReferenceLost(str(error)) from original_error
+
+
 def make_surface_projection(source_id, sketch, key, target_id, target_shape, face_index, target_names, vector=None,
-                            *, closest=False, intersection=False, link_id=None, preserve_trim=False,
+                            *, closest=False, intersection=False, link_id=None, preserve_trim=False, preserve_planar_spline_boundary=None,
                             preserve_sector_arc=False, use_curtain=False, preserve_skew=False, preserve_spatial=False,
                             all_pieces=False, preserve_eccentric=False, preserve_rectangle=False, preserve_disk=False, preserve_elliptic_disk=False, preserve_elliptic_openings=False, preserve_conic_elliptic_openings=False, preserve_convex=False,preserve_conic_convex=False,preserve_conic_region=False, preserve_conic_pierced=False,
                             preserve_polygon=False, preserve_annulus=False, preserve_segment_pierced=False, preserve_eccentric_planar=None, preserve_spline_convex=False, preserve_spline_elliptic=False, preserve_spline_elliptic_rim=False, preserve_spline_elliptic_knot_rim=False, preserve_spline_elliptic_multi_rim=False,
                             preserve_spline_elliptic_inside_rim=False, preserve_spline_elliptic_endpoint_rim=False,
                             preserve_spline_elliptic_two_endpoint_rims=False,
+                            preserve_spline_elliptic_shared_endpoint_rim=False,
                             detect_spline_elliptic=True, preserve_spline_region=False, preserve_spline_pierced=False, preserve_conic_round=None, preserve_spline_round=None, preserve_round_spline=None, preserve_affine_spline=None,
                             exact_spline_section=False, preserve_exact_section=None, preserve_piecewise_cylinder=False, preserve_piecewise_cone=False, preserve_piecewise_sphere=False, preserve_piecewise_torus=False, preserve_piecewise_torus_arc=False, preserve_central_sphere_conic=False, preserve_central_sphere_spline=False, preserve_central_sphere_spline_trim=False, preserve_central_sphere_spline_rim=None, preserve_central_sphere_spline_mixed=False, preserve_central_sphere_spline_sector_mixed=False, preserve_sphere_sector_conic=False, preserve_sphere_band_conic=False, preserve_transverse_spline=None, preserve_spline_cylinder_rim=None, preserve_spline_cylinder_side=None, preserve_cylinder_spatial_spline=False, preserve_weighted_spatial_spline=False, preserve_weighted_spatial_clamp=False, preserve_weighted_spatial_two_rims=False, preserve_weighted_spatial_side=False, preserve_weighted_spatial_two_sides=False, preserve_weighted_spatial_side_rim=False, preserve_weighted_spatial_corner=False, preserve_weighted_extended_corner=None, preserve_cylinder_spatial_clamp=False, preserve_cylinder_spatial_two_rims=False, preserve_cylinder_spatial_side=False, preserve_cylinder_spatial_two_sides=False, preserve_cylinder_spatial_side_rim=False, preserve_cylinder_spatial_corner=False, preserve_cylinder_spatial_two_corners=False, preserve_cylinder_spatial_corner_two_sides=False, preserve_cylinder_spatial_corner_two_rims=False, preserve_conic_coverage=None, preserve_sphere_rim_coverage=None, preserve_cone_rim=None, preserve_tilted_cone=None, preserve_torus_rim=None, preserve_tilted_ellipse=False, preserve_tilted_ellipse_rims=False, preserve_closed_tilted_ellipse_rims=False, preserve_tilted_single_rim=None, preserve_tilted_ellipse_sector=False, preserve_tilted_ellipse_sector_side=False, preserve_tilted_both_sector_sides=False, preserve_tilted_sector_axial_rims=False, preserve_tilted_sector_corners=False):
     if (type(exact_spline_section) is not bool
@@ -3667,6 +4149,9 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     source = dict(named_surface_projection_curves(sketch)).get(key)
     if source is None:
         raise ValueError('The selected named sketch curve is missing or ambiguous.')
+    if preserve_planar_spline_boundary is not None and (
+            not closest or target_kind!=cad.GeomType.PLANE or source.geom_type!=cad.GeomType.LINE):
+        raise ValueError('Relink must retain the original planar spline boundary.')
     if preserve_affine_spline is not None and (vector is None or target_kind not in SPLINE_KINDS
                                                 or preserve_affine_spline not in AFFINE_SPLINE_VECTOR_MODES):
         raise ValueError('Relink must keep the original surface projection direction and mode.')
@@ -3675,7 +4160,7 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
     saved_elliptic = sum((preserve_spline_elliptic, preserve_spline_elliptic_rim,
                           preserve_spline_elliptic_knot_rim, preserve_spline_elliptic_multi_rim,
                           preserve_spline_elliptic_inside_rim, preserve_spline_elliptic_endpoint_rim,
-                          preserve_spline_elliptic_two_endpoint_rims))
+                          preserve_spline_elliptic_two_endpoint_rims, preserve_spline_elliptic_shared_endpoint_rim))
     if saved_elliptic > 1:
         raise ValueError('Choose one saved elliptical spline projection mode.')
     if saved_elliptic and not elliptic_spline:
@@ -3984,6 +4469,8 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
         mode = PLANAR_SPLINE_PIERCED_CLOSEST
     elif preserve_spline_region:
         mode = PLANAR_SPLINE_REGION_CLOSEST
+    elif preserve_spline_elliptic_shared_endpoint_rim:
+        mode = PLANAR_SPLINE_ELLIPTIC_SHARED_ENDPOINT_RIM_CLOSEST
     elif preserve_spline_elliptic_two_endpoint_rims:
         mode = PLANAR_SPLINE_ELLIPTIC_TWO_ENDPOINT_RIMS_CLOSEST
     elif preserve_spline_elliptic_endpoint_rim:
@@ -4075,6 +4562,10 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             'direction_mode': mode}
     if vector is not None:
         link['vector'] = list(vector)
+    if preserve_planar_spline_boundary is not None:
+        link[PLANAR_SPLINE_BOUNDARY_WITNESS]=deepcopy(preserve_planar_spline_boundary)
+        validate_surface_projection(link)
+        return link,rebuild_surface_projection(link,sketch,target_shape,target_names)
     if mode in CYLINDER_SPATIAL_SPLINE_MIXED_MODES:
         geometry = _cylinder_spatial_clamp_group(link, source, face, creating=True)
         validate_surface_projection(link)
@@ -4199,6 +4690,15 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             return link,geometry
         if link['direction_mode'] == PLANAR_CLOSEST and not curved:
             boundary = tuple(face.edges())
+            if (reference.get('kind')=='face' and any(edge.geom_type==cad.GeomType.BEZIER for edge in boundary)):
+                try:
+                    candidate=dict(link)
+                    geometry=native_spline_boundary_geometry(candidate,source,face,target_shape,target_names,
+                                                               creating=True)
+                    validate_surface_projection(candidate)
+                    return candidate,geometry
+                except (ValueError,RuntimeError):
+                    pass  # Existing planar closest families remain available.
             outside = face.outer_wire().edges()
             if len(outside) == 1 and outside[0].geom_type == cad.GeomType.ELLIPSE and face.inner_wires():
                 kind = PLANAR_ELLIPTIC_CONIC_OPENINGS_CLOSEST if any(
@@ -4252,6 +4752,23 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
             link['direction_mode'] = selected
             validate_surface_projection(link)
             return link, rebuild_surface_projection(link, sketch, target_shape, target_names)
+        if (link['direction_mode'] == CYLINDER_PATCH_CIRCLE_CLOSEST
+                and source.geom_type == cad.GeomType.CIRCLE and not source.is_closed
+                and reference.get('kind') == 'face' and not preserve_eccentric):
+            try:
+                path = closest_angular_clamped_cylinder_arc(source, face)
+            except ValueError:
+                # The older path continues to cover genuine eccentric or
+                # otherwise different source families. It is never a replay
+                # fallback for a saved pinned clamp.
+                pass
+            else:
+                link['direction_mode'] = CYLINDER_ARC_CLAMP_MODE
+                link['section_topology'] = [{'closed': False, 'types': ['CIRCLE']}]
+                link[CYLINDER_ARC_CLAMP_WITNESS] = pin_cylinder_arc_clamp(
+                    path, face, reference, target_shape, target_names)
+                validate_surface_projection(link)
+                return link, rebuild_surface_projection(link, sketch, target_shape, target_names)
         if link['direction_mode'] in ('closest_circle_cylinder', CYLINDER_PATCH_CIRCLE_CLOSEST):
             # Preserve the old recipe when it succeeds; the newer one
             # certifies offset circles and regular sector boundary clamping.
@@ -4308,6 +4825,16 @@ def make_surface_projection(source_id, sketch, key, target_id, target_shape, fac
                     raise
                 link['direction_mode'] = PIECEWISE_CYLINDER_CLOSEST
                 geometry = _piecewise_round_closest_group(link,source,face,creating=True)
+                if (set(link['section_roles']) <= {'inside-bottom', 'inside-middle', 'inside-top'}
+                        and len(link['section_roles']) > 1):
+                    try:
+                        link[CYLINDER_AXIAL_RIM_WITNESS] = pin_cylinder_axial_rims(
+                            link, source, face, target_shape, target_names)
+                    except (ValueError, RuntimeError):
+                        # Keep an already supported legacy geometry when its
+                        # donor certification does not apply; never replay a
+                        # certified path with that weaker recipe.
+                        pass
                 validate_surface_projection(link)
     return link, geometry
 

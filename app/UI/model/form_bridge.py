@@ -42,7 +42,8 @@ def form_bridge_arguments(start, end, *, axis='u', refine=False, union=False, wa
 
         return warped_form_bridge_arguments(start,end,axis=axis,curvature=curvature,
                                             longitudinal_crease=longitudinal_crease)
-    unsupported = {'offsets_uv', *CREASE_FIELDS, 'local_row', 'local_column', 'extension', 'interior_point', 'interior_pair'}
+    from UI.model.form_plane_row_mesh import FORM_PLANE_ROW_MESH
+    unsupported = {'offsets_uv', *CREASE_FIELDS, 'local_row', 'local_column', FORM_PLANE_ROW_MESH, 'extension', 'interior_point', 'interior_pair'}
     if not union:
         unsupported.add('global_knots')
     if any(unsupported & a.keys() for a in (start, end)):

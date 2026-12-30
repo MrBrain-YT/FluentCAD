@@ -208,7 +208,8 @@ class SharedBoxDialogTest(unittest.TestCase):
             app.sendPostedEvents(None,QtCore.QEvent.DeferredDelete)
             self.assertFalse(any(key.startswith('shared-form-box-') for key in plotter.actors))
             if not accept:self.assertIsNone(manager.parametric_graph)
-        form=manager.parametric_graph.features[-1]
+        from test_shared_form_atomic_finish import assert_finished_form
+        form = assert_finished_form(self, manager.parametric_graph)
         self.assertIn(SHARED_VOLUME_CAGE,form.parameters)
         self.assertIn(.37,form.parameters[FORM_BOX_AXIS_KNOTS][0])
         graph=manager.parametric_graph
@@ -219,7 +220,7 @@ class SharedBoxDialogTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertIsNone(manager.current_part)
         self.assertTrue(manager.redo_solid())
-        self.assertEqual(manager.parametric_graph.features[-1],form)
+        self.assertEqual(assert_finished_form(self, manager.parametric_graph),form)
 
     def test_legacy_editor_conversion_handoff_commits_once_without_geometry_change(self):
         from PySide6 import QtCore,QtWidgets

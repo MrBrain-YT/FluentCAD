@@ -303,6 +303,32 @@ def point_projection_supports(graph, receiver, *, kinds=('PLANE', *_ROUND_FACE_K
     return targets
 
 
+from UI.model.sketch_generic_trimmed_closest import (
+    GENERIC_NUMERICAL_POINT_MODES,GENERIC_NUMERICAL_POINT_REFERENCE_ONLY,numerical_closest_support_available,
+)
+from UI.model.project_to_surface import make_generic_numerical_point_projection
+
+
+def numerical_point_projection_supports(graph,receiver):
+    """Offer original solid or independently authored faces beyond certified families."""
+    from UI.model.sketch_projection_support import is_independent_surface_support
+    targets={}
+    if graph is None:
+        return targets
+    for feature in graph.features:
+        if feature.id==receiver:
+            break
+        result=graph.results.get(feature.id)
+        if not is_independent_surface_support(result) and (
+                not graph.body_names.get(feature.id) or not callable(getattr(result,'solids',None)) or not result.solids()):
+            continue
+        indices=tuple(i for i,face in enumerate(projection_support_faces(result))
+                      if numerical_closest_support_available(face))
+        if indices:
+            targets[feature.id]=(feature.name,indices)
+    return targets
+
+
 def planar_supports(graph, receiver, *, match_planar_region=False, planar_region=None, elliptic_region=None):
     return point_projection_supports(graph, receiver, kinds=('PLANE',),
                                      match_planar_region=match_planar_region, planar_region=planar_region,
@@ -362,7 +388,13 @@ class PointSurfaceSession:
             source = self.sources.get(key)
             name = self.original_ray.get('point_name',DATUM_PICK_ITEM)
             self.sources = {key:(source[0],(name,))} if source is not None and name in source[1] else {}
-        self.targets = self.catalog_targets(self.installed, self.edit_id)
+        self.exact_targets = self.catalog_targets(self.installed, self.edit_id)
+        self.numerical_targets = numerical_point_projection_supports(self.installed,self.edit_id) if repair_id is None else {}
+        self.numerical_mode=not self.exact_targets and bool(self.numerical_targets)
+        self.targets=self.numerical_targets if self.numerical_mode else self.exact_targets
+        if self.numerical_mode:
+            self.face_pick_prompt='Click a bounded native face for the numerical closest point.'
+            self.selection_prompt='Choose a source point and a bounded native face for the numerical closest point.'
         if not self.sources or not self.targets:
             raise ValueError(self.empty_catalog_message)
         self.graph, self.receiver = ((self.installed, self.edit_id) if self.edit_id is not None
@@ -455,8 +487,24 @@ class PointSurfaceSession:
             return trimmed != domain[4 if recipe.family=='conical' else 2]
         return validate is toroidal_point_region
 
+    def set_numerical_mode(self,enabled):
+        enabled=bool(enabled)
+        if enabled and (self.repair_id is not None or not self.numerical_targets):
+            return False
+        if self.numerical_mode==enabled:
+            return False
+        self.numerical_mode=enabled
+        self.targets=self.numerical_targets if enabled else self.exact_targets
+        self.face_pick_prompt=('Click a bounded native face for the numerical closest point.' if enabled
+                               else type(self).face_pick_prompt)
+        self.selection_prompt=('Choose a source point and a bounded native face for the numerical closest point.' if enabled
+                              else type(self).selection_prompt)
+        return True
+
     def label_face(self, target, index):
         face = projection_support_faces(self.graph.results.get(target))[index]
+        if self.numerical_mode:
+            return self.translate('Numerical support face {number}').format(number=index+1)
         options = _round_face_options(face, ROUND_POINT_RECIPE_BY_MODE.get(self.original_mode),
                                       self.original_torus_region,
                                       trimmed_spline_openings=self.original_trimmed_spline_openings,
@@ -767,6 +815,12 @@ class PointSurfaceSession:
         if not 0 <= index < len(faces):
             raise ValueError('The selected projection face is unavailable.')
         kind = faces[index].geom_type.name
+        if self.numerical_mode:
+            if self.repair_id is not None or self.panel is not None and not self.panel.keep_link.isChecked():
+                raise ValueError(GENERIC_NUMERICAL_POINT_REFERENCE_ONLY)
+            result=(self.source_point(graph,source,name) if name==DATUM_PICK_ITEM else graph.results.get(source))
+            return make_generic_numerical_point_projection(source,result,target,*support,
+                point_name=None if name==DATUM_PICK_ITEM else name,link_id=identifier)
         original_recipe = ROUND_POINT_RECIPE_BY_MODE.get(self.original_mode)
         if self.original_mode is not None and kind != (original_recipe.face_kind.name if original_recipe else 'PLANE'):
             raise ValueError('Relink must keep the original surface projection direction and mode.')
@@ -868,7 +922,11 @@ class PointSurfaceSession:
                     self.markers.append(self.manager._highlight_geometry(
                         pv.PolyData([self.last_point]), '#e88365', size=13.))
                 panel.apply_button.setEnabled(True)
-                if self.last_point is not None:
+                if link['direction_mode'] in GENERIC_NUMERICAL_POINT_MODES:
+                    role,distance=geometry.numerical_point_review
+                    label={'surface':'face interior','edge':'original trim edge','vertex':'original trim vertex'}[role]
+                    template='Numerical closest point ({role}): X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm; distance {distance:.6g} mm.'
+                elif self.last_point is not None:
                     template = 'Replacement point: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
                 elif link['direction_mode'] in OPENED_CHAMFERED_BSPLINE_RAY_RECIPE.modes:
                     template = ('Point along construction direction on chamfered B-spline with opening: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
@@ -914,7 +972,10 @@ class PointSurfaceSession:
                                 else 'Closest point on ring: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.')
                 else:
                     template = 'Closest point: X {x:.3f}, Y {y:.3f}, Z {z:.3f} mm.'
-                message = self.translate(template).format(**dict(zip('xyz', point, strict=True)))
+                coordinates=dict(zip('xyz',point,strict=True))
+                if link['direction_mode'] in GENERIC_NUMERICAL_POINT_MODES:
+                    coordinates.update(role=self.translate(label),distance=distance)
+                message=self.translate(template).format(**coordinates)
             except (ValueError, RuntimeError) as exc:
                 message = str(exc)
         if self.current():
@@ -1016,15 +1077,21 @@ class PointSurfacePanel(SketchModifierPanel):
                 translate,tuple(point_axis_choices(session.graph,session.receiver)),
                 point_geometry_choices(session.graph,session.receiver) if session.allows_geometry_direction else (),
                 lambda:session.graph)
+            if session.numerical_targets:
+                self.direction.mode.addItem(translate('Closest Point (numerical)'), 'numerical')
+                if session.numerical_mode:
+                    self.direction.mode.setCurrentIndex(self.direction.mode.findData('numerical'))
             self.label_field(translate('Projection Direction'), self.direction)
-            self.direction.changed.connect(self.refresh)
+            self.direction.changed.connect(self.sync_projection_mode)
             if self.direction.geometry_source is not None:
                 self.direction.geometry_source.pick_requested.connect(session.start_direction_guide_pick)
                 self.direction.geometry_source.pick_cancelled.connect(self.refresh)
         self.keep_link = QtWidgets.QCheckBox(translate('Projection Link'))
         self.keep_link.setChecked(True)
-        self.keep_link.setEnabled(session.repair_id is None)
-        self.keep_link.setToolTip(translate('Uncheck to keep the exact world-space point independent of the source.'))
+        self.keep_link.setEnabled(session.repair_id is None and not session.numerical_mode)
+        self.keep_link.setToolTip(translate('Numerical closest points must remain linked references.'
+                                          if session.numerical_mode else
+                                          'Uncheck to keep the exact world-space point independent of the source.'))
         self.form.addRow(self.keep_link)
         for combo, options in ((self.source, session.sources), (self.target, session.targets)):
             for position, (key, (name, _)) in enumerate(options.items(), 1):
@@ -1052,6 +1119,36 @@ class PointSurfacePanel(SketchModifierPanel):
         self.label_field(self.translate(label), combo)
         combo.addItem(self.translate('Select…'), None)
         return combo
+
+    def sync_projection_mode(self):
+        if self.direction is None:
+            return
+        numerical=self.direction.mode.currentData()=='numerical'
+        if numerical:
+            self.keep_link.setChecked(True)
+        self.keep_link.setEnabled(not numerical)
+        self.keep_link.setToolTip(self.translate('Numerical closest points must remain linked references.'
+                                  if numerical else 'Uncheck to keep the exact world-space point independent of the source.'))
+        old_target,old_face=self.target.currentData(),self.face.currentData()
+        if self.session.set_numerical_mode(numerical):
+            with QtCore.QSignalBlocker(self.target),QtCore.QSignalBlocker(self.face):
+                self.target.clear()
+                self.target.addItem(self.translate('Select…'),None)
+                for position,(key,(name,_)) in enumerate(self.session.targets.items(),1):
+                    self.target.addItem(f'{position}. {name}',key)
+                previous=self.target.findData(old_target)
+                if old_target is not None and previous>0:
+                    self.target.setCurrentIndex(previous)
+                elif len(self.session.targets)==1:
+                    self.target.setCurrentIndex(1)
+                self.face.clear()
+                self.face.addItem(self.translate('Select…'),None)
+                target=self.target.currentData()
+                for index in self.session.targets.get(target,('',()))[1]:
+                    self.face.addItem(self.session.label_face(target,index),index)
+                if target==old_target and old_face is not None and (index:=self.face.findData(old_face))>0:
+                    self.face.setCurrentIndex(index)
+        self.refresh()
 
     def sync_source(self):
         with QtCore.QSignalBlocker(self.point):

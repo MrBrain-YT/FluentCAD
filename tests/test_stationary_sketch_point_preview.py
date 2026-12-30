@@ -60,7 +60,7 @@ class RecordingPlotter:
 class StationarySketchPointPreviewTest(TestCase):
     def plan(self,scene,ids):
         return SimpleNamespace(graph=scene,fixed_live_points=ids,fixed_curves=(),
-                               support_face=None,support_surface=None,surface_extrusion_ids=(),
+                               support_face=None,support_surface=None,surface_extrusion_ids=(),face_extrusion_ids=(),
                                retained_moves=(),rigid_consumer_ids=(),local_booleans=(),
                                owned_consumer_bodies=())
 

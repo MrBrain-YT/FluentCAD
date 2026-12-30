@@ -19,6 +19,7 @@ from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.surface_body import PATCH_KIND
 from test_exact_aligned_projective_sketch_section import aligned_weighted_scene
 from test_exact_closed_conic_sketch_section import linked_recipe
+from test_exact_multi_projective_sketch_section import linked_design
 from test_exact_piecewise_projective_sketch_links import weighted_parameters, weighted_piecewise_scene
 from test_exact_projective_reversing_sketch_links import guide_parameters, projective_scene
 
@@ -61,8 +62,8 @@ class RedefineWeightedSectionsTest(TestCase):
                 self.assertLess((edge.position_at(station) - result.position_at(station)).length, 1.e-7)
             self.assertGreater(edge.tangent_at(.31).dot(result.tangent_at(.31)), 1. - 1.e-9)
 
-    def test_three_weighted_modes_keep_branches_and_move_extrusion_on_two_datums(self):
-        for factory in (projective_scene, weighted_piecewise_scene, aligned_weighted_scene):
+    def test_weighted_modes_keep_branches_and_move_extrusion_on_two_datums(self):
+        for factory in (projective_scene, weighted_piecewise_scene, aligned_weighted_scene, linked_design):
             graph, driver, guide, receiver, level, tilt, _, solid, _ = design(factory)
             before = graph.to_data()
             initial = graph.results[receiver.id]
@@ -111,6 +112,54 @@ class RedefineWeightedSectionsTest(TestCase):
         saved, = loaded.feature_step(receiver.id).parameters['links']
         self.assertEqual(saved[GUIDE_STATION_LAWS], ['affine', 'projective'])
 
+    def test_multi_driver_patch_preserves_original_join_and_replays_after_save(self):
+        graph, driver, guide, receiver, level, _, patch, solid, _ = design(linked_design)
+        before = graph.to_data()
+        initial = graph.results[receiver.id]
+        link, = graph.feature_step(receiver.id).parameters['links']
+        self.assertTrue(any(role.endswith('|1,2/2') for role in link['section_roles']))
+        choices = compatible_redefine_surface_supports(graph, receiver.id, visible_ids=(patch.id,),
+                                                       allow_reorient=True)
+        self.assertEqual([choice.source_id for choice in choices], [patch.id])
+        plan = redefine_sketch_plane_from_surface(graph, receiver.id, patch.id, allow_reorient=True)
+        self.assertEqual(plan.surface_extrusion_ids, (solid.id,))
+        self.assert_stationary(initial, plan.graph.results[receiver.id])
+        self.assertEqual(plan.graph.feature_step(driver.id), graph.feature_step(driver.id))
+        self.assertEqual(plan.graph.feature_step(guide.id), graph.feature_step(guide.id))
+        self.assertEqual(plan.graph.body_names[solid.id], graph.body_names[solid.id])
+        self.assertAlmostEqual(plan.graph.results[solid.id].volume, graph.results[solid.id].volume, places=8)
+        self.assertEqual(graph.to_data(), before)
+        with TemporaryDirectory() as work:
+            filename = Path(work, 'multi-driver-patch.fcad')
+            save_snapshot(filename, plan.graph.latest_solid, [], [], feature_graph=plan.graph)
+            loaded = load_snapshot(filename, include_feature_graph=True)[-1]
+        self.assertEqual(loaded.to_data(), plan.graph.to_data())
+        self.assert_stationary(initial, loaded.results[receiver.id])
+        lifted = guide_parameters()
+        for coordinates in lifted['points'].values():
+            coordinates[1] += .25
+        loaded.edit(guide.id, parameters=lifted)
+        shifted = loaded.results[receiver.id]
+        self.assertFalse(loaded.link_issues)
+        self.assertEqual(tuple(name for name, _ in shifted.linked_edges), plan.fixed_live_curves)
+        for (_, earlier), (_, later) in zip(initial.linked_edges, shifted.linked_edges, strict=True):
+            for station in (0., .3, 1.):
+                delta = later.position_at(station) - earlier.position_at(station)
+                self.assertLess((delta - cad.Vector(0., 0., .25)).length, 1.e-7)
+        broken = guide_parameters(perturbation=.004)
+        broken['points'] = lifted['points']
+        loaded.edit(guide.id, parameters=broken)
+        self.assertIn(link['id'], loaded.link_issues[receiver.id])
+        lost = loaded.to_data()
+        with self.assertRaisesRegex(ValueError, 'Restore the live spatial reference|Resolve the lost projections'):
+            redefine_sketch_plane(loaded, receiver.id, level.id, allow_reorient=True)
+        self.assertEqual(loaded.to_data(), lost)
+        loaded.edit(guide.id, parameters=lifted)
+        self.assertFalse(loaded.link_issues)
+        repeated = redefine_sketch_plane(loaded, receiver.id, level.id, allow_reorient=True)
+        self.assert_stationary(shifted, repeated.graph.results[receiver.id])
+        self.assertEqual(repeated.graph.body_names[solid.id], graph.body_names[solid.id])
+
     def test_lost_native_guide_cannot_authorize_a_move_using_cached_geometry(self):
         graph, _, guide, receiver, _, target, _, _, _ = design(projective_scene)
         graph.edit(guide.id, parameters=guide_parameters(perturbation=.002))
@@ -153,6 +202,10 @@ class RedefineWeightedSectionsTest(TestCase):
 class NativeRedefineWeightedSectionsTest(TestCase):
     def test_application_preview_cancel_and_commit_keep_world_curves_and_undo(self):
         graph, _, _, receiver, _, _, patch, solid, _ = design(aligned_weighted_scene)
+        self.exercise_patch_review(graph, receiver, patch, solid)
+
+    def test_multi_driver_patch_preview_cancel_apply_and_undo(self):
+        graph, _, _, receiver, _, _, patch, solid, _ = design(linked_design)
         self.exercise_patch_review(graph, receiver, patch, solid)
 
     def exercise_patch_review(self, graph, receiver, patch, solid):

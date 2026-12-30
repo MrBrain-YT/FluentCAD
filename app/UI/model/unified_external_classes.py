@@ -2,7 +2,9 @@
 from dataclasses import dataclass
 import math
 
-from UI.model.unified_class_reference import CIRCULAR_479_REFERENCES, H28_1957, HistoricalUnifiedReference
+from UI.model.unified_class_reference import CIRCULAR_479_REFERENCES, H28_1957, H28_1969, H28_1969_UNCOATED, HistoricalUnifiedReference
+
+from UI.model.unified_numbered_classes import NUMBERED_EXTERNAL_ROWS, NUMBERED_EXTERNAL_CLASSES
 
 
 UNIFIED_EXTERNAL_CLASS_ARCHIVE = 707
@@ -57,12 +59,18 @@ _H28_ROWS = {
 def available_unified_external_classes(designation):
     if not isinstance(designation, str):
         return ()
+    if designation in NUMBERED_EXTERNAL_ROWS:
+        return NUMBERED_EXTERNAL_CLASSES
     return UNIFIED_EXTERNAL_CLASSES if designation in _ROWS or designation in _H28_ROWS else ()
 
 
 def unified_external_class(designation, tolerance):
     if tolerance not in available_unified_external_classes(designation):
         raise ValueError('Choose a supported Unified external class for this thread size.')
+    if designation in NUMBERED_EXTERNAL_ROWS:
+        values = NUMBERED_EXTERNAL_ROWS[designation][NUMBERED_EXTERNAL_CLASSES.index(tolerance)]
+        reference = H28_1969_UNCOATED if tolerance == '2A' else H28_1969
+        return UnifiedExternalClass(*(inch * 25.4 for inch in values), reference)
     index = UNIFIED_EXTERNAL_CLASSES.index(tolerance)
     if designation in _H28_ROWS:
         values = _H28_ROWS[designation][index]
