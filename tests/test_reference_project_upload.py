@@ -1,5 +1,6 @@
 """New project files are created once under an explicit project approval."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 import os
@@ -128,13 +129,13 @@ class ReferenceProjectUploadTest(TestCase):
 
     def test_receipt_failure_rolls_back_first_revision_and_name(self):
         upload = self.sealed()
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("""CREATE TRIGGER reject_receipt BEFORE INSERT ON project_upload
                           BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END""")
         service = self.store.bind_project_upload(self.scope)
         with self.assertRaises(sqlite3.IntegrityError):
             upload.send(service)
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             for table in ('head', 'version', 'uploaded_name', 'project_upload'):
                 self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table}').fetchone(), (0,))
             db.execute('DROP TRIGGER reject_receipt')

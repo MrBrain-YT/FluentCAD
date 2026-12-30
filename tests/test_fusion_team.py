@@ -39,6 +39,20 @@ def response(body):
 
 
 class TeamTest(TestCase):
+    def test_only_the_item_linked_to_the_native_version_is_a_design(self):
+        def file(identity):
+            return {'type': 'items', 'id': identity, 'attributes': {'displayName': identity + '.f3d',
+                    'extension': {'type': 'items:autodesk.core:File'}},
+                    'relationships': {'tip': {'data': {'id': 'tip-' + identity, 'type': 'versions'}}}}
+        version = {'type': 'versions', 'id': 'tip-assembly',
+                   'attributes': {'extension': {'type': 'versions:autodesk.fusion360:Design'}}}
+        first = {'data': [file('assembly'), file('static')], 'included': [version],
+                 'links': {'next': {'href': f'/data/v1/projects/{P}/folders/{F}/contents?page=2'}}}
+        team = self.client(first, {'data': []})
+        self.assertEqual(team.contents(P, F), (Entry('assembly', 'assembly.f3d', 'designs'),
+                                               Entry('static', 'static.f3d', 'items')))
+        self.assertIn('urn%3Afolder%3Ax/contents?page=2', self.wire.call_args.args[1])
+
     def test_native_f3z_conversion_is_scoped_to_selected_version_and_project(self):
         design = tip()
         design['data']['attributes']['extension']['type'] = 'versions:autodesk.fusion360:Design'

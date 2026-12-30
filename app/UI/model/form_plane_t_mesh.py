@@ -12,6 +12,7 @@ Li et al., ICES 2010/1040, sections 3–4 (basis transform and independence).
 """
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 
 import numpy as np
@@ -21,6 +22,10 @@ from UI.model.form_t_topology import extraction_matrix, lift_coefficients, trans
 FORM_PLANE_T_MESH='t_spline_mesh'
 FORM_PLANE_T_MESH_ARCHIVE=909
 _LEGACY_MAX_SEGMENTS=12
+# Keep the eight-span base cage independent of local refinement. At most
+# 35 x 35 derived poles bound the dense coefficient matrix to 12 MiB.
+MAX_T_SPANS = 32
+MAX_T_SEGMENTS = 2 * (MAX_T_SPANS - 1) * ((MAX_T_SPANS + 1) // 2)
 _REJECT='Choose an independent rectangular bicubic T-mesh.'
 _LEGACY_REJECT='Choose an independent rectangular bicubic T-mesh with nonintersecting perpendicular T-junction extensions.'
 _REGULAR_FIELDS={'origin','span','spans','heights','offsets_uv'}
@@ -66,21 +71,18 @@ class _Topology:
 
 
 def _native_union(original,values):
-    from UI.model.form_plane import MAX_SPANS,MIN_KNOT_GAP
+    from UI.model.form_plane import MIN_KNOT_GAP
     interior=tuple(sorted(set(original[4:-4])|set(values)))
-    if (len(interior)+1>MAX_SPANS
+    if (len(interior)+1>MAX_T_SPANS
             or any(b-a<MIN_KNOT_GAP for a,b in zip((0.,*interior),(*interior,1.)))):
-        raise ValueError('Keep distinct T-mesh knot lines within eight native spans in each direction.')
+        raise ValueError('Separate T-mesh knots by at least 0.0001 and use at most 32 spans per direction.')
     return (0.,)*4+interior+(1.,)*4
 
 
 def _segments(raw, base_u, base_v, *, canonical=True):
-    from UI.model.form_plane import MAX_SPANS
-
     # Each new interior line can cover at most every other elementary
     # interval as a separate segment. Bound input work before sorting.
-    limit = 2 * (MAX_SPANS - 1) * ((MAX_SPANS + 1) // 2)
-    if not isinstance(raw, list) or not 1 <= len(raw) <= limit:
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_T_SEGMENTS:
         raise ValueError(_REJECT)
     parsed = []
     for segment in raw:
@@ -240,12 +242,8 @@ def t_mesh_transform(segments, base_u, base_v, *, certified=False):
     return topology, weighted, tuple(map(float, weights)), rank, error
 
 
-def refine_t_mesh(spec,rows,u,v,size):
-    if not isinstance(spec,dict) or set(spec)!={'segments','offsets_xyz'}:
-        raise ValueError(_REJECT)
-    # Both authoring modes save the same v909 recipe. Rebuild and certify
-    # from the skeleton on every load. No stored matrix or proof is trusted.
-    topology,matrix,weights,rank,error=t_mesh_transform(spec['segments'],u,v,certified=True)
+def _base_cage(segments, rows, u, v):
+    topology,matrix,weights,rank,error=t_mesh_transform(segments,u,v,certified=True)
     native_u,native_v=topology.u,topology.v
     # Exact coefficient lifting of the regular source, then algebraically
     # recover its unique position in this basis. Reject any nonzero residual.
@@ -256,6 +254,28 @@ def refine_t_mesh(spec,rows,u,v,size):
     base,*_=np.linalg.lstsq(matrix,target-reference,rcond=None);base+=reference
     if not np.isfinite(base).all() or np.max(abs(matrix@base-target))>2.e-8:
         raise ValueError('The original Form surface is not exactly representable in this T-mesh.')
+    matrix.flags.writeable = base.flags.writeable = False
+    return topology, matrix, weights, rank, error, base
+
+
+@lru_cache(maxsize=3)
+def _large_cage(parsed, rows, u, v):
+    # A pointer drag changes offsets only. Cache immutable numeric inputs
+    # and keep the expensive extraction private, never on a saved feature.
+    segments = [{'axis': a, 'at': t, 'from': lo, 'to': hi} for a, t, lo, hi in parsed]
+    return _base_cage(segments, rows, u, v)
+
+
+def refine_t_mesh(spec,rows,u,v,size):
+    if not isinstance(spec,dict) or set(spec)!={'segments','offsets_xyz'}:
+        raise ValueError(_REJECT)
+    segments = spec['segments']
+    if isinstance(segments, list) and len(segments) > _LEGACY_MAX_SEGMENTS:
+        prepared = _large_cage(_segments(segments, u, v), rows, u, v)
+    else:
+        prepared = _base_cage(segments, rows, u, v)
+    topology, matrix, weights, rank, error, base = prepared
+    native_u, native_v = topology.u, topology.v
     offsets=spec['offsets_xyz']
     if not isinstance(offsets,list) or len(offsets)>len(topology.anchors):raise ValueError(_REJECT)
     positions={key:i for i,(key,_,_) in enumerate(topology.anchors)}

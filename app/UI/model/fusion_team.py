@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from hashlib import sha1
 import json
 from time import monotonic
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import requests
 
@@ -170,6 +170,14 @@ class FusionTeam:
             payload = self._api(page)
             rows = payload.get('data')
             _check(isinstance(rows, list))
+            # A folder also includes the current version resources. Use their
+            # declared type to distinguish a Fusion design from a file archive.
+            included = payload.get('included', [])
+            _check(isinstance(included, list))
+            designs = {_string(row.get('id')) for row in included
+                       if _object(row).get('type') == 'versions'
+                       and _object(_object(row.get('attributes', {})).get('extension', {})).get('type')
+                       == 'versions:autodesk.fusion360:Design'}
             for row in rows:
                 kind = _object(row).get('type')
                 if kind not in kinds:
@@ -179,7 +187,9 @@ class FusionTeam:
                 if kind == 'hubs' and extension not in ('hubs:autodesk.core:Hub', 'hubs:autodesk.a360:PersonalHub'):
                     continue
                 if kind == 'items':
-                    if extension == 'items:autodesk.fusion360:Design':
+                    if (extension == 'items:autodesk.fusion360:Design'
+                            or designs and _object(row.get('relationships', {})).get('tip')
+                            and _ref(row, 'tip', 'versions') in designs):
                         kind = 'designs'
                     elif extension != 'items:autodesk.core:File':
                         continue
@@ -191,7 +201,7 @@ class FusionTeam:
             href = more.get('href') if isinstance(more, dict) else more
             target = urlsplit(urljoin(_API + page, _string(href)))
             _check(target.scheme == 'https' and target.netloc == 'developer.api.autodesk.com'
-                   and target.path == path and target.query and not target.fragment)
+                   and unquote(target.path) == unquote(path) and target.query and not target.fragment)
             page = path + '?' + target.query
         return tuple(sorted(result, key=lambda x: (x.kind, x.name.casefold(), x.id)))
 

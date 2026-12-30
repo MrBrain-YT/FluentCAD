@@ -6,6 +6,8 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Separate T-mesh knots by at least 0.0001 and use at most 32 spans per direction.':
+        'Соблюдайте шаг узлов T-сетки от 0,0001 и не более 32 интервалов в каждом направлении.',
     'Solid created. The Form remains editable in history.': 'Тело создано. Форму можно редактировать в истории.',
     'Choose an independent rectangular bicubic T-mesh.': 'Выберите независимую прямоугольную бикубическую T-сетку.',
     'Export Fusion Archive…': 'Экспорт архива Fusion…',

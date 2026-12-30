@@ -293,6 +293,46 @@ class EditorDialogTest(TestCase):
         self.assertFalse(self.manager.graph_undo)
         self.assertTrue(self.scene.actors[step.id].GetVisibility())
 
+    def test_batch_repair_multiple_endpoints_on_single_patch_before_commit(self):
+        args = {'origin': [0., 0., 0.], 'span': [12., 15.], 'spans': [1, 1], 'heights': [0.] * 16}
+        graph, _, step = self.setup_mesh(args)
+        initial = graph.to_data()
+
+        def scenario(dialog, buttons):
+            errors = []
+
+            def edit():
+                pane = self.owner.panel_inputs.active_dialog
+                try:
+                    table = pane.findChild(QtWidgets.QTableWidget, 'tMeshLines')
+                    add = pane.findChild(QtWidgets.QPushButton, 'addTMeshRow')
+                    for row, values in enumerate((('U', 50, 5, 65), ('U', 50, 60, 90), ('V', 50, 58, 95))):
+                        add.click()
+                        for col, value in enumerate(values):
+                            table.item(row, col).setText(str(value))
+                    pane.findChild(QtWidgets.QPushButton, 'repairTMeshRows').click()
+                    self.assertEqual(table.rowCount(), 2)
+                    self.assertEqual([table.item(i, 2).text() for i in range(2)], ['0', '50'])
+                    self.assertEqual([table.item(i, 3).text() for i in range(2)], ['100', '100'])
+                    self.assertIsNone(dialog.preview.chart.t_mesh)
+                    self.owner.operation_panel.hosted_buttons[2].button(QtWidgets.QDialogButtonBox.Ok).click()
+                except BaseException as error:
+                    errors.append(error)
+                    pane.reject()
+
+            QtCore.QTimer.singleShot(0, edit)
+            dialog.findChild(QtWidgets.QPushButton, 'editTMeshLines').click()
+            if errors:
+                raise errors[0]
+            self.assertEqual(len(dialog.preview.chart.t_mesh.junctions), 1)
+            self.assertEqual(self.manager.parametric_graph.to_data(), initial)
+            buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+
+        self.invoke(step, scenario, regular=True, accepted=True)
+        self.assertEqual(len(self.manager.graph_undo), 1)
+        self.assertTrue(self.manager.undo_solid())
+        self.assertEqual(self.manager.parametric_graph.to_data(), initial)
+
     def test_batch_crossing_on_nonuniform_base_is_one_reversible_edit(self):
         recipe = {'origin': [7., -13., 5.], 'span': [11., 16.], 'spans': [3, 3],
                   'heights': [.03 * ((i * 13) % 17 - 8) for i in range(36)],

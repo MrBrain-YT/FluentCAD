@@ -32,7 +32,8 @@ def edit_segment_table(owner, panel, args, current, verify):
     actions = QtWidgets.QHBoxLayout()
     add = QtWidgets.QPushButton(text('Add row', 'Добавить строку'))
     remove = QtWidgets.QPushButton(text('Delete rows', 'Удалить строки'))
-    for button, key in ((add, 'addTMeshRow'), (remove, 'removeTMeshRows')):
+    repair = QtWidgets.QPushButton(text('Repair lines', 'Исправить линии'))
+    for button, key in ((add, 'addTMeshRow'), (remove, 'removeTMeshRows'), (repair, 'repairTMeshRows')):
         button.setAutoDefault(False)
         button.setObjectName(key)
         actions.addWidget(button)
@@ -73,7 +74,7 @@ def edit_segment_table(owner, panel, args, current, verify):
 
         return {'axis': axis, 'at': knot(1, cross), 'from': knot(2, along), 'to': knot(3, along)}
 
-    def submit():
+    def submit(*, repair_only=False):
         if not current():
             status.setText(panel.tr('The model changed while editing the surface.'))
             return
@@ -87,6 +88,18 @@ def edit_segment_table(owner, panel, args, current, verify):
                                     'Введите U или V и три значения от 0 до 100 %.'))
                 return
         try:
+            if repair_only:
+                from UI.model.form_t_repair import repair_segment_table
+                corrected = repair_segment_table(args, lines)
+                if corrected == lines:
+                    status.setText(text('All endpoints are valid.', 'Все концы линий корректны.'))
+                    return
+                table.setRowCount(0)
+                for line in corrected:
+                    append(line)
+                status.setText(text('Review the repaired lines before applying.',
+                                    'Перед применением проверьте исправленные линии.'))
+                return
             proposal = edit_t_mesh_segments(args, lines)
             if proposal != args:
                 verify(proposal)
@@ -98,6 +111,8 @@ def edit_segment_table(owner, panel, args, current, verify):
         append(line)
     add.clicked.connect(lambda: append(panel.line()))
     remove.clicked.connect(delete_selected)
+    repair.clicked.connect(lambda: submit(repair_only=True))
+    table.itemChanged.connect(lambda _: status.clear())
     buttons.accepted.connect(submit)
     buttons.rejected.connect(dialog.reject)
     try:

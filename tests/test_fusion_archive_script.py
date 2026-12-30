@@ -126,7 +126,7 @@ class FusionScriptTest(unittest.TestCase):
         folder = self.job('f3d')
         self.host.script(folder).run(None)
         self.assertIn('F3D exported', self.host.message)
-        self.host.importer.createSTEPImportOptions.assert_called_once_with(str(folder / 'part_0001.step'))
+        self.host.importer.createSTEPImportOptions.assert_called_once_with(str(folder.resolve() / 'part_0001.step'))
         self.host.exporter.createFusionArchiveExportOptions.assert_called_once()
         output, = self.host.exporter.execute.call_args.args
         self.assertEqual(output.name, 'test.f3d')

@@ -1,4 +1,5 @@
 """Integration evidence with a transactional fake, not a live cloud provider."""
+from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -159,7 +160,7 @@ class OfflineSyncQueueTest(TestCase):
         with self.assertRaisesRegex(ValueError, 'workspace changed'):
             queue.push(pending.operation, self.cloud, current=lambda: False)
         self.assertFalse(queue.job(pending.operation).attempted)
-        with sqlite3.connect(self.root / _QUEUE_NAME) as db:
+        with closing(sqlite3.connect(self.root / _QUEUE_NAME)) as db, db:
             db.execute('UPDATE job SET data=? WHERE operation=?', (b'changed', pending.operation))
         with self.assertRaisesRegex(ValueError, 'upload bytes changed'):
             queue.push(pending.operation, self.cloud)
@@ -260,7 +261,7 @@ class OfflineSyncQueueTest(TestCase):
 
     def test_prior_queue_database_migrates_without_losing_a_sealed_attempt(self):
         pending = self.stage(self.queue())
-        with sqlite3.connect(self.root / _QUEUE_NAME) as db:
+        with closing(sqlite3.connect(self.root / _QUEUE_NAME)) as db, db:
             db.execute('DROP INDEX active_upload')
             for column in ('conflict_version', 'conflict_digest', 'successor'):
                 db.execute(f'ALTER TABLE job DROP COLUMN {column}')

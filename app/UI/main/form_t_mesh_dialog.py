@@ -28,7 +28,7 @@ def supports_t_mesh(args):
         if FORM_PLANE_T_MESH in args:
             return form_chart(args).t_mesh is not None
         return (args.keys() <= {'origin', 'span', 'spans', 'heights', 'offsets_uv', 'global_knots'}
-                and max(args['spans']) >= 2 and form_chart(args) is not None)
+                and form_chart(args) is not None)
     except (ValueError, KeyError, TypeError):
         return False
 

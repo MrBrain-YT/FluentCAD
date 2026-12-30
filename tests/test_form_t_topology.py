@@ -150,8 +150,43 @@ class TTopologyTest(TestCase):
         self.assert_same_surface(args, result)
         with self.assertRaises(ValueError):
             create_t_mesh(args, segments)
-        with self.assertRaises(ValueError):
-            edit_t_mesh_segments(result, segments + [line('u', .7, 0., 1/8)])
+        larger = edit_t_mesh_segments(result, segments + [line('u', .7, 0., 1/8)])
+        self.assert_same_surface(result, larger)
+
+    def test_single_patch_and_fine_refinement_keep_the_authored_controls(self):
+        from UI.main.form_t_mesh_dialog import supports_t_mesh
+        from UI.model.form_t_repair_output import finish_t_mesh
+        from UI.model.form_plane_t_mesh import _large_cage
+
+        one = {'origin': [0., 0., 0.], 'span': [120., 150.], 'spans': [1, 1], 'heights': [0.] * 16}
+        self.assertTrue(supports_t_mesh(one))
+        pair = [line('u', .5, 0., 1.), line('v', .5, .5, 1.)]
+        self.assertEqual(len(form_chart(edit_t_mesh_segments(one, pair)).t_mesh.junctions), 1)
+
+        plane = dict(one, spans=[2, 2], heights=[0.] * 25)
+        lines = [line(axis, i/32, 0., end) for axis, end in (('u', .5), ('v', 1.))
+                 for i in range(1, 32) if i != 16]
+        args = edit_t_mesh_segments(plane, lines)
+        chart = form_chart(args)
+        self.assertEqual((len(chart.native_rows), len(chart.native_rows[0])), (35, 35))
+        self.assertEqual(len(chart.t_mesh.junctions), 30)
+        self.assertEqual(chart.t_mesh.authored_count, 715)
+        key = chart.t_mesh.junctions[-1]
+        before = _large_cage.cache_info().hits
+        moved = move_t_mesh_anchors(args, [key], (0., 0., .35))
+        self.assertGreater(_large_cage.cache_info().hits, before)
+        self.assertEqual(args[MESH]['offsets_xyz'], [])
+        feature = Feature.create('Fine Form', FORM_PLANE_KIND, moved)
+        graph = finish_t_mesh(FeatureGraph([feature]), feature.id)
+        self.assertTrue(graph.results[graph.features[-1].id].face.is_valid)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, 'fine.fcad')
+            save_snapshot(path, None, [], [], feature_graph=graph)
+            _large_cage.cache_clear()
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+            self.assertEqual(restored.to_data(), graph.to_data())
+        with self.assertRaisesRegex(ValueError, '32 spans'):
+            edit_t_mesh_segments(args, lines + [line('v', 1/64, 0., 1.)])
 
     def test_crossing_without_unity_and_invalid_input_cannot_be_saved(self):
         args = legacy.base()

@@ -5,8 +5,8 @@ from math import cos, radians, sin
 from sys import float_info
 
 from UI.model.feature_graph import FeatureGraph
-from UI.model.form_plane import FORM_PLANE_KIND, MAX_SPANS, FormChart, FormPlaneProjectionError, build_form_plane, form_chart
-from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH as MESH, edit_t_mesh_segments, t_mesh_transform
+from UI.model.form_plane import FORM_PLANE_KIND, FormChart, FormPlaneProjectionError, build_form_plane, form_chart
+from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH as MESH, MAX_T_SEGMENTS, edit_t_mesh_segments, t_mesh_transform
 from UI.model.form_t_repair_output import WallDistanceError, checked_t_mesh, check_tube, wall_distance
 
 
@@ -187,6 +187,37 @@ def _merge(lines):
     return merged
 
 
+def _validate_lines(lines):
+    if not isinstance(lines, list) or not 1 <= len(lines) <= MAX_T_SEGMENTS + 1:
+        raise ValueError('Too many partial knot lines for this T-mesh.')
+    for line in lines:
+        if (not isinstance(line, dict) or set(line) != {'axis', 'at', 'from', 'to'}
+                or line['axis'] not in ('u', 'v') or not _vector(_line_key(line)[1:])
+                or not 0 < line['at'] < 1 or not 0 <= line['from'] < line['to'] <= 1):
+            raise ValueError('Choose a finite internal knot line with ordered endpoints.')
+
+
+def repair_segment_table(start, lines):
+    """Cover every requested interval, using only existing perpendicular cuts.
+
+    Compute all endpoints against the same skeleton. A line cannot depend on
+    another speculative extension to terminate. The normal edit pipeline
+    certifies the resulting topology and retained surface before returning it.
+    """
+    _validate_lines(lines)
+    base = form_chart(_base(start))
+    merged = _merge(lines)
+    result = []
+    for line in merged:
+        axis, at, lo, hi = _line_key(line)
+        cuts = set(base.u_knots if axis == 'u' else base.v_knots)
+        cuts.update(other['at'] for other in merged if other['axis'] != axis
+                    and other['from'] <= at <= other['to'])
+        result.append({**line, 'from': max(x for x in cuts if x <= lo),
+                       'to': min(x for x in cuts if x >= hi)})
+    return edit_t_mesh_segments(start, _merge(result))[MESH]['segments']
+
+
 def _line_repairs(start, args):
     """Merge touching intervals or extend a requested line to actual crossings.
 
@@ -197,14 +228,7 @@ def _line_repairs(start, args):
     if previous['offsets_xyz'] != args[MESH]['offsets_xyz']:
         raise ValueError('Repair knot lines separately from anchor movements.')
     lines = args[MESH]['segments']
-    limit = 2 * (MAX_SPANS - 1) * ((MAX_SPANS + 1) // 2)
-    if not isinstance(lines, list) or not 1 <= len(lines) <= limit + 1:
-        raise ValueError('Too many partial knot lines for this T-mesh.')
-    for line in lines:
-        if (not isinstance(line, dict) or set(line) != {'axis', 'at', 'from', 'to'}
-                or line['axis'] not in ('u', 'v') or not _vector(_line_key(line)[1:])
-                or not 0 < line['at'] < 1 or not 0 <= line['from'] < line['to'] <= 1):
-            raise ValueError('Choose a finite internal knot line with ordered endpoints.')
+    _validate_lines(lines)
     removed = [line for line in previous['segments'] if line not in lines]
     if removed and (len(removed) != 1 or len(lines) != len(previous['segments'])):
         raise ValueError('Keep all original T-mesh lines.')
@@ -212,7 +236,9 @@ def _line_repairs(start, args):
     if merged == previous['segments']:
         raise ValueError('This knot interval is already covered.')
     base = form_chart(_base(args))
-    choices = [(0., merged)]
+    # Keep only endpoints while ordering repairs. Materialize a replacement
+    # lazily, so long lines do not allocate a copy of the entire mesh per option.
+    choices = [(0., None, None, None)]
     for i, line in enumerate(merged):
         if line in previous['segments']:
             continue
@@ -223,10 +249,12 @@ def _line_repairs(start, args):
         for lo in sorted(k for k in knots if k <= start_at):
             for hi in sorted(k for k in knots if k >= end_at):
                 if (lo, hi) != (start_at, end_at):
-                    extended = {**line, 'from': lo, 'to': hi}
-                    choices.append((start_at - lo + hi - end_at,
-                                    _merge([*merged[:i], extended, *merged[i+1:]])))
-    for _, recipe in sorted(choices, key=lambda item: item[0]):
+                    choices.append((start_at - lo + hi - end_at, i, lo, hi))
+    for _, i, lo, hi in sorted(choices, key=lambda item: item[0]):
+        recipe = merged
+        if i is not None:
+            extended = {**merged[i], 'from': lo, 'to': hi}
+            recipe = _merge([*merged[:i], extended, *merged[i+1:]])
         if recipe != lines and recipe != previous['segments']:
             try:
                 yield edit_t_mesh_segments(start, recipe)
