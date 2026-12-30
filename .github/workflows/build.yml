@@ -130,6 +130,7 @@ jobs:
           --add-data "app/UI/images/slicer:UI/images/slicer"
           --add-data "example:example"
           --add-data "integrations/fusion_archive/FluentCADArchive.py:integrations/fusion_archive"
+          --add-data "integrations/fusion_archive/FluentCADHistory.py:integrations/fusion_archive"
           --add-data "integrations/fusion_archive/base.protein:integrations/fusion_archive"
           ${{ runner.os == 'Windows' && '--icon build/fluentcad.ico' || '' }}
           --collect-all build123d --collect-all OCP --collect-all pyvista

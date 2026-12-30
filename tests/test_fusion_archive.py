@@ -266,6 +266,57 @@ class FusionArchiveTest(unittest.TestCase):
         self.assertFalse(dialog.consent.isChecked())
         self.assertFalse(dialog.prepare.isEnabled())
 
+    def test_editable_f3d_prepares_an_offline_job_without_touching_target(self):
+        from UI.model.feature_graph import FeatureGraph
+
+        graph = FeatureGraph([Feature.create('Корпус', 'primitive', {
+            'type': 'box', 'dimensions': ['w', 20, 6], 'operation': 'new_body'})], {'w': 50})
+        owner = self.owner()
+        owner.action_manager.parametric_graph = graph
+        owner.action_manager.current_part = graph.latest_solid
+        target = self.root / 'Розетка'
+        scripts = self.root / 'Scripts'
+        panels = []
+
+        def choose(host, dialog):
+            panels.append(dialog.objectName())
+            if isinstance(dialog, FusionArchiveDialog):
+                dialog.history.click()
+                self.assertTrue(dialog.single.isHidden())
+                self.assertFalse(dialog.replay.isHidden())
+                self.assertTrue(dialog.consent.isHidden())
+                self.assertEqual(dialog.prepare.text(), 'Prepare')
+                dialog.prepare.click()
+            else:
+                self.assertEqual(dialog.objectName(), 'fusionHistoryInstructions')
+                self.assertIn('offline Fusion', dialog.findChildren(QtWidgets.QLabel)[0].text())
+                dialog.accept()
+            return dialog.result()
+
+        with patch('UI.main.fusion_archive_dialog._history_folder', return_value=scripts), \
+                patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
+                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+                patch('UI.model.fusion_f3d.export_f3d') as static:
+            self.assertTrue(export_fusion_archive(owner))
+            self.assertEqual(panels, ['fusionArchiveDialog', 'fusionHistoryInstructions'])
+            notice.assert_not_called()
+            static.assert_not_called()
+            folder, = scripts.iterdir()
+            plan = json.loads((folder / 'history.json').read_text('utf-8'))
+            self.assertEqual(plan['steps'][0]['dims'][0], [50., 'w'])
+            self.assertEqual(plan['target'], str(target.with_suffix('.f3d')))
+            self.assertFalse(Path(plan['target']).exists())
+            manifest = json.loads((folder / f'{folder.name}.manifest').read_text('utf-8'))
+            self.assertEqual(manifest['type'], 'script')
+            self.assertFalse(manifest['runOnStartup'])
+            compile((folder / f'{folder.name}.py').read_text('utf-8'), 'history', 'exec')
+            target.with_suffix('.f3d').write_bytes(b'original')
+            self.assertFalse(export_fusion_archive(owner))
+            self.assertEqual(target.with_suffix('.f3d').read_bytes(), b'original')
+            self.assertEqual(list(scripts.iterdir()), [folder])
+            self.assertIn('new F3D', notice.call_args.args[2])
+
     def test_f3d_exports_to_one_local_file_without_script_or_instructions(self):
         owner = self.owner()
         owner.shell_language = SimpleNamespace(locale='Russian', text=str)
