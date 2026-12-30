@@ -2,6 +2,7 @@
 
 from collections import Counter
 import json
+from math import pi, radians
 import os
 from pathlib import Path
 from struct import unpack, unpack_from
@@ -13,11 +14,14 @@ import build123d as cad
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
+from OCP.BRepClass import BRepClass_FaceClassifier
+from OCP.BRepTools import BRepTools
 from OCP.GeomAbs import GeomAbs_Cylinder
-from OCP.TopAbs import TopAbs_FACE
+from OCP.TopAbs import TopAbs_FACE, TopAbs_IN
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Pnt2d
 
 from UI.model.f3d_asm import UnsupportedGeometry, _REF, _name, _number
 from UI.model.f3d_kernel import encode, records
@@ -34,6 +38,27 @@ def _interpolated():
     spline = cad.Edge.make_spline([(0, 0), (2, -3), (5, -1), (7, -4), (11, 0)])
     profile = cad.Face(cad.Wire([spline, cad.Edge.make_line((11, 0), (0, 0))]))
     return cad.Solid.extrude(profile, (0, 0, 9)), spline
+
+
+def _revolved(angle):
+    profile = cad.Edge.make_bezier((4, 0, 0), (7, 0, 2), (6, 0, 5), (5, 0, 7),
+                                   weights=[1., .72, .82, 1.])
+    face = cad.Face(cad.Wire([profile, cad.Edge.make_line((5, 0, 7), (4, 0, 0))]))
+    return cad.Solid.revolve(face, angle, cad.Axis.Z)
+
+
+def _skin_samples(solids):
+    for solid in solids:
+        for edge in solid.edges():
+            yield edge.position_at(.37)
+        for face in solid.faces():
+            f = face.wrapped
+            surface = BRep_Tool.Surface_s(f)
+            u0, u1, v0, v1 = BRepTools.UVBounds_s(f)
+            for x, y in ((.17, .27), (.48, .71), (.83, .46)):
+                u, v = u0 + (u1 - u0) * x, v0 + (v1 - v0) * y
+                if BRepClass_FaceClassifier(f, gp_Pnt2d(u, v), 1.e-7).State() == TopAbs_IN:
+                    yield cad.Vector(surface.Value(u, v))
 
 
 def _counts(solids):
@@ -116,10 +141,18 @@ class SnapshotTest(unittest.TestCase):
             with self.assertRaises(UnsupportedGeometry):
                 encode(shapes)
 
+    def test_native_revolution_with_rational_meridian_and_solved_surface(self):
+        body = _revolved(360)
+        fields, = [fields for name, fields in records([body]) if name == 'spline-surface']
+        self.assertIn((13, b'rot_spl_sur'), fields)
+        self.assertIn((13, b'exact_int_cur'), fields)
+        self.assertIn((13, b'both'), fields)
+        self.assertEqual(fields.count((13, b'nurbs')), 2)
+
 
 @unittest.skipUnless(_executable().is_file(), 'prepare the bundled cadmpeg codec')
 class KernelRoundTripTest(unittest.TestCase):
-    def roundtrip(self, *solids):
+    def roundtrip(self, *solids, sample=False):
         data = encode(solids)
         self.assertEqual(data, encode(solids))
         with TemporaryDirectory() as folder:
@@ -135,6 +168,10 @@ class KernelRoundTripTest(unittest.TestCase):
             restored = cad.import_step(root / 'output.step').solids()
             self.assertEqual(_counts(solids), _counts(restored))
             _check_bodies(solids, restored, False)
+            if sample:
+                for source, target in ((solids, restored), (restored, solids)):
+                    skin = cad.Compound([face for body in target for face in body.faces()])
+                    self.assertLess(max(skin.distance_to(p) for p in _skin_samples(source)), 1.e-4)
             return model
 
     @unittest.skipUnless(os.environ.get('FLUENTCAD_KERNEL_INPUT'), 'set FLUENTCAD_KERNEL_INPUT to a local FCAD')
@@ -209,6 +246,87 @@ class KernelRoundTripTest(unittest.TestCase):
         ]
         model = self.roundtrip(cad.Solid.make_loft(profiles))
         self.assertTrue(model['procedural_surfaces'])
+
+    def test_full_and_placed_partial_revolutions(self):
+        placed = _revolved(330).moved(cad.Location((15, 18, 3), (15, 45, -76)))
+        model = self.roundtrip(_revolved(360), placed, sample=True)
+        definitions = [s['definition'] for s in model['procedural_surfaces']]
+        self.assertEqual([s['kind'] for s in definitions], ['revolution'] * 2)
+        definitions.sort(key=lambda s: s['axis_origin']['x'])
+        for definition, sweep in zip(definitions, [2 * pi, radians(330)], strict=True):
+            self.assertAlmostEqual(definition['angular_interval'][1], sweep)
+            directrix, = [c for c in model['curves'] if c['id'] == definition['directrix']]
+            self.assertEqual(directrix['geometry']['value']['poles']['kind'], 'rational')
+        origin = definitions[1]['axis_origin']
+        for axis, coord in zip('xyz', (15, 18, 3), strict=True):
+            self.assertAlmostEqual(origin[axis], coord)
+
+    def test_closed_elliptical_meridian_keeps_an_analytic_directrix(self):
+        profile = cad.Face(cad.Wire.make_ellipse(4, 3, cad.Plane.XZ)).moved(cad.Location((6, 0, 3)))
+        model = self.roundtrip(cad.Solid.revolve(profile, 360, cad.Axis.Z), sample=True)
+        surface, = model['procedural_surfaces']
+        self.assertEqual(surface['definition']['kind'], 'revolution')
+        directrix, = [c for c in model['curves'] if c['id'] == surface['definition']['directrix']]
+        self.assertEqual(directrix['geometry']['value']['kind'], 'ellipse')
+
+    def test_spline_revolution_cut_away_from_zero_angle(self):
+        spline = cad.Edge.make_spline([(4, 0, 0), (6, 0, 2), (5, 0, 5), (7, 0, 7)])
+        profile = cad.Face(cad.Wire([spline, cad.Edge.make_line((7, 0, 7), (3, 0, 7)),
+                                     cad.Edge.make_line((3, 0, 7), (3, 0, 0)),
+                                     cad.Edge.make_line((3, 0, 0), (4, 0, 0))]))
+        quadrant = cad.Solid.make_box(20, 20, 10).moved(cad.Location((0, 0, -1)))
+        body, = cad.Solid.revolve(profile, 360, cad.Axis.Z).cut(quadrant).solids()
+        model = self.roundtrip(body, sample=True)
+        surface, = model['procedural_surfaces']
+        start, end = surface['definition']['angular_interval']
+        self.assertAlmostEqual(start, pi / 2)
+        self.assertAlmostEqual(end, 2 * pi)
+        basis = BRep_Tool.Curve_s(spline.wrapped, 0., 0.)
+        self.assertAlmostEqual(surface['definition']['parameter_interval'][1], basis.LastParameter())
+
+    def test_smooth_axial_loft_through_two_poles(self):
+        from UI.model.axial_point_loft import axial_point_tangent_loft
+
+        profiles = [cad.Face(cad.Wire.make_circle(r, cad.Plane.XY.offset(z)))
+                    for z, r in ((0, 3), (6, 4), (12, 2))]
+        tips = {'start': ('point_tangent', cad.Vector(0, 0, -5), 1.),
+                'end': ('point_tangent', cad.Vector(0, 0, 18), 1.)}
+        body = axial_point_tangent_loft(profiles, tips).moved(cad.Location((8, 3, 5), (25, 30, 0)))
+        model = self.roundtrip(body, sample=True)
+        self.assertEqual([s['definition']['kind'] for s in model['procedural_surfaces']], ['revolution'] * 4)
+
+    def test_array_of_curved_lofts_with_repeated_and_transformed_bodies(self):
+        sections = [cad.Wire.make_circle(r).moved(cad.Location((0, 0, h)))
+                    for h, r in ((0, 6), (4, 9), (10, 7), (14, 3))]
+        body = cad.Solid.make_loft(sections)
+        moved = body.moved(cad.Location((32, -12, 5), (42, -24, 53)))
+        model = self.roundtrip(body, moved, body, sample=True)
+        self.assertEqual(len(model['procedural_surfaces']), 3)
+
+    def test_variable_fillets_on_straight_and_circular_edges(self):
+        from UI.model.surface_operations import fillet_edge_groups
+
+        stock = cad.Solid.make_box(20, 30, 14)
+        law = ([0], 1., 1.5, [(25., 2.), (60., .85), (80., 1.)])
+        straight, = fillet_edge_groups(stock, [law]).solids()
+        sector = cad.Solid.make_cylinder(8, 10, angle=140)
+        rim = next(i for i, edge in enumerate(sector.edges())
+                   if edge.geom_type == cad.GeomType.CIRCLE and edge.center().Z > 9.)
+        arc_law = ([rim], .7, .9, [(42., 1.35)], False, True, True)
+        curved, = fillet_edge_groups(sector, [arc_law]).solids()
+        for body in (straight, curved):
+            with self.subTest(faces=len(body.faces())):
+                model = self.roundtrip(body, sample=True)
+                self.assertTrue(model['pcurves'])
+
+    def test_variable_fillet_on_a_smooth_loft(self):
+        from UI.model.surface_operations import fillet_edges
+
+        stations = [(0, 0, 0, 6, 14), (2, -2, 5, 10, 12), (0, 2, 12, 8, 16), (2, 0, 18, 12, 18)]
+        wires = [cad.Wire.make_rect(w, h).moved(cad.Location((x, y, z))) for x, y, z, w, h in stations]
+        body, = fillet_edges(cad.Solid.make_loft(wires), [0], .25, .65).solids()
+        model = self.roundtrip(body, sample=True)
+        self.assertEqual(len(model['procedural_surfaces']), 5)
 
 
 if __name__ == '__main__':

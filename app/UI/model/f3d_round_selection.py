@@ -1,7 +1,7 @@
-"""Persistent face names and geometric witnesses of a constant-radius edge set."""
+"""Persistent face names and oriented geometric witnesses of a fillet edge set."""
 
 from collections import defaultdict
-from math import dist, hypot, isclose, isfinite, tau
+from math import cos, dist, hypot, isclose, isfinite, sin, tau
 from struct import pack
 from typing import NamedTuple
 
@@ -18,6 +18,7 @@ class FaceTag(NamedTuple):
 
 LINE = '50AEE8B4-9456-4DD7-847D-6F6C909BBB9D'
 CIRCLE = 'B0B3FA59-C374-444F-B424-24AA5DE41645'
+SPLINE = '2319971D-8E07-441A-8F16-11C8F6F862D4'
 
 
 def _point(xyz):
@@ -26,9 +27,36 @@ def _point(xyz):
     return tuple(value / 10 for value in xyz)
 
 
+def _spline_witness(edge):
+    """EntityTracking v2 has separate arrays for knots, weights and XYZ poles."""
+    spec = edge['spline']
+    start, end = map(_point, edge['vertices'])
+    degree, knots, weights = spec['degree'], spec['knots'], spec['weights']
+    poles = [_point(p) for p in spec['poles']]
+    if (type(degree) is not int or not 1 <= degree < len(poles)
+            or len(knots) != len(poles) + degree + 1
+            or not all(map(isfinite, knots)) or sorted(knots) != list(knots)
+            or not knots[0] == knots[degree] < knots[-degree-1] == knots[-1]
+            or len(weights) not in (0, len(poles)) or not all(isfinite(w) and w > 0 for w in weights)
+            or dist(poles[0], start) > 1.e-7 or dist(poles[-1], end) > 1.e-7):
+        raise ValueError('Invalid native fillet spline witness.')
+
+    def array(values):
+        return pack(f'<III{len(values)}d', len(values), len(values), 8, *values)
+
+    # Each array stores its size, capacity and growth increment. The final
+    # two bounds are active and refer to the actual clamped knot interval.
+    return (bytes(2) + pack('<Id', degree, 1.e-9) + array(knots) + array(weights)
+            + pack('<III', len(poles), len(poles), 8) + b''.join(pack('<3d', *p) for p in poles)
+            + pack('<dBBdd', 1.e-12, 1, 1, knots[0], knots[-1]))
+
+
 def witness(edge):
-    """Return a line, circular arc or full circle in Fusion's database units (cm)."""
-    if 'circle' in edge:
+    """Return a line, circle, arc or NURBS in Fusion's database units (cm)."""
+    if 'spline' in edge:
+        kind = SPLINE
+        data = _spline_witness(edge)
+    elif 'circle' in edge:
         center = _point(edge['circle'])
         axis = edge['normal']
         radius = edge['radius']
@@ -47,11 +75,20 @@ def witness(edge):
         start, end = map(_point, edge['vertices'])
         radius = edge['radius'] / 10
         axis = edge['normal']
+        if not isfinite(radius) or radius <= 0 or len(axis) != 3:
+            raise ValueError('Invalid circular arc for fillet.')
         sweep = edge['length'] / edge['radius']
         if (not 0 < sweep < tau or not isclose(hypot(*axis), 1.) or
                 not all(isclose(dist(v, center), radius, abs_tol=1.e-8) for v in (start, end))):
             raise ValueError('Invalid circular arc for fillet.')
         direction = [(v-c)/radius for v, c in zip(start, center, strict=True)]
+        x, y, z = axis
+        u, v, w = direction
+        tangent = (y*w - z*v, z*u - x*w, x*v - y*u)
+        last = [c + radius * (cos(sweep)*u + sin(sweep)*v)
+                for c, u, v in zip(center, direction, tangent, strict=True)]
+        if not isclose(hypot(*tangent), 1.) or dist(last, end) > 1.e-7:
+            raise ValueError('Fillet arc direction and endpoints disagree.')
         kind = CIRCLE
         data = pack('<12d', *center, *axis, *direction, radius, 0., sweep)
     else:
@@ -97,10 +134,29 @@ def _xyz(point):
     return tuple(point[axis] for axis in 'xyz')
 
 
+def _same_spline(spec, curve):
+    """Compare the complete, clamped NURBS carrier of the input edge."""
+    if curve['kind'] != 'nurbs' or curve['degree'] != spec['degree'] or curve['periodic']:
+        return False
+    poles = curve['poles']['points']
+    if len(poles) != len(spec['poles']) or len(spec['knots']) != len(curve['knots']):
+        return False
+    if not all(isclose(a, b, abs_tol=1.e-10) for a, b in zip(spec['knots'], curve['knots'], strict=True)):
+        return False
+    if curve['poles']['kind'] == 'rational':
+        if not spec['weights'] or not all(isclose(p['weight'], w) for p, w in
+                                           zip(poles, spec['weights'], strict=True)):
+            return False
+        poles = [p['point'] for p in poles]
+    elif spec['weights']:
+        return False
+    return all(dist(_xyz(p), q) <= 1.e-7 for p, q in zip(poles, spec['poles'], strict=True))
+
+
 def edge_tags_from_cadir(step, cadir):
     """Resolve plan edges against a cadmpeg readback of the *input* solid.
 
-    Match circle axes up to sign and avoid the seam point. A line needs
+    Match circle axes up to sign and avoid the seam point. An open edge needs
     two distinct endpoints and a unique third face at each one.
     """
     geometry = cadir['geometry']
@@ -129,19 +185,37 @@ def edge_tags_from_cadir(step, cadir):
             if not curve:
                 continue
             start, end = item['ends']['start'], item['ends']['end']
-            if 'circle' in edge:
-                if (curve['kind'] != 'circle' or start != end
-                        or dist(edge['circle'], _xyz(curve['center'])) > 1.e-7
+            closed = 'circle' in edge
+            arc = 'arc_center' in edge
+            if closed or arc:
+                # The chord can have exactly the same two endpoints. Even
+                # two arcs can share both endpoints and their support circle.
+                center = edge['circle'] if closed else edge['arc_center']
+                if (curve['kind'] != 'circle' or closed != (start == end)
+                        or dist(center, _xyz(curve['center'])) > 1.e-7
                         or not isclose(edge['radius'], curve['radius'], abs_tol=1.e-7)):
                     continue
                 dot = sum(a*b for a, b in zip(edge['normal'], _xyz(curve['axis']), strict=True))
-                if isclose(abs(dot), 1.):
+                if not isclose(abs(dot), 1.):
+                    continue
+                if closed:
                     yield item['id'], dot < 0, ()
-            elif curve['kind'] == 'line':
-                a, b = edge['vertices']
-                for reverse, first, last in ((False, start, end), (True, end, start)):
-                    if dist(a, vertices[first]) <= 1.e-7 and dist(b, vertices[last]) <= 1.e-7:
-                        yield item['id'], reverse, (first, last)
+                    continue
+                lo, hi = item['carrier']['param_range']
+                if not isclose(edge['length'], abs(hi-lo)*curve['radius'], abs_tol=1.e-7):
+                    continue
+                reversed_arc = (dot < 0) != (hi < lo)
+            elif 'spline' in edge:
+                if not _same_spline(edge['spline'], curve):
+                    continue
+            elif curve['kind'] != 'line':
+                continue
+            a, b = edge['vertices']
+            for reverse, first, last in ((False, start, end), (True, end, start)):
+                if arc and reverse != reversed_arc:
+                    continue
+                if dist(a, vertices[first]) <= 1.e-7 and dist(b, vertices[last]) <= 1.e-7:
+                    yield item['id'], reverse, (first, last)
 
     tags = []
     for edge in step['edges']:

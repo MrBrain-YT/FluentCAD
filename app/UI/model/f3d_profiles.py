@@ -311,7 +311,7 @@ def _existing_geometry(doc, owner, frame):
     return tuple(sorted(tags)), axes
 
 
-def replace_profile(doc, graph, plan, index, *, dimensioned=False):
+def replace_profile(doc, graph, plan, index, *, dimensioned=False, skip=()):
     """Write the sketch once and bind each extrusion to its own selected regions.
 
     Index counts planar_sketch steps only, starting at zero. Run on the
@@ -325,12 +325,13 @@ def replace_profile(doc, graph, plan, index, *, dimensioned=False):
         raise ValueError('Unknown sketch ordinal.')
     step = sketches[index]
     frame, = [s['frame'] for s in steps if s['id'] == step['source']]
-    extrudes = [s for s in steps if s['kind'] == 'extrude' and s['source'] == step['id']]
+    extrudes = [s for s in steps if s['kind'] in ('extrude', 'revolve') and s['source'] == step['id']]
     specs = {f.id: f.parameters for f in graph.features}
     work = copy(doc)
     work.rows = doc.rows.copy()
     work.classes = doc.classes.copy()
     owner, bindings = _binding(work, index, dimensioned)
+    bindings = [(k, path) for k, path in bindings if k not in skip]
     if dimensioned:
         tags, axes = _existing_geometry(work, owner, frame)
         if len(tags) != len(step['curves']):

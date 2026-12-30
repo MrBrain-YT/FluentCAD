@@ -4,6 +4,7 @@ from struct import pack
 
 from UI.model.f3d_desktop import _PATH
 from UI.model.f3d_desktop_stream import BODY_NODE
+from UI.model.f3d_program import SOLID_STEPS
 from UI.model.f3d_records import ref, refs, string
 from UI.model.f3d_timeline import _Reader, _NULL_GUID, _manager_links, _timeline
 
@@ -117,7 +118,9 @@ class Graph:
         if after is not None:
             position = [obj for obj, _, _ in history].index(after)
             history = history[:position+1]
-        solids = [obj for obj, kind, _ in history if kind in ('extrude', 'fillet')]
+        # A pattern can advance the state without changing the selected seed.
+        # The source body still belongs to its original creating scope.
+        solids = [obj for obj, kind, _ in history if kind in SOLID_STEPS]
         creators = [obj for obj, kind, _ in history
                     if kind == 'extrude' and doc.get(obj)[13:17] == pack('<I', 4)]
         if creator is not None:
@@ -160,20 +163,25 @@ class Graph:
         reader.uint(8)
         self.path = reader.data[17:reader.pos]
 
-    def finish(self, doc, group, selections, weight, radius, last_parameter):
+    def finish(self, doc, groups, last_parameter):
         self.counters[_COUNTER] = self.serial
         counters = pack('<I', len(self.counters))
         for key, value in sorted(self.counters.items()):
             counters += string(key) + pack('<Q', value)
         doc.set(self.manager, self.control[:self.counter_start] + counters
                 + pack('<Q', last_parameter) + self.control_tail)
-        end = [weight, radius, self.feature]
+        # Evaluation order puts the picks before their group. The feature's
+        # owned-child list puts the group first and keeps each law together.
+        order, children = [], []
+        links = {self.feature: [(self.origin, 4096), (self.previous, 1024)]}
+        for group, selections, owners in groups:
+            order.extend([*selections, group, *owners])
+            children.extend([group, *selections, *owners])
+            links[self.feature].extend((obj, 1) for obj in (group, *owners))
+            links[group] = [(selection, 1) for selection in selections]
+            links.update({selection: [(self.creator, 1)] for selection in selections})
         _insert_refs(doc, self.timeline, 17, [self.feature], self.after)
-        _insert_refs(doc, self.graph, 18, [*selections, group, *end], self.after)
-        _insert_refs(doc, self.container, 4, [group, *selections, *end], self.after, extra=True)
-        links = {
-            self.feature: [(self.origin, 4096), (self.previous, 1024), (group, 1), (weight, 1), (radius, 1)],
-            group: [(selection, 1) for selection in selections],
-        }
-        links.update({selection: [(self.creator, 1)] for selection in selections})
+        _insert_refs(doc, self.graph, 18, [*order, self.feature], self.after)
+        _insert_refs(doc, self.container, 4, [*children, self.feature], self.after, extra=True)
         _dependencies(doc, self.dependencies, self.manager, links)
+        return children

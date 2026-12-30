@@ -15,6 +15,8 @@ from UI.model.f3d_compile import (_dependencies, _depth, _operation, _parameters
                                   compile_history)
 from UI.model.f3d_container import _DESIGN, _entry
 from UI.model.f3d_kernel import encode
+from UI.model.f3d_operation_check import fillets_match, pattern_matches, rotation_matches, sketch_source
+from UI.model.f3d_program import allocate, output_count, PATTERNS, PROFILE_SOLIDS
 from UI.model.f3d_records import Design
 from UI.model.f3d_states import history
 from UI.model.feature_graph import Feature, FeatureGraph
@@ -95,7 +97,7 @@ def _layout(graph, plan, names):
         kind = step['kind']
         spec, src = feature.parameters, feature.input_id
         if kind == 'fillet':
-            if not step['radius'][1] and _driven(spec['radius'], graph.parameters):
+            if not step['radius'][1] and _driven(spec.get('radius'), graph.parameters):
                 raise ValueError(f'Unsupported driving fillet expression: {name}')
             continue
         if kind == 'datum_plane':
@@ -115,6 +117,9 @@ def _layout(graph, plan, names):
             else:
                 x = 20 * (len(features)+1)
                 spec = dict(entities=[dict(type='line', points=[[x, 0], [x+2, 0], [x+2, 1], [x, 1], [x, 0]])])
+        elif kind in ('revolve', 'loft', *PATTERNS):
+            previous = allocate(features, feature, step, name, previous)
+            continue
         elif kind == 'extrude':
             keep = {key: value for key, value in spec.items() if src in dimensioned
                     and (key == 'profiles' or key.startswith('profile_'))}
@@ -137,10 +142,13 @@ def _matches(step, operation, parameters, frames):
             return True
         operand, = data['element']['value']['inputs']
         return _picked(operand['reference']['value']['picks']['value'], 'face')
-    if kind == 'extrude':
-        normal = frames[step['source']]['normal']
-        sense = max(normal, key=abs)
-        if not isclose(_depth(data, parameters), step['distance'][0]*sense, abs_tol=1.e-8):
+    if kind in PROFILE_SOLIDS:
+        if kind == 'extrude':
+            normal = frames[step['source']]['normal']
+            sense = max(normal, key=abs)
+            if not isclose(_depth(data, parameters), step['distance'][0]*sense, abs_tol=1.e-8):
+                return False
+        if kind == 'revolve' and not rotation_matches(step, data, parameters):
             return False
         mode = data['output']['boolean']
         if step['op'] == 'new_body':
@@ -148,23 +156,17 @@ def _matches(step, operation, parameters, frames):
         return (mode['kind'] == 'apply' and mode['op']['kind'] == step['op']
                 and _picked(mode['targets']['picks']['value'], 'body'))
     if kind == 'fillet':
-        group, = data['sets']
-        size = group['section']['size']
-        terms = group['edges']['picks']['value']['terms']
-        seeds = [s for term in terms for s in term['seeds']]
-        return (size['kind'] == 'radius' and len(seeds) == len(step['edges'])
-                and all(_picked([s], 'edge') for s in seeds)
-                and isclose(parameters[size['value']['value']][1], step['radius'][0], abs_tol=1.e-8))
+        return fillets_match(step, data, parameters)
     return kind == 'sketch'
 
 
-def _verify(plan, decoded, before, radii, states):
+def _verify(plan, decoded, before, radii, states, seeds):
     native = decoded['native']['f3d']
     design = decoded['design']
     bodies = {b['asm_body_key']: b['body'] for b in native['body_native_keys']}
     chain = {node['node_index']: node for node in native['asm_delta_states']}
     if (len(bodies) != len(native['body_native_keys']) or len(chain) != len(states)+1
-            or set(bodies) != {slot for slot, _ in states}):
+            or set(bodies) != {slot for group in states for slot, _ in group}):
         raise ValueError('Missing F3D solid or rollback state.')
     index = 0
     for ordinal in range(len(states)+2, 1, -1):
@@ -174,7 +176,7 @@ def _verify(plan, decoded, before, radii, states):
         index = node.get('next_ref')
     if chain or index is not None:
         raise ValueError('Unexpected F3D rollback state.')
-    outputs = iter(bodies[slot] for slot, _ in states)
+    outputs = iter(tuple(bodies[slot] for slot, _ in group) for group in states)
     sketches = {}
     params, old = _parameters(design), _parameters(before)
     values = dict(params.values())
@@ -187,17 +189,31 @@ def _verify(plan, decoded, before, radii, states):
             raise ValueError(f'Changed dimension in solid history: {name}')
     frames = {}
     kinds = {'datum_plane': 'datum', 'planar_sketch': 'sketch'}
+    axes = Counter(s['source'] for s in plan['steps'] if s.get('axis_construction'))
+    features = {}
     for step, feature in zip(plan['steps'], _timeline_features(design), strict=True):
         kind = step['kind']
+        features[step['id']] = feature['id']
         op = _operation(feature)
-        if kind in ('extrude', 'fillet'):
-            result = next(outputs, None)
-        if kind == 'extrude' and op['kind'] == 'extrude':
-            target, = op['value']['profile']['picks']['value']
-            pick = target['target']
-            profile = (pick['value']['within']['value'] if pick['kind'] == 'native'
-                       else pick['value']['sketch'])
-            if profile != sketches[step['source']]:
+        if kind in PATTERNS:
+            copies = next(outputs, ())
+            seed = bodies[seeds[step['id']]]
+            body_pattern = step['op'] == 'new_body'
+            target = seed if body_pattern else features[step['seed_id']]
+            if (op['kind'] != 'pattern' or len(copies) != output_count(step) or (seed in copies) == body_pattern
+                    or not pattern_matches(step, op['value'], params, target)):
+                raise ValueError(f'Changed pattern or unresolved seed body: {step["name"]}')
+            continue
+        if kind in (*PROFILE_SOLIDS, 'fillet'):
+            result, = next(outputs, ())
+        if kind in PROFILE_SOLIDS and op['kind'] == kind:
+            if kind == 'loft':
+                profiles = [sketch_source(section['form']) for section in op['value']['sections']]
+                expected = [sketches[key] for key in step['profile_ids']]
+            else:
+                profiles = [sketch_source(op['value']['profile'])]
+                expected = [sketches[step['source']]]
+            if profiles != expected:
                 raise ValueError(f'Changed source sketch: {step["name"]}')
             if step['op'] != 'new_body':
                 selection = op['value']['output']['boolean']['targets']['picks']['value']
@@ -208,11 +224,15 @@ def _verify(plan, decoded, before, radii, states):
         elif kind == 'planar_sketch':
             frames[step['id']] = frames[step['source']]
             sketches[step['id']] = op['value']
-            counts = Counter(e['definition']['value']['kind'] for e in design['sketch_entities']
-                             if e['sketch'] == op['value'])
+            entities = [e for e in design['sketch_entities'] if e['sketch'] == op['value']]
+            counts = Counter(e['definition']['value']['kind'] for e in entities)
+            construction = sum(e.get('construction', False) for e in entities
+                               if e['definition']['value']['kind'] == 'line')
+            if construction < axes[step['id']]:
+                raise ValueError(f'Missing construction axis: {step["name"]}')
             expected = Counter(c['type'] for c in step['curves'])
             # Cubic control polygons and ellipse axes are native sketch lines too.
-            expected['line'] += 3*expected['spline'] + 2*expected['ellipse']
+            expected['line'] += 3*expected['spline'] + 2*expected['ellipse'] + axes[step['id']]
             expected['nurbs'] = expected.pop('spline', 0)
             counts.pop('point', None)
             if counts != expected:
@@ -230,7 +250,7 @@ def compile_series(graph, plan, names, solids, target, russian):
     meta, bulk = (_DESIGN + part + 'Stream.dat' for part in ('Meta', 'Bulk'))
     with ZipFile(scopes) as archive:
         doc = Design(archive.read(meta), archive.read(bulk))
-        states, radii = assemble(doc, graph, plan, names, dimensioned)
+        states, radii, seeds = assemble(doc, graph, plan, names, dimensioned)
         snapshot, = [k for k in archive.namelist() if k.endswith('.smb')]
         rollback, = [k for k in archive.namelist() if k.endswith('.smbh')]
         updates = {snapshot: encode(solids), rollback: history(states)}
@@ -243,7 +263,7 @@ def compile_series(graph, plan, names, solids, target, russian):
     _convert(folder, target.name, 'checked.cadir', russian)
     before = json.loads((folder / 'readback.cadir').read_text(encoding='utf-8'))['design']
     after = json.loads((folder / 'checked.cadir').read_text(encoding='utf-8'))
-    _verify(plan, after, before, radii, states)
+    _verify(plan, after, before, radii, states, seeds)
     _convert(folder, target.name, 'checked.step', russian)
     _check_bodies(solids, cad.import_step(folder / 'checked.step').solids(), russian)
     return [s['kind'] for s in plan['steps']], names

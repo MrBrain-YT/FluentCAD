@@ -139,12 +139,27 @@ def history_plan(graph, *, multiple_bodies=False):
                 raise ValueError(f'Empty sketch: {feature.name}')
             step.update(points=points, curves=curves)
             sketches[feature.id] = curves
+        elif multiple_bodies and kind in ('revolve', 'loft', 'rectangular_pattern', 'circular_pattern', 'feature_pattern'):
+            from UI.model.f3d_program import solid_step
+
+            if not feature.solids:
+                raise unsupported
+            step['expected'] = [_signature(s) for s in feature.solids]
+            step.update(solid_step(graph, feature, step, previous, length))
+            previous = feature.id
         elif kind in ('extrude', 'primitive', 'fillet'):
             solids = feature.solids
             if not solids:
                 raise unsupported
             step['expected'] = [_signature(s) for s in solids]
-            if kind == 'fillet':
+            if (kind == 'fillet' and multiple_bodies
+                    and set(p) - {'radius', 'edges', 'reviewed_edges'}):
+                from UI.model.f3d_variable import plan_step
+
+                if feature.input_id != previous:
+                    raise unsupported
+                step.update(plan_step(graph, feature, step, length))
+            elif kind == 'fillet':
                 if (feature.input_id != previous or (not multiple_bodies and len(solids) != 1)
                         or set(p) - {'radius', 'edges', 'reviewed_edges'}):
                     raise unsupported

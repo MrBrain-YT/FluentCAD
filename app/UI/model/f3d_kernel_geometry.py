@@ -6,8 +6,10 @@ from struct import pack
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepTools import BRepTools
+from OCP.Convert import Convert_QuasiAngular
 from OCP.Geom import (
-    Geom_BSplineCurve, Geom_Circle, Geom_Ellipse, Geom_RectangularTrimmedSurface, Geom_TrimmedCurve,
+    Geom_BSplineCurve, Geom_BSplineSurface, Geom_Circle, Geom_Ellipse,
+    Geom_RectangularTrimmedSurface, Geom_TrimmedCurve,
 )
 from OCP.Geom2d import Geom2d_BSplineCurve, Geom2d_TrimmedCurve
 from OCP.Geom2dConvert import Geom2dConvert
@@ -18,7 +20,10 @@ from OCP.GeomAbs import (
     GeomAbs_SurfaceOfRevolution, GeomAbs_Torus,
 )
 from OCP.GeomConvert import GeomConvert
-from OCP.gp import gp_Dir, gp_Vec
+from OCP.Precision import Precision
+from OCP.TColgp import TColgp_Array2OfPnt
+from OCP.TColStd import TColStd_Array2OfReal
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 from UI.model.f3d_asm import UnsupportedGeometry, _ENUM, _FALSE, _IDENT, _integer
 
@@ -105,8 +110,10 @@ def _spline_surface(s, bounds):
     yield _integer(s.VDegree())
     if rational:
         # OCCT checks the rows for IsURational and the columns for IsVRational.
-        directions = (b'u' if s.IsVRational() else b'') + (b'v' if s.IsURational() else b'')
-        yield _IDENT, directions
+        if s.IsURational() and s.IsVRational():
+            yield _IDENT, b'both'
+        else:
+            yield _IDENT, b'u' if s.IsVRational() else b'v'
     yield from [_NONE] * 4
     yield _integer(s.NbUKnots())
     yield _integer(s.NbVKnots())
@@ -121,6 +128,18 @@ def _spline_surface(s, bounds):
                 yield real(s.Weight(u, v))
 
 
+def _interior_knot(c, parameter):
+    lo, hi = c.LocateU(parameter, Precision.PConfusion_s())
+    return lo == hi and 1 < lo < c.NbKnots()
+
+
+def _ellipse_fields(c, circular):
+    major = c.Radius() if circular else c.MajorRadius()
+    ratio = 1. if circular else c.MinorRadius() / major
+    return [point(c.Location()), _vector(c.Axis().Direction()),
+            _vector(c.XAxis().Direction(), major / 10), real(ratio)]
+
+
 def curve(edge):
     """Return carrier type, fields and the corresponding edge parameters."""
     a = BRepAdaptor_Curve(edge)
@@ -131,23 +150,20 @@ def curve(edge):
         fields = [point(line.Location()), _vector(line.Direction()), _FALSE, _FALSE]
         return 'straight-curve', fields, start / 10, end / 10
     if kind in (GeomAbs_Circle, GeomAbs_Ellipse):
-        if kind == GeomAbs_Circle:
-            c = a.Circle()
-            major, ratio = c.Radius(), 1.
-        else:
-            c = a.Ellipse()
-            major, ratio = c.MajorRadius(), c.MinorRadius() / c.MajorRadius()
-        fields = [point(c.Location()), _vector(c.Axis().Direction()),
-                  _vector(c.XAxis().Direction(), major / 10), real(ratio), _FALSE, _FALSE]
-        return 'ellipse-curve', fields, start, end
+        circle = kind == GeomAbs_Circle
+        fields = _ellipse_fields(a.Circle() if circle else a.Ellipse(), circle)
+        return 'ellipse-curve', [*fields, _FALSE, _FALSE], start, end
     if kind not in (GeomAbs_BSplineCurve, GeomAbs_BezierCurve, GeomAbs_Hyperbola, GeomAbs_Parabola):
         raise UnsupportedGeometry(f'Unsupported ASM curve {kind}.')
     if kind == GeomAbs_BSplineCurve:
-        # Keep the knot partition of a clamped carrier. The edge owns its
-        # trim, so different intervals can refer to the same OCCT basis.
+        # Preserve a clamped basis for arbitrary partial trims. Variable
+        # rounds also generate splines extended past both end knots. Drop
+        # these complete extra spans so projected trims on adjacent planes
+        # retain OCCT's original knot partition after STEP readback.
         c = a.BSpline()
         if (not c.IsPeriodic() and c.Multiplicity(1) == c.Degree() + 1
-                and c.Multiplicity(c.NbKnots()) == c.Degree() + 1):
+                and c.Multiplicity(c.NbKnots()) == c.Degree() + 1
+                and not (_interior_knot(c, start) and _interior_knot(c, end))):
             fields = _intcurve(c, c.FirstParameter(), c.LastParameter())
             return 'intcurve-curve', [*fields, _FALSE, _FALSE], start, end
         # An identity placement can return the shared basis itself.
@@ -217,6 +233,66 @@ def _exact_surface(face, adaptor):
         _CLOSE, *_UNBOUNDED,
     ]
     return 'spline-surface', fields, False
+
+
+def _rotation_net(axis, meridian, arc):
+    """Tensor product of an exact meridian with a rational unit-circle arc."""
+    origin, z = axis.Location(), gp_Vec(axis.Direction())
+    poles = TColgp_Array2OfPnt(1, meridian.NbPoles(), 1, arc.NbPoles())
+    weights = TColStd_Array2OfReal(1, meridian.NbPoles(), 1, arc.NbPoles())
+    for i in range(1, meridian.NbPoles() + 1):
+        p = meridian.Pole(i)
+        center = origin.Translated(z.Multiplied(z.Dot(gp_Vec(origin, p))))
+        x = gp_Vec(center, p)
+        y = z.Crossed(x)
+        for j in range(1, arc.NbPoles() + 1):
+            q = arc.Pole(j)
+            poles.SetValue(i, j, center.Translated(x.Multiplied(q.X()).Added(y.Multiplied(q.Y()))))
+            weights.SetValue(i, j, meridian.Weight(i) * arc.Weight(j))
+    return Geom_BSplineSurface(
+        poles, weights, meridian.Knots(), arc.Knots(), meridian.Multiplicities(),
+        arc.Multiplicities(), meridian.Degree(), arc.Degree(),
+    )
+
+
+def _revolution(face):
+    # ASM rot_spl_sur orders the meridian first and angle second, opposite
+    # to OCCT. Its solved carrier also needs to stand alone in STEP. Use a
+    # single rational quasi-angular law to avoid integration across the
+    # internal joins of a piecewise-quadratic circle in the STEP reader.
+    source = BRep_Tool.Surface_s(face)
+    while isinstance(source, Geom_RectangularTrimmedSurface):
+        source = source.BasisSurface()
+    axis = source.Axis()
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    circle = Geom_Circle(gp_Ax2(gp_Pnt(), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)), 1.)
+    arc = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(circle, u0, u1), Convert_QuasiAngular)
+    basis = source.BasisCurve()
+    c = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(basis, v0, v1), Convert_QuasiAngular)
+    if c.IsPeriodic():
+        c = c.Copy()
+        c.Segment(c.FirstParameter(), c.LastParameter())
+    # Expose the antipodal station of closed conics to OCCT's bounds and
+    # integration routines. Knot insertion preserves the rational curve.
+    if arc.IsClosed():
+        arc.InsertKnot((arc.FirstParameter() + arc.LastParameter()) / 2)
+    while isinstance(basis, Geom_TrimmedCurve):
+        basis = basis.BasisCurve()
+    if isinstance(basis, (Geom_Circle, Geom_Ellipse)):
+        if c.IsClosed():
+            c.InsertKnot((c.FirstParameter() + c.LastParameter()) / 2)
+        directrix = [(_IDENT, b'ellipse'), *_ellipse_fields(basis, isinstance(basis, Geom_Circle))]
+    else:
+        directrix = [(_IDENT, b'intcurve'), *_intcurve(c, v0, v1)]
+    s = _rotation_net(axis, c, arc)
+    fields = [
+        _FALSE, _OPEN, (_IDENT, b'rot_spl_sur'), _REVISION,
+        *directrix, *_bounds(v0, v1),
+        point(axis.Location()), _vector(axis.Direction()), _NONE,
+        *_spline_surface(s, (v0, v1, u0, u1)), real(0.), *([_ZERO] * 6),
+        _FALSE, _CLOSE, *_UNBOUNDED,
+    ]
+    return 'spline-surface', fields, True
 
 
 def _cone(origin, axis, x_dir, radius, angle, ratio, flip):
@@ -312,8 +388,9 @@ def surface(face):
         fields = [point(frame.Location()), _vector(frame.Direction()), real(c.MajorRadius() / 10),
                   real(c.MinorRadius() / 10), _vector(frame.XDirection())]
         name = 'torus-surface'
-    elif kind in (GeomAbs_BSplineSurface, GeomAbs_BezierSurface, GeomAbs_SurfaceOfExtrusion,
-                  GeomAbs_SurfaceOfRevolution):
+    elif kind == GeomAbs_SurfaceOfRevolution:
+        return _revolution(face)
+    elif kind in (GeomAbs_BSplineSurface, GeomAbs_BezierSurface, GeomAbs_SurfaceOfExtrusion):
         if kind == GeomAbs_SurfaceOfExtrusion:
             extrusion = _extrusion(face)
             if extrusion:

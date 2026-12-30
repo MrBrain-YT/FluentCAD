@@ -107,21 +107,46 @@ def _matches(a, b):
             and all(abs(x - y) <= 1e-4 for x, y in zip(a[2], b[2], strict=True)))
 
 
+def _integrated_area(solid):
+    """Recheck analytic versus rational surface areas by adaptive integration."""
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    area = GProp_GProps()
+    error = BRepGProp.SurfaceProperties_s(solid.wrapped, area, 1.e-10)
+    if not isfinite(error) or abs(error) >= 1.e-7 or not isfinite(area.Mass()) or area.Mass() <= 0:
+        raise ValueError('F3D area integration did not converge.')
+    return area.Mass()
+
+
 def _check_bodies(original, restored, russian):
     """STEP readback can reorder the solids. Match each occurrence exactly once."""
     message = ('При проверке F3D изменилось число, форма или положение тел. Файл не сохранён.' if russian else
                'F3D verification found a changed body count, shape or position. The file was not saved.')
     if len(original) != len(restored):
         raise ValueError(message)
-    remaining = [_signature(solid) for solid in restored]
+    remaining = [(_signature(solid), solid) for solid in restored]
     for solid in original:
         source = _signature(solid)
-        for i, candidate in enumerate(remaining):
+        for i, (candidate, _) in enumerate(remaining):
             if _matches(source, candidate):
                 remaining.pop(i)
                 break
         else:
-            raise ValueError(message)
+            # The fixed surface quadrature can disagree for the same
+            # curved trim in STEP and ASM. Recheck only the area, after
+            # volume, centroid and bounding box have all matched.
+            integrated = None
+            for i, (candidate, other) in enumerate(remaining):
+                if not _matches(source, (candidate[0], source[1], candidate[2])):
+                    continue
+                if integrated is None:
+                    integrated = _integrated_area(solid)
+                if isclose(integrated, _integrated_area(other), rel_tol=1.e-6, abs_tol=1.e-8):
+                    remaining.pop(i)
+                    break
+            else:
+                raise ValueError(message)
 
 
 _SURFACES = {cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE, cad.GeomType.TORUS}

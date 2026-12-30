@@ -59,6 +59,13 @@ def smoke_test():
                                   dict(type='cylinder', dimensions=[2, 8], operation='cut'), stock.id)
             document = FeatureGraph([stock, hole])
             export_history_f3d(document.latest_solid, Path(folder) / 'Cut.f3d', graph=document)
+            rim = Feature.create('Rim', 'planar_sketch',
+                                 dict(entities=[dict(type='circle', center=[9, 0], radius=2)]), plane.id)
+            turn = Feature.create('Turn', 'revolve', dict(angle=270, sketch_axis='vertical'), rim.id)
+            array = Feature.create('Array', 'rectangular_pattern',
+                                   dict(count_x=2, count_y=1, spacing_x=30, spacing_y=10), turn.id)
+            document = FeatureGraph([plane, rim, turn, array])
+            export_history_f3d(document.latest_solid, Path(folder) / 'Array.f3d', graph=document)
 
 
 def export_snapshot(source, destination):

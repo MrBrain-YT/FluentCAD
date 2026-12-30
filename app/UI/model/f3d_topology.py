@@ -20,7 +20,7 @@ from UI.model.profiles import native_sketch_edges
 
 @dataclass(frozen=True)
 class Tag:
-    owner: int
+    owner: int | tuple[int, ...]
     token: int
     sketch: bytes = b''
 
@@ -50,6 +50,16 @@ def _inherit(face, previous):
     if len(candidates) == 1:
         return candidates.pop()
     return None
+
+
+def retained_faces(solid, previous):
+    """Rebind names to a copied seed whose OCCT entities were recreated."""
+    from collections import Counter
+
+    updated = {face: _inherit(face, previous) for face in _faces(solid)}
+    if Counter(updated.values()) != Counter(previous.values()):
+        raise ValueError('Pattern changed the topology of its original body.')
+    return updated
 
 
 def _sides(doc, graph, sketch, profile, frame, owner):
@@ -118,7 +128,8 @@ def fillet_edges(graph, step, previous):
     spec = graph.feature_step(step['id']).parameters
     edges = graph.results[step['source']].edges()
     selected, operands = [], []
-    for item, ref in zip(step['edges'], spec['edges'], strict=True):
+    refs = step['references'] if 'references' in step else spec['edges']
+    for item, ref in zip(step['edges'], refs, strict=True):
         edge = _reference(graph, step, ref, edges)
         a, b = [face for face in previous if edge in face.edges()]
         others = []
@@ -131,8 +142,8 @@ def fillet_edges(graph, step, previous):
             if edge.geom_type == cad.GeomType.CIRCLE:
                 axis = (middle-start).cross(end-start).normalized()
                 item.update(arc_center=list(edge.arc_center), radius=edge.radius, normal=list(axis))
-            elif edge.geom_type != cad.GeomType.LINE:
-                raise ValueError('Expected a line, circular arc or full circle for the fillet.')
+            elif edge.geom_type != cad.GeomType.LINE and 'spline' not in item:
+                raise ValueError('Unsupported native fillet curve.')
             if a.normal_at(middle).cross(b.normal_at(middle)).dot(end-start) < 0:
                 a, b = b, a
             for point in (end, start):
@@ -176,10 +187,8 @@ def _generic(rows, obj, token, owner=None, ordinal=0):
     text = str(token).encode('ascii')
     data = [(7, b'generic_tag_attrib_def'), _integer(3), _integer(3), _integer(-1),
             (7, b'generic_tag_attrib_def '), _integer(1), _integer(len(text)), (7, text), _integer(ordinal)]
-    if owner is not None:
-        data.extend([_integer(1), _integer(owner)])
-    else:
-        data.append(_integer(0))
+    path = () if owner is None else owner if isinstance(owner, tuple) else (owner,)
+    data.extend([_integer(len(path)), *map(_integer, path)])
     _attribute(rows, obj, [*data, _integer(0)])
 
 

@@ -72,7 +72,8 @@ def _series(graph):
         return False
     for f in graph.features:
         p = f.parameters
-        if (f.kind == 'fillet' or (f.kind == 'datum_plane' and 'face' in p)
+        if (f.kind in ('fillet', 'loft', 'revolve', 'rectangular_pattern', 'circular_pattern', 'feature_pattern')
+                or (f.kind == 'datum_plane' and 'face' in p)
                 or (f.kind in ('primitive', 'extrude') and p.get('operation', 'new_body') != 'new_body')
                 or (f.kind == 'planar_sketch' and any(e['type'] in ('spline', 'ellipse')
                                                       for e in p.get('entities', ())))):
@@ -106,7 +107,7 @@ def history_issues(graph, russian=False):
                 kind = args.get('type', 'primitive')
                 reason = ({'sphere': 'сфера', 'cone': 'конус', 'torus': 'тор'}.get(kind, kind)
                           if russian else kind)
-        elif feature.kind == 'fillet' and series:
+        elif series and feature.kind in ('fillet', 'loft', 'revolve', 'rectangular_pattern', 'circular_pattern', 'feature_pattern'):
             continue
         elif feature.kind not in ('datum_plane', 'rectangle_sketch', 'planar_sketch'):
             reason = 'скругление' if russian and feature.kind == 'fillet' else feature.kind
