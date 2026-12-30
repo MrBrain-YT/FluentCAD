@@ -136,7 +136,9 @@ class FusionArchiveTest(unittest.TestCase):
                     point = (*body.center(), 1.)
                     restored.append(tuple(round(sum(a * b for a, b in zip(node['pose_mm'][i:i + 4], point)), 6)
                                           for i in (0, 4, 8)))
-            self.assertEqual(sorted(restored), sorted(tuple(c) for c in before))
+            # OCCT's original centroids can also carry rotation roundoff.
+            expected = [tuple(round(value, 6) for value in center) for center in before]
+            self.assertEqual(sorted(restored), sorted(expected))
         self.assertEqual([body.center() for body in part.solids()], before)
 
     def test_nested_empty_parent_and_duplicate_labels_preserve_independent_parts(self):
