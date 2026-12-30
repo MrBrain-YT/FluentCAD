@@ -317,6 +317,37 @@ class FusionArchiveTest(unittest.TestCase):
             self.assertEqual(list(scripts.iterdir()), [folder])
             self.assertIn('new F3D', notice.call_args.args[2])
 
+    def test_sketch_without_a_body_prepares_only_local_f3d_history(self):
+        from UI.model.feature_graph import FeatureGraph
+
+        support = Feature.create('Sketch plane', 'datum_plane', {'normal': [0, 0, 1], 'x_dir': [-1, 0, 0]})
+        sketch = Feature.create('Curve', 'planar_sketch', {
+            'constraints': [], 'entities': [{'type': 'spline', 'points': [[1, 2], [4, 7], [5, 6], [8, 1]]}],
+        }, support.id)
+        owner = self.owner()
+        owner.action_manager.parametric_graph = FeatureGraph([support, sketch])
+        owner.action_manager.current_part = None
+
+        def choose(host, dialog):
+            if isinstance(dialog, FusionArchiveDialog):
+                self.assertEqual(dialog.format.count(), 1)
+                self.assertEqual(dialog.format.currentData(), 'f3d')
+                self.assertTrue(dialog.history.isChecked())
+                self.assertFalse(dialog.history.isEnabled())
+            dialog.accept()
+            return dialog.result()
+
+        with patch('UI.main.fusion_archive_dialog._history_folder', return_value=self.root), \
+                patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.root / 'part.f3d'), '')), \
+                patch('UI.main.fusion_archive_dialog.viewport_notice') as notice:
+            self.assertTrue(export_fusion_archive(owner))
+            notice.assert_not_called()
+        plan, = self.root.glob('*/history.json')
+        steps = json.loads(plan.read_text('utf-8'))['steps']
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[1]['curves'][0]['type'], 'spline')
+
     def test_f3d_exports_to_one_local_file_without_script_or_instructions(self):
         owner = self.owner()
         owner.shell_language = SimpleNamespace(locale='Russian', text=str)

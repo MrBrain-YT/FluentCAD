@@ -32,11 +32,11 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.single = _label(
             f'Все твёрдые тела, включая скрытые ({body_count}), сохранятся в одном локальном файле .f3d. '
             'Копии станут независимыми телами. История, эскизы, отдельные поверхности и сетки не переносятся. '
-            'Для деталей со сплайнами используйте STEP.'
+            'Для кубических сплайнов включите историю или выберите STEP.'
             if russian else
             f'All solid bodies, including hidden ones ({body_count}), will be saved in one local .f3d file. '
             'Copies become independent solids. History, sketches, surface bodies and meshes are excluded. '
-            'Use STEP for parts with splines.')
+            'For cubic splines enable history or use STEP.')
         self.history = QtWidgets.QCheckBox('Редактируемая история через Fusion' if russian else
                                           'Editable history through Fusion')
         layout.addWidget(self.history)
@@ -83,6 +83,10 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.format.currentIndexChanged.connect(self._sync)
         self.history.toggled.connect(self._sync)
         self.consent.toggled.connect(self._sync)
+        if not body_count:
+            self.format.removeItem(self.format.findData('f3z'))
+            self.history.setChecked(True)
+            self.history.setEnabled(False)
         self._sync()
 
     def _sync(self):
@@ -121,14 +125,18 @@ def _prepare_history(owner, part, graph, target, verify, russian):
     from UI.model.fusion_f3d import _check_bodies
     from UI.model.fusion_history import prepare_history
 
-    if graph is None or graph.latest_solid is None:
+    if graph is None:
         raise ValueError('Нужна модель с историей построения.' if russian else 'A feature history is required.')
     if target.exists() or target.is_symlink():
         raise ValueError('Укажите новое имя файла F3D. Существующий файл не изменён.' if russian else
                          'Choose a new F3D file name. The existing file is unchanged.')
     QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
     try:
-        _check_bodies(part.solids(), graph.latest_solid.solids(), russian)
+        solids = part.solids() if part is not None else ()
+        if graph.latest_solid is not None:
+            _check_bodies(solids, graph.latest_solid.solids(), russian)
+        elif solids:
+            raise ValueError('У тел нет истории построения.' if russian else 'These bodies have no feature history.')
         folder = prepare_history(graph, target, _history_folder(), verify_source=verify)
     finally:
         QtWidgets.QApplication.restoreOverrideCursor()
@@ -261,8 +269,11 @@ def export_fusion_archive(owner):
         plan = archive_plan(part, graph)
     except (RuntimeError, ValueError) as error:
         return notify(error)
-    if not plan.body_count:
-        return notify('Create a solid body first.')
+    if not plan.body_count and not (graph is not None and graph.latest_solid is None and any(
+            step.kind in ('planar_sketch', 'rectangle_sketch') and step.id in graph.results
+            for step in graph.features)):
+        return notify('Завершите эскиз или создайте тело.' if russian else
+                      'Finish a sketch or create a solid body first.')
 
     def verify():
         if (owner.action_manager is not manager or manager.current_part is not part or busy()

@@ -168,6 +168,45 @@ class FusionHost:
         return self.ui.messageBox.call_args.args[0]
 
 
+class FusionHistoryScriptTest(unittest.TestCase):
+    def setUp(self):
+        path = Path(__file__).resolve().parents[1] / 'integrations/fusion_archive/FluentCADHistory.py'
+        spec = importlib.util.spec_from_file_location('history_replay_test', path)
+        self.replay = importlib.util.module_from_spec(spec)
+        core = Record(Point3D=Record(create=cad.Vector))
+        fusion = Record(CalculationAccuracy=Record(VeryHighCalculationAccuracy=3))
+        with patch.dict(sys.modules, {'adsk': Record(core=core, fusion=fusion),
+                                      'adsk.core': core, 'adsk.fusion': fusion}):
+            spec.loader.exec_module(self.replay)
+
+    def test_in_plane_transform_preserves_expression_and_reverses_normal(self):
+        projection = Record(modelToSketchSpace=lambda pt: Record(x=pt.X, y=pt.Y, z=0.))
+        frame = dict(origin=[1, 2, 0], u=[0, 1, 0], v=[1, 0, 0])
+        points, flip = self.replay._map_sketch(projection, frame, {'p': [[4, 'span'], [2, '']]})
+        self.assertTrue(flip)
+        self.assertAlmostEqual(points['p'][0][0], 3)
+        self.assertAlmostEqual(points['p'][1][0], 6)
+        self.assertIn('span', points['p'][1][1])
+
+    def test_volume_difference_reported_before_rejection_threshold(self):
+        class Bodies(list):
+            count = 1
+
+        box = Record(minPoint=Record(x=0, y=0, z=0), maxPoint=Record(x=.5, y=.5, z=.4))
+        props = Record(volume=.1)
+        body = Record(name='Panel', preciseBoundingBox=box, getPhysicalProperties=lambda _: props)
+        root = Record(bRepBodies=Bodies([body]))
+        expected = [[100, 0, 0, 0, 5, 5, 4]]
+        self.assertEqual(self.replay._check_model(root, expected), [])
+        props.volume = .100004
+        warning, = self.replay._check_model(root, expected)
+        self.assertEqual(warning['body'], 'Panel')
+        self.assertAlmostEqual(warning['fusion_mm3'], 100.004)
+        props.volume = .10004
+        with self.assertRaisesRegex(ValueError, 'Unexpected body'):
+            self.replay._check_model(root, expected)
+
+
 class FusionScriptTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()

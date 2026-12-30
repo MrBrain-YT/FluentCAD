@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from UI.model.expressions import evaluate_expression
 from UI.model.f3d_steps import design_steps
+from UI.model.fusion_history_extrude import extrusion_step
+from UI.model.fusion_history_profiles import sketch_curves
 
 
 def _length(value, variables):
@@ -43,51 +45,61 @@ def _signature(solid):
     return [solid.volume, *box.min, *box.max]
 
 
-def _edge_vertices(ref, body):
-    # Stored local references use the enclosing body's normalized coordinates.
-    box = body.bounding_box()
-    vertices = ref['local']['vertices']
-    if len(vertices) != 2:
-        raise ValueError('Fillet needs two distinct edge endpoints.')
-    return [[a + t * b for a, b, t in zip(box.min, box.size, p, strict=True)] for p in vertices]
+def _fillet_edges(graph, feature):
+    """Use the resolved edge, including circular rims whose seam can move."""
+    from math import isclose, tau
+    from build123d import GeomType
+    from UI.model.geometry_references import resolve_reference
 
-
-def _sketch_curves(spec, length):
-    """Expand FluentCAD polyline runs and retain named sketch points."""
-    points = {k: [length(v) for v in pair] for k, pair in spec.get('points', {}).items()}
-    corners = {}
-
-    def point(raw):
-        if isinstance(raw, str):
-            if raw not in points or len(points[raw]) != 2:
-                raise ValueError('Missing sketch point.')
-            return raw
-        if not isinstance(raw, (tuple, list)) or len(raw) != 2:
-            raise ValueError('Expected a two-dimensional sketch point.')
-        key = tuple(raw)
-        if key not in corners:
-            name = f'@vertex:{len(corners)}'
-            if name in points:
-                raise ValueError('Ambiguous sketch vertex.')
-            points[name] = [length(v) for v in raw]
-            corners[key] = name
-        return corners[key]
-
-    curves = []
-    for entity in spec['entities']:
-        shape = entity['type']
-        if entity.get('construction') or entity.get('centerline'):
-            raise ValueError('Construction geometry is unsupported in this profile.')
-        if shape == 'line':
-            run = [point(v) for v in entity['points']]
-            curves.extend({'type': shape, 'points': [a, b]} for a, b in zip(run, run[1:]))
-        elif shape == 'arc' and len(entity['points']) == 3:
-            curves.append({'type': shape, 'points': [point(v) for v in entity['points']]})
-        elif shape == 'circle':
-            curves.append({'type': shape, 'center': point(entity['center']), 'radius': length(entity['radius'])})
+    source = graph.results[feature.input_id]
+    edges = source.edges()
+    result = []
+    for ref in feature.parameters['edges']:
+        idx = resolve_reference(ref, source, feature.input_id,
+                                body_names=graph.body_names.get(feature.input_id))
+        edge = edges[idx]
+        if edge.geom_type == GeomType.CIRCLE and isclose(edge.length, tau * edge.radius, rel_tol=1e-8):
+            result.append(dict(circle=list(edge.arc_center), radius=edge.radius, length=edge.length,
+                               normal=list(edge.normal())))
         else:
-            raise ValueError('Unsupported profile geometry.')
-    return points, curves
+            vertices = [list(v) for v in edge.vertices()]
+            if len(vertices) != 2:
+                raise ValueError(f'Cannot identify this fillet edge: {feature.name}')
+            result.append(dict(vertices=vertices, length=edge.length))
+    return result
+
+
+def _support(graph, feature, length):
+    """Retain the evaluated right-handed frame, including an editor's U axis."""
+    from UI.model.geometry_references import resolve_reference
+
+    spec = feature.parameters
+    if set(spec) - {'origin', 'normal', 'x_dir', 'face'}:
+        raise ValueError(f'Unsupported construction plane: {feature.name}')
+    plane = graph.results[feature.id]
+    origin = list(plane.origin)
+    normal = list(plane.z_dir)
+    support = {'origin': origin, 'u': list(plane.x_dir), 'v': list(plane.y_dir), 'normal': normal}
+    if 'face' in spec:
+        source = graph.results[feature.input_id]
+        index = resolve_reference(spec['face'], source, feature.input_id,
+                                  body_names=graph.body_names.get(feature.input_id))
+        face = source.faces()[index]
+        support['face'] = {'area': face.area, 'center': list(face.center())}
+        return {'frame': support, 'height': [0., '']}
+    axis = max(range(3), key=lambda i: abs(normal[i]))
+    if any(abs(normal[i]) > 1e-9 for i in range(3) if i != axis):
+        return {'frame': support, 'height': [0., '']}
+    support['axis'] = axis
+    height = length(spec.get('origin', [0, 0, 0])[axis])
+    return {'frame': support, 'height': height}
+
+
+def _rectangle(spec):
+    w, h = spec['width'], spec['height']
+    corners = {k: [f'({w})*{x}', f'({h})*{y}'] for k, x, y in (
+        ('A', -.5, -.5), ('B', .5, -.5), ('C', .5, .5), ('D', -.5, .5))}
+    return {'points': corners, 'entities': [{'type': 'line', 'points': list('ABCDA')}]}
 
 
 def history_plan(graph):
@@ -105,9 +117,6 @@ def history_plan(graph):
     def length(x):
         return _length(x, variables)
 
-    def coordinates(values):
-        return [length(v)[0] for v in values]
-
     active = design_steps(graph)
     if len(active) != sum(not feature.suppressed for feature in graph.features):
         raise ValueError('Rebuild all operations before exporting.')
@@ -117,15 +126,17 @@ def history_plan(graph):
         step = dict(kind=kind, id=feature.id, name=feature.name, source=feature.input_id)
         unsupported = ValueError(f'Unsupported history step: {feature.name} ({kind})')
         if kind == 'datum_plane':
-            origin = p.get('origin', [0, 0, 0])
-            if set(p) - {'origin'} or len(origin) != 3 or coordinates(origin[:2]) != [0, 0]:
-                raise unsupported
-            step['height'] = length(origin[2])
+            step.update(_support(graph, feature, length))
             planes.add(feature.id)
-        elif kind == 'planar_sketch':
-            if feature.input_id not in planes or set(p) - {'points', 'entities'}:
+        elif kind in ('planar_sketch', 'rectangle_sketch'):
+            if kind == 'rectangle_sketch':
+                p = _rectangle(p)
+                step['kind'] = 'planar_sketch'
+            if feature.input_id not in planes or set(p) - {'points', 'entities', 'constraints'}:
                 raise unsupported
-            points, curves = _sketch_curves(p, length)
+            points, curves = sketch_curves(p, graph.results[feature.id], length)
+            if not curves:
+                raise ValueError(f'Empty sketch: {feature.name}')
             step.update(points=points, curves=curves)
             sketches[feature.id] = curves
         elif kind in ('extrude', 'primitive', 'fillet'):
@@ -134,10 +145,9 @@ def history_plan(graph):
                 raise unsupported
             step['expected'] = [_signature(s) for s in solids]
             if kind == 'fillet':
-                if feature.input_id != previous or len(solids) != 1 or set(p) - {'radius', 'edges'}:
+                if feature.input_id != previous or len(solids) != 1 or set(p) - {'radius', 'edges', 'reviewed_edges'}:
                     raise unsupported
-                body = feature.previous_solids[0]
-                step.update(radius=length(p['radius']), edges=[_edge_vertices(e, body) for e in p['edges']])
+                step.update(radius=length(p['radius']), edges=_fillet_edges(graph, feature))
             else:
                 op = p.get('operation', 'new_body')
                 if op not in ('new_body', 'cut', 'join', 'intersect'):
@@ -151,22 +161,14 @@ def history_plan(graph):
                     center = [length(c) for c in p.get('position', [0, 0, 0])]
                     step.update(shape=p['type'], dims=dims, center=center, distance=dims[-1])
                 else:
-                    if (feature.input_id not in sketches or p.get('base_id') != previous
-                            or not p.get('along_sketch_normal', True)
-                            or set(p) - {'base_id', 'distance', 'along_sketch_normal', 'profiles', 'operation'}):
-                        raise unsupported
-                    curves = sketches[feature.input_id]
-                    annulus = len(curves) == 2 and all(c['type'] == 'circle' for c in curves)
-                    if p.get('profiles') and (not annulus or len(p['profiles']) != 1
-                                              or p['profiles'][0].get('profile_index') != 0):
-                        raise unsupported
-                    step.update(distance=length(p['distance']), annulus=annulus)
+                    step.update(extrusion_step(feature, previous, sketches, length,
+                                               solved=graph.results[feature.input_id]))
             previous = feature.id
         else:
             raise unsupported
         steps.append(step)
-    if not steps or previous is None or graph.latest_solid_id != previous:
-        raise ValueError('No complete solid timeline to replay.')
+    if graph.latest_solid_id != previous or (previous is None and not sketches):
+        raise ValueError('No complete sketch or solid timeline to replay.')
     return {'version': 1, 'parameters': parameters, 'steps': steps}
 
 

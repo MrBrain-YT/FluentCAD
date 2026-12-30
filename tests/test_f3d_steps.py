@@ -16,6 +16,48 @@ def stock():
     return Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [12, 4, 4]})
 
 
+def editor_graph(support, shape='rectangle', depth=4., *, face=False):
+    """Use the same capture and extrusion selection as the modeling workspace."""
+    import numpy as np
+    from UI.model.ActionManager import ActionManager
+    from UI.model.geometry_references import make_reference
+    from UI.model.sketch_capture import capture_sketch
+
+    features = []
+    if face:
+        base = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [24, 18, 4]})
+        features.append(base)
+        source = FeatureGraph(features).latest_solid
+        index = max(range(len(source.faces())), key=lambda i: source.faces()[i].center().Z)
+        support = dict(support, face=make_reference(base.id, source, 'face', index))
+    plane = Feature.create('Sketch plane', 'datum_plane', support, base.id if face else None)
+    features.append(plane)
+    frame = FeatureGraph(features).results[plane.id]
+    vectors = [np.array(tuple(v)) for v in (frame.origin, frame.x_dir, frame.y_dir)]
+    origin, u, v = vectors
+
+    def pt(x, y):
+        return origin + x * u + y * v
+
+    if shape == 'circle':
+        tools = [SimpleNamespace(type='circle', points=[], center=pt(2, 1), radius=2.)]
+    elif shape == 'arc':
+        tools = [SimpleNamespace(type='curve', points=[pt(0, 0), pt(6, 0), pt(3, 3)]),
+                 SimpleNamespace(type='line', points=[pt(6, 0), pt(0, 0)])]
+    else:
+        points = [pt(1, 2), pt(9, 2), pt(9, 7), pt(1, 7), pt(1, 2)]
+        tools = [SimpleNamespace(type='line', kind='rectangle', points=points)]
+    spec = capture_sketch({'sketch_func': tools, 'constraints': []}, *vectors)
+    sketch = Feature.create('Sketch', 'planar_sketch', spec, plane.id)
+    features.append(sketch)
+    manager = ActionManager.__new__(ActionManager)
+    manager.parametric_graph = FeatureGraph(features)
+    manager.profiles = [{'sketch_id': sketch.id, 'profile_index': 0}]
+    features.append(manager.extrusion_feature(0, depth, 'cut' if face else 'new_body',
+                                              expressions={'distance': 'depth'}))
+    return FeatureGraph(features, {'depth': depth})
+
+
 def evaluated_steps(*shapes):
     """Supply exact OCCT occurrences, including duplicates a builder may collapse."""
     features = tuple(Feature(str(i), 'Body', 'base_feature') for i in range(len(shapes)))
@@ -159,6 +201,79 @@ class F3DStepsTest(unittest.TestCase):
         self.assertEqual(outline['curves'][0]['points'][0], outline['curves'][-1]['points'][1])
         self.assertEqual(body['distance'], [3, 'depth'])
         self.assertAlmostEqual(body['expected'][0][0], 120)
+
+    def test_editor_planes_signed_distance_and_support(self):
+        from UI.model.fusion_history import history_plan
+
+        cases = [
+            ({'normal': [0, 0, 1], 'x_dir': [-1, 0, 0]}, 'rectangle', 2, 4, [-9, -7, 0, -1, -2, 4]),
+            ({'origin': [2, 5, -4], 'normal': [0, 1, 0], 'x_dir': [1, 0, 0]},
+             'rectangle', 1, -3, [3, 2, -11, 11, 5, -6]),
+            ({'normal': [1, 0, 0], 'x_dir': [0, 1, 0]}, 'circle', 0, 2, [0, 0, -1, 2, 4, 3]),
+            ({'normal': [0, 0, -1], 'x_dir': [0, 1, 0]}, 'arc', 2, 4, [0, 0, -4, 3, 6, 0]),
+        ]
+        for spec, shape, axis, depth, bounds in cases:
+            with self.subTest(spec=spec):
+                plane, sketch, pad = history_plan(editor_graph(spec, shape, depth))['steps']
+                self.assertEqual(plane['frame']['axis'], axis)
+                self.assertEqual(plane['frame']['u'], spec['x_dir'])
+                self.assertEqual(pad['distance'], [depth, 'depth'])
+                for actual, expected in zip(pad['expected'][0][1:], bounds, strict=True):
+                    self.assertAlmostEqual(actual, expected, places=5)
+        tilted = editor_graph({'normal': [0, 3, 4], 'x_dir': [1, 0, 0]}, 'circle')
+        self.assertNotIn('axis', history_plan(tilted)['steps'][0]['frame'])
+        cut = editor_graph({'x_dir': [1, 0, 0]}, 'circle', -2, face=True)
+        _, plane, _, extrude = history_plan(cut)['steps']
+        self.assertEqual(extrude['op'], 'cut')
+        self.assertAlmostEqual(plane['frame']['face']['area'], 24 * 18)
+
+    def test_control_spline_arc_cutouts_and_round_fillet(self):
+        from UI.model.fusion_history import history_plan
+        from UI.model.geometry_references import make_reference
+
+        plane = Feature.create('Origin', 'datum_plane', {'x_dir': [-1, 0, 0], 'normal': [0, 0, 1]})
+        sketch = Feature.create('Sketch', 'planar_sketch', {'constraints': [], 'entities': [
+            {'type': 'line', 'points': [[0, 0], [24, 0], [24, 14], [0, 14], [0, 0]]},
+            {'type': 'spline', 'points': [[2, 6], [3, 9], [6, 8], [8, 6]]},
+            {'type': 'arc', 'points': [[2, 6], [8, 6], [5, 4]]},
+            {'type': 'circle', 'center': [18, 7], 'radius': 2},
+        ]}, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        regions = graph.results[sketch.id].profiles
+        index = next(i for i, face in enumerate(regions) if len(face.wires()) == 3)
+        pad = Feature.create('Pad', 'extrude', {'distance': 5, 'along_sketch_normal': True,
+                             'profile_index': index, 'profile_count': 3}, sketch.id)
+        graph = FeatureGraph([plane, sketch, pad])
+        body = graph.latest_solid
+        rim = next(i for i, e in enumerate(body.edges()) if e.geom_type == cad.GeomType.CIRCLE
+                   and len(e.vertices()) == 1 and e.arc_center.Z > 4)
+        ref = make_reference(pad.id, body, 'edge', rim, graph.body_names[pad.id])
+        fillet = Feature.create('Fillet', 'fillet', {'edges': [ref], 'reviewed_edges': True, 'radius': .3}, pad.id)
+        graph = FeatureGraph([plane, sketch, pad, fillet])
+        _, outline, extrusion, rounding = history_plan(graph)['steps']
+        self.assertEqual(outline['curves'][4]['type'], 'spline')
+        self.assertEqual(extrusion['regions'][0]['loops'], 3)
+        self.assertEqual(rounding['edges'][0]['circle'], [-18, -7, 5])
+        self.assertAlmostEqual(rounding['edges'][0]['radius'], 2)
+
+    def test_crossing_ellipse_selects_rebuilt_regions_in_pick_order(self):
+        from UI.model.ActionManager import ActionManager
+        from UI.model.fusion_history import history_plan
+
+        plane = Feature.create('Plane', 'datum_plane', {'normal': [0, 1, 0], 'x_dir': [0, 0, -1]})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'A': [0, 0], 'B': [6, 0], 'C': [6, 5], 'D': [0, 5], 'O': [3, 0]},
+            'entities': [{'type': 'line', 'points': list('ABCDA')},
+                         {'type': 'ellipse', 'center': 'O', 'radius_x': 2, 'radius_y': 1, 'rotation': 60}],
+        }, plane.id)
+        solved = FeatureGraph([plane, sketch]).results[sketch.id]
+        selection = [ActionManager.profile_selection_parameters(solved, i) for i in (2, 0, 1)]
+        pad = Feature.create('Extrude', 'extrude', {'distance': 2, 'profiles': selection}, sketch.id)
+        _, sk, op = history_plan(FeatureGraph([plane, sketch, pad]))['steps']
+        major, minor = sk['curves'][-1]['axes']
+        self.assertAlmostEqual(sk['points'][major][0][0], 4)
+        self.assertAlmostEqual(sk['points'][minor][1][0], .5)
+        self.assertEqual([r['area'] for r in op['regions']], [solved.profiles[i].area for i in (2, 0, 1)])
 
     def test_socket_history_keeps_the_back_when_a_cut_only_touches_it(self):
         path = Path(__file__).resolve().parents[1] / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'
