@@ -4,6 +4,7 @@ import os
 import shutil
 import ssl
 from threading import Event
+from time import monotonic
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,7 +22,24 @@ import test_reference_revision_tls as tls_fixture
 class CloudReconnectTLSTest(TestCase):
     setUpClass = classmethod(panels.CloudOfflineDialogTest.setUpClass.__func__)
     setUp = panels.CloudOfflineDialogTest.setUp
-    await_qt = panels.CloudOfflineDialogTest.await_qt
+
+    def await_tls(self, condition, dialog, posts, gets, connections, failures):
+        # A retry may involve two verified HTTPS connections (POST and exact
+        # version GET), each with its own socket timeout and system CA loading.
+        # Keep a bounded wait specific to this integration fixture rather than
+        # applying the 8-second budget for a single ordinary GUI operation.
+        until = monotonic() + 45
+        while not condition() and monotonic() < until:
+            QtTest.QTest.qWait(15)
+        if not condition():
+            delivery = dialog.reconnect_delivery
+            progress = delivery.progress if delivery is not None else None
+            self.fail(
+                'TLS reconnect did not reach the expected stage: '
+                f'progress={progress}, worker={dialog.reconnect_worker is not None}, '
+                f'posts={len(posts)}, exact_version_gets={len(gets)}, '
+                f'connections_started={len(connections)}, '
+                f'certificate_failures={len(failures)}')
 
     def use_fixture_certificate(self):
         suite = tls_fixture.RevisionTLSTest()
@@ -106,7 +124,8 @@ class CloudReconnectTLSTest(TestCase):
                 self.assertEqual(connections, [])
                 self.assertTrue(dialog.reconnect_button.isEnabled())
                 dialog.reconnect_button.click()
-                self.await_qt(lambda: 'той же версии' in dialog.review_text.text())
+                self.await_tls(lambda: 'той же версии' in dialog.review_text.text(),
+                               dialog, posts, gets, connections, failures)
                 self.assertTrue(dropped.is_set())
                 self.assertEqual(len(posts), 1)
                 self.assertEqual(gets, [])
@@ -117,7 +136,8 @@ class CloudReconnectTLSTest(TestCase):
                 peer_payload = self.fixture.save(self.fixture.root / 'Коллега.fcad', 'Правка коллеги')
                 peer = self.fixture.service.commit(
                     original_ack.revision, uuid4().hex, peer_payload, checkouts.digest(peer_payload))
-                self.await_qt(lambda: dialog.reconnect_delivery is None)
+                self.await_tls(lambda: dialog.reconnect_delivery is None,
+                               dialog, posts, gets, connections, failures)
                 request = (job.operation, job.baseline.version, job.baseline.digest, job.digest)
                 self.assertEqual(posts, [request, request])
                 self.assertEqual(gets, [wire._REVISION + original_ack.revision.version])
@@ -139,7 +159,8 @@ class CloudReconnectTLSTest(TestCase):
                 dialog = self.open_status(checkout, port)
                 self.assertEqual(connections, [])
                 dialog.reconnect_button.click()
-                self.await_qt(lambda: dialog.reconnect_delivery is None)
+                self.await_tls(lambda: dialog.reconnect_delivery is None,
+                               dialog, posts, gets, connections, failures)
                 self.assertIn('Не удалось проверить сертификат сервиса', dialog.review_text.text())
                 self.assertIn('Автоматического повтора не будет', dialog.review_text.text())
                 self.assertFalse(dialog.reconnect_timer.isActive())
