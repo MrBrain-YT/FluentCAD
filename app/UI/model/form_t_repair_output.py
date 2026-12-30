@@ -68,7 +68,12 @@ def wall_distance(thickness, symmetric):
 
 def check_tube(face, thickness, symmetric):
     distance = wall_distance(thickness, symmetric)
-    limit = certified_offset_source(face).tube_distance
+    if face.inner_wires():
+        from UI.model.form_t_trim_thicken import certified_trimmed_wall
+
+        limit = certified_trimmed_wall(face).regular.tube_distance
+    else:
+        limit = certified_offset_source(face).tube_distance
     # Keep half the remaining distance above the classifier tolerance.
     if limit - distance <= .00008:
         raise WallDistanceError(limit)
@@ -103,7 +108,8 @@ def finish_t_mesh(graph, identity, *, thickness=None, symmetric=False, tr=str):
     _check_links(graph, built.graph)
     _check_surface(built.graph, identity)
     wall = built.outputs[0][1]
-    if (not wall.is_valid or len(wall.shells()) != 1 or len(wall.faces()) != 6
+    expected_faces = 2 + len(source.results[surface.id].face.edges())
+    if (not wall.is_valid or len(wall.shells()) != 1 or len(wall.faces()) != expected_faces
             or not isfinite(wall.volume) or wall.volume <= 1.e-9):
         raise ValueError('The spline wall does not enclose a valid solid.')
     return built.graph

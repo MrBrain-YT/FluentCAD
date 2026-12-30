@@ -1,12 +1,14 @@
 """Diagnose actual T-spline charts and repair authored edits before installation."""
 from copy import deepcopy
 from dataclasses import dataclass
+from itertools import chain
 from math import cos, radians, sin
 from sys import float_info
 
 from UI.model.feature_graph import FeatureGraph
 from UI.model.form_plane import FORM_PLANE_KIND, FormChart, FormPlaneProjectionError, build_form_plane, form_chart
-from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH as MESH, MAX_T_SEGMENTS, edit_t_mesh_segments, t_mesh_transform
+from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH as MESH, T_MESH_HOLES, edit_t_mesh_segments, t_mesh_transform
+from UI.model.form_t_repair_lines import EndpointCorrection, line_key, longer_intervals, reconcile_lines
 from UI.model.form_t_repair_output import WallDistanceError, checked_t_mesh, check_tube, wall_distance
 
 
@@ -19,6 +21,7 @@ class TMeshReview:
     witnesses: tuple = ()
     anchors: tuple = ()
     tube_distance: float | None = None
+    endpoint_corrections: tuple[EndpointCorrection, ...] = ()
 
     @property
     def passed(self):
@@ -34,7 +37,7 @@ class TMeshRepair:
 
 
 def _base(args):
-    return {key: value for key, value in args.items() if key != MESH}
+    return {key: value for key, value in args.items() if key not in (MESH, T_MESH_HOLES)}
 
 
 def _vector(value):
@@ -43,13 +46,17 @@ def _vector(value):
 
 
 def _offsets(args):
+    if not isinstance(args[MESH]['offsets_xyz'], list):
+        raise ValueError('Enter a list of T-mesh anchor offsets.')
     offsets = {}
     for edit in args[MESH]['offsets_xyz']:
         if (not isinstance(edit, dict) or set(edit) != {'anchor', 'delta'}
                 or not isinstance(edit['anchor'], list) or len(edit['anchor']) != 2
-                or any(type(i) is not int for i in edit['anchor']) or not _vector(edit['delta'])
-                or tuple(edit['anchor']) in offsets):
+                or any(type(i) is not int for i in edit['anchor'])
+                or not isinstance(edit['delta'], list) or not _vector(edit['delta'])):
             raise ValueError('Choose distinct original T-mesh anchors and finite XYZ offsets.')
+        if tuple(edit['anchor']) in offsets:
+            raise ValueError(f'Duplicate offsets for T-mesh anchor {tuple(edit["anchor"])}. Keep one XYZ vector.')
         offsets[tuple(edit['anchor'])] = edit['delta']
     return offsets
 
@@ -93,15 +100,11 @@ def move_draft(args, keys, delta, *, axis='z', degrees=0., factor=1.):
     return _with_offsets(args, offsets)
 
 
-def _line_key(line):
-    return line['axis'], line['at'], line['from'], line['to']
-
-
 def line_draft(args, axis, at, start, end):
     result = deepcopy(args)
     spec = result.setdefault(MESH, {'segments': [], 'offsets_xyz': []})
     spec['segments'].append({'axis': axis, 'at': at, 'from': start, 'to': end})
-    spec['segments'].sort(key=_line_key)
+    spec['segments'].sort(key=line_key)
     return result
 
 
@@ -122,6 +125,41 @@ def _fold_anchors(args, witnesses):
     return tuple(sorted(affected))
 
 
+def _topology_issue(args, error):
+    message = str(error)
+    corrections = ()
+    if isinstance(args, dict) and isinstance(args.get(MESH), dict) and 'segments' in args[MESH]:
+        try:
+            _, corrections = reconcile_lines(form_chart(_base(args)), args[MESH]['segments'])
+            if corrections:
+                first = corrections[0]
+                message = (f'{first.axis.upper()} @ {first.station:.10g} has a rounded endpoint '
+                           f'{first.requested:.16g}. The intersecting knot is {first.knot:.16g}.')
+        except ValueError as issue:
+            message = str(issue)
+    return TMeshReview('topology', message, endpoint_corrections=corrections)
+
+
+def _invalid_mesh(args, error):
+    # Certify the basis independently before blaming a malformed displacement
+    # table. Otherwise a bad crossing on an edited chart can look like a move.
+    spec = args.get(MESH) if isinstance(args, dict) else None
+    if isinstance(spec, dict) and 'offsets_xyz' in spec and spec['offsets_xyz'] != []:
+        try:
+            clean = form_chart({**args, MESH: {**spec, 'offsets_xyz': []}})
+        except ValueError as issue:
+            return _topology_issue(args, issue)
+        try:
+            offsets = _offsets(args)
+        except ValueError as issue:
+            return TMeshReview('offset', str(issue))
+        keys = {anchor.index for anchor in clean.t_mesh.anchors}
+        invalid = tuple(key for key, (x, y, z) in offsets.items()
+                        if key not in keys or max(abs(x), abs(y)) > 100000. or abs(z) > 10 * min(args['span']))
+        return TMeshReview('offset', str(error), anchors=invalid)
+    return _topology_issue(args, error)
+
+
 def diagnose_t_mesh(graph, identity, proposal=None, *, thickness=None, symmetric=False):
     """Review a saved Form, unsaved verified edits, or a rejected draft without mutation."""
     step = graph.feature_step(identity)
@@ -129,14 +167,18 @@ def diagnose_t_mesh(graph, identity, proposal=None, *, thickness=None, symmetric
         return TMeshReview('source', 'Choose an active editable Form Plane.')
     args = step.parameters if proposal is None else proposal
     original = step.parameters.get(MESH)
-    try:
-        # A proposed line insertion still carries the old anchor IDs. Never
-        # interpret those indices in the replacement basis.
-        if (original and original['offsets_xyz'] and isinstance(args, dict)
-                and isinstance(args.get(MESH), dict) and 'segments' in args[MESH]
-                and args[MESH]['segments'] != original['segments']
-                and args[MESH].get('offsets_xyz') == original['offsets_xyz']):
+    # A proposed line insertion still carries the old anchor IDs. Never
+    # interpret those indices in the replacement basis.
+    if (original and original['offsets_xyz'] and isinstance(args, dict)
+            and isinstance(args.get(MESH), dict) and set(args[MESH]) == {'segments', 'offsets_xyz'}
+            and args[MESH]['segments'] != original['segments']
+            and args[MESH]['offsets_xyz'] == original['offsets_xyz']
+            and _base(args) == _base(step.parameters) and args.get(T_MESH_HOLES) == step.parameters.get(T_MESH_HOLES)):
+        try:
             args = edit_t_mesh_segments(step.parameters, args[MESH]['segments'])
+        except ValueError as error:
+            return _topology_issue(args, error)
+    try:
         chart = form_chart(args)
     except FormPlaneProjectionError as error:
         try:
@@ -146,19 +188,7 @@ def diagnose_t_mesh(graph, identity, proposal=None, *, thickness=None, symmetric
         return TMeshReview('fold', str(error), bound=max(w.bound for w in error.witnesses),
                            witnesses=error.witnesses, anchors=keys)
     except ValueError as error:
-        # A valid zero-offset chart isolates an offset/identity problem from topology.
-        if (isinstance(args, dict) and isinstance(args.get(MESH), dict) and args[MESH].get('offsets_xyz')
-                and original and args[MESH].get('segments') == original['segments']):
-            try:
-                clean = form_chart(_with_offsets(args, {}))
-                offsets = _offsets(args)
-            except ValueError:
-                return TMeshReview('offset', str(error))
-            keys = {anchor.index for anchor in clean.t_mesh.anchors}
-            invalid = tuple(key for key, (x, y, z) in offsets.items()
-                            if key not in keys or max(abs(x), abs(y)) > 100000. or abs(z) > 10 * min(args['span']))
-            return TMeshReview('offset', str(error), anchors=invalid)
-        return TMeshReview('topology', str(error))
+        return _invalid_mesh(args, error)
     if chart.t_mesh is None:
         return TMeshReview('source', 'Insert a partial T-mesh line first.')
     try:
@@ -176,90 +206,52 @@ def diagnose_t_mesh(graph, identity, proposal=None, *, thickness=None, symmetric
     return TMeshReview('ok', '', chart, chart.projection_bound, tube_distance=limit)
 
 
-def _merge(lines):
-    merged = []
-    for line in sorted(lines, key=_line_key):
-        if (merged and _line_key(line)[:2] == _line_key(merged[-1])[:2]
-                and line['from'] <= merged[-1]['to']):
-            merged[-1]['to'] = max(merged[-1]['to'], line['to'])
-        else:
-            merged.append(dict(line))
-    return merged
-
-
-def _validate_lines(lines):
-    if not isinstance(lines, list) or not 1 <= len(lines) <= MAX_T_SEGMENTS + 1:
-        raise ValueError('Too many partial knot lines for this T-mesh.')
-    for line in lines:
-        if (not isinstance(line, dict) or set(line) != {'axis', 'at', 'from', 'to'}
-                or line['axis'] not in ('u', 'v') or not _vector(_line_key(line)[1:])
-                or not 0 < line['at'] < 1 or not 0 <= line['from'] < line['to'] <= 1):
-            raise ValueError('Choose a finite internal knot line with ordered endpoints.')
-
-
 def repair_segment_table(start, lines):
-    """Cover every requested interval, using only existing perpendicular cuts.
-
-    Compute all endpoints against the same skeleton. A line cannot depend on
-    another speculative extension to terminate. The normal edit pipeline
-    certifies the resulting topology and retained surface before returning it.
-    """
-    _validate_lines(lines)
-    base = form_chart(_base(start))
-    merged = _merge(lines)
-    result = []
-    for line in merged:
-        axis, at, lo, hi = _line_key(line)
-        cuts = set(base.u_knots if axis == 'u' else base.v_knots)
-        cuts.update(other['at'] for other in merged if other['axis'] != axis
-                    and other['from'] <= at <= other['to'])
-        result.append({**line, 'from': max(x for x in cuts if x <= lo),
-                       'to': min(x for x in cuts if x >= hi)})
-    return edit_t_mesh_segments(start, _merge(result))[MESH]['segments']
+    """Repair all rows together and certify the basis and the old XYZ surface."""
+    corrected, _ = reconcile_lines(form_chart(_base(start)), lines)
+    return edit_t_mesh_segments(start, corrected)[MESH]['segments']
 
 
 def _line_repairs(start, args):
-    """Merge touching intervals or extend a requested line to actual crossings.
-
-    No station changes. Transfer displaced anchors in coefficient space only.
-    Test the shortest covering interval first, including existing partial crossings.
-    """
+    """Reconcile the complete draft before trying longer single-line edits."""
     previous = start.get(MESH, {'segments': [], 'offsets_xyz': []})
     if previous['offsets_xyz'] != args[MESH]['offsets_xyz']:
         raise ValueError('Repair knot lines separately from anchor movements.')
     lines = args[MESH]['segments']
-    _validate_lines(lines)
-    removed = [line for line in previous['segments'] if line not in lines]
-    if removed and (len(removed) != 1 or len(lines) != len(previous['segments'])):
-        raise ValueError('Keep all original T-mesh lines.')
-    merged = _merge(lines)
-    if merged == previous['segments']:
+    base = form_chart(_base(start))
+    corrected, rounding = reconcile_lines(base, lines)
+    old = previous['segments']
+    if corrected == old:
         raise ValueError('This knot interval is already covered.')
-    base = form_chart(_base(args))
-    # Keep only endpoints while ordering repairs. Materialize a replacement
-    # lazily, so long lines do not allocate a copy of the entire mesh per option.
-    choices = [(0., None, None, None)]
-    for i, line in enumerate(merged):
-        if line in previous['segments']:
+    # A rejected insert or replacement must not silently delete other lines.
+    # A complete table replacement has its own explicit command above.
+    missing = [line for line in old if not any(
+        row['axis'] == line['axis'] and row['at'] == line['at']
+        and row['from'] <= line['from'] and row['to'] >= line['to']
+        for row in corrected)]
+    if missing and (len(missing) != 1 or len(lines) != len(old)):
+        raise ValueError('Keep all original T-mesh lines.')
+
+    changed = [line for line in corrected if line not in old]
+    if rounding or len(changed) != 1:
+        # A near miss has a known destination. Never jump to a different
+        # crossing if the exact transfer cannot preserve a displaced detail.
+        yield edit_t_mesh_segments(start, corrected)
+        return
+    failure = None
+    attempted = False
+    for recipe in chain((corrected,), longer_intervals(base, corrected, changed[0])):
+        if recipe == old:
             continue
-        axis, at, start_at, end_at = _line_key(line)
-        knots = set(base.u_knots if axis == 'u' else base.v_knots)
-        knots.update(other['at'] for other in merged if other['axis'] != axis
-                     and other['from'] <= at <= other['to'])
-        for lo in sorted(k for k in knots if k <= start_at):
-            for hi in sorted(k for k in knots if k >= end_at):
-                if (lo, hi) != (start_at, end_at):
-                    choices.append((start_at - lo + hi - end_at, i, lo, hi))
-    for _, i, lo, hi in sorted(choices, key=lambda item: item[0]):
-        recipe = merged
-        if i is not None:
-            extended = {**merged[i], 'from': lo, 'to': hi}
-            recipe = _merge([*merged[:i], extended, *merged[i+1:]])
-        if recipe != lines and recipe != previous['segments']:
-            try:
-                yield edit_t_mesh_segments(start, recipe)
-            except ValueError:
-                continue
+        try:
+            proposal = edit_t_mesh_segments(start, recipe)
+        except ValueError as error:
+            failure = failure or error
+            continue
+        attempted = True
+        yield proposal
+    if failure and not attempted:
+        raise failure
 
 
 def _movement_repairs(start, args, plane, thickness, symmetric):
@@ -271,6 +263,11 @@ def _movement_repairs(start, args, plane, thickness, symmetric):
     keys = tuple(sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)))
     if not keys or not set(keys) <= {a.index for a in form_chart(start).t_mesh.anchors}:
         raise ValueError('No original anchor movement can be repaired.')
+    if list(after) != sorted(after):
+        # Ordering alone must never attenuate a requested displacement.
+        proposal = _with_offsets(args, after)
+        if proposal != start:
+            yield proposal, 1., keys
 
     def interpolate(fraction):
         offsets = before.copy()
@@ -327,6 +324,8 @@ def repair_t_mesh(graph, identity, proposal=None, *, thickness=None, symmetric=F
             or set(args[MESH]) != {'segments', 'offsets_xyz'}
             or not isinstance(args[MESH]['offsets_xyz'], list) or _base(args) != _base(start)):
         raise ValueError('Keep the original Form Plane and its support.')
+    if args.get(T_MESH_HOLES) != start.get(T_MESH_HOLES) or (T_MESH_HOLES in args) != (T_MESH_HOLES in start):
+        raise ValueError('Keep the original T-mesh cutouts during repair.')
     review = diagnose_t_mesh(graph, identity, args, thickness=thickness, symmetric=symmetric)
     if review.passed:
         raise ValueError('The requested T-mesh already passes these checks.')

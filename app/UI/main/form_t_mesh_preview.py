@@ -57,6 +57,18 @@ class TMeshPreview(LocalTensorBasisPreview):
         self.elements = {'vertex': tuple((key,) for key in sites), 'edge': edges, 'face': faces}
         try:
             self._add('surface', surface, color='#f4a62a', smooth_shading=True)
+            if chart.holes:
+                # The support cage remains editable across a trim. Highlight
+                # the actual cut boundary on the surface in both cage modes.
+                rim_points, rim_lines = [], []
+                for wire in face.inner_wires():
+                    for edge in wire.edges():
+                        start = len(rim_points)
+                        rim_points.extend(tuple(edge.position_at(k / 24)) for k in range(25))
+                        rim_lines.extend((25, *range(start, start + 25)))
+                rim = self._add('cutouts', PolyData(rim_points, lines=rim_lines),
+                                color='#44f1c0', line_width=3., lighting=False)
+                rim.UseBoundsOff()
             solid = self._add('box', box, color='#bd8754', smooth_shading=False)
             solid.GetProperty().SetInterpolationToFlat()
             # Keep points, edges and selected faces visible on flat cages

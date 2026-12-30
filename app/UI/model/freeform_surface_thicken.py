@@ -3,10 +3,11 @@
 A regularity certificate is shared with the offset operation. The stronger
 tube-distance certificate proves that different points of the source cannot
 reach the same point along their bounded normal segments. Two native offset
-supports bound the wall; OCC's approximation of the four connecting faces
+supports bound the wall; OCC's approximation of the connecting faces
 must additionally pass topology, tolerance, independent side samples,
 solid classification and volume integration checks.
 """
+from collections import Counter
 from math import isfinite
 
 import build123d as cad
@@ -68,7 +69,10 @@ def _span_partition(support, axis):
         internal = [getattr(geometry, axis+'Knot')(i)
                     for i in range(1, getattr(geometry, 'Nb'+axis+'Knots')()+1)]
     values = (start, *(k for k in internal if start+1.e-10 < k < end-1.e-10), end)
-    if len(values) > 9:
+    full_form = (isinstance(geometry, Geom_BSplineSurface)
+                 and geometry.UDegree() == geometry.VDegree() == 3
+                 and tuple(support.trim) == geometry.Bounds() == (0., 1., 0., 1.))
+    if len(values) > (33 if full_form else 9):
         raise ValueError('This spline wall has too many knot spans for the bounded thickness review.')
     return tuple(zip(values, values[1:]))
 
@@ -81,12 +85,20 @@ def independent_normal_volume(certificate, low, high, order):
     over original knot spans, rather than relying on a meshed wall volume.
     """
     source = certificate.support.face
+    u_spans, v_spans = (_span_partition(certificate.support, axis) for axis in 'UV')
+    if max(len(u_spans), len(v_spans)) > 8:
+        # Use the same oriented normal Jacobian as trimmed Forms, without
+        # constructing multiple NumPy arrays for every Gauss point.
+        from UI.model.form_t_trim_thicken import _normal_volume
+        cells = ((1., ((a + b) * .5, (b - a) * .5, (left, 0.), (right, 0.)))
+                 for a, b in v_spans for left, right in u_spans)
+        return _normal_volume(source, cells, low, high, order)
     sign = -1. if source.wrapped.Orientation() == TopAbs_REVERSED else 1.
     adaptor = BRepAdaptor_Surface(source.wrapped, True)
     nodes, weights = np.polynomial.legendre.leggauss(order)
     total = 0.
-    for u0, u1 in _span_partition(certificate.support, 'U'):
-        for v0, v1 in _span_partition(certificate.support, 'V'):
+    for u0, u1 in u_spans:
+        for v0, v1 in v_spans:
             scale_u, scale_v = .5*(u1-u0), .5*(v1-v0)
             for i, u in enumerate((u1+u0)*.5+scale_u*nodes):
                 for j, v in enumerate((v1+v0)*.5+scale_v*nodes):
@@ -196,14 +208,19 @@ def _verify_strips(solid, face, certificate, low, high, caps):
         raise ValueError(_SIDE_ERROR)
 
 
+def _classifier_margin(certificate, low, high):
+    margin = min((high-low)*.1, (certificate.tube_distance-max(abs(low), abs(high)))*.5)
+    if margin <= _SIDE_TOL*4.:
+        raise ValueError(_TUBE_ERROR)
+    return margin
+
+
 def _verify_classifier(solid, certificate, low, high):
     support = certificate.support
     adaptor = BRepAdaptor_Surface(support.face.wrapped, True)
     sign = -1. if support.face.wrapped.Orientation() == TopAbs_REVERSED else 1.
     classifier = BRepClass3d_SolidClassifier(solid.wrapped)
-    margin = min((high-low)*.1, (certificate.tube_distance-max(abs(low), abs(high)))*.5)
-    if margin <= _SIDE_TOL*4.:
-        raise ValueError(_TUBE_ERROR)
+    margin = _classifier_margin(certificate, low, high)
     u0, u1, v0, v1 = support.trim
     for fu, fv in ((.25, .25), (.25, .75), (.5, .5), (.75, .25), (.75, .75)):
         p, normal = _patch_state(adaptor, u0+fu*(u1-u0), v0+fv*(v1-v0), sign)
@@ -215,42 +232,60 @@ def _verify_classifier(solid, certificate, low, high):
 
 
 def freeform_thicken(face, thickness, *, symmetric=False):
-    cert = certified_offset_source(face)
+    trimmed = None
+    if isinstance(face, cad.Face) and face.geom_type == cad.GeomType.BSPLINE and face.inner_wires():
+        from UI.model.form_t_trim_thicken import certified_trimmed_wall
+
+        trimmed = certified_trimmed_wall(face)
+        cert = trimmed.regular
+        side_error = 'The native spline wall could not preserve all outer and inner boundary strips.'
+    else:
+        cert = certified_offset_source(face)
+        side_error = _SIDE_ERROR
     if (type(symmetric) is not bool or type(thickness) not in (int, float)
-            or not isfinite(thickness) or abs(thickness) < 1.e-4
+            or (type(thickness) is float and not isfinite(thickness)) or abs(thickness) < 1.e-4
             or symmetric and thickness <= 0.):
         raise ValueError('Enter a nonzero signed thickness, or a positive symmetric total thickness.')
-    low, high = (-thickness*.5, thickness*.5) if symmetric else sorted((0., thickness))
-    if max(abs(low), abs(high)) >= cert.tube_distance:
+    if abs(thickness) >= cert.tube_distance*(2. if symmetric else 1.):
         raise ValueError(_TUBE_ERROR)
+    low, high = (-thickness*.5, thickness*.5) if symmetric else sorted((0., thickness))
+    _classifier_margin(cert, low, high)
     # For one-sided negative thickness build directly from the zero cap;
     # an offset of an offset back to zero need not recover the underlying
     # native support type. Symmetric starts on the verified lower cap.
     start_distance = high if high == 0. else low
     end_distance = low if high == 0. else high
-    start = freeform_offset(face, start_distance)
+
+    def cap(distance):
+        return trimmed.cap(distance) if trimmed else freeform_offset(face, distance)
+
     try:
+        start = cap(start_distance)
         # Validate the opposite cap as its own exact offset before constructing
         # the closed shell; the native builder must agree with this support.
-        freeform_offset(face, end_distance)
+        cap(end_distance)
         builder = BRepOffsetAPI_MakeThickSolid()
         builder.MakeThickSolidBySimple(start.wrapped, end_distance-start_distance)
         if not builder.IsDone():
-            raise ValueError(_SIDE_ERROR)
+            raise ValueError(side_error)
         pieces = cad.Compound(builder.Shape()).solids()
         if len(pieces) != 1:
-            raise ValueError(_SIDE_ERROR)
+            raise ValueError(side_error)
         native = pieces[0].wrapped
         if not BRepLib.OrientClosedSolid_s(native):
-            raise ValueError(_SIDE_ERROR)
+            raise ValueError(side_error)
         solid = cad.Solid(native)
-        if (not solid.is_valid or solid.volume <= 1.e-9 or len(solid.shells()) != 1 or len(solid.faces()) != 6
-                or len(solid.edges()) != 12 or len(solid.vertices()) != 8
-                or any(BRep_Tool.Tolerance_s(edge.wrapped) > MAX_BREP_ERROR for edge in solid.edges())
+        count = len(face.edges()) if trimmed else 4
+        faces, edges = solid.faces(), solid.edges()
+        if (not solid.is_valid or not solid.volume > 1.e-9 or len(solid.shells()) != 1 or len(faces) != count+2
+                or len(edges) != 3*count or len(solid.vertices()) != 2*count
+                or any(not 0. <= BRep_Tool.Tolerance_s(edge.wrapped) <= MAX_BREP_ERROR for edge in edges)
                 or not BRepCheck_Analyzer(native, True, False, True).IsValid()):
-            raise ValueError(_SIDE_ERROR)
-        if any(sum(any(e.is_same(edge) for e in f.edges()) for f in solid.faces()) != 2 for edge in solid.edges()):
-            raise ValueError(_SIDE_ERROR)
+            raise ValueError(side_error)
+        # build123d hashes and compares by native shape and location, ignoring orientation.
+        owners = Counter(edge for part in faces for edge in set(part.edges()))
+        if any(owners[edge] != 2 for edge in edges):
+            raise ValueError(side_error)
         analyzer = BOPAlgo_ArgumentAnalyzer()
         analyzer.SetShape1(native)
         analyzer.SelfInterMode = True
@@ -259,20 +294,27 @@ def freeform_thicken(face, thickness, *, symmetric=False):
         analyzer.SetRunParallel(False)
         analyzer.Perform()
         if analyzer.HasFaulty():
-            raise ValueError(_SIDE_ERROR)
-        caps = _caps(solid, face, cert, low, high)
-        _verify_strips(solid, face, cert, low, high, caps)
-        _verify_classifier(solid, cert, low, high)
-        coarse = independent_normal_volume(cert, low, high, 8)
-        fine = independent_normal_volume(cert, low, high, 12)
+            raise ValueError(side_error)
+        if trimmed:
+            coarse, fine = trimmed.verify(solid, face, low, high)
+        else:
+            caps = _caps(solid, face, cert, low, high)
+            _verify_strips(solid, face, cert, low, high, caps)
+            _verify_classifier(solid, cert, low, high)
+            coarse = independent_normal_volume(cert, low, high, 8)
+            fine = independent_normal_volume(cert, low, high, 12)
         props = GProp_GProps()
-        error = BRepGProp.VolumePropertiesGK_s(native, props, 1.e-8, True, True)
-        if (not isfinite(error) or error < 0. or error > 1.e-5 or abs(coarse-fine) > max(1.e-7, 1.e-6*fine)
+        plane = trimmed.integration_plane() if trimmed else None
+        if plane is None:
+            error = BRepGProp.VolumePropertiesGK_s(native, props, 1.e-8, True, True)
+        else:
+            error = BRepGProp.VolumePropertiesGK_s(native, props, plane, 1.e-8, True, True)
+        if (not isfinite(props.Mass()) or not 0. <= error <= 1.e-5 or abs(coarse-fine) > max(1.e-7, 1.e-6*fine)
                 or abs(props.Mass()-fine) > max(1.e-6, 2.e-5*fine)):
             raise ValueError(_VOLUME_ERROR)
         return solid
-    except Standard_Failure as error:
-        raise ValueError(_SIDE_ERROR) from error
+    except (Standard_Failure, RuntimeError) as error:
+        raise ValueError(side_error) from error
 
 
 def freeform_thicken_source(source, identity, names, args):

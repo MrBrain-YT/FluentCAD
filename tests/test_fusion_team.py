@@ -1,15 +1,19 @@
 """Exercise the actual APS wire payloads without an account or a network."""
 import json
 from hashlib import sha1
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
 
 import requests
 
 from UI.model.fusion_team import Conflict, Entry, FusionError, FusionTeam, Version
+from UI.model.fusion_sync import Binding, apply_review, digest, review
 
 
 OBJECT = 'urn:adsk.objects:os.object:wip.dm.prod/id-for-file.step'
+PREVIOUS = 'urn:adsk.objects:os.object:wip.dm.prod/previous.step'
 SIGNED = 'https://storage.s3.amazonaws.com/test?signature=temporary'
 ITEM = 'urn:adsk.wipprod:dm.lineage:abc'
 P = 'a.project'
@@ -108,6 +112,42 @@ class TeamTest(TestCase):
         self.assertEqual(team.project('h', P).web, web)
         self.assertEqual(team.project('h', P).web, '')
 
+    def test_project_metadata_is_scoped_to_the_hub_and_web_view_belongs_to_the_resource(self):
+        url = 'https://myhub.autodesk360.com/g/projects/p'
+        extension = {'type': 'projects:autodesk.core:Project', 'version': '1.0', 'data': {}}
+        project = {'type': 'projects', 'id': P, 'attributes': {'name': 'Example', 'scopes': ['global'],
+                   'extension': extension}, 'links': {'webView': {'href': url}},
+                   'relationships': {'hub': {'data': {'type': 'hubs', 'id': 'h'}},
+                                     'rootFolder': {'data': {'type': 'folders', 'id': F}}}}
+        payload = {'data': project, 'links': {'webView': {'href': 'https://other.autodesk.com/'}}}
+        info = self.client(payload).project('h', P)
+        self.assertEqual((info.hub, info.id, info.root, info.scopes), ('h', P, F, ('global',)))
+        self.assertEqual((info.web, info.extension, info.project_type), (url, extension['type'], ''))
+        extension['data'] = {'projectType': 'BIM360'}
+        self.assertEqual(self.client(payload).project('h', P).project_type, 'BIM360')
+        with self.assertRaises(FusionError):
+            self.client(payload).project('other', P)
+        for invalid in (url, None, {'href': 'https://user@myhub.autodesk.com/'},
+                        {'href': 'http://myhub.autodesk360.com/'}, {'href': 'https://a.autodesk.com:4430/'},
+                        {'href': 'https://myhub.autodesk360.com.invalid/'}, {'href': 'https://a..autodesk.com/'},
+                        {'href': 'https://evil.invalid\\@myhub.autodesk360.com/'}, {'href': 'file:///local'},
+                        {'href': 'https://a.autodesk.com/\n'}, {'href': 10}):
+            project['links']['webView'] = invalid
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.client(payload).project('h', P).web, '')
+
+    def test_folder_link_and_tip_modified_time_are_optional(self):
+        url = 'https://myhub.autodesk360.com/g/folders/a'
+        folder = {'id': 'f', 'type': 'folders', 'attributes': {'name': 'Folder'},
+                  'links': {'webView': {'href': url}}}
+        modified = '2025-01-02T03:04:05Z'
+        item = tip()
+        item['data']['attributes']['lastModifiedTime'] = modified
+        team = self.client({'data': [folder]}, item, tip())
+        self.assertEqual(team.contents(P, F), (Entry('f', 'Folder', 'folders', url),))
+        self.assertEqual(team.tip(P, ITEM).modified, modified)
+        self.assertEqual(team.tip(P, ITEM).modified, '')
+
     def test_pagination_never_forwards_a_token_to_another_origin(self):
         first = {'data': [], 'links': {'next': {'href': '?page[number]=2'}}}
         second = {'data': [{'type': 'folders', 'id': 'f', 'attributes': {'name': 'Parts'}}]}
@@ -140,17 +180,59 @@ class TeamTest(TestCase):
                 self.assertEqual(call.kwargs['headers']['Authorization'], 'Bearer session-token')
 
     def test_append_version_and_detect_concurrent_changes(self):
-        old = Version(ITEM, 'v1', 1, 'file.step', OBJECT)
+        old = Version(ITEM, 'v1', 1, 'file.step', PREVIOUS)
+        first = tip(storage=PREVIOUS)
         ack = {'data': {'type': 'versions', 'id': 'v2'}}
-        team = self.client(tip(), *transfer(), tip(), ack, tip(2))
+        team = self.client(first, *transfer(), first, ack, tip(2))
         self.assertEqual(team.publish(P, F, old.name, DATA, old).number, 2)
         post = self.wire.call_args_list[-2]
         self.assertTrue(post.args[1].endswith('/versions'))
         self.assertEqual(post.kwargs['json']['data']['relationships']['item']['data']['id'], ITEM)
-        for replies in ([tip(2)], [tip(), *transfer(), tip(2)], [tip(), *transfer(), tip(), ack, tip(3)]):
+        for replies in ([tip(2)], [first, *transfer(), tip(2)], [first, *transfer(), first, ack, tip(3)]):
             with self.assertRaises(Conflict):
                 self.client(*replies).publish(P, F, old.name, DATA, old)
             self.assertEqual(self.wire.call_count, len(replies))
+
+    def test_reused_storage_or_bad_completion_cannot_publish(self):
+        old = Version(ITEM, 'v1', 1, 'file.step', OBJECT)
+        team = self.client(tip(), transfer()[0])
+        with self.assertRaises(Conflict):
+            team.publish(P, F, old.name, DATA, old)
+        self.assertEqual(self.wire.call_count, 2)
+        responses = transfer()
+        responses[-1]['sha1'] = 'wrong'
+        team = self.client(*responses)
+        with self.assertRaises(FusionError):
+            team.publish(P, F, old.name, DATA)
+        self.assertTrue(self.wire.call_args.args[1].endswith('/signeds3upload'))
+
+    def test_conflict_push_rechecks_local_data_between_oss_upload_and_versions_post(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / 'file.step'
+            path.write_bytes(DATA)
+            binding = Binding(P, ITEM, str(path), 'v1', digest(b'base'))
+            second = tip(2, PREVIOUS)
+            ticket = {'status': 'complete', 'url': SIGNED, 'size': 5}
+            replies = iter([second, ticket, b'cloud', second,  # preview
+                            second, ticket, b'cloud', second,  # verify
+                            second, *transfer(), second])      # upload and recheck
+
+            def request(method, url, **kwargs):
+                if method == 'PUT':
+                    self.assertNotIn('Authorization', kwargs['headers'])
+                    path.write_bytes(b'changed while uploading')
+                return response(next(replies))
+
+            wire = Mock(side_effect=request)
+            team = FusionTeam('test-session', request=wire)
+            plan = review(team, P, F, path, item=ITEM, binding=binding, allow_conflict=True)
+            with self.assertRaisesRegex(Conflict, 'Local changes'):
+                apply_review(team, plan, resolution='push')
+            self.assertTrue(wire.call_args.args[1].endswith('/tip'))
+            self.assertFalse(any(c.args[1].endswith('/versions') for c in wire.call_args_list))
+            self.assertEqual(path.read_bytes(), b'changed while uploading')
+            backup, = path.parent.glob('*.before-sync-*')
+            self.assertEqual(backup.read_bytes(), b'cloud')
 
     def test_redirects_untrusted_signed_hosts_and_unverified_bytes_fail_closed(self):
         remote = Version(ITEM, 'v1', 1, 'file.step', OBJECT)

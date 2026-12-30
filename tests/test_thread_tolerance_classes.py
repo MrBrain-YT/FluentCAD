@@ -17,7 +17,7 @@ from UI.model.thread_classes import (
     CLASS_PROFILE, CLASS_PROFILE_V1, THREAD_CLASS_ARCHIVE, class_options, class_profile, validate_class_recipe,
 )
 from UI.model.thread_face_sets import apply_thread_face_set
-from UI.model.thread_library import THREAD_LIBRARIES, match_library_thread
+from UI.model.thread_library import THREAD_LIBRARIES, group_thread_sizes, match_library_thread, thread_definition
 from test_elliptic_spline_projection_links import rewrite_manifest
 from test_sheet_base_flange import archive_version
 import test_unified_bore_thread_class as bore
@@ -31,7 +31,78 @@ UN = 'unified_inch'
 MODERN = {CLASS_PROFILE: CLASS_PROFILE_V1}
 
 
+def expected_metric_classes(diameter, pitch, internal):
+    # Independent cutoffs for the ISO 261 series, including blank cells in
+    # tables 2–5 and the small-diameter fit restriction in ISO 965-1 §9.4.
+    if internal:
+        result = {'4H'}
+        if pitch >= .25:
+            result.add('5H')
+            if diameter > 1.4:
+                result.add('5G')
+        if pitch >= .35:
+            result.update(('6G', '6H'))
+        if pitch >= .5:
+            result.update(('7G', '7H'))
+        if pitch >= .8 and not (pitch == 1 and diameter > 22.4):
+            result.update(('8G', '8H'))
+    else:
+        result = {'6h', '4h', '3h4h', '5h4h', '5h6h'}
+        if diameter > 1.4:
+            result.update(('6g', '4g6g', '5g6g', '4g', '5g4g'))
+        if pitch >= .35:
+            result.update(('6f', '7h6h', '7g6g'))
+        if pitch >= .5:
+            result.update(('6e', '7e6e'))
+        if pitch >= .8:
+            result.update(('8e', '8g', '9e8e', '9g8g'))
+    return result
+
+
 class ThreadClassDimensionsTest(TestCase):
+    def test_plan_and_series_boundaries_and_original_match_priority(self):
+        sizes = group_thread_sizes(ISO)
+        self.assertEqual(len(sizes), 106)
+        self.assertEqual(len(THREAD_LIBRARIES[ISO]), 352)
+        self.assertEqual(sum(t.coarse for t in THREAD_LIBRARIES[ISO].values()), 40)
+        for size, pitches in (('M1', [.25, .2]), ('M6', [1., .75]), ('M14', [2., 1.5, 1.25, 1.]),
+                              ('M45', [4.5, 4., 3., 2., 1.5]), ('M68', [6., 4., 3., 2., 1.5]),
+                              ('M125', [8., 6., 4., 3., 2.]), ('M300', [8., 6., 4.])):
+            self.assertEqual([t.pitch for t in sizes[size]], pitches)
+        self.assertFalse(any(t.coarse for t in sizes['M72']))
+        self.assertEqual(len(group_thread_sizes(UN)), 44)
+        for family, count in (('UNC', 33), ('UNF', 24), ('UNEF', 25)):
+            self.assertEqual(sum(t.family == family for t in THREAD_LIBRARIES[UN].values()), count)
+        self.assertAlmostEqual(thread_definition(UN, '2 1/4-4.5 UNC').pitch, 25.4 / 4.5)
+        self.assertAlmostEqual(thread_definition(UN, '1 11/16-18 UNEF').diameter, 1.6875 * 25.4)
+        for std, name in ((ISO, 'M0.8x0.2'), (ISO, 'M10x1.12'), (ISO, 'M56x6.5'), (ISO, 'M310x6'),
+                          (UN, '#0-72 UNF'), (UN, '1 1/8-8 UNC'), (UN, '1/4-32 UNF'), (UN, '1-16 UN')):
+            with self.assertRaises(ValueError):
+                thread_definition(std, name)
+        for std, diameter, tag, name in ((ISO, 6., '6h', 'M6x1'), (ISO, 10., '6h', 'M10x1'),
+                                         (ISO, 36., '6h', 'M36x3'), (UN, 6.35, '3A', '1/4-28 UNF')):
+            for recipe in ({}, MODERN):
+                match = match_library_thread(std, diameter, False, tolerance=tag, **recipe)
+                self.assertEqual(match.designation, name)
+        self.assertEqual(match_library_thread(UN, 5.588, True, tolerance='2B', **MODERN).designation,
+                         '1/4-32 UNEF')
+        self.assertEqual(match_library_thread(ISO, .802, True, tolerance='4H', **MODERN).designation, 'M1x0.2')
+        with self.assertRaises(ValueError):
+            thread_definition(ISO, 'M1x0.2').blank_range(True, '6H')
+
+    def test_published_widths_win_over_discrepant_reference_midpoints(self):
+        # ISO 965-1 tables 1–5. Values in mm, independent of local installations.
+        for name, tag, major, pitch in (
+                ('M5.5x0.5', '6g', .106, .075), ('M11x1.5', '6H', .300, .180),
+                ('M14x1.25', '6H', .265, .180), ('M22x2.5', '4g6g', .335, .106),
+                ('M24x3', '4g6g', .375, .125), ('M52x5', '6g', .530, .250),
+                ('M80x4', '4g6g', .475, .150), ('M115x2', '4g6g', .280, .118),
+                ('M225x6', '6g', .600, .315), ('M235x6', '6H', .800, .425),
+                ('M255x6', '4g6g', .600, .200)):
+            spec = class_profile(ISO, name, tag, tag.endswith('H'))
+            self.assertAlmostEqual(spec.crest_maximum - spec.crest_minimum, major)
+            self.assertAlmostEqual(spec.pitch_maximum - spec.pitch_minimum, pitch)
+
     def test_supported_classes_every_designation_and_side(self):
         counts = {}
         for standard, library in THREAD_LIBRARIES.items():
@@ -40,12 +111,9 @@ class ThreadClassDimensionsTest(TestCase):
                 for internal in (True, False):
                     choices = class_options(standard, name, internal)
                     if standard == ISO:
-                        expected = {'6H', '6G', '4H', '5H', '7H'} if internal else {
-                            '6g', '4g6g', '5g6g', '6h', '4h', '6e', '6f'}
-                        if thread.diameter < 3:
-                            expected -= {'7H', '6e'}
+                        expected = expected_metric_classes(thread.diameter, thread.pitch, internal)
                     else:
-                        grades = '23' if name.startswith('#') else '123'
+                        grades = '23' if name.startswith('#') or thread.family == 'UNEF' else '123'
                         expected = {i + ('B' if internal else 'A') for i in grades}
                     self.assertEqual(set(choices), expected)
                     for tag in choices:
@@ -62,12 +130,13 @@ class ThreadClassDimensionsTest(TestCase):
                             self.assertTrue(0 < spec.root_half < thread.pitch / 4)
                             for stock in (spec.crest_minimum, spec.crest_maximum):
                                 crest = spec.crest_for_stock(stock, thread.diameter)
+                                self.assertGreater(sign * (spec.target_pitch - crest), 0)
                                 width = spec.root_half + abs(spec.target_root - crest) / (2 * math.sqrt(3))
                                 self.assertLess(width, thread.pitch / 2)
                             with self.assertRaises(ValueError):
                                 class_profile(standard, name, tag, not internal)
             counts[standard] = n
-        self.assertEqual(counts, {ISO: 488, UN: 148})
+        self.assertEqual(counts, {ISO: 9446, UN: 404})
         for standard, name, side in ((ISO, 'M6x1', None), (ISO, 'M6x1', 1), ('npt', '1/8', True),
                                      (UN, 'M6x1', False), (ISO, [], False), ('custom', None, False)):
             self.assertEqual(class_options(standard, name, side), ())
@@ -90,6 +159,19 @@ class ThreadClassDimensionsTest(TestCase):
         check(UN, '1/2-13 UNC', '3B', True, (.417, .4284, .4500, .4548, .4227, .4524, .5000))
         check(UN, '#4-48 UNF', '3A', False, (.1075, .112, .0967, .0985, .1098, .0976, .0871))
         check(UN, '5/16-18 UNC', '2A', False, (.3026, .3113, .2712, .2752, .3070, .2732, .2452))
+        # ISO 965-1 tables 1–5, including a different pitch and crest grade.
+        check(ISO, 'M1x0.2', '4H', True, (.783, .821, .870, .910, .802, .890, 1.034))
+        check(ISO, 'M3x0.35', '5G', True, (2.640, 2.720, 2.792, 2.863, 2.680, 2.8275, 3.080))
+        check(ISO, 'M6x0.75', '5g4g', False, (5.888, 5.978, 5.411, 5.491, 5.933, 5.451, 5.0575))
+        check(ISO, 'M42x4.5', '7g6g', False, (41.437, 41.937, 38.714, 39.014, 41.687, 38.864, 36.504))
+        check(ISO, 'M125x8', '8G', True, (116.44, 118.04, 119.904, 120.614, 117.24, 120.259, 126.032))
+        check(ISO, 'M300x8', '9e8e', False, (298.68, 299.86, 293.954, 294.664, 299.27, 294.309, 290.113))
+        # H28, Part I, table 2.21. Check uncoated stock, not column 7.
+        check(UN, '#0-80 UNF', '3A', False, (.0568, .0600, .0506, .0519, .0584, .0513, .0451))
+        check(UN, '1/4-32 UNEF', '2B', True, (.216, .224, .2297, .2339, .220, .2318, .25))
+        check(UN, '1 1/2-12 UNF', '1B', True, (1.410, 1.428, 1.4459, 1.4584, 1.419, 1.4522, 1.5))
+        check(UN, '2-4.5 UNC', '1A', False, (1.9641, 1.9971, 1.8385, 1.8528, 1.9806, 1.8457, 1.7324))
+        check(UN, '4-4 UNC', '3B', True, (3.729, 3.7594, 3.8376, 3.8487, 3.7442, 3.8432, 4.))
         self.assertAlmostEqual(class_profile(ISO, 'M33x3.5', '6g', False).crest_maximum, 32.947)
         self.assertAlmostEqual(class_profile(ISO, 'M10x1.25', '6g', False).pitch_maximum, 9.160)
 
@@ -136,10 +218,16 @@ class NativeThreadClassTest(TestCase):
         for std, name, tag, blank, pitch, pd, root, crest, side in (
                 (ISO, 'M6x1', '4g6g', 6., 1., 5.2885, 4.764, 5.884, False),
                 (ISO, 'M6x1', '6H', 5., 1., 5.425, 6.147, 5.035, True),
+                (ISO, 'M6x0.75', '5g4g', 6., .75, 5.451, 5.0575, 5.933, False),
+                (ISO, 'M3x0.35', '5G', 2.65, .35, 2.8275, 3.080, 2.680, True),
+                (ISO, 'M300x8', '9e8e', 300., 8., 294.309, 290.113, 299.27, False),
+                (UN, '2-4.5 UNC', '1A', 50.8, 25.4/4.5, 1.8457*25.4, 1.7324*25.4, 1.9806*25.4, False),
+                (UN, '#0-80 UNF', '3A', 1.524, .3175, .0513*25.4, .0451*25.4, .0584*25.4, False),
+                (UN, '1/4-32 UNEF', '2B', 5.5, 25.4/32, .2318*25.4, 6.35, .220*25.4, True),
                 (UN, '1/4-20 UNC', '2A', 6.35, 1.27, .2146*25.4, .1894*25.4, .2449*25.4, False),
                 (UN, '#4-40 UNC', '3B', 2.25, .635, .097*25.4, .112*25.4, .0894*25.4, True)):
             with self.subTest(name=name, tag=tag):
-                body = cad.Cylinder(blank / 2, 12.)
+                body = cad.Cylinder(blank / 2, max(12., 5*pitch + 2.))
                 if side:
                     body = cad.Box(20., 20., 12.).cut(body)
                 face = body.faces().filter_by(cad.GeomType.CYLINDER)[0]
@@ -153,6 +241,23 @@ class NativeThreadClassTest(TestCase):
                 sample = frame.origin + frame.x_dir * ((blank + crest) / 4) - frame.z_dir * .5
                 self.assertTrue(result.is_inside(sample))
                 self.assertTrue(thread_face(body, face, None, None, modeled=False, **args).is_same(body))
+
+    def test_new_small_and_extra_fine_taps_cut_to_published_pitch_cylinder(self):
+        graph, _, top = tap.stock()
+        base = graph.latest_solid
+        z = base.faces()[top].center().Z
+        for std, name, tag, pitch, pd, root, crest in (
+                (ISO, 'M1x0.2', '4H', .2, .890, 1.034, .802),
+                (UN, '1/4-32 UNEF', '2B', 25.4/32, .2318*25.4, 6.35, .220*25.4)):
+            with self.subTest(name=name):
+                opts = dict(designation=name, tap_standard=std, tolerance=tag, **MODERN,
+                            tap_span={'start': 1., 'length': 5*pitch})
+                plain = hole_at_face_center(base, top, 2., 7., modeled=False, **opts)
+                self.assertAlmostEqual(base.volume - plain.volume, math.pi * (crest/2)**2 * 7., places=5)
+                result = hole_at_face_center(base, top, 2., 7., modeled=True, **opts)
+                self.assertLess(result.volume, plain.volume)
+                self.assert_section(result, cad.Plane((0, 0, z-1.), z_dir=(0, 0, -1)), pitch,
+                                    pd, root, crest, True)
 
     def test_bounded_and_full_hole_geometry_uses_finished_minor_not_tap_drill(self):
         graph, _, top = tap.stock()
@@ -196,6 +301,28 @@ class NativeThreadClassTest(TestCase):
 
 
 class ThreadClassHistoryTest(TestCase):
+    def test_new_classes_restore_modeled_thread_and_cosmetic_hole_without_legacy_fallback(self):
+        graph, cylinder, index = shaft.stock(6.)
+        thread = shaft.thread_feature(graph, cylinder, index, modeled=True)
+        args = {**thread.parameters, **MODERN, 'designation': 'M6x0.75', 'tolerance': '5g4g'}
+        args.pop('thread_standard')
+        external = graph.inserting(1, [replace(thread, parameters=args)])
+        graph, block, index = tap.stock()
+        hole = tap.tapped(graph, block, index, '1/4-32 UNEF', '2B')
+        with self.assertRaises(ValueError):
+            graph.inserting(1, [hole])
+        tapped = graph.inserting(1, [replace(hole, parameters={**hole.parameters, **MODERN})])
+        with TemporaryDirectory() as work:
+            for model in (external, tapped):
+                path = Path(work, model.features[-1].kind + '.fcad')
+                save_snapshot(path, model.latest_solid, [], [], feature_graph=model)
+                self.assertEqual(archive_version(path), THREAD_CLASS_ARCHIVE)
+                restored = load_snapshot(path, include_feature_graph=True)[-1]
+                self.assertEqual(restored.to_data(), model.to_data())
+                self.assertAlmostEqual(restored.latest_solid.volume, model.latest_solid.volume, places=5)
+                if model is tapped:
+                    self.assertAlmostEqual(restored.drilled_threads[hole.id][0].radius, .220 * 12.7)
+
     def test_same_node_edit_changes_geometry_rejects_bad_side_and_round_trips(self):
         graph, cyl, i = shaft.stock(6.)
         feature = shaft.thread_feature(graph, cyl, i, modeled=True)

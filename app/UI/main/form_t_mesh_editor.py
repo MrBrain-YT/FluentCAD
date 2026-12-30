@@ -60,6 +60,19 @@ def split_face(chart, face, axis):
             'from': min(along), 'to': max(along)}
 
 
+def subdivision_lines(args, chart, selection):
+    """Split all selected cells in U and V as one table of knot lines."""
+    from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH
+    from UI.model.form_t_repair_lines import merge_lines
+
+    if not selection or any(len(face) < 4 for face in selection):
+        raise ValueError('Select internal faces of a T-mesh.')
+    lines = list(args.get(FORM_PLANE_T_MESH, {}).get('segments', []))
+    for face in selection:
+        lines.extend(split_face(chart, face, axis) for axis in 'uv')
+    return merge_lines(lines)
+
+
 def segment_for_edge(chart, segments, edge):
     (i, j), (k, m) = edge
     axis = 'u' if j == m else 'v'

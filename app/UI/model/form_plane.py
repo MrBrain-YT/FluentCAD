@@ -18,7 +18,7 @@ from UI.model.form_plane_local_lattice import (
 from UI.model.form_plane_row_mesh import FORM_PLANE_ROW_MESH, FORM_PLANE_ROW_MESH_AXIS, RowMesh, refine_row_mesh
 from UI.model.form_plane_local_tensor_basis import FORM_PLANE_LOCAL_TENSOR_BASIS,LocalTensorBasis,refine_local_tensor_basis
 from UI.model.form_plane_local_tensor_mesh import FORM_PLANE_LOCAL_TENSOR_MESH,LocalTensorMesh,refine_local_tensor_mesh
-from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH,TMeshChart,refine_t_mesh
+from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH, T_MESH_HOLES, TMeshChart, refine_t_mesh
 from UI.model.form_plane_point_pair import JointFormProjection, POINT_PAIR, POINT_PAIR_AXIS, build_point_pair
 from UI.model.form_weighted_metric import propose_cage_metric, validated_cage_metric, weighted_derivative_bounds
 
@@ -224,6 +224,7 @@ class FormChart:
     local_tensor_basis: LocalTensorBasis | None = None
     local_tensor_mesh: LocalTensorMesh | None = None
     t_mesh: TMeshChart | None = None
+    holes: tuple = ()
 
 
 def form_crease_specs(args):
@@ -295,10 +296,17 @@ def verify_weighted_form_plane(args):
 
 def form_chart(args):
     required = {'origin', 'span', 'spans', 'heights'}
-    if not isinstance(args, dict) or not required <= args.keys() <= required | {*_LOCAL_REFINEMENTS, 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', POINT_PAIR, POINT_PAIR_AXIS, 'global_knots', FORM_PLANE_WEIGHTED_METRIC}:
+    if not isinstance(args, dict) or not required <= args.keys() <= required | {*_LOCAL_REFINEMENTS, 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', POINT_PAIR, POINT_PAIR_AXIS, 'global_knots', FORM_PLANE_WEIGHTED_METRIC, T_MESH_HOLES}:
         raise ValueError('Enter an origin, two spans and the Form Plane control heights.')
-    if FORM_PLANE_T_MESH in args and not args.keys() <= required | {'offsets_uv','global_knots',FORM_PLANE_T_MESH}:
+    if FORM_PLANE_T_MESH in args and not args.keys() <= required | {'offsets_uv','global_knots',FORM_PLANE_T_MESH,T_MESH_HOLES}:
         raise ValueError('A bicubic T-mesh needs an original regular Form chart without other modes.')
+    holes = ()
+    if T_MESH_HOLES in args:
+        from UI.model.form_t_trim import validate_holes
+
+        if FORM_PLANE_T_MESH not in args or not args[T_MESH_HOLES]:
+            raise ValueError('Define a T-mesh and at least one internal cutout.')
+        holes = tuple(tuple(map(tuple, ring)) for ring in validate_holes(args[T_MESH_HOLES]))
     if FORM_PLANE_LOCAL_TENSOR_BASIS in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_LOCAL_TENSOR_BASIS}:
         raise ValueError('The local two-axis Form basis needs an original regular unrefined cage.')
     if FORM_PLANE_LOCAL_TENSOR_MESH in args and not args.keys() <= required | {'offsets_uv',FORM_PLANE_LOCAL_TENSOR_MESH}:
@@ -555,7 +563,7 @@ def form_chart(args):
         else:
             native, native_u = work, knots
     return FormChart(controls, control_parameters, native_u, v, native, support, crease_u, extension_rows,
-                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column, local_cross, local_lattice, row_mesh,local_tensor_basis,local_tensor_mesh,t_mesh)
+                     inserted_pole, crease_v, tuple(crease_stations), projection_bound, inserted_points, joint_projection, column, local_cross, local_lattice, row_mesh,local_tensor_basis,local_tensor_mesh,t_mesh,holes)
 
 
 def _refine_v_column(spec, rows, u, v, spans, span_count):
@@ -1190,4 +1198,8 @@ def _build_native_form_face(chart, plane=None):
         raise ValueError('The Form Plane cage did not produce an exact surface.') from error
     if not face.is_valid or len(face.edges()) != 4 or not math.isfinite(face.area) or face.area <= 0.:
         raise ValueError('The Form Plane cage did not produce a valid surface.')
+    if chart.holes:
+        from UI.model.form_t_trim import trim_face
+
+        return trim_face(face, [[list(point) for point in ring] for ring in chart.holes])
     return face

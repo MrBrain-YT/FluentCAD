@@ -3486,8 +3486,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             form.addRow('Standard', self.clearance_standard)
             choice('clearance_size', 'Fastener Size', [(size, size) for size in CLEARANCE_DIAMETERS])
             choice('clearance_fit', 'Fit', [(fit.title(), fit) for fit in CLEARANCE_FITS])
-            choice('tap_standard', 'Thread Standard', [('ISO Metric', 'iso_metric'), ('Unified Inch (UNC / UNF)', 'unified_inch')])
-            from UI.main.unified_hole_class_controls import ThreadProfileSelector
+            from UI.main.unified_hole_class_controls import UNIFIED_SERIES_LABEL, ThreadProfileSelector
+            choice('tap_standard', 'Thread Standard', [('ISO Metric', 'iso_metric'),
+                                                       (UNIFIED_SERIES_LABEL, 'unified_inch')])
             self.thread_class_profile = ThreadProfileSelector(form, self.request_preview)
             choice('designation', 'Thread', [(preset.label, name) for name, preset in METRIC_THREADS.items()])
             choice('inch_designation', 'Thread', [(preset.label, name) for name, preset in UNIFIED_THREADS.items()])
@@ -4429,7 +4430,8 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.tap_profile.clear()
             return None
         field = self.controls['inch_tolerance' if standard == 'unified_inch' else 'tolerance']
-        recipe = self.thread_class_profile.refresh(standard, self.controls['modeled'].isChecked(), field.currentData())
+        recipe = self.thread_class_profile.refresh(standard, self.controls['modeled'].isChecked(),
+                                                   field.currentData(), designation=designation)
         return refresh_hole_class(field, standard, designation, recipe, self.tap_profile, self._unified_class_translate)
 
     def hole_clearance(self):

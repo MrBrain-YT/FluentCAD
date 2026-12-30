@@ -1,9 +1,12 @@
 """Class and reference controls shared by Thread, Hole and Timeline."""
 from PySide6 import QtCore, QtWidgets
 
-from UI.model.thread_library import thread_definition
+from UI.model.thread_library import thread_definition, unified_thread_class_options
 from UI.model.thread_classes import CLASS_PROFILE, CLASS_PROFILE_V1, class_options, class_profile
 from UI.model.unified_internal_classes import available_unified_internal_classes, unified_internal_class
+
+
+UNIFIED_SERIES_LABEL = 'UNC / UNF / UNEF'
 
 
 class ThreadProfileSelector(QtWidgets.QComboBox):
@@ -24,15 +27,17 @@ class ThreadProfileSelector(QtWidgets.QComboBox):
     def _select(self):
         self.fixed = True
 
-    def refresh(self, standard, modeled, tolerance=None):
+    def refresh(self, standard, modeled, tolerance=None, *, designation=None):
         if not self.fixed:
-            # Retain the historical reference default for cosmetic UN
-            # calls. A modeled thread starts with the current dimensions.
+            # Preserve B72's cosmetic default only where B71 actually had
+            # class records. New designations use the current profile.
+            legacy = (standard == 'unified_inch' and not modeled
+                      and (designation is None or bool(available_unified_internal_classes(designation))))
             with QtCore.QSignalBlocker(self):
-                self.setCurrentIndex(1 if standard == 'unified_inch' and not modeled else 0)
+                self.setCurrentIndex(1 if legacy else 0)
             # Hiding a modeled groove after choosing its class must not
             # silently substitute NBS limits on the same stock.
-            if standard == 'unified_inch' and modeled and tolerance is not None:
+            if standard == 'unified_inch' and not legacy and tolerance is not None:
                 self.fixed = True
         return self.currentData()
 
@@ -58,8 +63,11 @@ def describe_class_profile(standard, designation, tag, internal, translate=str, 
 
 def refresh_class_field(field, standard, designation, internal, recipe, *, selected=None, translate=str):
     classes = class_options(standard, designation, internal)
-    if recipe is None and standard == 'iso_metric':
-        classes = tuple(tag for tag in classes if tag in ('6H', '6G', '6g', '6h'))
+    if recipe is None and classes:
+        if standard == 'iso_metric':
+            classes = thread_definition(standard, designation).legacy_classes(internal)
+        else:
+            classes = unified_thread_class_options(designation, internal=internal)
     previous = field.currentData() if selected is None else selected
     invalid = previous is not None and previous not in classes and isinstance(previous, str)
     if invalid:
@@ -74,8 +82,7 @@ def refresh_hole_class(field, standard, designation, recipe, label, translate=st
     tag = refresh_class_field(field, standard, designation, True, recipe, selected=selected, translate=translate)
     if recipe is not None:
         label.setText(describe_class_profile(standard, designation, tag, True, translate))
-    elif tag is not None and tag not in (available_unified_internal_classes(designation)
-                                         if standard == 'unified_inch' else ('6H', '6G')):
+    elif tag is not None and not field.model().item(field.currentIndex()).isEnabled():
         label.setText(translate('This class does not match the selected face and designation.'))
     elif standard == 'unified_inch':
         label.setText(describe_unified_hole_class(designation, tag, translate))

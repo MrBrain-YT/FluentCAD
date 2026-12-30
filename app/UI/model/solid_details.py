@@ -248,7 +248,17 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
             if tool is not None and end_plane is not None:
                 tool = _solid_result(tool.split(end_plane, keep=cad.Keep.BOTTOM))
             if tool is not None and tool.solids():
-                return combine_solid(tool, 'cut', shape)
+                result = combine_solid(tool, 'cut', shape)
+                if thread_class_profile is not None and end_plane is None:
+                    # A coincident seam can leave just the finished cylinder
+                    # with a nonzero round-off volume change on large shafts.
+                    # Each cylindrical layer loses at least the root flat's
+                    # fraction of a turn. Allow slack for BRep integration.
+                    bottom_radius = radius + depth if internal else radius - depth
+                    annulus = math.pi * abs(radius ** 2 - bottom_radius ** 2) * length
+                    if shape.volume - result.volume < annulus * root / pitch:
+                        continue
+                return result
         except (ValueError, RuntimeError) as exc:
             error = exc
     raise ValueError('The thread could not cut the selected cylinder at this pitch and depth.') from error

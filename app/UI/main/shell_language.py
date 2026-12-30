@@ -5680,6 +5680,33 @@ _RU = {
     'Terminate each T-mesh segment on original intersecting knot lines.': 'Завершайте каждый сегмент T-сетки на пересекающихся узловых линиях.',
     'Keep distinct T-mesh knot lines within eight native spans in each direction.': 'Разделяйте узловые линии T-сетки, не более восьми интервалов в каждом направлении.',
     'Keep the original T-mesh segments in canonical order.': 'Сохраняйте установленный порядок исходных сегментов T-сетки.',
+    'Remove the cutouts before removing the last T-mesh line.': 'Перед удалением последней линии T-сетки удалите вырезы.',
+    'Define a T-mesh and at least one internal cutout.': 'Задайте T-сетку и хотя бы один внутренний вырез.',
+    'Select internal faces of a T-mesh.': 'Выберите внутренние грани Т-сетки.',
+    'Keep cutouts strictly inside the knot domain.': 'Вырезы не должны касаться края формы.',
+    'Selected regions must not touch only at a corner.': 'Выбранные области не должны соприкасаться только углами.',
+    'No verified single extension was found. Subdivide fewer faces at once.': 'Проверка продления не прошла. Разделите меньше граней за один раз.',
+    'Enter a nonempty T-mesh segment table within the line limit.': 'Добавьте строки в таблицу линий Т-сетки в пределах допустимого количества.',
+    'Choose a finite internal knot line with ordered endpoints.': 'Задайте внутреннюю узловую линию и укажите концы в порядке возрастания.',
+    'Choose a partial line distinct from the original knot lines.': 'Локальная линия не должна совпадать с исходной узловой линией.',
+    'Separate T-mesh knots by at least 0.0001 and use at most 32 spans per direction.': 'Задайте шаг между узлами не менее 0,0001 и не более 32 интервалов на ось.',
+    'Rounding would collapse a T-mesh segment. Choose two distinct endpoints.': 'При округлении отрезок исчезнет. Выберите две разные конечные точки.',
+    'Choose distinct original T-mesh anchors and finite XYZ offsets.': 'Выберите разные исходные узлы Т-сетки и задайте конечные смещения XYZ.',
+    'Enter a list of T-mesh anchor offsets.': 'Задайте список смещений узлов Т-сетки.',
+    'Keep all original T-mesh lines.': 'Сохраните все исходные линии Т-сетки.',
+    'Keep the original T-mesh cutouts during repair.': 'При исправлении сохраните исходные вырезы Т-сетки.',
+    'Repair knot lines separately from anchor movements.': 'Исправляйте узловые линии отдельно от смещений узлов.',
+    'Enter a simple UV polygon with 3 to 32 corners and no repeated closing point.': 'Задайте простой контур из 3–32 вершин в координатах UV. Первую точку повторять не нужно.',
+    'Enter finite U/V pairs strictly inside the Form Plane with boundary clearance.': 'Координаты U и V должны находиться внутри формы с отступом от границы.',
+    'Enter a list of up to 16 UV holes.': 'Можно задать до 16 внутренних вырезов.',
+    'UV holes must not touch, intersect or contain one another.': 'Вырезы не должны касаться, пересекаться или находиться друг внутри друга.',
+    'A Form cutout no longer matches its saved contour.': 'Вырез на форме не соответствует сохранённому контуру.',
+    'Could not retain every exact UV boundary on the Form Plane.': 'Не удалось сохранить все точные границы вырезов на форме.',
+    'Could not certify an independent copy of the trimmed Form Plane.': 'Не удалось проверить независимую копию формы с вырезами.',
+    'Choose a complete bicubic Form chart with separate, closed, straight UV hole boundaries.': 'Выберите бикубическую форму с раздельными замкнутыми многоугольными вырезами.',
+    'The Form wall did not preserve the original through holes and normal thickness.': 'Не удалось сохранить сквозные отверстия и толщину по нормали.',
+    'Simplify the cutout contours before thickening this dense mesh.': 'Для утолщения этой плотной сетки упростите контуры вырезов.',
+    'The native spline wall could not preserve all outer and inner boundary strips.': 'Не удалось построить все стенки вдоль внешней и внутренних границ формы.',
     'Separate or merge touching segments on the same T-mesh knot line.': 'Разделите или объедините соприкасающиеся сегменты одной линии T-сетки.',
     'Use at least one actual T-junction instead of a new global tensor cage.': 'Используйте хотя бы одно настоящее Т-соединение вместо новой глобальной сетки.',
     'This T-mesh lacks a certified positive partition of unity.': 'У T-сетки нет подтверждённого положительного разбиения единицы.',
@@ -12540,6 +12567,12 @@ class ShellLanguage(QtCore.QObject):
     def text(self, original):
         if self.locale != 'Russian':
             return original
+        if isinstance(original, str) and original.startswith('Ambiguous corner at U='):
+            uv = original.removeprefix('Ambiguous corner at ').removesuffix('. Extend one of the two lines.')
+            return f'Неоднозначный угол при {uv}. Продлите одну из двух линий.'
+        if isinstance(original, str) and original.startswith('Duplicate offsets for T-mesh anchor '):
+            anchor = original.removeprefix('Duplicate offsets for T-mesh anchor ').removesuffix('. Keep one XYZ vector.')
+            return f'Для узла Т-сетки {anchor} задано несколько смещений. Оставьте один вектор XYZ.'
         prefix = 'The current projection direction cannot reach the target face: '
         if isinstance(original, str) and original.startswith(prefix):
             detail = original[len(prefix):]

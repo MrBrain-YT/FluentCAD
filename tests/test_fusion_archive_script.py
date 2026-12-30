@@ -11,7 +11,64 @@ from unittest.mock import Mock, patch
 
 import build123d as cad
 
+from test_fusion_archive import nested_design, rotated_copy
 from UI.model.fusion_archive import prepare_fusion_archive
+
+
+class Matrix:
+    def __init__(self):
+        self.rows = [[float(i == j) for j in range(4)] for i in range(4)]
+
+    def setCell(self, row, column, value):
+        self.rows[row][column] = value
+        return True
+
+    def getCell(self, row, column):
+        return self.rows[row][column]
+
+    def __eq__(self, other):
+        return isinstance(other, Matrix) and self.rows == other.rows
+
+
+class Component:
+    def __init__(self, host):
+        self.name = ''
+        self.bRepBodies = []
+        self.occurrences = Occurrences(host)
+
+    @property
+    def allOccurrences(self):
+        for item in self.occurrences.items:
+            yield item
+            yield from item.component.allOccurrences
+
+
+class Occurrences:
+    def __init__(self, host):
+        self.host = host
+        self.items = []
+        self.addNewComponent = Mock(side_effect=lambda pose: self.add(Component(host), pose))
+        self.addExistingComponent = Mock(side_effect=self.add)
+        self.addByInsert = Mock(side_effect=self.insert)
+
+    @property
+    def count(self):
+        return len(self.items)
+
+    def add(self, component, pose):
+        occurrence = Record(component=component, transform2=pose, isReferencedComponent=False,
+                            bRepBodies=component.bRepBodies)
+        self.items.append(occurrence)
+        return occurrence
+
+    def insert(self, data_file, transform, external):
+        if not data_file.isComplete or not self.host.saved[-1].dataFile.isComplete:
+            raise RuntimeError('Insert before cloud processing finished')
+        self.host.inserted.append(data_file)
+        link = self.add(Component(self.host), transform)
+        link.isReferencedComponent = external and self.host.external
+        link.documentReference = Record(dataFile=data_file)
+        return link
 
 
 class FusionHost:
@@ -25,6 +82,7 @@ class FusionHost:
         self.ui = Record(createFileDialog=lambda: self.chooser, messageBox=Mock(),
                          inputBox=Mock(return_value=('F3Z', False)), createProgressDialog=lambda: self.progress)
         self.importer = Record(createSTEPImportOptions=Mock(side_effect=Path),
+                               importToTarget=Mock(side_effect=self.import_target),
                                importToNewDocument=Mock(side_effect=self.import_step))
         self.exporter = Record(createFusionArchiveExportOptions=Mock(side_effect=Path),
                                execute=Mock(side_effect=self.export))
@@ -34,13 +92,14 @@ class FusionHost:
         self.external = True
         self.include_children = True
         self.volume_scale = 0.001
-        self.occurrences = Record(count=0, addByInsert=Mock(side_effect=self.insert))
+        self.root = Component(self)
+        self.occurrences = self.root.occurrences
         self.app = Record(userInterface=self.ui, importManager=self.importer, isOffLine=False,
                           documents=Record(add=Mock(side_effect=self.new_assembly)),
                           data=Record(activeFolder=self.folder))
         self.core = Record(Application=Record(get=lambda: self.app), DialogResults=Record(DialogOK=0),
                            DocumentTypes=Record(FusionDesignDocumentType=0),
-                           Matrix3D=Record(create=Mock(return_value='identity')))
+                           Matrix3D=Record(create=Mock(side_effect=Matrix)))
         self.fusion = Record(Design=Record(cast=lambda design: design))
         self.adsk = Record(core=self.core, fusion=self.fusion, doEvents=Mock(side_effect=self.process))
 
@@ -79,25 +138,23 @@ class FusionHost:
         return self.document(Record(bRepBodies=bodies[:-1], allOccurrences=[
             Record(bRepBodies=bodies[-1:], isReferencedComponent=False)]))
 
+    def import_target(self, filename, component):
+        component.bRepBodies.extend(Record(isSolid=True, volume=body.volume * self.volume_scale)
+                                    for body in cad.import_step(filename).solids())
+        return True
+
     def new_assembly(self, kind):
-        document = self.document(Record(occurrences=self.occurrences))
+        document = self.document(self.root)
 
         def save(description):
             if self.include_children:
-                document.dataFile.childReferences = self.inserted.copy()
+                document.dataFile.childReferences = list({f.id: f for f in self.inserted}.values())
             document.dataFile.isComplete = False
             self.pending.append(document.dataFile)
             return True
 
         document.save = Mock(side_effect=save)
         return document
-
-    def insert(self, data_file, transform, external):
-        if not data_file.isComplete or not self.saved[-1].dataFile.isComplete:
-            raise RuntimeError('Insert before cloud processing finished')
-        self.inserted.append(data_file)
-        self.occurrences.count += 1
-        return Record(isReferencedComponent=self.external)
 
     def script(self, job):
         spec = importlib.util.spec_from_file_location(job.name, job / (job.name + '.py'))
@@ -121,6 +178,178 @@ class FusionScriptTest(unittest.TestCase):
 
     def job(self, kind='f3z'):
         return prepare_fusion_archive(self.part, self.root, kind, cloud_consent=kind == 'f3z')
+
+    def assembly_job(self, graph, kind):
+        return prepare_fusion_archive(graph.latest_solid, self.root, kind, graph=graph, cloud_consent=kind == 'f3z')
+
+    def check_placements(self):
+        first, copy, free = self.host.occurrences.items
+        self.assertEqual([row[3] for row in first.transform2.rows], [0.4, -0.3, 0.6, 1.])
+        for row, expected in zip(copy.transform2.rows, [[0, -1, 0, 1.1], [1, 0, 0, 3.4],
+                                                      [0, 0, 1, 0.4], [0, 0, 0, 1]], strict=True):
+            for value, reference in zip(row, expected, strict=True):
+                self.assertAlmostEqual(value, reference)
+        self.assertEqual(free.transform2, Matrix())
+
+    def test_local_reuse_imports_each_part_once_with_no_cloud_calls(self):
+        folder = self.assembly_job(rotated_copy(), 'f3d')
+        self.host.script(folder).run(None)
+        self.assertIn('F3D exported', self.host.message)
+        self.host.importer.importToNewDocument.assert_not_called()
+        self.assertEqual(self.host.importer.importToTarget.call_count, 2)
+        self.host.occurrences.addExistingComponent.assert_called_once()
+        first, copy, free = self.host.occurrences.items
+        self.assertIs(first.component, copy.component)
+        self.assertEqual(first.component.name, 'Two blocks')
+        self.assertIsNot(first.component, free.component)
+        self.check_placements()
+        self.host.exporter.execute.assert_called_once()
+        self.host.ui.inputBox.assert_not_called()
+        self.host.occurrences.addByInsert.assert_not_called()
+        self.assertFalse(self.host.saved)
+
+    def test_cloud_reuses_two_documents_for_three_links_including_rotated_copy(self):
+        folder = self.assembly_job(rotated_copy(), 'f3z')
+        self.host.script(folder).run(None)
+        self.assertIn('still pending', self.host.message)
+        prompt = self.host.ui.inputBox.call_args.args[0]
+        self.assertIn('2 linked designs', prompt)
+        self.assertIn('3 external occurrences', prompt)
+        self.assertIn('Component names', prompt)
+        first, free, assembly = self.host.saved
+        self.assertTrue(first.dataFile.name.endswith('_Part_0001_Two blocks'))
+        self.assertEqual(self.host.inserted, [first.dataFile, first.dataFile, free.dataFile])
+        self.assertEqual(assembly.dataFile.childReferences, [first.dataFile, free.dataFile])
+        self.check_placements()
+        self.host.exporter.execute.assert_not_called()
+
+    def test_local_tree_includes_empty_intermediate_and_unique_duplicate_names(self):
+        folder = self.assembly_job(nested_design(), 'f3d')
+        self.host.script(folder).run(None)
+        self.assertIn('F3D exported', self.host.message)
+        parent, = self.host.occurrences.items
+        middle, = parent.component.occurrences.items
+        leaf, = middle.component.occurrences.items
+        self.assertEqual([o.component.name for o in (parent, middle, leaf)],
+                         ['Two blocks', 'Узел_1_2', 'Two blocks (2)'])
+        self.assertEqual([len(o.bRepBodies) for o in (parent, middle, leaf)], [2, 0, 1])
+        self.assertEqual([row[3] for row in middle.transform2.rows], [-0.4, 0.3, -0.6, 1.])
+        self.host.occurrences.addExistingComponent.assert_not_called()
+        self.assertFalse(self.host.saved)
+
+    def test_nested_links_belong_to_local_containers_and_one_saved_parent(self):
+        folder = self.assembly_job(nested_design(), 'f3z')
+        self.host.script(folder).run(None)
+        self.assertIn('still pending', self.host.message)
+        first, second, assembly = self.host.saved
+        self.assertTrue(second.dataFile.name.endswith('_Part_0002_Two blocks (2)'))
+        self.assertEqual(assembly.dataFile.childReferences, [first.dataFile, second.dataFile])
+        parent, = self.host.occurrences.items
+        own, middle = parent.component.occurrences.items
+        leaf, = middle.component.occurrences.items
+        self.assertEqual(parent.component.name, 'Two blocks')
+        self.assertEqual(middle.component.name, 'Узел_1_2')
+        self.assertEqual(own.transform2, Matrix())
+        self.assertIs(own.documentReference.dataFile, first.dataFile)
+        self.assertIs(leaf.documentReference.dataFile, second.dataFile)
+        self.host.exporter.execute.assert_not_called()
+
+    def test_invalid_component_graph_stops_before_prompt_or_import(self):
+        folder = self.job()
+        job = folder / 'job.json'
+        original = json.loads(job.read_text('utf-8'))
+        first, second = original['occurrences']
+        identity = first['pose_mm']
+        script = self.host.script(folder)
+        for invalid in (dict(parent=0), dict(part=-1), dict(part=True), dict(part=2), dict(name='../bad'),
+                        dict(name=second['name']), dict(pose_mm=identity[:-1]), dict(pose_mm=[-1, *identity[1:]]),
+                        dict(pose_mm=[2, *identity[1:]]), dict(pose_mm=[float('nan'), *identity[1:]])):
+            with self.subTest(invalid=invalid):
+                job.write_text(json.dumps(dict(original, occurrences=[dict(first, **invalid), second])),
+                               encoding='utf-8')
+                script.run(None)
+                self.assertIn('Export stopped', self.host.message)
+        self.host.ui.inputBox.assert_not_called()
+        self.host.importer.createSTEPImportOptions.assert_not_called()
+        self.assertFalse(self.host.saved)
+
+    def test_target_import_matrix_and_reuse_failures_do_not_publish(self):
+        folder = self.assembly_job(rotated_copy(), 'f3d')
+        for failure in ('import', 'matrix', 'copy'):
+            with self.subTest(failure=failure):
+                host = FusionHost(self.root)
+                if failure == 'import':
+                    host.importer.importToTarget.side_effect = lambda *args: False
+                elif failure == 'matrix':
+                    host.core.Matrix3D.create.side_effect = lambda: Record(setCell=lambda *args: False)
+                else:
+                    host.occurrences.addExistingComponent.side_effect = lambda *args: None
+                host.script(folder).run(None)
+                self.assertIn('Export stopped', host.message)
+                host.exporter.execute.assert_not_called()
+                self.assertFalse(Path(host.chooser.filename).exists())
+                self.assertFalse(host.saved)
+
+    def test_incorrect_pose_or_reference_is_rejected_before_final_save(self):
+        folder = self.assembly_job(rotated_copy(), 'f3z')
+        for failure in ('placement', 'reference'):
+            host = FusionHost(self.root)
+
+            def insert(*args):
+                occurrence = host.occurrences.insert(*args)
+                if failure == 'placement':
+                    occurrence.transform2 = Matrix()
+                else:
+                    occurrence.documentReference.dataFile = host.saved[1].dataFile
+                return occurrence
+
+            host.occurrences.addByInsert.side_effect = insert
+            host.script(folder).run(None)
+            self.assertIn(failure, host.message)
+            self.assertIn('already saved', host.message)
+            host.saved[-1].save.assert_not_called()
+            host.progress.hide.assert_called_once()
+            host.exporter.execute.assert_not_called()
+
+    def test_displaced_duplicate_during_save_is_detected_with_correct_child_set(self):
+        folder = self.assembly_job(rotated_copy(), 'f3z')
+
+        def process():
+            self.host.process()
+            if self.host.saved and self.host.saved[-1].dataFile.childReferences:
+                self.host.occurrences.items[1].transform2 = Matrix()
+
+        self.host.adsk.doEvents.side_effect = process
+        self.host.script(folder).run(None)
+        self.assertIn('changed a component placement', self.host.message)
+        self.assertNotIn('still pending', self.host.message)
+        self.assertEqual(len(self.host.saved[-1].dataFile.childReferences), 2)
+        self.host.progress.hide.assert_called_once()
+
+    def test_saved_design_cannot_be_used_as_local_assembly_target(self):
+        folder = self.assembly_job(rotated_copy(), 'f3d')
+        document = self.host.document(self.host.root)
+        document.isSaved = True
+        self.host.app.documents.add.side_effect = lambda kind: document
+        self.host.script(folder).run(None)
+        self.assertIn('new active Fusion document', self.host.message)
+        self.host.occurrences.addNewComponent.assert_not_called()
+        self.host.importer.importToTarget.assert_not_called()
+        self.host.exporter.execute.assert_not_called()
+
+    def test_existing_file_created_during_execute_survives(self):
+        folder = self.assembly_job(rotated_copy(), 'f3d')
+        target = Path(self.host.chooser.filename)
+
+        def export(output):
+            target.write_bytes(b'prior')
+            return self.host.export(output)
+
+        self.host.exporter.execute.side_effect = export
+        self.host.script(folder).run(None)
+        self.assertIn('Export stopped', self.host.message)
+        self.assertEqual(target.read_bytes(), b'prior')
+        self.assertFalse(list(self.root.glob('.fluentcad-*')))
 
     def test_f3d_calls_native_export_on_new_design_only(self):
         folder = self.job('f3d')
@@ -210,7 +439,7 @@ class FusionScriptTest(unittest.TestCase):
         for doc in first, second:
             doc.close.assert_called_once_with(False)
         self.assertEqual([call.args for call in self.host.occurrences.addByInsert.call_args_list], [
-            (first.dataFile, 'identity', True), (second.dataFile, 'identity', True)])
+            (first.dataFile, Matrix(), True), (second.dataFile, Matrix(), True)])
         self.assertEqual(parent.dataFile.childReferences, [first.dataFile, second.dataFile])
         parent.close.assert_not_called()
         self.host.progress.hide.assert_called_once()
@@ -223,7 +452,7 @@ class FusionScriptTest(unittest.TestCase):
         self.assertIn(folder.name, self.host.ui.inputBox.call_args.args[0])
         self.assertIn('Архив F3Z ещё не создан', self.host.message)
         child, parent = self.host.saved
-        self.host.occurrences.addByInsert.assert_called_once_with(child.dataFile, 'identity', True)
+        self.host.occurrences.addByInsert.assert_called_once_with(child.dataFile, Matrix(), True)
         self.assertEqual(parent.dataFile.childReferences, [child.dataFile])
         self.host.exporter.execute.assert_not_called()
 

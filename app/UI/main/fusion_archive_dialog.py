@@ -3,7 +3,7 @@
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.panel_inputs import run_viewport_tool, viewport_notice
-from UI.model.fusion_archive import archive_groups, prepare_fusion_archive
+from UI.model.fusion_archive import archive_plan, prepare_fusion_archive
 
 
 def _label(text):
@@ -16,7 +16,7 @@ def _label(text):
 class FusionArchiveDialog(QtWidgets.QDialog):
     operation_panel_preferred_width = 400
 
-    def __init__(self, body_count, part_count, parent=None, *, russian=False):
+    def __init__(self, body_count, part_count, parent=None, *, occurrence_count=None, russian=False):
         super().__init__(parent)
         self.setObjectName('fusionArchiveDialog')
         self.setWindowTitle('Архив Autodesk Fusion' if russian else 'Autodesk Fusion Archive')
@@ -40,12 +40,15 @@ class FusionArchiveDialog(QtWidgets.QDialog):
             if russian else
             'The script prompts for a new local F3D file. No cloud save is required.')
         layout.addWidget(self.single)
+        if occurrence_count is None:
+            occurrence_count = part_count
         self.distributed = _label(
-            f'В облаке Autodesk останутся сборка и детали ({part_count}). Каждый экземпляр компонента '
-            'и каждое свободное тело станут отдельной деталью. Папку подтвердите в Fusion. '
+            f'В облаке Autodesk останутся сборка и детали ({part_count}) с именами компонентов. '
+            f'Внешних вхождений — {occurrence_count}. Связанные копии используют общую деталь. '
+            'Папку подтвердите в Fusion. '
             'Для F3Z завершите экспорт через File → Export в Fusion.' if russian else
-            f'An assembly and {part_count} linked designs will remain in Autodesk cloud storage. '
-            'Each component occurrence and each unowned solid becomes a separate design. '
+            f'An assembly and {part_count} linked designs including component names will remain in Autodesk cloud storage. '
+            f'{occurrence_count} external occurrences. Linked copies share one design. '
             'Confirm the folder in Fusion and finish F3Z with File → Export there.')
         layout.addWidget(self.distributed)
         self.consent = QtWidgets.QCheckBox('Разрешаю загрузку\nв облако Autodesk' if russian else
@@ -135,21 +138,22 @@ def export_fusion_archive(owner):
     if busy():
         return notify('Finish the active operation first.')
     try:
-        groups = archive_groups(part, graph)
+        plan = archive_plan(part, graph)
     except (RuntimeError, ValueError) as error:
         return notify(error)
-    if not groups:
+    if not plan.body_count:
         return notify('Create a solid body first.')
 
     def verify():
         if (owner.action_manager is not manager or manager.current_part is not part or busy()
                 or getattr(manager, 'parametric_graph', None) is not graph
                 or getattr(getattr(owner, 'documents', None), 'current', None) is not document
-                or archive_groups(part, graph) != groups):
+                or archive_plan(part, graph) != plan):
             raise ValueError('Модель изменилась. Откройте диалог архива заново.' if russian else
                              'The model changed. Reopen Autodesk Fusion Archive.')
 
-    dialog = FusionArchiveDialog(sum(map(len, groups)), len(groups), owner.window, russian=russian)
+    dialog = FusionArchiveDialog(plan.body_count, len(plan.parts), owner.window, russian=russian,
+                                 occurrence_count=sum(node.part is not None for node in plan.occurrences))
     try:
         if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
             return False

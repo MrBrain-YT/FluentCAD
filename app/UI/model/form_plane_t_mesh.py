@@ -21,6 +21,8 @@ from UI.model.form_t_topology import extraction_matrix, lift_coefficients, trans
 
 FORM_PLANE_T_MESH='t_spline_mesh'
 FORM_PLANE_T_MESH_ARCHIVE=909
+T_MESH_HOLES = 't_mesh_holes'
+T_MESH_HOLES_ARCHIVE = 915
 _LEGACY_MAX_SEGMENTS=12
 # Keep the eight-span base cage independent of local refinement. At most
 # 35 x 35 derived poles bound the dense coefficient matrix to 12 MiB.
@@ -338,12 +340,15 @@ def edit_t_mesh_segments(args, segments) -> dict:
     """
     from UI.model.form_plane import form_chart
 
-    if (not isinstance(args, dict) or not args.keys() <= _REGULAR_FIELDS | {'global_knots', FORM_PLANE_T_MESH}
+    if (not isinstance(args, dict) or not args.keys() <= _REGULAR_FIELDS | {'global_knots', FORM_PLANE_T_MESH, T_MESH_HOLES}
             or not isinstance(segments, list)):
         raise ValueError(_REJECT)
     before = form_chart(args)
     result = deepcopy(args)
     previous = result.pop(FORM_PLANE_T_MESH, None)
+    holes = result.pop(T_MESH_HOLES, None)
+    if holes and not segments:
+        raise ValueError('Remove the cutouts before removing the last T-mesh line.')
     base = form_chart(result) if previous else before
     if segments:
         parsed = _segments(segments, base.u_knots, base.v_knots, canonical=False)
@@ -351,6 +356,8 @@ def edit_t_mesh_segments(args, segments) -> dict:
         if previous and ordered == previous['segments']:
             return deepcopy(args)
         result[FORM_PLANE_T_MESH] = {'segments': ordered, 'offsets_xyz': []}
+        if holes:
+            result[T_MESH_HOLES] = holes
     elif previous is None:
         raise ValueError(_REJECT)
 

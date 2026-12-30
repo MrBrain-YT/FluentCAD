@@ -1,19 +1,52 @@
 """Real OCCT handoff, Qt scope, and safe publication without Autodesk installed."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 import build123d as cad
 from PySide6 import QtWidgets
 
 from test_component_copy_export import design
 from UI.main.fusion_archive_dialog import FusionArchiveDialog, export_fusion_archive
-from UI.model.fusion_archive import archive_groups, prepare_fusion_archive
+from UI.model.component_graph import prepare_child_component
+from UI.model.component_placement import (
+    PLACEMENT_KIND, RIGID_POSITION_SET_KIND, prepare_placement, prepare_position_set, rigid_arguments,
+)
+from UI.model.component_rigid_motion import RootRigidMotion
+from UI.model.feature_graph import Feature
+from UI.model.fusion_archive import archive_groups, archive_plan, prepare_fusion_archive
 from UI.model.linked_occurrence import prepare_linked_instance
+
+
+def moved(graph, key):
+    source, args = prepare_placement(graph, key, (4., -3., 6.))
+    move = Feature.create('Position', PLACEMENT_KIND, args, source)
+    return graph.inserting(len(graph.features), [move])
+
+
+def rotated_copy():
+    graph, identity, key = design()
+    graph, copy = prepare_linked_instance(moved(graph, key), identity, (8., 30., -2.))
+    graph.edit(copy, parameters={**graph.feature_step(copy).parameters, 'rotation': ['Z', 90.]})
+    return graph
+
+
+def nested_design():
+    graph, identity, key = design()
+    graph, intermediate = prepare_child_component(graph, identity, 'Узел/1:2')
+    child = graph.results[intermediate].occurrence.identity
+    graph, leaf = prepare_child_component(graph, child, 'Two blocks')
+    source = graph.latest_solid_id
+    transfer = Feature.create('Own middle block', 'component_assign', {
+        'destination': leaf, 'body_ids': [graph.body_names[source][1]]}, source)
+    graph = graph.inserting(len(graph.features), [transfer])
+    return moved(graph, key)
 
 
 class FusionArchiveTest(unittest.TestCase):
@@ -66,14 +99,81 @@ class FusionArchiveTest(unittest.TestCase):
         folder = prepare_fusion_archive(graph.latest_solid, self.root, 'f3z', graph=graph, cloud_consent=True)
         solids = graph.latest_solid.solids()
         steps = sorted(folder.glob('*.step'))
-        self.assertEqual(len(steps), 3)
-        for indices, step in zip(groups, steps):
+        self.assertEqual(len(steps), 2)
+        nodes = json.loads((folder / 'job.json').read_text('utf-8'))['occurrences']
+        self.assertEqual([entry['part'] for entry in nodes], [0, 0, 1])
+        self.assertEqual(nodes[1]['pose_mm'][3::4], [0., 40., 0.])
+        for indices, step in zip(groups[:2], steps, strict=True):
             imported = cad.import_step(step).solids()
             self.assertEqual(len(imported), len(indices))
             for body, index in zip(imported, indices):
                 self.assertAlmostEqual((body.center() - solids[index].center()).length, 0)
                 self.assertAlmostEqual(body.volume, solids[index].volume)
         self.assertFalse(list(folder.glob('*.f3*')))
+
+    def test_real_local_step_and_placed_rotated_occurrences_reconstruct_world_solids(self):
+        graph = rotated_copy()
+        part = graph.latest_solid
+        before = [body.center() for body in part.solids()]
+        for kind in ('f3d', 'f3z'):
+            folder = prepare_fusion_archive(part, self.root, kind, graph=graph, cloud_consent=kind == 'f3z')
+            job = json.loads((folder / 'job.json').read_text('utf-8'))
+            self.assertEqual(len(job['parts']), 2)
+            first, copy, free = job['occurrences']
+            self.assertEqual([first['part'], copy['part'], free['part']], [0, 0, 1])
+            self.assertEqual(first['name'], 'Two blocks')
+            self.assertEqual(copy['name'], first['name'])
+            self.assertEqual(first['pose_mm'][3::4], [4., -3., 6.])
+            for value, expected in zip(copy['pose_mm'], (0, -1, 0, 11, 1, 0, 0, 34, 0, 0, 1, 4), strict=True):
+                self.assertAlmostEqual(value, expected)
+            local = cad.import_step(folder / 'part_0001.step').solids()
+            self.assertEqual([round(s.center().X) for s in local], [0, 28])
+            self.assertAlmostEqual(local[0].center().length, 0.)
+            restored = []
+            for node in job['occurrences']:
+                path = folder / f"part_{node['part'] + 1:04d}.step"
+                for body in cad.import_step(path).solids():
+                    point = (*body.center(), 1.)
+                    restored.append(tuple(round(sum(a * b for a, b in zip(node['pose_mm'][i:i + 4], point)), 6)
+                                          for i in (0, 4, 8)))
+            self.assertEqual(sorted(restored), sorted(tuple(c) for c in before))
+        self.assertEqual([body.center() for body in part.solids()], before)
+
+    def test_nested_empty_parent_and_duplicate_labels_preserve_independent_parts(self):
+        graph = nested_design()
+        plan = archive_plan(graph.latest_solid, graph)
+        self.assertEqual([p.indices for p in plan.parts], [(0, 2), (1,)])
+        self.assertEqual([n.name for n in plan.occurrences], ['Two blocks', 'Узел_1_2', 'Two blocks (2)'])
+        self.assertEqual([(n.parent, n.part) for n in plan.occurrences], [(None, 0), (0, None), (1, 1)])
+        # A non-grounded child stays in world space while the parent moves.
+        self.assertEqual([n.pose_mm[3::4] for n in plan.occurrences],
+                         [(4., -3., 6.), (-4., 3., -6.), (0., 0., 0.)])
+
+    def test_inverse_frame_removes_rotation_about_offset_pivot_from_real_step(self):
+        graph, identity, _ = design()
+        plan = prepare_position_set(graph, [identity], allow_single=True)
+        motion = RootRigidMotion(translation=(7., 8., 9.), rotation=(15., -31., 60.), pivot=(3., 5., -4.))
+        turn = Feature.create('Rotate', RIGID_POSITION_SET_KIND, rigid_arguments(plan, [motion]), plan.source)
+        graph = graph.inserting(len(graph.features), [turn])
+        graph, _ = prepare_linked_instance(graph, identity, (0., 40., 0.))
+        folder = prepare_fusion_archive(graph.latest_solid, self.root, 'f3d', graph=graph)
+        nodes = json.loads((folder / 'job.json').read_text('utf-8'))['occurrences']
+        self.assertEqual([node['part'] for node in nodes], [0, 0, 1])
+        for body, x in zip(cad.import_step(folder / 'part_0001.step').solids(), (0., 28.), strict=True):
+            self.assertAlmostEqual((body.center() - cad.Vector(x, 0., 0.)).length, 0.)
+            self.assertAlmostEqual((body.bounding_box().size - cad.Vector(3., 4., 5.)).length, 0., places=5)
+
+    def test_unproven_instance_is_exported_separately_even_for_equal_volumes(self):
+        graph, identity, _ = design()
+        graph, _ = prepare_linked_instance(graph, identity, (0., 40., 0.))
+        bodies = list(graph.latest_solid.solids())
+        bodies[-1] = bodies[-1].moved(cad.Pos(0., 1., 0.))
+        shape = cad.Part(bodies)
+        source = SimpleNamespace(latest_solid=shape, latest_solid_id=graph.latest_solid_id,
+                                 body_names=graph.body_names, features=graph.features, results=graph.results)
+        plan = archive_plan(shape, source)
+        self.assertEqual([n.part for n in plan.occurrences], [0, 1, 2])
+        self.assertEqual(plan.parts[1].indices, (3, 4))
 
     def test_ambiguous_names_do_not_merge_solids(self):
         graph, _, _ = design()
@@ -98,6 +198,43 @@ class FusionArchiveTest(unittest.TestCase):
         with patch('UI.model.fusion_archive.save_step_solids', side_effect=OSError('STEP failed')):
             with self.assertRaisesRegex(OSError, 'STEP failed'):
                 prepare_fusion_archive(self.part, self.root, 'f3z', cloud_consent=True)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_existing_job_folder_is_never_replaced(self):
+        with patch('UI.model.fusion_archive.uuid4', return_value=uuid4()):
+            original = prepare_fusion_archive(self.part, self.root, 'f3d')
+            before = {p.name: p.read_bytes() for p in original.iterdir()}
+            with self.assertRaises(FileExistsError):
+                prepare_fusion_archive(cad.Box(1, 2, 3), self.root, 'f3d')
+        self.assertEqual([original], list(self.root.iterdir()))
+        self.assertEqual(before, {p.name: p.read_bytes() for p in original.iterdir()})
+
+    def test_rename_after_review_cancels_even_with_same_solid_and_grouping(self):
+        graph = rotated_copy()
+        owner = self.owner()
+        owner.action_manager.parametric_graph = graph
+        owner.action_manager.current_part = graph.latest_solid
+
+        def consent(host, dialog):
+            dialog.format.setCurrentIndex(1)
+            self.assertIn('2 linked designs', dialog.distributed.text())
+            self.assertIn('3 external occurrences', dialog.distributed.text())
+            dialog.consent.click()
+            dialog.prepare.click()
+            return dialog.result()
+
+        def rename(*args):
+            key = next(step.id for step in graph.features if step.kind == 'component_create')
+            current = graph.results[key]
+            graph.results[key] = replace(current, definition=replace(current.definition, name='Changed'))
+            return str(self.root)
+
+        with patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
+                patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=consent), \
+                patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', side_effect=rename) as choose:
+            self.assertFalse(export_fusion_archive(owner))
+            choose.assert_called_once()
+            self.assertIn('model changed', notice.call_args.args[2])
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_consent_off_by_default_and_reset_on_switch(self):

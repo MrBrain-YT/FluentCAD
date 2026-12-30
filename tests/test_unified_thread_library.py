@@ -18,8 +18,9 @@ class UnifiedThreadLibraryTest(unittest.TestCase):
     def test_inch_geometry_and_series_are_distinct(self):
         for size in ('#10', '1/4', '3/8'):
             profiles = group_thread_sizes('unified_inch')[size]
-            self.assertEqual(len(profiles), 2)
-            coarse, fine = profiles
+            expected = ['UNC', 'UNF'] if size == '#10' else ['UNC', 'UNF', 'UNEF']
+            self.assertEqual([p.family for p in profiles], expected)
+            coarse, fine = profiles[:2]
             self.assertEqual((coarse.family, fine.family), ('UNC', 'UNF'))
             self.assertEqual(coarse.diameter, fine.diameter)
             self.assertGreater(coarse.pitch, fine.pitch)

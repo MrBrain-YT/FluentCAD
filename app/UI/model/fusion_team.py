@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from hashlib import sha1
 import json
+import re
 from time import monotonic
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
@@ -30,6 +31,7 @@ class Entry:
     id: str
     name: str
     kind: str
+    web: str = ''
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,10 @@ class Project:
     name: str
     root: str
     web: str
+    hub: str = ''
+    scopes: tuple[str, ...] = ()
+    extension: str = ''
+    project_type: str = ''
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,7 @@ class Version:
     number: int
     name: str
     storage: str
+    modified: str = ''
 
 
 def _check(condition):
@@ -57,6 +64,10 @@ def _check(condition):
 def _string(s):
     _check(isinstance(s, str) and s and s.isprintable() and s not in ('.', '..'))
     return s
+
+
+def _label(value):
+    return value if isinstance(value, str) and value.isprintable() and len(value) <= 256 else ''
 
 
 def _key(value):
@@ -84,8 +95,23 @@ def _trusted(url, *, web=False):
     except (ValueError, FusionError):
         return False
     if web:
-        return host.endswith(('.autodesk.com', '.autodesk360.com'))
+        return (host.endswith(('.autodesk.com', '.autodesk360.com'))
+                and re.fullmatch(r'[a-z0-9.-]+(?::443)?', parts.netloc.lower()) is not None
+                and all(part and not part.startswith('-') and not part.endswith('-')
+                        for part in host.split('.'))
+                and '\\' not in url and ' ' not in url)
     return host.endswith('.amazonaws.com') or host == 'developer.api.autodesk.com'
+
+
+def web_view_url(url):
+    """Only APS resource links may be opened by the system browser."""
+    return url if _trusted(url, web=True) else ''
+
+
+def _web_view(resource):
+    links = resource.get('links')
+    link = links.get('webView') if isinstance(links, dict) else None
+    return web_view_url(link.get('href')) if isinstance(link, dict) else ''
 
 
 def _oss(storage):
@@ -194,7 +220,7 @@ class FusionTeam:
                     elif extension != 'items:autodesk.core:File':
                         continue
                 name = attrs.get('displayName') or attrs.get('name')
-                result.append(Entry(_string(row.get('id')), _string(name), kind))
+                result.append(Entry(_string(row.get('id')), _string(name), kind, _web_view(row)))
             more = _object(payload.get('links', {})).get('next')
             if not more:
                 break
@@ -214,9 +240,16 @@ class FusionTeam:
     def project(self, hub, project):
         data = _object(self._api(f'/project/v1/hubs/{_key(hub)}/projects/{_key(project)}').get('data'))
         _check(data.get('id') == project and data.get('type') == 'projects')
-        web = _object(_object(data.get('links', {})).get('webView') or {}).get('href')
-        return Project(project, _string(_object(data.get('attributes')).get('name')),
-                       _ref(data, 'rootFolder', 'folders'), web if _trusted(web, web=True) else '')
+        if 'data' in _object(_object(data.get('relationships')).get('hub', {})):
+            _check(_ref(data, 'hub', 'hubs') == hub)
+        attrs = _object(data.get('attributes'))
+        scopes = attrs.get('scopes', [])
+        _check(isinstance(scopes, list))
+        extension = _object(attrs.get('extension', {}))
+        details = _object(extension.get('data') or {})
+        return Project(project, _string(attrs.get('name')), _ref(data, 'rootFolder', 'folders'),
+                       _web_view(data), hub, tuple(_string(scope) for scope in scopes),
+                       _label(extension.get('type')), _label(details.get('projectType')))
 
     def contents(self, project, folder):
         return self._list(f'{_data(project)}/folders/{_key(folder)}/contents', ('folders', 'items'))
@@ -229,7 +262,7 @@ class FusionTeam:
         _check(type(number) is int and number > 0
                and _object(attrs.get('extension')).get('type') == 'versions:autodesk.core:File')
         return Version(item, _string(data.get('id')), number, _string(attrs.get('name')),
-                       _ref(data, 'storage', 'objects'))
+                       _ref(data, 'storage', 'objects'), _label(attrs.get('lastModifiedTime')))
 
     def download(self, version):
         return self._read_object(version.storage)
@@ -284,13 +317,15 @@ class FusionTeam:
             raise FusionError('Archive download cancelled.')
         return self._read_object(_ref(record, 'storage', 'objects'))
 
-    def _upload(self, project, folder, name, data):
+    def _upload(self, project, folder, name, data, previous):
         body = {'jsonapi': {'version': '1.0'}, 'data': {
             'type': 'objects', 'attributes': {'name': name},
             'relationships': {'target': _resource('folders', folder)}}}
         target = _object(self._api(_data(project) + '/storage', body).get('data'))
         _check(target.get('type') == 'objects')
         storage = _string(target.get('id'))
+        if previous is not None and storage == previous.storage:
+            raise Conflict(_CHANGED)
         path = _oss(storage) + '/signeds3upload'
         ticket = self._api(path + '?parts=1')
         urls = ticket.get('urls')
@@ -298,16 +333,25 @@ class FusionTeam:
         key = _string(ticket.get('uploadKey'))
         self._send('PUT', urls[0], data=data, signed=True)
         completed = self._api(path, {'uploadKey': key})
-        _check(completed.get('objectId') == storage and completed.get('size') == len(data))
+        _check(completed.get('objectId') == storage and type(completed.get('size')) is int
+               and completed['size'] == len(data))
+        if completed.get('sha1'):
+            _check(sha1(data, usedforsecurity=False).hexdigest() == _string(completed['sha1']).lower())
         return storage
 
-    def publish(self, project, folder, name, data, previous=None):
+    def publish(self, project, folder, name, data, previous=None, *, before_commit=None):
         """Create a file or append one version. A write is never silently replayed."""
         _check(_string(name) not in ('.', '..') and not any(c in name for c in '/\\:')
                and isinstance(data, bytes) and 0 < len(data) <= MAX_PROJECT_BYTES)
         if previous is not None and (previous.name != name or self.tip(project, previous.item) != previous):
             raise Conflict(_CHANGED)
-        storage = self._upload(project, folder, name, data)
+        storage = self._upload(project, folder, name, data, previous)
+        if previous is not None and self.tip(project, previous.item) != previous:
+            raise Conflict(_CHANGED)
+        # Uploading an object can take minutes. Recheck the approved local
+        # revision before creating an item/version that references it.
+        if before_commit is not None:
+            before_commit()
         version = {'type': 'versions', 'attributes': {'name': name, 'extension': {
             'type': 'versions:autodesk.core:File', 'version': '1.0'}},
             'relationships': {'storage': _resource('objects', storage)}}
@@ -324,8 +368,6 @@ class FusionTeam:
             expected_id = _ref(created, 'tip', 'versions')
         else:
             item = previous.item
-            if self.tip(project, item) != previous:
-                raise Conflict(_CHANGED)
             version['relationships']['item'] = _resource('items', item)
             body['data'] = version
             created = _object(self._api(_data(project) + '/versions', body).get('data'))

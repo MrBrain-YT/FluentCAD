@@ -218,6 +218,13 @@ def inspect_form_bridge_body(graph, feature_id):
 
 
 def _form_plane_chart_issue(original, candidate, owner):
+    if original.inner_wires():
+        from UI.model.form_t_cutouts import matching_trims
+
+        if (not _copy_matches(original, candidate, trimmed=True)
+                or not matching_trims(original, candidate)):
+            return FormQuiltIssue('plane-trim', 'A Form cutout no longer matches its saved contour.', (owner,)), ()
+        return None, ()
     if not _copy_matches(original,candidate):
         return FormQuiltIssue('plane-chart','The Form Plane result no longer matches its authored native chart.',(owner,)),()
     sides = _face_sides(candidate, owner, code='plane-boundaries')

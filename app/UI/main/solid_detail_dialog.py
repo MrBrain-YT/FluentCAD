@@ -10,7 +10,9 @@ from UI.main.extrude_dialog import ExtrudeDialog
 from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
-from UI.main.unified_hole_class_controls import ThreadProfileSelector, describe_class_profile, refresh_class_field
+from UI.main.unified_hole_class_controls import (
+    UNIFIED_SERIES_LABEL, ThreadProfileSelector, describe_class_profile, refresh_class_field,
+)
 from UI.model.thread_classes import CLASS_PROFILE
 from UI.model.thread_stations import THREAD_STATION_KEYS, resolve_thread_stations
 from UI.model.thread_face_sets import (MAX_THREAD_FACES, THREAD_FACE_SET, common_thread_cylinders,
@@ -141,7 +143,7 @@ class SolidDetailDialog(ExtrudeDialog):
             preset = saved if editing is not None else remembered
             self.thread_type = QtWidgets.QComboBox()
             for label, standard in (('Custom pitch and depth', 'custom'), ('ISO Metric', 'iso_metric'),
-                                    ('Unified Inch (UNC / UNF)', 'unified_inch')):
+                                    (UNIFIED_SERIES_LABEL, 'unified_inch')):
                 self.thread_type.addItem(label, standard)
             self.form.addRow('Thread Type', self.thread_type)
             self.thread_size = QtWidgets.QComboBox()
@@ -297,8 +299,9 @@ class SolidDetailDialog(ExtrudeDialog):
     def refresh_thread_library(self, *, select=None):
         standard = self.thread_type.currentData()
         groups = group_thread_sizes(standard) if standard in THREAD_LIBRARIES else {}
+        default = {'iso_metric': 'M2', 'unified_inch': '#4'}.get(standard)
         requested = next((size for size, entries in groups.items()
-                          if any(preset.designation == select for preset in entries)), None)
+                          if any(preset.designation == select for preset in entries)), default)
         with QtCore.QSignalBlocker(self.thread_size):
             self.thread_size.clear()
             for size in groups:
@@ -458,7 +461,7 @@ class SolidDetailDialog(ExtrudeDialog):
         inch = standard == 'unified_inch'
         self.form.setRowVisible(self.thread_class_profile, standardized)
         recipe = self.thread_class_profile.refresh(standard, self.controls['modeled'].isChecked(),
-                                                   self.selected_thread_class(standard))
+                                                   self.selected_thread_class(standard), designation=designation)
         unified_class = self.refresh_unified_thread_class(designation if inch else None)
         self.update_unified_class_summary(designation, unified_class)
         self.form.setRowVisible(self.unified_external_tolerance, inch)
@@ -498,7 +501,7 @@ class SolidDetailDialog(ExtrudeDialog):
             if designation is not None:
                 preset = thread_definition(standard, designation)
                 if standard == 'unified_inch':
-                    summary += f' · {preset.tpi} TPI'
+                    summary += f' · {preset.tpi:g} TPI'
                 else:
                     summary += f' · Pitch {preset.pitch:g} mm'
                 tolerance = self.selected_thread_class(standard)

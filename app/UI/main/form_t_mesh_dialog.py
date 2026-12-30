@@ -8,6 +8,7 @@ from PySide6 import QtWidgets
 
 from UI.main.form_display_shortcuts import FormDisplayShortcuts
 from UI.main.form_t_mesh_editor import transform_selection
+from UI.main.form_t_mesh_cutouts import cut_selection, edit_contours
 from UI.main.form_t_mesh_editor_input import TMeshInput
 from UI.main.form_t_mesh_editor_lines import edit_segment_table
 from UI.main.form_t_mesh_editor_panel import TMeshPanel
@@ -142,6 +143,8 @@ def open_t_mesh(owner, *, edit_id):
             panel.status.setText(tr('Verified {authored} anchors, {junctions} T-junctions and {native} native derived poles.').format(
                 authored=mesh.authored_count, junctions=len(mesh.junctions),
                 native=len(chart.native_rows) * len(chart.native_rows[0])))
+            if chart.holes:
+                panel.status.setText(panel.status.text() + panel.caption(' Cutouts ', ' Вырезов ') + str(len(chart.holes)))
         else:
             panel.status.setText(tr('Choose a partial knot line to create an original T-mesh.'))
 
@@ -201,6 +204,10 @@ def open_t_mesh(owner, *, edit_id):
                 verify(panel.transform(args), panel.selection)
             elif action == 'batch':
                 edit_segment_table(owner, panel, args, current, verify)
+            elif action == 'contours':
+                edit_contours(owner, panel, args, current, verify)
+            elif action == 'cut':
+                verify(cut_selection(panel, args))
             else:
                 verify(panel.edit_lines(args, action))
         except (ValueError, RuntimeError) as error:
@@ -276,7 +283,7 @@ def open_t_mesh(owner, *, edit_id):
     panel.display.currentIndexChanged.connect(change_display)
     panel.undo.clicked.connect(lambda: history(undo, redo))
     panel.redo.clicked.connect(lambda: history(redo, undo))
-    for action in ('insert', 'update', 'remove', 'split', 'batch', 'move'):
+    for action in ('insert', 'update', 'remove', 'split', 'subdivide', 'batch', 'move', 'cut', 'contours'):
         getattr(panel, action).clicked.connect(lambda _checked=False, action=action: edit(action))
     panel.keep.clicked.connect(keep_verified)
     buttons.accepted.connect(apply)

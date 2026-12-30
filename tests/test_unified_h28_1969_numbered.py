@@ -37,7 +37,8 @@ class NumberedUnifiedReferenceTest(TestCase):
             ('#12-24 UNC', .2150, .2078, .1879, .1845, .181, .171, .1889, .1933, .1922, .1807),
             ('#12-28 UNF', .2150, .2085, .1918, .1886, .186, .177, .1928, .1970, .1959, .1857),
         )
-        self.assertEqual({r[0] for r in rows}, {name for name in UNIFIED_THREADS if name.startswith('#')})
+        self.assertEqual({r[0] for r in rows}, {name for name in UNIFIED_THREADS if name.startswith('#')
+                                              and unified_thread_class_options(name, internal=False)})
         for name, major_hi, major_lo, ep_hi, ep_lo, bore_hi, bore_lo, ip_lo, ip_hi, ip3_hi, bore3_hi in rows:
             with self.subTest(name=name):
                 self.assertEqual(unified_thread_class_options(name, internal=False), ('2A', '3A'))

@@ -114,8 +114,11 @@ def _certify(support):
         raise ValueError(_DOMAIN_ERROR)
     nu, nv = surface.NbUPoles(), surface.NbVPoles()
     pu, pv = surface.UDegree(), surface.VDegree()
+    # A refined Form Plane can have 32 simple intervals and 35 cubic poles.
+    # Retain the original budget for other spline families.
+    limit = 35 if pu == pv == 3 and surface.Bounds() == (0., 1., 0., 1.) else _MAX_POLES
     if not (2 <= pu <= _MAX_DEGREE and 2 <= pv <= _MAX_DEGREE
-            and pu < nu <= _MAX_POLES and pv < nv <= _MAX_POLES):
+            and pu < nu <= limit and pv < nv <= limit):
         raise ValueError(_DOMAIN_ERROR)
     poles = np.asarray([[surface.Pole(u+1, v+1).Coord() for v in range(nv)] for u in range(nu)])
     if not np.isfinite(poles).all() or np.max(np.abs(poles)) > 1.e8:

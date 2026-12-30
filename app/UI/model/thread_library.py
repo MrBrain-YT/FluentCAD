@@ -1,20 +1,22 @@
-"""Small nominal thread libraries with explicit standards and units."""
+"""Nominal thread libraries with explicit standards and units."""
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 
 from UI.model.metric_threads import METRIC_THREADS, matching_thread, metric_thread
+from UI.model.unified_thread_limits import ADDITIONAL_LIMITS
 
 
 @dataclass(frozen=True)
 class UnifiedThread:
     size: str
     major_inch: float
-    tpi: int
+    tpi: int | float
     family: str
 
     @property
     def designation(self):
-        return f'{self.size}-{self.tpi} {self.family}'
+        return f'{self.size}-{self.tpi:g} {self.family}'
 
     @property
     def label(self):
@@ -49,8 +51,7 @@ class UnifiedThread:
         return abs(root_diameter - diameter) / 2
 
 
-# ASME B1.1 basic diameter and threads per inch, selected UNC and UNF
-# general-purpose sizes. No class-specific dimensions are inferred from them.
+# Original UNC and UNF series shared with the historical class tables.
 _UNIFIED_SIZES = (
     ('#4', .112, 40, 48), ('#6', .138, 32, 40), ('#8', .164, 32, 36),
     ('#10', .190, 24, 32), ('#12', .216, 24, 28),
@@ -61,7 +62,22 @@ _UNIFIED_SIZES = (
 _UNIFIED_ENTRIES = [UnifiedThread(size, diameter, pitch, series)
                     for size, diameter, coarse, fine in _UNIFIED_SIZES
                     for pitch, series in ((coarse, 'UNC'), (fine, 'UNF'))]
-UNIFIED_THREADS = {entry.designation: entry for entry in _UNIFIED_ENTRIES}
+
+
+def _additional_thread(name):
+    # Only parse reviewed table keys, never designations supplied by a project.
+    size, spec = name.rsplit('-', 1)
+    tpi, family = spec.split()
+    if size.startswith('#'):
+        diameter = (60 + 13 * int(size[1:])) / 1000
+    else:
+        diameter = float(sum(Fraction(part) for part in size.split()))
+    return UnifiedThread(size, diameter, float(tpi), family)
+
+
+_UNIFIED_ENTRIES.extend(_additional_thread(key) for key in ADDITIONAL_LIMITS)
+UNIFIED_THREADS = {entry.designation: entry for entry in
+                   sorted(_UNIFIED_ENTRIES, key=lambda entry: (entry.major_inch, entry.tpi))}
 
 THREAD_LIBRARIES = {'iso_metric': METRIC_THREADS, 'unified_inch': UNIFIED_THREADS}
 
@@ -83,6 +99,7 @@ def group_thread_sizes(standard):
 
 
 def unified_thread_class_options(designation, *, internal):
+    """Historical options only. Modern profiles use thread_classes.class_options."""
     if internal is None:
         return ()
     if internal:
@@ -106,6 +123,23 @@ def unified_cosmetic_blank_range(designation, internal, tolerance):
     return limits.major_minimum, limits.major_maximum
 
 
+# A cylinder cannot distinguish pitches at the same nominal diameter.
+# Keep the previous choice for equally good matches on existing shafts.
+_PREFERRED_FINE = {
+    8: (1,), 10: (1, 1.25), 12: (1.25, 1.5), 14: (1.5,), 16: (1.5,),
+    18: (1.5, 2), 20: (1.5, 2), 22: (1.5, 2), 24: (2,), 27: (2,),
+    30: (2,), 33: (2,), 36: (3,), 39: (3,),
+}
+
+
+def _match_rank(entry, distance):
+    if isinstance(entry, UnifiedThread):
+        preferred = entry.designation not in ADDITIONAL_LIMITS
+    else:
+        preferred = entry.coarse or entry.pitch in _PREFERRED_FINE.get(entry.diameter, ())
+    return round(abs(distance), 9), not preferred, entry.pitch, entry.designation, entry
+
+
 def match_library_thread(standard, diameter, internal, *, tolerance=None, thread_class_profile=None):
     if thread_class_profile is not None:
         from UI.model.thread_classes import class_profile
@@ -118,7 +152,7 @@ def match_library_thread(standard, diameter, internal, *, tolerance=None, thread
             except ValueError:
                 continue
             ideal = limits.target_crest if internal else entry.diameter
-            candidates.append((round(abs(diameter - ideal), 9), entry.pitch, entry.designation, entry))
+            candidates.append(_match_rank(entry, diameter - ideal))
         return min(candidates)[-1] if candidates else None
     if standard == 'iso_metric' and tolerance is None:
         return matching_thread(diameter, internal)
@@ -130,8 +164,10 @@ def match_library_thread(standard, diameter, internal, *, tolerance=None, thread
                 continue
             low, high = unified_cosmetic_blank_range(entry.designation, internal, tolerance)
         else:
+            if standard == 'iso_metric' and tolerance is not None and tolerance not in entry.legacy_classes(internal):
+                continue
             low, high = entry.blank_range(internal, tolerance)
         if low - 1e-6 <= diameter <= high + 1e-6:
             ideal = low if internal else high
-            candidates.append((round(abs(diameter - ideal), 9), entry.pitch, entry.designation, entry))
+            candidates.append(_match_rank(entry, diameter - ideal))
     return min(candidates)[-1] if candidates else None

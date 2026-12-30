@@ -66,7 +66,7 @@ jobs:
           ctypes.CDLL(str(plugins / 'platforms' / 'libqxcb.so'))
           PY
           status=0
-          for module in test_shortcut_conflicts test_thread_class_dialogs \
+          for module in test_shortcut_conflicts test_thread_class_dialogs test_native_form_t_cutout_dialog \
                         test_native_form_t_mesh_editor test_native_generic_closest_trim_runs_pick \
                         test_native_generic_periodic_closest_pick test_native_exact_revolution_section_review \
                         test_native_redefine_multiple_tracked_trim_groups test_native_recover_live_lost_sketch_support

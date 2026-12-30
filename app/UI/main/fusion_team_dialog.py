@@ -4,8 +4,10 @@ from threading import Event
 
 from PySide6 import QtCore, QtGui, QtWidgets as W
 
+from UI.main.fusion_sync_dialog import ConflictDialog
+from UI.main.fusion_team_strings import translator
 from UI.model import fusion_oauth, fusion_sync
-from UI.model.fusion_team import FusionError, FusionTeam
+from UI.model.fusion_team import FusionError, FusionTeam, web_view_url
 
 
 class _Signals(QtCore.QObject):
@@ -38,7 +40,7 @@ class FusionTeamDialog(W.QDialog):
         super().__init__(panel)
         self.panel = panel
         self.settings = panel.settings
-        self.tr_text = getattr(getattr(panel.owner, 'shell_language', None), 'text', str)
+        self.tr_text = translator(getattr(panel.owner, 'shell_language', None))
         tr = self.tr_text
         self.setWindowTitle('Fusion Team')
         self.setObjectName('fusionTeamDialog')
@@ -82,6 +84,7 @@ class FusionTeamDialog(W.QDialog):
             scope.addWidget(box, 1)
         self.hubs.currentIndexChanged.connect(self.choose_hub)
         self.projects.currentIndexChanged.connect(self.choose_project)
+        self.details = button(scope, 'Project details', self.project_details)
         self.web = button(scope, 'View project on the web', self.open_web)
         nav = W.QHBoxLayout()
         body.addLayout(nav)
@@ -90,6 +93,7 @@ class FusionTeamDialog(W.QDialog):
         self.location.setTextFormat(QtCore.Qt.PlainText)
         self.location.setWordWrap(True)
         nav.addWidget(self.location, 1)
+        self.entry_web = button(nav, 'View selection on the web', self.open_entry_web)
         self.refresh = button(nav, 'Refresh', lambda: self.browse(self.stack))
         self.files = W.QListWidget()
         self.files.setObjectName('fusionTeamFiles')
@@ -133,7 +137,8 @@ class FusionTeamDialog(W.QDialog):
         self.client.setEnabled(enabled and not self.team)
         self.redirect.setVisible(not self.team)
         self.browser.setEnabled(enabled and bool(self.team))
-        self.web.setEnabled(bool(self.project and self.project.web))
+        self.details.setEnabled(bool(self.project))
+        self.web.setEnabled(bool(self.project and web_view_url(self.project.web)))
         self.up.setEnabled(len(self.stack) > 1)
         self.refresh.setEnabled(bool(self.stack))
         self.upload.setEnabled(bool(self.stack))
@@ -154,10 +159,11 @@ class FusionTeamDialog(W.QDialog):
         else:
             super().closeEvent(event)
 
-    def start(self, work, done):
+    def start(self, work, done, *, note=''):
         if self.job or self.panel.project_offline:
             return
-        self.message.setText(self.tr_text('Connecting to Fusion Team…'))
+        self.job_note = note
+        self.message.setText(note or self.tr_text('Connecting to Fusion Team…'))
         self.job = _Job(work)
         self.on_success = done
         self.job.signals.finished.connect(self.completed, QtCore.Qt.QueuedConnection)
@@ -174,7 +180,7 @@ class FusionTeamDialog(W.QDialog):
         if cancelled or self.panel.project_offline:
             self.reject()
         elif error:
-            self.message.setText(self.tr_text(error))
+            self.message.setText('\n'.join(filter(None, (self.job_note, self.tr_text(error)))))
         else:
             self.message.clear()
             done(result)
@@ -243,9 +249,44 @@ class FusionTeamDialog(W.QDialog):
 
         self.start(lambda: self.team.project(hub, project), selected)
 
+    def project_details(self):
+        project = self.project
+        if not project:
+            return
+        tr = self.tr_text
+        rows = (('Team', self.hubs.currentText()), ('Team ID', project.hub or self.hubs.currentData()),
+                ('Project', project.name), ('Project ID', project.id), ('Root folder ID', project.root),
+                ('Project type', project.project_type), ('Extension type', project.extension),
+                ('Project scopes', ', '.join(project.scopes)), ('Project URL', web_view_url(project.web)))
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle(tr('Project details'))
+        dialog.resize(600, 310)
+        layout = W.QVBoxLayout(dialog)
+        info = W.QPlainTextEdit()
+        info.setObjectName('fusionProjectDetails')
+        info.setReadOnly(True)
+        info.setPlainText('\n'.join(f'{tr(label)}    {value}' for label, value in rows if value))
+        layout.addWidget(info)
+        buttons = W.QDialogButtonBox()
+        buttons.addButton(tr('Close'), W.QDialogButtonBox.RejectRole)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _open_resource(self, url):
+        if (self.team and not self.job and not self.panel.project_offline and web_view_url(url)
+                and QtCore.QUrl(url, QtCore.QUrl.StrictMode).isValid()):
+            self.launch_browser(url)
+
     def open_web(self):
-        if self.project and self.project.web:
-            self.launch_browser(self.project.web)
+        if self.project:
+            self._open_resource(self.project.web)
+
+    def open_entry_web(self):
+        item = self.files.currentItem()
+        if self.project and item:
+            self._open_resource(item.data(QtCore.Qt.UserRole).web)
 
     def browse(self, stack, note='', select=None):
         if not stack:
@@ -266,7 +307,7 @@ class FusionTeamDialog(W.QDialog):
             self.message.setText(note or self.tr_text('Double-click a folder to open it.'))
             self.update_controls()
 
-        self.start(lambda: self.team.contents(project, folder), loaded)
+        self.start(lambda: self.team.contents(project, folder), loaded, note=note)
 
     def enter(self, row):
         entry = row.data(QtCore.Qt.UserRole)
@@ -325,6 +366,7 @@ class FusionTeamDialog(W.QDialog):
     def selection_changed(self):
         entry, binding = self.selected()
         item = self.files.currentItem()
+        self.entry_web.setVisible(bool(item and web_view_url(item.data(QtCore.Qt.UserRole).web)))
         design = item is not None and item.data(QtCore.Qt.UserRole).kind == 'designs'
         self.archive.setVisible(design)
         self.sync.setVisible(not design)
@@ -357,11 +399,35 @@ class FusionTeamDialog(W.QDialog):
 
     def prepare(self, path, item=None, *, binding=None, separate=False):
         project, folder = self.project.id, self.stack[-1][0]
-        self.start(lambda: fusion_sync.review(self.team, project, folder, path, item=item, binding=binding),
+        self.start(lambda: fusion_sync.review(self.team, project, folder, path, item=item, binding=binding,
+                                              allow_conflict=True),
                    lambda plan: self.confirm(plan, separate))
+
+    def resolve(self, plan):
+        location = f'{self.hubs.currentText()} / {self.location.text()}'
+        dialog = ConflictDialog(self, plan, location,
+                                document_open=self.panel.owner.documents.document_at_path(plan.path) is not None)
+        try:
+            choice = dialog.resolution() if dialog.exec() == W.QDialog.Accepted else None
+        finally:
+            dialog.deleteLater()
+        if not choice:
+            return
+        target = None
+        if choice == 'copy':
+            target, _ = W.QFileDialog.getSaveFileName(
+                self, self.tr_text('Download a separate copy'),
+                str(plan.path.with_name(f'{plan.path.stem}.cloud-v{plan.version.number}{plan.path.suffix}')),
+                options=W.QFileDialog.DontConfirmOverwrite)
+            if not target:
+                return
+        self.apply(plan, choice == 'copy', resolution=choice, copy_to=target)
 
     def confirm(self, plan, separate):
         tr = self.tr_text
+        if plan.action == 'conflict':
+            self.resolve(plan)
+            return
         if plan.action == 'same':
             self.message.setText(tr('Already synchronized.'))
             return
@@ -384,15 +450,32 @@ class FusionTeamDialog(W.QDialog):
         box.setDefaultButton(W.QMessageBox.Cancel)
         if box.exec() != W.QMessageBox.Yes:
             return
-        self.start(lambda: fusion_sync.apply_review(self.team, plan),
-                   lambda result: self.saved(result, separate))
+        self.apply(plan, separate)
 
-    def saved(self, result, separate):
+    def apply(self, plan, separate, *, resolution=None, copy_to=None):
+        if plan.binding and self.selected()[1] != plan.binding:
+            self.message.setText(self.tr_text('The synchronization record changed. Review the file again.'))
+            return
+        if (resolution or plan.action) == 'pull' and self.panel.owner.documents.document_at_path(plan.path) is not None:
+            self.message.setText(self.tr_text('Close the open document before downloading a new version.'))
+            return
+        self.start(lambda: fusion_sync.apply_review(self.team, plan, resolution=resolution, copy_to=copy_to),
+                   lambda result: self.saved(result, separate, plan.binding))
+
+    def saved(self, result, separate, previous=None):
         binding, backup = result
-        if not separate and Path(binding.path).suffix.lower() in fusion_sync.DOWNLOAD_TYPES:
-            self.settings.setValue(fusion_sync.binding_key(binding.project, binding.item), binding.encode())
         note = self.tr_text('Verified file transfer.') + ' ' + binding.path
         if backup:
             note += '\n' + self.tr_text('Backup') + '  ' + str(backup)
+        if not separate and Path(binding.path).suffix.lower() in fusion_sync.DOWNLOAD_TYPES:
+            key = fusion_sync.binding_key(binding.project, binding.item)
+            raw = self.settings.value(key, '', type=str)
+            if fusion_sync.Binding.load(raw, binding.project, binding.item) != previous:
+                note += '\n' + self.tr_text('The synchronization record changed. Review the file again.')
+            else:
+                self.settings.setValue(key, binding.encode())
+                self.settings.sync()
+                if self.settings.status() != QtCore.QSettings.NoError:
+                    note += '\n' + self.tr_text('Could not save the synchronization record.')
         self.panel.refresh()
         self.browse(self.stack, note, binding.item)

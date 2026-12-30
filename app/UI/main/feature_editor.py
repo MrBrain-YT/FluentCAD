@@ -73,16 +73,17 @@ class FeatureEditor(QtWidgets.QDialog):
             # Keep the existing public Timeline field key for the style.
             self.fields[('corner_type',)] = self.corner_transition.mode, feature.parameters.get('corner_type', 'default')
         if feature.kind == 'hole' and feature.parameters.get('designation'):
+            from UI.main.unified_hole_class_controls import (
+                UNIFIED_SERIES_LABEL, ThreadProfileSelector, refresh_hole_class,
+            )
             from UI.model.thread_library import THREAD_LIBRARIES
 
             saved = feature.parameters
             standard = saved.get('tap_standard', 'iso_metric')
             form.addRow('Thread Standard', QtWidgets.QLabel(
-                'Unified Inch (UNC / UNF)' if standard == 'unified_inch' else 'ISO Metric'))
+                UNIFIED_SERIES_LABEL if standard == 'unified_inch' else 'ISO Metric'))
             self.add_field(form, ('designation',), 'Thread', saved['designation'],
                            choices=tuple(THREAD_LIBRARIES[standard]), literal=True)
-            from UI.main.unified_hole_class_controls import ThreadProfileSelector, refresh_hole_class
-
             self.thread_class_profile = ThreadProfileSelector(form, self.schedule, saved)
             field = QtWidgets.QComboBox()
             field.setObjectName('timelineHoleUnifiedClass' if standard == 'unified_inch' else 'timelineHoleMetricClass')
@@ -319,7 +320,7 @@ class FeatureEditor(QtWidgets.QDialog):
             modeled = self.fields.get(('modeled',))
             field = self.fields[('tolerance',)][0]
             recipe = self.thread_class_profile.refresh(standard, modeled is None or modeled[0].isChecked(),
-                                                       field.currentData())
+                                                       field.currentData(), designation=designation)
             refresh_hole_class(field, standard, designation, recipe, self.unified_class_reference, translate)
             self.form.setRowVisible(self.unified_class_reference, bool(self.unified_class_reference.text()))
         if self.custom_tap_span is not None:

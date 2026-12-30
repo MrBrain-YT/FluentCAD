@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.form_t_mesh_editor import selected_anchors, split_face
+from UI.main.form_t_mesh_editor import selected_anchors, split_face, subdivision_lines
 from UI.main.form_t_mesh_editor_input import TMeshInput
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH as MESH
@@ -39,6 +39,11 @@ def _pending_edit(panel, args, action, scale, drag_delta=None):
             return move_draft(args, keys, drag_delta)
         return move_draft(args, keys, [spin.value() * scale for spin in panel.vectors],
                           axis=panel.rotation.currentData(), degrees=panel.angle.value(), factor=panel.factor.value())
+    if action == 'subdivide':
+        draft = deepcopy(args)
+        spec = draft.setdefault(MESH, {'offsets_xyz': []})
+        spec['segments'] = subdivision_lines(args, panel.preview.chart, panel.selection)
+        return draft
     if action == 'split':
         line = split_face(panel.preview.chart, panel.selection[0], panel.axis.currentData())
     else:
@@ -143,10 +148,16 @@ def attach_t_mesh_tools(*, layout, dialog, tr, get_state, verify, approve, curre
         graph, identity, draft = state()
         result = diagnose_t_mesh(graph, identity, draft, **options())
         lines = []
-        if result.message:
+        if result.endpoint_corrections and russian:
+            for item in result.endpoint_corrections:
+                lines.append(f'{item.axis.upper()} @ {item.station:.10g} · '
+                             f'округлённый конец {item.requested:.16g} → узел {item.knot:.16g}')
+        elif result.message:
             lines.append(translate(result.message))
         if result.chart is not None:
             mesh = result.chart.t_mesh
+            if result.chart.holes:
+                lines.append(translate('Cutouts ', 'Вырезов ') + str(len(result.chart.holes)))
             lines.append(translate(
                 '{n} anchors · {t} T-junctions · {c} cells',
                 'Узлов {n} · Т-соединений {t} · ячеек {c}').format(
@@ -174,6 +185,16 @@ def attach_t_mesh_tools(*, layout, dialog, tr, get_state, verify, approve, curre
 
     def preview():
         graph, identity, draft = state()
+        if draft is not None and pending[2] == 'subdivide':
+            from UI.model.form_t_subdivide import repair_subdivision
+            proposal, extended = repair_subdivision(graph, identity, draft[MESH]['segments'])
+            require_current()
+            verify(proposal)
+            reset()
+            detail.setText(translate('Extended knot line ', 'Продлена узловая линия ') +
+                           f"{extended['axis'].upper()} @ {extended['at'] * 100:.6g}% · "
+                           f"{extended['from'] * 100:.6g}–{extended['to'] * 100:.6g}%")
+            return
         # A failed edit takes precedence over optional settings for a future wall.
         fixed = repair_t_mesh(graph, identity, draft, **(options() if draft is None else {}))
         require_current()
@@ -215,7 +236,7 @@ def attach_t_mesh_tools(*, layout, dialog, tr, get_state, verify, approve, curre
         # The host leaves the checked recipe intact on failure. Preserve
         # that baseline and the failed target until Keep / Undo / Repair.
         draft = _pending_edit(panel, args, action, scale, delta)
-        pending = args, draft
+        pending = args, draft, action
         report()
 
     width.valueChanged.connect(clear_report)
@@ -224,9 +245,10 @@ def attach_t_mesh_tools(*, layout, dialog, tr, get_state, verify, approve, curre
     repair.clicked.connect(lambda: run(preview))
     body.clicked.connect(lambda: run(finish))
     if panel is not None:
-        for action in ('move', 'insert', 'split', 'update'):
+        for action in ('move', 'insert', 'split', 'update', 'subdivide'):
             getattr(panel, action).clicked.connect(lambda _=False, action=action: run(lambda: capture(action)))
-        for item in (panel.keep, panel.undo, panel.redo, panel.remove, panel.batch):
+        for item in (panel.keep, panel.undo, panel.redo, panel.remove, panel.batch,
+                     panel.cut, panel.contours):
             item.clicked.connect(reset)
         # A released drag has no spin-box value. Retain its exact local XYZ
         # vector only if the existing drag handler rejects the release.

@@ -36,6 +36,8 @@ COARSE = ('1/4-20', '5/16-18', '3/8-16', '7/16-14', '9/16-12', '5/8-11', '3/4-10
 FINE = ('1/4-28', '5/16-24', '3/8-24', '7/16-20', '1/2-20', '9/16-18', '5/8-18', '3/4-16', '7/8-14')
 DISPLAYS = ('1A', '2A', '3A'), ('1B', '2B', '3B')
 COVERED = frozenset([*(key+' UNC' for key in COARSE), *(key+' UNF' for key in FINE)])
+NUMBERED = {'#4-40 UNC', '#4-48 UNF', '#6-32 UNC', '#6-40 UNF', '#8-32 UNC',
+            '#8-36 UNF', '#10-24 UNC', '#10-32 UNF', '#12-24 UNC', '#12-28 UNF'}
 
 
 class HistoricalUnifiedCatalogTest(TestCase):
@@ -43,8 +45,10 @@ class HistoricalUnifiedCatalogTest(TestCase):
         for internal, allowed in ((False, DISPLAYS[0]), (True, DISPLAYS[1])):
             for designation in UNIFIED_THREADS:
                 with self.subTest(designation=designation, internal=internal):
-                    self.assertEqual(unified_thread_class_options(designation, internal=internal),
-                                     allowed if designation in COVERED or designation == '1/2-13 UNC' else allowed[1:])
+                    expected = allowed[1:] if designation in NUMBERED else ()
+                    if designation in COVERED or designation == '1/2-13 UNC':
+                        expected = allowed
+                    self.assertEqual(unified_thread_class_options(designation, internal=internal), expected)
             for wrong_pitch in ('1/2-12 UNC', '#10-28 UNC', '1/2-20 UNC', '3/8-16 UNF', '3/8-24 UNC'):
                 self.assertEqual(unified_thread_class_options(wrong_pitch, internal=internal), ())
         self.assertEqual(len(COVERED), 17)

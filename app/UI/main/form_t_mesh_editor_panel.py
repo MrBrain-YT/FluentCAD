@@ -3,7 +3,7 @@
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.form_t_mesh_editor import (
-    knot_at_percent, segment_for_edge, selected_anchors, split_face, transform_selection,
+    knot_at_percent, segment_for_edge, selected_anchors, split_face, subdivision_lines, transform_selection,
 )
 from UI.model.form_plane_t_mesh import FORM_PLANE_T_MESH
 
@@ -149,12 +149,20 @@ class TMeshPanel:
         self.insert = _button('insertTMeshLine', self.tr('Insert partial T-mesh line'))
         self.update = _button('replaceTMeshLine', text('Replace', 'Заменить'))
         self.remove = _button('removeTMeshLine', text('Remove', 'Удалить'))
-        self.split = _button('splitTMeshFace', text('Bisect selected face', 'Разделить выбранную грань'))
+        self.split = _button('splitTMeshFace', text('Bisect face', 'Разделить пополам'))
+        self.subdivide = _button('subdivideTMeshFaces', text('Subdivide in U and V', 'Разделить по U и V'))
+        self.subdivide.setToolTip(text('Split each selected face into four cells in one edit.',
+                                       'Разделить каждую выбранную грань на четыре ячейки за одну правку.'))
         self.batch = _button('editTMeshLines', text('Edit all lines…', 'Изменить все линии…'))
+        self.cut = _button('cutTMeshFaces', text('Cut selected faces', 'Вырезать грани'))
+        self.contours = _button('editTMeshContours', text('Cutouts…', 'Вырезы…'))
+        self.cut.setToolTip(text('Select internal faces, then cut along their knot lines.',
+                                 'Выделите внутренние грани для выреза по узловым линиям.'))
         layout.addRow(self.insert)
         layout.addRow(_row(self.update, self.remove))
-        layout.addRow(self.split)
+        layout.addRow(_row(self.split, self.subdivide))
         layout.addRow(self.batch)
+        layout.addRow(_row(self.cut, self.contours))
         self.segment.currentIndexChanged.connect(self.load_segment)
         self.axis.currentIndexChanged.connect(self.refresh_knots)
         self.station.valueChanged.connect(self.sync)
@@ -204,7 +212,9 @@ class TMeshPanel:
 
         segments = list(self.segments)
         index = self.segment.currentData()
-        if action == 'split':
+        if action == 'subdivide':
+            segments = subdivision_lines(args, self.preview.chart, self.selection)
+        elif action == 'split':
             segments.append(split_face(self.preview.chart, self.selection[0], self.axis.currentData()))
         elif action == 'remove':
             segments.pop(index)
@@ -335,6 +345,10 @@ class TMeshPanel:
         self.update.setEnabled(valid and index is not None)
         self.remove.setEnabled(verified and index is not None)
         self.batch.setEnabled(verified)
+        self.contours.setEnabled(editable)
+        faces = bool(self.selection) and all(len(item) >= 4 for item in self.selection)
+        self.cut.setEnabled(editable and faces)
+        self.subdivide.setEnabled(verified and faces)
         can_split = verified and len(self.selection) == 1 and len(self.selection[0]) > 2
         tip = self.caption('Choose a face inside the knot domain.', 'Выберите грань внутри узловой области.')
         if can_split:

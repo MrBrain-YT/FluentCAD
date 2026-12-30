@@ -14,9 +14,10 @@ FORM_PLANE_OUTPUT_KIND = 'form_plane_surface_result'
 FORM_PLANE_OUTPUT_ARCHIVE = 766
 
 
-def _exact_spline(face):
-    if (not face.is_valid or face.geom_type != cad.GeomType.BSPLINE or len(face.edges()) != 4
-            or face.inner_wires() or not math.isfinite(face.area) or face.area <= 0.):
+def _exact_spline(face, *, trimmed=False):
+    if (not face.is_valid or face.geom_type != cad.GeomType.BSPLINE
+            or len(face.outer_wire().edges()) != 4 or (not trimmed and face.inner_wires())
+            or not math.isfinite(face.area) or face.area <= 0.):
         raise ValueError('The Form Plane must produce one valid, four-sided native spline face.')
     adaptor = BRepAdaptor_Surface(face.wrapped, True)
     spline = adaptor.BSpline()
@@ -27,9 +28,9 @@ def _exact_spline(face):
     return spline, limits
 
 
-def _copy_matches(original, result):
-    first, domain = _exact_spline(original)
-    second, copied_domain = _exact_spline(result)
+def _copy_matches(original, result, *, trimmed=False):
+    first, domain = _exact_spline(original, trimmed=trimmed)
+    second, copied_domain = _exact_spline(result, trimmed=trimmed)
     if domain != copied_domain or original.wrapped.Orientation() != result.wrapped.Orientation():
         return False
 
@@ -112,6 +113,9 @@ def build_form_plane_output(source, args):
         raise ValueError('The Form Plane surface result does not take extra settings.')
     if type(source) is not SurfaceBody or source.operation != FORM_PLANE_KIND:
         raise ValueError('Choose an earlier editable Form Plane for the surface result.')
+    if source.face.inner_wires():
+        from UI.model.form_t_trim import copy_trimmed_face
+        return SurfaceBody(copy_trimmed_face(source.face), FORM_PLANE_OUTPUT_KIND)
     face = copy_exact_form_face(source.face,copy_error='Could not copy the exact Form Plane face.',
                                 match_error='Could not certify that the finished surface matches the Form Plane.')
     return SurfaceBody(face, FORM_PLANE_OUTPUT_KIND)
