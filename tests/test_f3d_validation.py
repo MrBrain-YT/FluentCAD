@@ -1,10 +1,13 @@
 """Synthetic structural fixtures. No Fusion installation or model files required."""
 
 from pathlib import Path
+from struct import pack
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
+from UI.model.f3d_asm import desktop_solid
+from UI.model.f3d_container import _desktop_parameters
 from UI.model.f3d_validation import validate_f3d
 
 
@@ -32,6 +35,14 @@ def model(version='1-0'):
         BULK: counted('1') + counted('AssetSettings') + counted('ComponentsRoot') + counted(SOLID, 'utf-16le'),
         BREPS + SOLID: b'ASM BinaryFile4\0\r\x04body\0\x11\x0e\x03End\x0e\x02of\x0e\x03ASM\r\x04data',
     }
+
+
+def with_desktop_resources(entries):
+    history = SOLID + 'h'
+    entries[BULK] += counted(history, 'utf-16le')
+    for name, flags in ((SOLID, 2), (history, 3)):
+        entries[BREPS + name] = (b'ASM BinaryFile4' + pack('<4I', 23100, 0, 2, flags)
+                                 + b'\r\x04body\x11\r\x04lump\x11\x0e\x03End\x0e\x02of\x0e\x03ASM\r\x04data')
 
 
 class F3DValidationTests(unittest.TestCase):
@@ -71,6 +82,85 @@ class F3DValidationTests(unittest.TestCase):
         entries[ASSET + long_name + '1/MetaStream.dat'] = counted(long_name) + counted('Geometry')
         self.write(entries)
         validate_f3d(self.path)
+
+    def test_strict_export_checks_explicit_directories_and_attached_materials(self):
+        material = 'ProteinAsset.12345678-0000-4000-8000-0123456789ab.protein'
+        folder = ASSET + 'ProteinAssets.BlobParts/'
+        entries = {name: b'' for name in (ASSET, DESIGN, BREPS, folder)}
+        entries.update(model())
+        entries[BULK] += counted(material, 'utf-16le')
+        entries[folder + material] = (Path(__file__).resolve().parents[1]
+                                      / 'integrations/fusion_archive/base.protein').read_bytes()
+        with_desktop_resources(entries)
+        self.write(entries)
+        validate_f3d(self.path, exported=True)
+        for missing in (ASSET, DESIGN, BREPS, folder, folder + material):
+            with self.subTest(missing=missing):
+                self.write({name: data for name, data in entries.items() if name != missing})
+                with self.assertRaises(ValueError):
+                    validate_f3d(self.path, exported=True)
+        for broken in (b'', b'PK\x03\x04', b'not a library'):
+            self.write({**entries, folder + material: broken})
+            with self.assertRaises(ValueError):
+                validate_f3d(self.path, exported=True)
+
+    def test_strict_check_resolves_referenced_history_and_configuration_blobs(self):
+        folder = ASSET + 'ProteinAssets.BlobParts/'
+        material = 'ProteinAsset.12345678-0000-4000-8000-0123456789ab.protein'
+        data = (Path(__file__).resolve().parents[1] / 'integrations/fusion_archive/base.protein').read_bytes()
+        entries = {name: b'' for name in (ASSET, DESIGN, BREPS, folder)}
+        entries.update(model())
+        entries[BULK] += counted(material, 'utf-16le')
+        entries[folder + material] = data
+        with_desktop_resources(entries)
+        for stem, extension in [('BREP', 'smbh'), ('DesignConfigurationTable', 'dsgcfg'),
+                                ('DesignConfigurationRule', 'dsgcfgrule')]:
+            link = f'{stem}.87654321-0000-4000-8000-0123456789ab.{extension}'
+            self.write({**entries, BULK: entries[BULK] + counted(link, 'utf-16le')})
+            with self.assertRaises(ValueError):
+                validate_f3d(self.path, exported=True)
+
+    def test_strict_check_rejects_raw_asm_or_missing_history(self):
+        material = 'ProteinAsset.12345678-0000-4000-8000-0123456789ab.protein'
+        folder = ASSET + 'ProteinAssets.BlobParts/'
+        entries = {name: b'' for name in (ASSET, DESIGN, BREPS, folder)}
+        entries.update(model())
+        entries[BULK] += counted(material, 'utf-16le')
+        entries[folder + material] = (Path(__file__).resolve().parents[1]
+                                      / 'integrations/fusion_archive/base.protein').read_bytes()
+        self.write(entries)
+        with self.assertRaisesRegex(ValueError, 'history'):
+            validate_f3d(self.path, exported=True)
+        with_desktop_resources(entries)
+        for key in (BREPS + SOLID, BREPS + SOLID + 'h'):
+            for old, new in ((b'BinaryFile4', b'BinaryFile8'), (b'lump', b'region')):
+                with self.subTest(key=key, old=old):
+                    self.write({**entries, key: entries[key].replace(old, new)})
+                    with self.assertRaises(ValueError):
+                        validate_f3d(self.path, exported=True)
+
+    def test_parameter_collection_conversion_updates_both_indices(self):
+        header = (pack('<4I', 1234, 8, 20, 0) + counted('FusionDesignSegmentType') + counted('Fusion')
+                  + pack('<3I', 1, 0, 1) + counted('B0556F58-EE09-46A7-B18F-E296F48E5B13') + counted('parent'))
+        parameters = counted('256') + pack('<Q', 17) + bytes(19) + b'\x01' + bytes(15) + b'\x01' + bytes(10)
+        other = counted('257') + pack('<Q', 18)
+        bulk = parameters + other
+        tables = (pack('<I', 4) + counted('CommonData') + pack('<IQI', 1, 17, 0)
+                  + pack('<IQQQQ', 2, 17, 0, 18, len(parameters)) + pack('<IQQ', 1, 18, len(parameters)))
+        meta, updated = _desktop_parameters(header + tables, bulk)
+        self.assertEqual(updated, parameters[:26] + parameters[30:] + other)
+        self.assertEqual(meta, header + pack('<I', 3) + tables[4:].replace(pack('<Q', 61), pack('<Q', 57)))
+        for broken in (bulk[:42], bulk[:26] + b'X' + bulk[27:], bulk[:-1]):
+            with self.assertRaises(ValueError):
+                _desktop_parameters(header + tables, broken)
+
+    def test_desktop_asm_rejects_incomplete_or_unknown_streams(self):
+        raw = (b'ASM BinaryFile8' + pack('<4Q', 23100, 0, 7, 2) + b'\x15ASM 231.6.3.65535 OSX'
+               + b'\r\x09asmheader\x07\x013\x11')
+        for data in (raw, raw + b'\r\x04bo', raw + b'\r\x04body\xff', raw + b'\r\x04body\x11',
+                     raw.replace(b'File8', b'File4')):
+            with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                desktop_solid(data, history=False)
 
     def test_missing_empty_step_or_truncated_archive(self):
         with self.assertRaises(ValueError):

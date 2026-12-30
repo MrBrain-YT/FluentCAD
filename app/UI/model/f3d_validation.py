@@ -1,6 +1,7 @@
 """Read-only structural checks for local Fusion solid design exports."""
 
 from contextlib import contextmanager
+from io import BytesIO
 from lzma import LZMAError
 from pathlib import Path
 import re
@@ -25,12 +26,26 @@ _ASM_HEADER = b'ASM BinaryFile'
 _ASM_END = b'\x0e\x03End\x0e\x02of\x0e\x03ASM\r\x04data'
 
 
+def _reference(stem, extension):
+    def literal(text):
+        return re.escape(text.encode('utf-16le'))
+    return re.compile(literal(stem + '.') + _GUID + literal('.' + extension))
+
+
+_RESOURCES = (
+    ('Breps.BlobParts', _reference('BREP', 'smbh')),
+    ('ProteinAssets.BlobParts', _reference('ProteinAsset', 'protein')),
+    ('DesignConfigurationTable.BlobParts', _reference('DesignConfigurationTable', 'dsgcfg')),
+    ('DesignConfigurationTable.BlobParts', _reference('DesignConfigurationRule', 'dsgcfgrule')),
+)
+
+
 def _blocks(stream):
     """Keep enough overlap for a split BREP reference."""
     tail = b''
     while block := stream.read(1024 * 1024):
         yield tail + block
-        tail = block[-128:]
+        tail = block[-160:]
 
 
 def _manifest(member, name):
@@ -52,12 +67,13 @@ def _check_asset(document, manifest, asset, kinds):
         raise ValueError('Missing or unrelated F3D design asset.')
 
 
-def _check_design(member, design, kind):
+def _check_design(member, design, kind, *, exported):
     header = _field(kind)
     with member(design + '/MetaStream.dat') as stream:
         if stream.read(len(header)) != header or not any(_GEOMETRY in block for block in _blocks(stream)):
             raise ValueError('Invalid F3D design metadata.')
     names = set()
+    resources = set()
     components = False
     with member(design + '/BulkStream.dat') as stream:
         # The first record starts with a counted decimal string.
@@ -67,24 +83,52 @@ def _check_design(member, design, kind):
         for block in _blocks(stream):
             components |= _COMPONENTS in block
             names.update(match.decode('utf-16le') for match in _BREP.findall(block))
+            if exported:
+                for directory, pattern in _RESOURCES:
+                    resources.update(directory + '/' + match.decode('utf-16le') for match in pattern.findall(block))
     if not components or not names:
         raise ValueError('Missing F3D solid model data.')
+    if exported:
+        asset = design.partition('/')[0]
+        if not any(path.endswith('.protein') for path in resources):
+            raise ValueError('Missing F3D appearance reference.')
+        if not any(path.endswith('.smbh') for path in resources):
+            raise ValueError('Missing F3D design history.')
+        for path in resources:
+            if path.endswith('.smbh'):
+                _check_solid(member, asset + '/' + path, exported=True, history=True)
+                continue
+            with member(asset + '/' + path) as stream:
+                if path.endswith('.protein'):
+                    data = stream.read(8 * 1024 * 1024)
+                    with ZipFile(BytesIO(data)) as package:
+                        if package.testzip() or not any(n.endswith('/AssetData/AssetTableOfContents.bin')
+                                                       for n in package.namelist()):
+                            raise ValueError('Invalid F3D material library.')
+                elif not stream.read(1):
+                    raise ValueError('Missing F3D resource data.')
     return names
 
 
-def _check_solid(member, name):
+def _check_solid(member, name, *, exported, history=False):
     with member(name) as stream:
         if stream.read(len(_ASM_HEADER)) != _ASM_HEADER:
             raise ValueError('Invalid F3D solid header.')
-        body = False
+        if exported:
+            header = stream.read(17)
+            if (len(header) != 17 or header[:1] != b'4'
+                    or struct.unpack_from('<I', header, 13)[0] != (3 if history else 2)):
+                raise ValueError('Unexpected desktop ASM layout.')
+        body = lump = False
         last = b''
         for last in _blocks(stream):
             body |= b'\r\x04body' in last
-        if not body or not last.endswith(_ASM_END):
+            lump |= b'\r\x04lump' in last
+        if not body or (exported and not lump) or not last.endswith(_ASM_END):
             raise ValueError('Missing or incomplete F3D solid.')
 
 
-def _validate(archive):
+def _validate(archive, *, exported):
     remaining = set()
     designs = {}
     for info in archive.infolist():
@@ -93,6 +137,12 @@ def _validate(archive):
                 or any(part in ('', '.', '..') for part in name.removesuffix('/').split('/'))):
             raise ValueError('Ambiguous F3D archive entry.')
         remaining.add(name)
+        if exported:
+            parent = name.rstrip('/').rpartition('/')[0]
+            if parent and (parent + '/' not in remaining or not archive.getinfo(parent + '/').is_dir()):
+                raise ValueError('Missing explicit F3D parent directory.')
+            if info.is_dir() and not info.external_attr & 0x10:
+                raise ValueError('Missing F3D directory attribute.')
         match = _STREAM.fullmatch(name)
         if match:
             designs.setdefault(match[1], {})[match[2]] = match[3]
@@ -120,15 +170,15 @@ def _validate(archive):
         _check_asset(document, _manifest(member, asset + '/Manifest.dat'), asset, directories.values())
         solids = set()
         for directory, kind in directories.items():
-            solids.update(_check_design(member, asset + '/' + directory, kind))
+            solids.update(_check_design(member, asset + '/' + directory, kind, exported=exported))
         for name in solids:
-            _check_solid(member, asset + '/Breps.BlobParts/' + name)
+            _check_solid(member, asset + '/Breps.BlobParts/' + name, exported=exported)
     for name in tuple(remaining):
         with member(name):
             pass
 
 
-def validate_f3d(path: str | Path) -> None:
+def validate_f3d(path: str | Path, *, exported=False) -> None:
     """Raise ValueError for unreadable or inconsistent F3D solid archives.
 
     These checks do not establish geometry validity or compatibility with Fusion.
@@ -139,6 +189,6 @@ def validate_f3d(path: str | Path) -> None:
             if source.read(4) != b'PK\x03\x04':
                 raise ValueError('Expected an F3D ZIP archive.')
             with ZipFile(source) as archive:
-                _validate(archive)
+                _validate(archive, exported=exported)
     except (OSError, EOFError, BadZipFile, RuntimeError, KeyError, struct.error, zlib.error, LZMAError) as exc:
         raise ValueError('Cannot read the F3D archive or its model data.') from exc

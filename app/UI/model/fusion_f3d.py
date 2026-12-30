@@ -4,13 +4,16 @@ import json
 from math import isclose, isfinite
 import os
 from pathlib import Path
+from struct import error as StructError
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
 import build123d as cad
-from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 
+from UI.model.f3d_asm import UnsupportedGeometry
+from UI.model.f3d_container import package_design
 from UI.model.f3d_validation import validate_f3d
 
 
@@ -121,16 +124,20 @@ def _check_bodies(original, restored, russian):
             raise ValueError(message)
 
 
+_SURFACES = {cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.SPHERE, cad.GeomType.TORUS}
+_CURVES = {cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE}
+
+
 def _write_design(folder, solids, russian):
-    # A thickened Form can carry a procedural offset unsupported by the
-    # Fusion writer. Convert those solids on copies and verify against originals.
-    bodies = []
+    unsupported = ('Эта геометрия пока не поддерживается в F3D. Экспортируйте модель в STEP.' if russian else
+                   'This geometry is not supported in F3D yet. Export the model as STEP.')
     for solid in solids:
-        if any(face.geom_type == cad.GeomType.OFFSET for face in solid.faces()):
-            copy = BRepBuilderAPI_NurbsConvert(solid.wrapped, True).Shape()
-            bodies.append(cad.Solid.cast(copy))
-        else:
-            bodies.append(solid)
+        if (any(face.geom_type not in _SURFACES for face in solid.faces())
+                or any(edge.geom_type not in _CURVES for edge in solid.edges())):
+            raise ValueError(unsupported)
+    # A compound may contain touching parts that share a topological edge.
+    # Give each body its own edges and vertices before assigning ASM owners.
+    bodies = [cad.Solid.cast(BRepBuilderAPI_Copy(solid.wrapped, True, False).Shape()) for solid in solids]
     shape = cad.Compound(bodies)
     if not cad.export_brep(shape, folder / 'model.brep'):
         raise RuntimeError('Failed to write the F3D solid geometry.')
@@ -144,9 +151,17 @@ def _write_design(folder, solids, russian):
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError('Invalid F3D conversion data.') from exc
     del document
-    _convert(folder, 'design.cadir', 'design.f3d', russian)
+    _convert(folder, 'design.cadir', 'raw.f3d', russian)
+    validate_f3d(folder / 'raw.f3d')
     staged = folder / 'design.f3d'
-    validate_f3d(staged)
+    try:
+        package_design(folder / 'raw.f3d', staged)
+    except UnsupportedGeometry as exc:
+        raise ValueError(unsupported) from exc
+    except (StructError, IndexError, KeyError, OverflowError) as exc:
+        raise ValueError('Не удалось проверить структуру F3D.' if russian else
+                         'Could not verify the F3D structure.') from exc
+    validate_f3d(staged, exported=True)
     _convert(folder, 'design.f3d', 'check.step', russian)
     _check_bodies(solids, cad.import_step(folder / 'check.step').solids(), russian)
     return staged

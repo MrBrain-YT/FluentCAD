@@ -26,6 +26,7 @@ def smoke_test():
         from tempfile import TemporaryDirectory
         from build123d import Compound, Cylinder, Pos, Sphere
         from UI.model.fusion_f3d import export_f3d
+        from UI.model.snapshot import load_snapshot
 
         with TemporaryDirectory() as folder:
             target = Path(folder) / 'Сборка FluentCAD.f3d'
@@ -34,6 +35,14 @@ def smoke_test():
             export_f3d(part, target)
             if list(Path(folder).iterdir()) != [target]:
                 raise RuntimeError('The F3D export did not produce exactly one file')
+
+            # Two touching components share an edge in this model. Their
+            # desktop Fusion bodies must each have independent topology.
+            sample = Path(sys._MEIPASS) / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'
+            socket = load_snapshot(sample, include_feature_graph=True)[-1].latest_solid
+            if len(socket.solids()) != 15:
+                raise RuntimeError('Incomplete socket model for the Fusion export check')
+            export_f3d(socket, Path(folder) / 'Socket.f3d')
 
 
 if __name__ == '__main__':

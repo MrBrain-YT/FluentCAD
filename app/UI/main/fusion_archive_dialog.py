@@ -31,10 +31,12 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         layout.addWidget(self.format)
         self.single = _label(
             f'Все твёрдые тела, включая скрытые ({body_count}), сохранятся в одном локальном файле .f3d. '
-            'Копии станут независимыми телами. История, эскизы, отдельные поверхности и сетки не переносятся.'
+            'Копии станут независимыми телами. История, эскизы, отдельные поверхности и сетки не переносятся. '
+            'Для деталей со сплайнами используйте STEP.'
             if russian else
             f'All solid bodies, including hidden ones ({body_count}), will be saved in one local .f3d file. '
-            'Copies become independent solids. History, sketches, surface bodies and meshes are excluded.')
+            'Copies become independent solids. History, sketches, surface bodies and meshes are excluded. '
+            'Use STEP for parts with splines.')
         layout.addWidget(self.single)
         self.scope = _label(
             f'Все твёрдые тела, включая скрытые ({body_count}). Передаются через STEP в мм, '

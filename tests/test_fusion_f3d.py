@@ -72,6 +72,17 @@ class FusionF3DTest(unittest.TestCase):
         convert.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_unsupported_spline_keeps_original_and_suggests_step(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
+
+        spline = cad.Solid.cast(BRepBuilderAPI_NurbsConvert(self.part.solid().wrapped, True).Shape())
+        self.target.write_bytes(b'original')
+        with patch.object(f3d, '_convert') as convert, self.assertRaisesRegex(ValueError, 'STEP'):
+            f3d.export_f3d(spline, self.target, russian=True)
+        convert.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), b'original')
+        self.assertEqual(list(self.root.iterdir()), [self.target])
+
     def test_design_keeps_separate_bodies_and_inner_shells(self):
         ir = document()
         f3d._base_feature(ir, 2)
