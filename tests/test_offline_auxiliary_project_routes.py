@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from build123d import Box
+from export_ui_fixture import export_to
 from PySide6 import QtWidgets
 
 from UI.main import named_project_versions_dialog as versions
@@ -69,12 +70,12 @@ class OfflineAuxiliaryRoutesTest(unittest.TestCase):
             review.reset_mock()
             with (patch.object(QtWidgets.QFileDialog, 'getOpenFileName',
                                side_effect=AssertionError('asking for an external revision')),
-                  patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(outside), ''))):
+                  export_to(outside)):
                 self.assertFalse(packages.export_current_package(self.owner))
             review.assert_not_called()
             with (patch.object(QtWidgets.QFileDialog, 'getOpenFileName',
                                side_effect=AssertionError('asking for an external revision')),
-                  patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), ''))):
+                  export_to(target)):
                 self.assertTrue(packages.export_current_package(self.owner))
             self.assertEqual(review.call_args.kwargs['identity'], 'exportOfflinePackageReview')
             self.assertEqual(review_import(target).pins, review_import(archive).pins)
@@ -90,11 +91,11 @@ class OfflineAuxiliaryRoutesTest(unittest.TestCase):
               patch.object(self.panel, 'warn') as warn,
               patch.object(QtWidgets.QFileDialog, 'getOpenFileName',
                            side_effect=AssertionError('no source selection for a stand-alone project')),
-              patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(output), '')) as choose,
+              export_to(output) as choose,
               patch('UI.main.project_data_panel.review_portable_package', return_value=True) as review):
             self.assertTrue(packages.export_current_package(self.owner))
             self.assertEqual(review_import(output).pins, ())
-            self.assertEqual(Path(choose.call_args.args[2]).parent, self.fixture.offline)
+            self.assertEqual(choose.call_args.args[0].parent, self.fixture.offline)
             save_snapshot(self.local, Box(9, 2, 3), [], [])
             choose.reset_mock()
             review.reset_mock()

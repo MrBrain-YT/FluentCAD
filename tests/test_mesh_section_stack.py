@@ -7,6 +7,7 @@ from unittest.mock import patch
 import build123d as cad
 import ezdxf
 import numpy as np
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.mesh_ribbon import MeshCommands
@@ -124,7 +125,7 @@ class MeshSectionStackViewportTest(unittest.TestCase):
                 self.assertIn('Saved section stack', dialog.notice.text())
                 return QtWidgets.QDialog.Accepted
             self.owner.exec_viewport_tool = drive
-            with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), '')):
+            with export_to(path):
                 self.assertTrue(run_mesh_section_stack(self.commands), self.owner.report_status.call_args)
             self.assertEqual(len(ezdxf.readfile(path).modelspace()), 2)
         graph = self.manager.parametric_graph

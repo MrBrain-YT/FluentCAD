@@ -6,7 +6,6 @@ from PySide6 import QtCore, QtWidgets
 from PySide6.QtSvgWidgets import QSvgWidget
 
 from UI.main.document_tabs import Document
-from UI.main.drawing_from_design import save_reviewed_drawing_svg
 from UI.main.external_component_commands import (
     _current_path, _document_context, _linked_source_allowed, _pick_source, _translate,
 )
@@ -213,38 +212,3 @@ def update_flat_pattern_drawing(owner):
     except (OSError, ValueError, RuntimeError) as exc:
         owner.report_status(tr(str(exc)))
         return False
-
-
-def export_flat_pattern_drawing(owner, graph, step, check_context):
-    tr = _translate(owner)
-    sheet = graph.results[step.id]
-    data = flat_drawing_svg(sheet)
-
-    def check():
-        check_context()
-        if graph.results.get(step.id) is not sheet:
-            raise ValueError('The drawing changed. Review the export again.')
-
-    panel = QtWidgets.QDialog(owner.window)
-    panel.setObjectName('reviewFlatDrawingSvg')
-    panel.setWindowTitle(tr('Export Drawing SVG'))
-    form = QtWidgets.QVBoxLayout(panel)
-    info = QtWidgets.QLabel(f'{sheet.basename} · {sheet.revision[:12]} · {sheet.scale}')
-    info.setTextFormat(QtCore.Qt.PlainText)
-    form.addWidget(info)
-    paper = QSvgWidget()
-    paper.setMinimumHeight(160)
-    paper.load(QtCore.QByteArray(data))
-    form.addWidget(paper)
-    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-    buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(paper.renderer().isValid())
-    buttons.accepted.connect(panel.accept)
-    buttons.rejected.connect(panel.reject)
-    form.addWidget(buttons)
-    try:
-        if owner.exec_viewport_tool(panel) != QtWidgets.QDialog.Accepted:
-            return False
-        check()
-        return save_reviewed_drawing_svg(owner, data, check)
-    finally:
-        panel.deleteLater()

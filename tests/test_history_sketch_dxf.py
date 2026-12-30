@@ -10,6 +10,7 @@ import ezdxf
 import numpy as np
 import pyvista as pv
 from OCP.TopoDS import TopoDS
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 import test_timeline_reference_ui
@@ -81,13 +82,12 @@ class HistorySketchDXFTest(unittest.TestCase):
             dialog.accept()
             return dialog.result()
 
-        with TemporaryDirectory() as directory, \
-                patch('UI.main.sketch_dxf_export.run_viewport_tool', side_effect=approve):
+        with TemporaryDirectory() as directory:
             path, stale = [Path(directory) / name for name in ('exact.dxf', 'stale.dxf')]
-            with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=('', '')):
+            with export_to(''):
                 export.trigger()
             self.assertEqual(list(Path(directory).iterdir()), [])
-            with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), 'DXF')), \
+            with export_to(path, approve), \
                     patch.object(QtWidgets.QMessageBox, 'warning') as warning:
                 export.trigger()
                 warning.assert_not_called()
@@ -115,7 +115,7 @@ class HistorySketchDXFTest(unittest.TestCase):
                 owner.move_history_marker(2)
                 return str(stale), 'DXF'
 
-            with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', side_effect=invalidate):
+            with export_to(stale, approve, before_accept=invalidate):
                 export.trigger()
             self.assertFalse(stale.exists())
             self.assertIn('history marker changed', owner.report_status.call_args.args[0])

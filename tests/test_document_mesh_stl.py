@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from export_ui_fixture import export_to
 from PySide6 import QtWidgets
 
 from UI.main.mesh_native_stl_dialog import export_native_stl
@@ -123,8 +124,7 @@ class NativeSTLReviewTest(unittest.TestCase):
             return QtWidgets.QDialog.Accepted
         self.owner.exec_viewport_tool = select
         module = 'UI.main.mesh_native_stl_dialog'
-        with patch(module + '.review_hosted_model_change', return_value=True) as review, patch.object(
-                QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.path), '')):
+        with patch(module + '.review_hosted_model_change', return_value=True) as review, export_to(self.path, lambda _, d: select(d)):
             self.assertTrue(export_native_stl(self.commands))
         self.assertIn('2 triangles from 2', review.call_args.kwargs['prompt'])
         np.testing.assert_array_equal(binary_facets(self.path)[1], (a.geometry.points, b.geometry.points))
@@ -136,8 +136,7 @@ class NativeSTLReviewTest(unittest.TestCase):
         def choose(*_, **__):
             self.owner.documents.current = object()
             return str(self.path), ''
-        with patch('UI.main.mesh_native_stl_dialog.review_hosted_model_change', return_value=True), patch.object(
-                QtWidgets.QFileDialog, 'getSaveFileName', side_effect=choose):
+        with patch('UI.main.mesh_native_stl_dialog.review_hosted_model_change', return_value=True), export_to(self.path, before_accept=choose):
             self.assertFalse(export_native_stl(self.commands))
         self.assertFalse(self.path.exists())
         self.owner.report_status.assert_called_once_with('The mesh selection or position changed. Open the export again.')

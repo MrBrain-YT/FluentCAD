@@ -1,13 +1,13 @@
 """Review and save the rendered CAD canvas, not the application's chrome."""
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.export_overwrite_review import review_export_targets
-from UI.main.panel_inputs import run_viewport_tool, viewport_notice
+from UI.main.panel_inputs import viewport_notice
+from UI.main.export_dialog import ExportPage, export_file
 
 
 MAX_CAPTURE_PIXELS = 32_000_000
@@ -219,11 +219,14 @@ class CaptureImageDialog(QtWidgets.QDialog):
 
 
 def capture_image_command(owner):
-    plotter = owner.plotter
-    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
-    if not plotter.isVisible():
-        owner.report_status(tr('Open a design to capture the model view.'))
-        return False
+    return export_file(owner, 'png')
+
+
+def capture_page(owner):
+    plotter = getattr(owner, 'plotter', None)
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+    if plotter is None or not plotter.isVisible():
+        raise ValueError('Open a design to capture the model view.')
 
     manager = getattr(owner, 'action_manager', None)
     part = getattr(manager, 'current_part', None)
@@ -238,18 +241,11 @@ def capture_image_command(owner):
             raise ValueError('The design changed. Reopen Capture Image to review the current view.')
 
     dialog = CaptureImageDialog(owner, verify=verify)
-    try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or dialog.frame is None:
+
+    def publish(path):
+        if dialog.frame is None:
             return False
         frame = dialog.frame
-        verify()
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, tr('Save model image'), 'FluentCAD.png',
-            tr('PNG image (*.png)'), options=QtWidgets.QFileDialog.DontConfirmOverwrite)
-        if not path:
-            return False
-        path = Path(path).absolute()
-        if path.suffix.casefold() != '.png':
-            path = path.with_suffix('.png')
         verify()
         unchanged = review_export_targets(owner, (path,), identity='captureImageOverwriteReview',
                                           title='Replace canvas image?', prompt='Replace the selected PNG image?',
@@ -265,8 +261,12 @@ def capture_image_command(owner):
         save_canvas_capture(path, frame, before_commit=before_commit)
         owner.report_status(tr('Image saved: {name}').format(name=path.name))
         return True
-    except (OSError, RuntimeError, ValueError) as exc:
-        viewport_notice(owner, 'Capture Image', str(exc), warning=True)
-        return False
-    finally:
-        dialog.deleteLater()
+
+    def save(path):
+        try:
+            return publish(path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            viewport_notice(owner, 'Capture Image', str(exc), warning=True)
+            return False
+
+    return ExportPage(dialog, save, dialog.buttons.button(QtWidgets.QDialogButtonBox.Save))

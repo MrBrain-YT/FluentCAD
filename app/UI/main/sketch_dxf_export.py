@@ -1,12 +1,11 @@
 """Review the exact DXF payload before publishing a saved planar sketch."""
 
-from pathlib import Path
-
 from ezdxf import DXFError
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.export_overwrite_review import review_export_targets
-from UI.main.panel_inputs import run_viewport_tool, viewport_notice
+from UI.main.panel_inputs import viewport_notice
+from UI.main.export_dialog import ExportPage, export_file
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS, prepare_sketch_dxf, save_reviewed_sketch_dxf
 
 
@@ -18,7 +17,7 @@ class SketchDXFExportDialog(QtWidgets.QDialog):
         self.translate = translate
         self.prepared = result
         layout = QtWidgets.QVBoxLayout(self)
-        source = QtWidgets.QLabel(source_label)
+        self.source = source = QtWidgets.QLabel(source_label)
         source.setTextFormat(QtCore.Qt.PlainText)
         source.setWordWrap(True)
         layout.addWidget(source)
@@ -28,7 +27,7 @@ class SketchDXFExportDialog(QtWidgets.QDialog):
         self.include_construction = QtWidgets.QCheckBox(translate('Include construction geometry'))
         self.include_construction.setObjectName('dxfIncludeConstruction')
         self.include_construction.setChecked(True)
-        self.include_construction.setEnabled(bool(result.full.construction))
+        self.include_construction.setEnabled(bool(result and result.full.construction))
         layout.addWidget(self.include_construction)
         self.rows = QtWidgets.QTreeWidget()
         self.rows.setObjectName('dxfExportEntityCounts')
@@ -36,8 +35,13 @@ class SketchDXFExportDialog(QtWidgets.QDialog):
         self.rows.setRootIsDecorated(False)
         self.rows.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.rows.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
-        self.rows.setMinimumHeight(145)
+        self.rows.setMinimumHeight(104)
+        self.rows.setMaximumHeight(155)
+        self.rows.setAccessibleName(translate('DXF entity'))
+        self.rows.header().setStretchLastSection(False)
         self.rows.header().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.rows.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        self.rows.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         layout.addWidget(self.rows)
         self.summary = QtWidgets.QLabel()
         self.summary.setWordWrap(True)
@@ -47,7 +51,10 @@ class SketchDXFExportDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.include_construction.toggled.connect(self._sync)
-        self._sync()
+        if result:
+            self._sync()
+        else:
+            self.buttons.button(QtWidgets.QDialogButtonBox.Save).setEnabled(False)
 
     def variant(self):
         return self.prepared.full if self.include_construction.isChecked() else self.prepared.without_construction
@@ -69,30 +76,31 @@ class SketchDXFExportDialog(QtWidgets.QDialog):
         self.buttons.button(QtWidgets.QDialogButtonBox.Save).setEnabled(bool(variant.entity_count))
 
     def accept(self):
-        if self.variant().entity_count:
+        if self.prepared and self.variant().entity_count:
             super().accept()
 
 
-def save_sketch_dxf_command(owner, feature_id, *, history_preview=None):
+def save_sketch_dxf_command(owner, feature_id=None, *, history_preview=None):
+    return export_file(owner, 'dxf', feature_id=feature_id, history_preview=history_preview)
+
+
+def sketch_page(owner, feature_id, *, history_preview=None):
     manager = owner.action_manager
     graph = manager.parametric_graph
     document = getattr(getattr(owner, 'documents', None), 'current', None)
-    if graph is None or feature_id not in graph.results:
-        return False
-    source = next(((row, feature) for row, feature in enumerate(graph.features, 1)
-                   if feature.id == feature_id and feature.kind in DXF_SKETCH_KINDS), None)
-    if source is None:
-        return False
-    row, feature = source
-    sketch = graph.results[feature_id]
+    sketches = [(row, step, graph.results[step.id]) for row, step in enumerate(graph.features, 1)
+                if step.kind in DXF_SKETCH_KINDS and step.id in graph.results
+                and (feature_id is None or step.id == feature_id)] if graph is not None else []
+    if not sketches:
+        raise ValueError('Create a parametric sketch before exporting DXF.')
     marker = owner.timeline_widget.marker_row if history_preview is not None else None
-    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
     stale = 'The selected sketch or history marker changed. Choose the sketch again.'
 
     def verify():
         if (owner.action_manager is not manager or manager.parametric_graph is not graph
                 or getattr(getattr(owner, 'documents', None), 'current', None) is not document
-                or graph.results.get(feature_id) is not sketch
+                or graph.results.get(feature.id) is not sketch
                 or getattr(owner, 'timeline_preview', None) is not history_preview):
             raise ValueError(stale)
         current_features = graph.features
@@ -104,27 +112,40 @@ def save_sketch_dxf_command(owner, feature_id, *, history_preview=None):
         elif manager.interaction_locked or manager.sketch_editing:
             raise ValueError('Finish the active operation first.')
 
-    dialog = None
-    try:
-        verify()
-        result = prepare_sketch_dxf(sketch)
-        title = tr('Timeline step {number}: {name}').format(number=row, name=feature.name)
-        dialog = SketchDXFExportDialog(title, result, owner.window, translate=tr)
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
-            return False
+    row, feature, sketch = sketches[-1]
+    verify()
+    dialog = SketchDXFExportDialog('', None, owner.window, translate=tr)
+    ready = dialog.buttons.button(QtWidgets.QDialogButtonBox.Save)
+    picker = QtWidgets.QComboBox()
+    picker.setObjectName('exportSketch')
+    picker.setAccessibleName(tr('Sketch'))
+    for number, item, _ in sketches:
+        picker.addItem(tr('Timeline step {number}: {name}').format(number=number, name=item.name), item.id)
+    picker.setCurrentIndex(len(sketches) - 1)
+    dialog.layout().insertWidget(0, picker)
+    dialog.source.hide()
+
+    def choose(index):
+        nonlocal row, feature, sketch
+        row, feature, sketch = sketches[index]
+        ready.setEnabled(False)
+        dialog.rows.clear()
+        dialog.prepared = None
+        dialog.include_construction.setEnabled(False)
+        try:
+            verify()
+            dialog.prepared = prepare_sketch_dxf(sketch)
+            dialog.include_construction.setEnabled(bool(dialog.prepared.full.construction))
+            dialog._sync()
+        except (DXFError, OSError, ValueError, RuntimeError, TypeError) as exc:
+            dialog.summary.setText(tr(str(exc)))
+
+    picker.currentIndexChanged.connect(choose)
+    choose(picker.currentIndex())
+
+    def publish(path):
         variant = dialog.variant()
         verify()
-        unsafe = '<>:"/\\|?*'
-        filename = ''.join('_' if char in unsafe or ord(char) < 32 else char for char in feature.name)
-        filename = (filename.strip(' .')[:100] or tr('Sketch')) + '.dxf'
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, tr('Save As DXF'), filename,
-            tr('DXF drawing (*.dxf)'), options=QtWidgets.QFileDialog.DontConfirmOverwrite)
-        if not path:
-            return False
-        verify()
-        path = Path(path).absolute()
-        if path.suffix.casefold() != '.dxf':
-            path = path.with_suffix('.dxf')
         unchanged = review_export_targets(owner, (path,), identity='sketchDXFOverwriteReview',
                                           title='Replace sketch DXF?', prompt='Replace the selected DXF file?',
                                           translate=tr)
@@ -139,12 +160,15 @@ def save_sketch_dxf_command(owner, feature_id, *, history_preview=None):
         save_reviewed_sketch_dxf(variant, path, before_replace=before_replace)
         owner.report_status(tr('Exported sketch: {name}').format(name=path.name))
         return True
-    except (DXFError, OSError, ValueError, RuntimeError, TypeError) as exc:
-        if str(exc) == stale:
-            owner.report_status(tr(stale))
-        else:
-            viewport_notice(owner, 'Save As DXF', str(exc), warning=True)
-        return False
-    finally:
-        if dialog is not None:
-            dialog.deleteLater()
+
+    def save(path):
+        try:
+            return publish(path)
+        except (DXFError, OSError, ValueError, RuntimeError, TypeError) as exc:
+            if str(exc) == stale:
+                owner.report_status(tr(stale))
+            else:
+                viewport_notice(owner, 'Save As DXF', str(exc), warning=True)
+            return False
+
+    return ExportPage(dialog, save, ready, feature.name if feature_id is not None else '')

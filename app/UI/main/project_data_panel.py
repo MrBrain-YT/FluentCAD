@@ -682,8 +682,13 @@ class ProjectDataPanel(QtWidgets.QFrame):
             return False
 
     def export_offline_package(self, path):
+        from UI.main.export_dialog import export_file
+        return export_file(self.owner, 'fcadpack', offline_panel=self, offline_path=path)
+
+    def offline_package_page(self, path):
+        from UI.main.export_dialog import ExportPage
         if not self.showing_offline_folder() or not self.can_manage():
-            return False
+            raise ValueError('Finish the active operation first.')
         owner = self.owner
         documents = owner.documents
         documents.refresh()
@@ -693,8 +698,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
         title = tr('Export Updated Offline Package…')
         if path is None or document.path is None or Path(document.path) != Path(path) or document.dirty:
-            owner.report_status(tr('Open and save this offline project before exporting its package.'))
-            return False
+            raise ValueError('Open and save this offline project before exporting its package.')
         source = Path(path)
         allow_standalone = self.project_offline
 
@@ -704,23 +708,20 @@ class ProjectDataPanel(QtWidgets.QFrame):
                     and document.path is not None and Path(document.path) == source and not document.dirty
                     and documents.can_switch() and owner.document_fingerprint() == baseline)
 
-        try:
-            workspace = self.offline_folder()
-            review = workspace.review_package_export(source, require_bundle=not allow_standalone)
-            revision = review.revision
-            if document.file_revision != revision.stamp:
-                raise ValueError('This file changed on disk. Reopen it before exporting a package.')
-            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-                owner.window, title, str(workspace.path / (source.stem + '-updated' + PACKAGE_SUFFIX)),
-                tr('FluentCAD package (*.fcadpack)'),
-                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
-            if not filename:
-                return False
+        workspace = self.offline_folder()
+        review = workspace.review_package_export(source, require_bundle=not allow_standalone)
+        revision = review.revision
+        if document.file_revision != revision.stamp:
+            raise ValueError('This file changed on disk. Reopen it before exporting a package.')
+        panel = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(panel)
+        note = QtWidgets.QLabel(tr('This creates a new package without changing existing files.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        def publish(target):
             if not current():
                 raise ValueError('The offline project or its pinned revisions changed. Review the export again.')
-            target = Path(filename)
-            if target.suffix.casefold() != PACKAGE_SUFFIX:
-                target = target.with_name(target.name + PACKAGE_SUFFIX)
             target = workspace.package_export_target(target)
             rows = (
                 tr('Saved project: {path}').format(path=source),
@@ -737,9 +738,16 @@ class ProjectDataPanel(QtWidgets.QFrame):
             stored = workspace.export_reviewed_package(review, target, current)
             owner.report_status(tr('Offline package saved: {path}').format(path=stored))
             return True
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.warn(title, tr(str(exc)))
-            return False
+
+        def save(target):
+            try:
+                return publish(target)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.warn(title, tr(str(exc)))
+                return False
+
+        return ExportPage(panel, save, suggested_name=source.stem + '-updated',
+                          directory=workspace.path, restrict_directory=True)
 
     def _cloud_offline_model(self, path):
         from UI.main.cloud_offline_dialog import ERRORS

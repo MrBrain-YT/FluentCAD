@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 from decimal import Decimal, ROUND_CEILING, localcontext
-from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
@@ -2402,50 +2401,77 @@ class MeshCommands:
             documents.refresh()
 
     def export(self):
+        from UI.main.export_dialog import export_file
+        return export_file(self.owner, 'obj', commands=self)
+
+    def obj_page(self):
+        from UI.main.export_dialog import ExportPage
         owner = self.owner
-        title = 'Export Mesh Body as OBJ'
-        selected = self.choose(title)
-        if selected is None:
-            return False
-        scene, before, source = selected
-        pose = scene.presentation(source.identity)
+        scene = owner.mesh_scene
+        before = scene.meshes
+        if not owner._direct_model_allowed():
+            raise ValueError('Finish the active operation first.')
+        selected = self.selected_ids()
+        if len(selected) > 1:
+            raise ValueError('Select exactly one mesh in the Browser.')
+        entries = []
+        for mesh in before:
+            pose = scene.presentation(mesh.identity)
+            if selected and mesh.identity not in selected:
+                continue
+            if pose is not None and pose.issue:
+                if selected:
+                    raise ValueError(pose.issue)
+                continue
+            entries.append((mesh, pose))
+        if not entries:
+            raise ValueError('No mesh bodies can be exported from the current model.')
+        options = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(options)
+        picker = QtWidgets.QComboBox()
+        picker.setAccessibleName(self.text('Mesh body'))
+        for index, (mesh, _) in enumerate(entries, 1):
+            picker.addItem(f'{index}. {mesh.name}', mesh.identity)
+        form.addRow(self.text('Mesh body'), picker)
+        form.addRow(QtWidgets.QLabel(self.text('World coordinates')))
         documents, manager = getattr(owner, 'documents', None), owner.action_manager
         document = getattr(documents, 'current', None)
 
-        def keep_current():
+        def keep_current(source, pose):
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
                     or owner.action_manager is not manager or scene.presentation(source.identity) != pose
                     or getattr(owner, 'documents', None) is not documents
                     or getattr(documents, 'current', None) is not document or not owner._direct_model_allowed()):
                 raise ValueError('The mesh or its component position changed. Open the export again.')
 
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, self.text(title), '',
-                                                       self.text('Wavefront OBJ (*.obj)'),
-                                                       options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
-        if not path:
-            return False
-        try:
-            keep_current()
-            target = Path(path if path.casefold().endswith('.obj') else path + '.obj').absolute()
+        def publish(target):
+            source, pose = entries[picker.currentIndex()]
+            keep_current(source, pose)
             unchanged = review_export_targets(owner, (target,), identity='nativeOBJOverwriteReview',
                                               title='Replace mesh files?', prompt='Replace these existing mesh files?',
                                               translate=self.text)
             if unchanged is None:
                 return False
-            keep_current()
+            keep_current(source, pose)
             _, world = self.world_edit_source(scene, source)
 
             def before_replace():
-                keep_current()
+                keep_current(source, pose)
                 unchanged()
 
             target = export_mesh_obj(target, world.geometry, face_groups=world.face_groups,
                                      before_replace=before_replace)
-        except (OSError, ValueError, RuntimeError) as error:
-            owner.report_status(self.text(str(error)))
-            return False
-        owner.report_status(self.text('Exported mesh (millimeters): {name}').format(name=target.name))
-        return True
+            owner.report_status(self.text('Exported mesh (millimeters): {name}').format(name=target.name))
+            return True
+
+        def save(target):
+            try:
+                return publish(target)
+            except (OSError, ValueError, RuntimeError) as error:
+                owner.report_status(self.text(str(error)))
+                return False
+
+        return ExportPage(options, save)
 
 
 def create_mesh_tab(owner):

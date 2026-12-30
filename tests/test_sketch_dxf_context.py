@@ -11,6 +11,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 import ezdxf
+from export_ui_fixture import export_to
+from test_sketch_scene_constraints import dispose_viewport_test_widget
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.content import LayoutManager
@@ -30,7 +32,7 @@ class SketchDXFContextTest(unittest.TestCase):
         self.directory = Path(directory.name)
         self.owner = LayoutManager.__new__(LayoutManager)
         self.owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(self.owner.window.close)
+        self.addCleanup(dispose_viewport_test_widget, self.owner.window)
         manager = self.manager = self.owner.action_manager = ActionManager(Mock(actors={}))
         manager.refresh_camera_clipping = Mock()
         manager.document_units = 'in'
@@ -54,9 +56,6 @@ class SketchDXFContextTest(unittest.TestCase):
         self.owner.window.resize(620, 510)
         self.owner.window.show()
         self.app.processEvents()
-        review = patch('UI.main.sketch_dxf_export.run_viewport_tool', side_effect=self.approve_review)
-        review.start()
-        self.addCleanup(review.stop)
 
     def approve_review(self, _owner, dialog):
         self.assertEqual(dialog.objectName(), 'sketchDXFExportReview')
@@ -87,7 +86,7 @@ class SketchDXFContextTest(unittest.TestCase):
                 finally:
                     popup.close()
 
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), 'DXF drawing (*.dxf)')) as save, \
+        with export_to(path, self.approve_review) as save, \
                 patch.object(QtWidgets.QMessageBox, 'warning') as warning:
             def close_stuck_menu():
                 for widget in self.app.topLevelWidgets():
@@ -105,7 +104,7 @@ class SketchDXFContextTest(unittest.TestCase):
                 deadline.stop()
             self.assertEqual(clicked, [True])
             warning.assert_not_called()
-            self.assertEqual(save.call_args.args[2], 'Profile_ flange.dxf')
+            self.assertEqual(save.call_args.args[0].name, 'Profile_ flange.dxf')
 
         drawing = ezdxf.readfile(path)
         self.assertEqual(drawing.units, ezdxf.units.MM)
@@ -128,7 +127,7 @@ class SketchDXFContextTest(unittest.TestCase):
         self.owner.timeline_widget.addItems(['Start', *[feature.name for feature in self.graph.features]])
         self.owner.execute_timeline_menu = lambda menu, _position: self.menu_action(menu)
         path = self.directory / 'rectangle'
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), 'DXF drawing (*.dxf)')), \
+        with export_to(path, self.approve_review), \
                 patch.object(QtWidgets.QMessageBox, 'warning') as warning:
             self.owner.parametric_context_menu(2, QtCore.QPoint())
             warning.assert_not_called()
@@ -140,7 +139,7 @@ class SketchDXFContextTest(unittest.TestCase):
 
     def test_browser_context_handles_cancel_and_hides_action_for_blocked_sketch(self):
         row = self.browser.object_rows[('sketch', self.selected.id)]
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=('', '')):
+        with export_to(''):
             self.menu_action(self.browser._object_menu(row)).trigger()
         self.assertEqual(list(self.directory.iterdir()), [])
         self.manager.install_parametric_graph(self.graph.with_suppression([self.selected.id], True))

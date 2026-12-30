@@ -15,6 +15,7 @@ from OCP.Geom import Geom_BezierCurve
 from OCP.GeomConvert import GeomConvert
 from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.gp import gp_Pnt
+from export_ui_fixture import export_to
 from PySide6 import QtCore,QtWidgets
 from PySide6.QtPdf import QPdfDocument
 
@@ -149,10 +150,8 @@ class DrawingTableAndFlatPdfViewportTest(unittest.TestCase):
                     panel.accept()
             for action in ('cancel','switch','accept'):
                 owner.documents.current=original
-                with (patch.object(QtWidgets.QFileDialog,'exec',return_value=QtWidgets.QDialog.Accepted),
-                      patch.object(QtWidgets.QFileDialog,'selectedFiles',return_value=[str(path)])):
-                    self.assertEqual(self._invoke(owner,lambda:export_drawing_table_csv(owner),
-                                                   lambda p,a=action:review(p,a)),action=='accept')
+                with export_to(None if action == 'cancel' else path, lambda _, panel: review(panel, action)):
+                    self.assertEqual(export_drawing_table_csv(owner), action == 'accept')
                 self.assertEqual(path.exists(),action=='accept')
             self.assertIn('P10,10,8,4',path.read_text(encoding='utf-8-sig'))
         self.assertIs(owner.action_manager.parametric_graph,built)
@@ -175,9 +174,8 @@ class DrawingTableAndFlatPdfViewportTest(unittest.TestCase):
                 self.assertTrue(panel.paper.renderer().isValid())
                 self.assertIn(b'flat-bend-centers',sheet_svg(pinned,step.id))
                 panel.accept()
-            with (patch.object(QtWidgets.QFileDialog,'exec',return_value=QtWidgets.QDialog.Accepted),
-                  patch.object(QtWidgets.QFileDialog,'selectedFiles',return_value=[str(path)])):
-                self.assertTrue(self._invoke(owner,lambda:export_drawing_pdf(owner),review))
+            with export_to(path, lambda _, panel: review(panel)):
+                self.assertTrue(export_drawing_pdf(owner))
             # Parse the written bytes without retaining a Windows file lock.
             device=QtCore.QBuffer()
             device.setData(QtCore.QByteArray(path.read_bytes()))

@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 import pyvista as pv
+from export_ui_fixture import export_to, set_target
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.capture_image import (CaptureImageDialog, capture_image_command, prepare_canvas_capture,
@@ -116,8 +117,7 @@ class CaptureImageReviewTest(unittest.TestCase):
             owner.documents.current = object()
             return str(destination), 'PNG'
 
-        with patch('UI.main.capture_image.run_viewport_tool', side_effect=approve), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', side_effect=chooser), \
+        with export_to(destination, approve, before_accept=chooser), \
                 patch('UI.main.capture_image.viewport_notice') as notice:
             self.assertFalse(capture_image_command(owner))
         self.assertIn('design changed', notice.call_args.args[2])
@@ -155,7 +155,9 @@ class CaptureImageReviewTest(unittest.TestCase):
         calls, errors, expected = [], [], []
 
         def review():
-            dialog = owner.panel_inputs.active_dialog
+            host = self.app.activeModalWidget()
+            dialog = host.page.widget
+            set_target(host, output)
             try:
                 self.assertIsInstance(dialog, CaptureImageDialog)
                 self.assertFalse(dialog.isWindow())
@@ -182,10 +184,11 @@ class CaptureImageReviewTest(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), b'prior image')
                 self.assertIs(manager.current_part, model)
                 self.assertEqual(tuple(view.actors), actors)
-                owner.operation_panel.hosted_buttons[2].button(QtWidgets.QDialogButtonBox.Save).click()
+                files()
+                host.export.click()
             except BaseException as exc:
                 errors.append(exc)
-                dialog.reject()
+                host.reject()
 
         def overwrite(confirm):
             dialog = owner.panel_inputs.active_dialog
@@ -218,8 +221,7 @@ class CaptureImageReviewTest(unittest.TestCase):
                 def failed(_owner, _title, error, **kwargs):
                     errors.append(AssertionError(error))
 
-                with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', side_effect=files), \
-                        patch.object(module, 'prepare_canvas_capture', wraps=capture) as recorder, \
+                with patch.object(module, 'prepare_canvas_capture', wraps=capture) as recorder, \
                         patch.object(module, 'viewport_notice', side_effect=failed):
                     QtCore.QTimer.singleShot(100, review)
                     result = capture_image_command(owner)

@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import build123d as cad
 import numpy as np
 import pyvista as pv
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.component_position_preview import ComponentPositionPreview, ComponentPositionSetPreview
@@ -214,7 +215,7 @@ class MeshNativePlacementViewportTest(unittest.TestCase):
             target.write_bytes(b'external change')
             raise ValueError('An export destination changed. Review it again before saving.')
 
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), patch(
+        with export_to(target), patch(
                 'UI.main.mesh_ribbon.review_export_targets', side_effect=(None, changed)):
             commands = MeshCommands(self.owner)
             self.assertFalse(commands.export())
@@ -243,7 +244,7 @@ class MeshNativePlacementViewportTest(unittest.TestCase):
         self.manager.install_parametric_graph(moved)
         self.owner.sync_mesh_component_frames()
         exported = Path(self.temp) / 'placed.obj'
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(exported), '')):
+        with export_to(exported):
             self.assertTrue(MeshCommands(self.owner).export())
         world = read_mesh(exported)
         np.testing.assert_allclose(world.geometry.points, original.geometry.points + (3., -7., 8.))

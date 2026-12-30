@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import ezdxf
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
@@ -84,7 +85,7 @@ class HistoricalFlatPatternTest(unittest.TestCase):
                 self.assertFalse(open_flat_pattern(owner, edit_id=solid.id))
                 target = folder/'Earlier blank.dxf'
                 for action in ('cancel', 'export', 'save'):
-                    with (patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), 'DXF')),
+                    with (export_to(target),
                           patch.object(owner, 'report_status', wraps=owner.report_status) as statuses):
                         QtCore.QTimer.singleShot(100, lambda action=action: drive(action))
                         changed = open_flat_pattern(owner, edit_id=first.id)

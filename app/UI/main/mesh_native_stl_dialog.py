@@ -1,8 +1,8 @@
 """Review native meshes and save one scoped, model-only STL or 3MF file."""
-from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.export_dialog import ExportPage, export_file
 from UI.main.export_overwrite_review import review_export_targets
 from UI.main.model_change_review import review_hosted_model_change
 from UI.model.document_mesh_stl import prepare_placed_stl, save_native_stl
@@ -73,6 +73,10 @@ class MeshNativeSTLOptions(QtWidgets.QDialog):
 
 
 def export_native_stl(commands, *, three_mf=False):
+    return export_file(commands.owner, 'mesh_3mf' if three_mf else 'mesh_stl', commands=commands)
+
+
+def native_mesh_page(commands, *, three_mf=False):
     owner = commands.owner
     scene, manager = owner.mesh_scene, owner.action_manager
     meshes, graph = scene.meshes, manager.parametric_graph
@@ -81,14 +85,13 @@ def export_native_stl(commands, *, three_mf=False):
     text = commands.text
     title = 'Export Mesh Bodies as 3MF' if three_mf else 'Export Mesh Bodies as STL'
     if not owner._direct_model_allowed():
-        return False
+        raise ValueError('Finish the active operation first.')
 
     candidates = {mesh.identity: pose for mesh in meshes
                   if (pose := scene.presentation(mesh.identity)) is not None and pose.issue is None}
     entries = tuple((mesh, candidates[mesh.identity].visible) for mesh in meshes if mesh.identity in candidates)
     if not entries:
-        owner.report_status(text('No mesh bodies can be exported from the current model.'))
-        return False
+        raise ValueError('No mesh bodies can be exported from the current model.')
     frames = MeshComponentFrames(graph)
 
     def keep_current(selected):
@@ -100,17 +103,13 @@ def export_native_stl(commands, *, three_mf=False):
             raise ValueError('The mesh selection or position changed. Open the export again.')
 
     options = MeshNativeSTLOptions(owner, entries, commands.selected_ids(), frames, text, three_mf=three_mf)
-    try:
-        try:
-            if owner.exec_viewport_tool(options) != QtWidgets.QDialog.Accepted:
-                return False
-            chosen = tuple(options.checked())
-            if not chosen:
-                return False
-            frame_id = options.coordinates.currentData()
-            enabled = options.encoding.currentData()
-        finally:
-            options.deleteLater()
+
+    def publish(path):
+        chosen = tuple(options.checked())
+        if not chosen:
+            return False
+        frame_id = options.coordinates.currentData()
+        enabled = options.encoding.currentData()
         keep_current(chosen)
         frame = frames.resolve(frame_id) if frame_id is not None else None
         if frame_id is not None and (frame is None or any(
@@ -138,20 +137,9 @@ def export_native_stl(commands, *, three_mf=False):
                 axes=axes, value=prepared.max_quantization_mm)
         review_name = 'meshNative3MFReview' if three_mf else 'meshNativeSTLReview'
         if review_hosted_model_change(owner, identity=review_name, title=title, prompt=summary,
-                                      explanation=detail, action='Choose File', project_review=True,
+                                      explanation=detail, action='Export', project_review=True,
                                       details=('Mesh bodies', [mesh.name for mesh in chosen])) is not True:
             return False
-        keep_current(chosen)
-        filter_name = '3MF model (*.3mf)' if three_mf else 'STL mesh (*.stl)'
-        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-            owner.window, text(title), '', text(filter_name),
-            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
-        if not filename:
-            return False
-        path = Path(filename).absolute()
-        extension = '.3mf' if three_mf else '.stl'
-        if path.suffix.casefold() != extension:
-            path = path.with_suffix(extension)
         keep_current(chosen)
         unchanged = review_export_targets(owner, (path,), identity='native3MFOverwriteReview' if three_mf else 'nativeSTLOverwriteReview',
                                           title='Replace mesh files?', prompt='Replace these existing mesh files?',
@@ -165,8 +153,14 @@ def export_native_stl(commands, *, three_mf=False):
 
         save = save_native_3mf if three_mf else save_native_stl
         result = save(path, prepared, before_replace=before_replace)
-    except (ValueError, RuntimeError, OSError) as exc:
-        owner.report_status(text(str(exc)))
-        return False
-    owner.report_status(text('Exported mesh (millimeters): {name}').format(name=result.name))
-    return True
+        owner.report_status(text('Exported mesh (millimeters): {name}').format(name=result.name))
+        return True
+
+    def save(path):
+        try:
+            return publish(path)
+        except (ValueError, RuntimeError, OSError) as exc:
+            owner.report_status(text(str(exc)))
+            return False
+
+    return ExportPage(options, save, options.buttons.button(QtWidgets.QDialogButtonBox.Ok))

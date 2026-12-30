@@ -308,9 +308,8 @@ def run_mesh_section_stack(commands):
         def save(indices):
             if not current():
                 raise ValueError(_STALE)
-            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-                owner.window, text('Save Checked Sections as DXF…'), 'mesh-sections.dxf', text('DXF (*.dxf)'),
-                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+            from UI.main.export_dialog import reviewed_destination
+            filename = reviewed_destination(owner, 'Save Checked Sections as DXF…', 'mesh-sections.dxf')
             if not filename:
                 return None
             path = mesh_section_dxf_path(filename)

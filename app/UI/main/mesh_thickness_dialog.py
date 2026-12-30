@@ -256,9 +256,8 @@ def run_mesh_thickness(commands, *, identity=None, group=None):
         def write():
             if not current():
                 raise ValueError('The reviewed mesh or its placement changed.')
-            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-                owner.window, text('Save Thickness CSV…'), 'mesh-thickness.csv', text('CSV (*.csv)'),
-                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+            from UI.main.export_dialog import reviewed_destination
+            filename = reviewed_destination(owner, 'Save Thickness CSV…', 'mesh-thickness.csv')
             if not filename:
                 return None
             path = mesh_comparison_csv_path(filename)

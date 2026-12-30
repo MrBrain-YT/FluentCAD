@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import build123d as cad
 import numpy as np
+from export_ui_fixture import export_to, set_target
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from test_component_copy_export import design
@@ -128,8 +129,7 @@ class StepExportScopeTest(unittest.TestCase):
             self.assertEqual(dialog.indices(), (1,))
             return QtWidgets.QDialog.Rejected
 
-        with patch('UI.main.step_export.run_viewport_tool', side_effect=choose), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', side_effect=AssertionError('scope canceled')):
+        with export_to(None, choose):
             self.assertFalse(export_step_command(owner))
         self.assertFalse(list(self.directory.iterdir()))
 
@@ -152,8 +152,7 @@ class StepExportScopeTest(unittest.TestCase):
                     dialog.accept()
                     return dialog.result()
 
-                with patch('UI.main.step_export.run_viewport_tool', side_effect=choose), \
-                        patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(destination), '')):
+                with export_to(destination, choose):
                     self.assertTrue(export_step_command(owner))
                 actual = cad.import_step(destination.with_suffix('.step')).solids()
                 source = [expected[index]] if subset else expected
@@ -167,10 +166,10 @@ class StepExportScopeTest(unittest.TestCase):
                      [('component', 'stale')]):
             with self.subTest(keys=keys):
                 owner = self.fake_owner(graph, keys)
-                with patch('UI.main.step_export.viewport_notice') as notice, \
-                        patch('UI.main.step_export.run_viewport_tool', side_effect=AssertionError('unexpected scope dialog')):
+                with export_to(None) as shown:
                     self.assertFalse(export_step_command(owner))
-                    self.assertIn('occurrence', notice.call_args.args[2])
+                    shown.assert_not_called()
+                    self.assertIn('occurrence', owner.window.statusBar().currentMessage())
                 self.assertFalse(list(self.directory.iterdir()))
 
     def test_document_switch_during_file_dialog_cannot_write_the_old_scope(self):
@@ -180,8 +179,7 @@ class StepExportScopeTest(unittest.TestCase):
         def files(*args, **kwargs):
             owner.documents.current = object()
             return str(target), ''
-        with patch('UI.main.step_export.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', side_effect=files), \
+        with export_to(target, before_accept=files), \
                 patch('UI.main.step_export.viewport_notice') as notice:
             self.assertFalse(export_step_command(owner))
             self.assertIn('source model changed', notice.call_args.args[2])
@@ -202,9 +200,8 @@ class StepExportScopeTest(unittest.TestCase):
             staged.write_bytes(b'prepared output')
             target.write_bytes(b'another application saved here')
 
-        with patch('UI.main.step_export.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
+        with export_to(target), \
                 patch('UI.main.export_overwrite_review.run_viewport_tool', side_effect=choose), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
                 patch('UI.model.export.export_body', side_effect=replace_external), \
                 patch('UI.main.step_export.viewport_notice') as notice:
             self.assertFalse(export_step_command(owner))
@@ -242,17 +239,20 @@ class StepExportScopeTest(unittest.TestCase):
         checked = []
 
         def drive_scope():
-            dialog = owner.panel_inputs.active_dialog
+            host = self.app.activeModalWidget()
+            dialog = host.page.widget
+            set_target(host, target)
             try:
                 self.assertIsInstance(dialog, StepExportDialog)
                 self.assertEqual(dialog.indices(), members)
                 self.assertEqual(dialog.windowTitle(), 'Экспорт STEP')
                 self.assertEqual(dialog.scope.currentText(), 'Выбранный экземпляр компонента')
                 self.assertTrue(dialog.scope.isVisible())
-                owner.operation_panel.hosted_buttons[2].button(QtWidgets.QDialogButtonBox.Save).click()
+                QtCore.QTimer.singleShot(100, lambda: overwrite(confirm))
+                host.export.click()
             except BaseException as exc:
                 errors.append(exc)
-                dialog.reject()
+                host.reject()
 
         def overwrite(confirm):
             dialog = owner.panel_inputs.active_dialog
@@ -273,12 +273,8 @@ class StepExportScopeTest(unittest.TestCase):
 
         try:
             for confirm in (False, True):
-                def files(*args, **kwargs):
-                    QtCore.QTimer.singleShot(100, lambda: overwrite(confirm))
-                    return str(target), 'STEP model (*.step *.stp)'
-                with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', side_effect=files):
-                    QtCore.QTimer.singleShot(100, drive_scope)
-                    actual = export_step_command(owner)
+                QtCore.QTimer.singleShot(100, drive_scope)
+                actual = export_step_command(owner)
                 if errors:
                     raise errors[0]
                 self.assertEqual(actual, confirm)

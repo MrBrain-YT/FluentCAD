@@ -3,7 +3,7 @@
 import csv
 from html import escape
 from io import StringIO
-from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6 import QtCore, QtWidgets
 
@@ -15,7 +15,7 @@ def _csv_name(name):
     return "'" + name if name.lstrip().startswith(('=', '+', '-', '@')) else name
 
 
-def export_parts_list(path, rows):
+def export_parts_list(path, rows, *, before_commit=None):
     stream = StringIO(newline='')
     writer = csv.writer(stream)
     rows = tuple(rows)
@@ -33,29 +33,37 @@ def export_parts_list(path, rows):
     if file.write(data) != len(data):
         file.cancelWriting()
         raise OSError(file.errorString())
-    if not file.commit():
-        raise OSError(file.errorString())
+    try:
+        if before_commit is not None:
+            before_commit()
+        if not file.commit():
+            raise OSError(file.errorString())
+    finally:
+        if file.isOpen():
+            file.cancelWriting()
 
 
 class PartsListDialog(QtWidgets.QDialog):
-    def __init__(self, parts, parent=None, *, translate=None):
+    def __init__(self, parts, parent=None, *, translate=None, owner=None):
         super().__init__(parent)
         self.parts = parts
+        self.owner = owner
         tr = translate or (lambda value: value)
         self.setWindowTitle(tr('Parts List'))
         self.resize(850, 390)
         layout = QtWidgets.QVBoxLayout(self)
-        summary = (f'{sum(row.quantity for row in parts.rows)} component occurrences · '
-                   f'{parts.root_bodies} root solids not in the list')
+        summary = tr('Occurrences: {count} · Root solids outside the list: {root}').format(
+            count=sum(row.quantity for row in parts.rows), root=parts.root_bodies)
         if parts.unidentified_bodies:
-            summary += f' · {parts.unidentified_bodies} solids with unverified ownership'
+            summary += tr(' · Unverified solids: {count}').format(count=parts.unidentified_bodies)
         if not parts.rows:
-            summary = 'No active components. Create a component to add it to the parts list.\n' + summary
+            summary = tr('No active components. Create a component to add it to the parts list.') + '\n' + summary
         title = QtWidgets.QLabel(summary, self)
         title.setWordWrap(True)
         layout.addWidget(title)
 
         self.table = QtWidgets.QTableWidget(len(parts.rows), 6, self)
+        self.table.setAccessibleName(tr('Parts List'))
         self.table.setHorizontalHeaderLabels(tuple(map(tr, ('Component', 'Quantity', 'Solid bodies',
                                                             'Unresolved references', 'Part Number', 'Description'))))
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -82,38 +90,32 @@ class PartsListDialog(QtWidgets.QDialog):
         layout.addWidget(self.table)
 
         explanatory = QtWidgets.QLabel(
-            'Hidden components still count. Solid counts use verified ownership; unresolved references are not counted.',
+            tr('Hidden components still count. Solid counts use verified ownership; unresolved references are not counted.'),
             self)
         explanatory.setWordWrap(True)
         layout.addWidget(explanatory)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close, parent=self)
         buttons.rejected.connect(self.reject)
-        self.export_button = buttons.addButton('Export CSV…', QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
+        self.export_button = buttons.addButton(tr('Export CSV…'), QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
         self.export_button.setEnabled(bool(parts.rows))
         self.export_button.clicked.connect(self._export)
         layout.addWidget(buttons)
 
     def _export(self):
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, 'Export Parts List', 'parts-list.csv', 'CSV (*.csv)')
+        from UI.main.export_dialog import reviewed_destination
+        from UI.main.export_overwrite_review import review_export_targets
+        owner = self.owner or SimpleNamespace(window=self)
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        path = reviewed_destination(owner, 'Export Parts List', 'parts-list.csv', parent=self)
         if not path:
             return
-        path = Path(path)
-        # Native save dialog confirms overwrite for the selected name. If
-        # we append an extension ourselves, confirm the adjusted target too.
-        if not path.suffix:
-            path = path.with_suffix('.csv')
-            if path.exists() and QtWidgets.QMessageBox.question(
-                self, 'Replace CSV?', f'Replace {path.name}?'
-            ) != QtWidgets.QMessageBox.StandardButton.Yes:
-                return
-        if path.suffix.lower() != '.csv':
-            QtWidgets.QMessageBox.warning(self, 'Cannot export parts list', 'Choose a .csv filename.')
-            return
         try:
-            export_parts_list(path, self.parts.rows)
-        except OSError as exc:
-            QtWidgets.QMessageBox.warning(self, 'Cannot export parts list', str(exc))
+            check = review_export_targets(owner, [path], identity='partsCsvOverwrite', title='Export Parts List',
+                                          prompt='Replace the selected CSV file?', parent=self, translate=tr)
+            if check:
+                export_parts_list(path, self.parts.rows, before_commit=check)
+        except (OSError, RuntimeError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, tr('Cannot export parts list'), tr(str(exc)))
 
 
 def show_parts_list(owner):
@@ -131,4 +133,4 @@ def show_parts_list(owner):
         QtWidgets.QMessageBox.warning(owner.window, 'Parts List', str(exc))
         return
     translate = getattr(getattr(owner, 'shell_language', None), 'text', None)
-    PartsListDialog(parts, owner.window, translate=translate).exec()
+    PartsListDialog(parts, owner.window, translate=translate, owner=owner).exec()

@@ -4,10 +4,11 @@ from pathlib import Path
 
 from PySide6 import QtWidgets
 
+from UI.main.export_dialog import ExportPage, export_file
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.project_access_mode import project_access
 from UI.model.portable_project import (
-    PACKAGE_SUFFIX, export_package, review_export, review_import, unpack_package, validate_pin,
+    export_package, review_export, review_import, unpack_package, validate_pin,
 )
 
 
@@ -24,18 +25,23 @@ def _review(owner, tr, *, title, identity, prompt, explanation, action, rows):
 
 
 def export_current_package(owner):
-    docs = owner.documents
+    return export_file(owner, 'fcadpack')
+
+
+def package_page(owner):
+    docs = getattr(owner, 'documents', None)
+    if docs is None or not hasattr(docs, 'can_switch'):
+        raise ValueError('Save the current project before creating a portable package.')
     if not docs.can_switch() or not owner._direct_model_allowed():
-        return False
+        raise ValueError('Finish the active operation first.')
     mode = project_access(owner)
     document = docs.current
     tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
     if mode.offline is not None:
-        return mode.panel.export_offline_package(document.path)
+        return mode.panel.offline_package_page(document.path)
     docs.refresh()
     if document.path is None or document.dirty:
-        owner.report_status(tr('Save the current project before creating a portable package.'))
-        return False
+        raise ValueError('Save the current project before creating a portable package.')
     path = Path(document.path)
     fingerprint = owner.document_fingerprint()
     title = tr('Export FluentCAD Package…')
@@ -45,27 +51,38 @@ def export_current_package(owner):
                 and Path(document.path) == path and not document.dirty and docs.can_switch()
                 and owner._direct_model_allowed() and owner.document_fingerprint() == fingerprint)
 
-    try:
-        reviewed = review_export(path)
-        if document.file_revision is not None and reviewed.stamp != document.file_revision:
-            raise ValueError('This file changed on disk. Reopen it before exporting a package.')
-        selections = {}
-        for pin in reviewed.pins:
+    reviewed = review_export(path)
+    if document.file_revision is not None and reviewed.stamp != document.file_revision:
+        raise ValueError('This file changed on disk. Reopen it before exporting a package.')
+    panel = QtWidgets.QWidget()
+    form = QtWidgets.QFormLayout(panel)
+    note = QtWidgets.QLabel(tr('The package keeps the native Timeline and does not overwrite any file.'))
+    note.setWordWrap(True)
+    form.addRow(note)
+    sources = {}
+    for pin in reviewed.pins:
+        caption = tr('Choose pinned revision {name} ({digest})').format(name=pin.name, digest=pin.digest[:12])
+        field = QtWidgets.QLineEdit(str(path.parent / pin.name))
+        field.setAccessibleName(caption)
+        button = QtWidgets.QPushButton(tr('Browse…'))
+        button.setAccessibleName(caption)
+        def browse(_checked, field=field, caption=caption):
             filename, _ = QtWidgets.QFileDialog.getOpenFileName(
-                owner.window, tr('Choose pinned revision {name} ({digest})').format(name=pin.name, digest=pin.digest[:12]),
-                str(path.parent / pin.name), tr('FluentCAD model (*.fcad)'))
-            if not filename or not current():
-                return False
-            chosen = Path(filename)
-            selections[pin] = chosen, validate_pin(chosen, pin)
-        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-            owner.window, title, str(path.with_suffix(PACKAGE_SUFFIX)), tr('FluentCAD package (*.fcadpack)'),
-            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
-        if not filename or not current():
+                panel, caption, field.text(), tr('FluentCAD model (*.fcad)'))
+            if filename:
+                field.setText(filename)
+        button.clicked.connect(browse)
+        form.addRow(caption, button)
+        form.addRow(field)
+        sources[pin] = field
+
+    def publish(target):
+        if not current():
             return False
-        target = Path(filename)
-        if target.suffix.lower() != PACKAGE_SUFFIX:
-            target = target.with_name(target.name + PACKAGE_SUFFIX)
+        selections = {}
+        for pin, field in sources.items():
+            chosen = Path(field.text())
+            selections[pin] = chosen, validate_pin(chosen, pin)
         rows = [path.name, *(f'{pin.name} · {pin.digest[:12]}' for pin in reviewed.pins)]
         if not _review(owner, tr, title=title, identity='exportNativePackageReview',
                        prompt=tr('Package the saved project and these exact linked revisions?'),
@@ -77,11 +94,17 @@ def export_current_package(owner):
         written = export_package(reviewed, selections, target, current)
         owner.report_status(tr('FluentCAD package saved: {name}').format(name=written.name))
         return True
-    except FileExistsError:
-        owner.report_status(tr('The package file already exists. Choose a new filename.'))
-    except (OSError, ValueError, RuntimeError) as error:
-        owner.report_status(tr(str(error)))
-    return False
+
+    def save(target):
+        try:
+            return publish(target)
+        except FileExistsError:
+            owner.report_status(tr('The package file already exists. Choose a new filename.'))
+        except (OSError, ValueError, RuntimeError) as error:
+            owner.report_status(tr(str(error)))
+        return False
+
+    return ExportPage(panel, save, suggested_name=path.stem, directory=path.parent)
 
 
 def open_project_package(owner):

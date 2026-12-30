@@ -115,6 +115,7 @@ from UI.main.pipe_dialog import PipeDialog
 from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
+from UI.main.export_dialog import export_file
 from UI.main.step_export import export_step_command
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS, import_sketch_dxf
 from UI.main.sketch_dxf_export import save_sketch_dxf_command
@@ -308,6 +309,7 @@ class LayoutManager:
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
         self.register_file_save_shortcuts()
+        self.register_export_shortcut()
         self.recovery = DocumentRecovery(window, self.document_fingerprint, self.write_document_snapshot,
                                          self.report_status)
         self.default_recovery_directory = self.recovery.directory
@@ -591,6 +593,24 @@ class LayoutManager:
         manager = self.action_manager
         return manager.redo_solid() if redo else manager.undo_solid()
 
+    def register_export_shortcut(self):
+        action = self.command_actions['export']
+        default = 'Ctrl+E'
+        # Existing installations may have assigned this key to another tool.
+        key = self.settings.value('shortcuts/Export', default, type=str)
+        if key and not self.settings.contains('shortcuts/Export'):
+            occupied = {shortcut.key().toString(QtGui.QKeySequence.PortableText)
+                        for shortcut, _ in self.shortcut_registry.values()}
+            if key in occupied or any(self.settings.value(k, '', type=str) == key for k in self.settings.allKeys()
+                                      if k.startswith('shortcuts/')):
+                key = ''
+        shortcut = self.register_shortcut('Export', default, action.trigger, binding=key)
+        self.shortcuts.append(shortcut)
+        # Display the binding in File. Only QShortcut handles the window.
+        action.setShortcutContext(QtCore.Qt.WidgetShortcut)
+        action.setShortcut(shortcut.key())
+        action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+
     def register_file_save_shortcuts(self):
         from UI.main.file_save_shortcuts import FILE_SAVE_ACTIONS, FILE_SAVE_DEFAULTS, file_save_bindings
 
@@ -639,7 +659,7 @@ class LayoutManager:
         elif not action.property('sketchRibbonCommand'):
             name = {'extrude': 'Extrude', 'hole': 'Hole', 'press_pull': 'Press Pull',
                     'fillet_selected': 'Fillet', 'appearance': 'Appearance', 'inspect': 'Measure',
-                    'fit': 'Fit', 'compute_all': 'Compute All',
+                    'fit': 'Fit', 'compute_all': 'Compute All', 'export': 'Export',
                     'mesh_display_groups': 'Display Mesh Face Groups',
                     'rigid_joint_as_built': 'As-Built Rigid Joint'}.get(key)
         else:
@@ -681,6 +701,10 @@ class LayoutManager:
             if name == 'Move / Copy':
                 for action in self.move_commands():
                     action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Export':
+                self.command_actions['export'].setShortcut(shortcut.key())
+                self.command_actions['export'].setProperty(
+                    'shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Compute All':
                 self.command_actions['compute_all'].setProperty(
                     'shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
@@ -6963,24 +6987,7 @@ class LayoutManager:
         return True
 
     def export_dxf(self):
-        manager = self.action_manager
-        graph = manager.parametric_graph
-        document = getattr(getattr(self, 'documents', None), 'current', None)
-        sketches = [(row, feature) for row, feature in enumerate(graph.features, 1)
-                    if feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results] if graph is not None else []
-        if not sketches:
-            self.report_status('Create a parametric sketch before exporting DXF.')
-            return False
-        labels = {f'{row}. {feature.name}': feature.id for row, feature in sketches}
-        label, ok = self.panel_inputs.getItem(self.window, 'Export Sketch DXF', 'Sketch', list(labels),
-                                             len(labels) - 1, False)
-        if not ok or label not in labels:
-            return False
-        if (self.action_manager is not manager or manager.parametric_graph is not graph
-                or getattr(getattr(self, 'documents', None), 'current', None) is not document):
-            self.report_status('The selected sketch or history marker changed. Choose the sketch again.')
-            return False
-        return self.save_sketch_dxf(labels[label])
+        return save_sketch_dxf_command(self)
 
     def save_sketch_dxf(self, feature_id, *, history_preview=None):
         return save_sketch_dxf_command(self, feature_id, history_preview=history_preview)
@@ -12536,6 +12543,7 @@ class LayoutManager:
             ("new_design_type", "New Design…", lambda: self.documents.choose_new()),
             ("save", "Save model", save_model_snapshot),
             ("save_as", "Save model as…", lambda: self.documents.save(save_as=True)),
+            ("export", "Export…", lambda: export_file(self)),
             ("derive_to_new", "Derive to New Design…", lambda: self.run_browser_command('derive_to_new')),
             ("drawing_from_design", "Drawing From Design…", lambda: drawing_from_design(self)),
             ("drawing_from_flat_pattern", "Drawing From Flat Pattern…", lambda: new_flat_pattern_drawing(self)),
@@ -12548,25 +12556,16 @@ class LayoutManager:
             ("drawing_update", "Update Drawing", lambda: update_drawing_views(self)),
             ("drawing_update_source", "Update Drawing Source…", lambda: update_drawing_source(self)),
             ("drawing_review_sheet", "View Drawing Sheet…", lambda: open_drawing_sheet(self)),
-            ("drawing_export_svg", "Export Drawing SVG…", lambda: export_drawing_svg(self)),
-            ("drawing_export_pdf", "Export Drawing PDF…", lambda: export_drawing_pdf(self)),
-            ("drawing_export_circular_csv", "Export Circular Tables CSV…", lambda: export_drawing_table_csv(self)),
             ("open", "Open model", open_model_snapshot),
             ("named_version_save", "Save Named Version…", lambda: save_named_version(self)),
             ("named_version_open", "Open Named Version…", lambda: open_named_versions(self)),
             ("named_version_promote", "Promote Local Version…", lambda: promote_named_version(self)),
             ("open_native_package", "Open FluentCAD Package…", lambda: open_project_package(self)),
-            ("export_native_package", "Export FluentCAD Package…", lambda: export_current_package(self)),
             ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),
-            ("export", "Export STEP", lambda: export_step_command(self)),
-            ("export_fusion_archive", "Export Fusion Archive…", lambda: export_fusion_archive(self)),
-            ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
-            ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
             ("import", "Import STEP as new body", import_step),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),
-            ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("canvas_settings", "Canvas Settings…", lambda: self.canvas_images.settings()),
@@ -12574,7 +12573,22 @@ class LayoutManager:
             ("fit_canvas", "Fit Canvas", lambda: self.canvas_images.fit()),
             ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
         ])
+        # Keep format-specific command IDs searchable without duplicating
+        # the File menu. Each command selects a page in the same dialog.
+        export_commands = QtWidgets.QMenu(self.file_menu)
+        self.add_menu_commands(export_commands, [
+            ("drawing_export_svg", "Export Drawing SVG…", lambda: export_drawing_svg(self)),
+            ("drawing_export_pdf", "Export Drawing PDF…", lambda: export_drawing_pdf(self)),
+            ("drawing_export_circular_csv", "Export Circular Tables CSV…", lambda: export_drawing_table_csv(self)),
+            ("export_native_package", "Export FluentCAD Package…", lambda: export_current_package(self)),
+            ("export_step", "Export STEP", lambda: export_step_command(self)),
+            ("export_fusion_archive", "Export Fusion Archive…", lambda: export_fusion_archive(self)),
+            ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
+            ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
+            ("export_dxf", "Export Sketch DXF", self.export_dxf),
+        ])
         self.global_actions.extend(self.file_menu.actions())
+        self.global_actions.extend(export_commands.actions())
 
         def inspect_selection():
             manager = self.action_manager

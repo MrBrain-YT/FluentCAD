@@ -1,6 +1,6 @@
 """Review and guard a CSV export from a specific active drawing sheet."""
 
-from pathlib import Path
+from UI.main.export_dialog import ExportPage, export_file
 
 from PySide6 import QtCore,QtWidgets
 
@@ -21,9 +21,11 @@ class DrawingTableReview(QtWidgets.QDialog):
         self.rows=()
         self.pin=None
         self.base=QtWidgets.QComboBox()
+        self.base.setAccessibleName(tr('Base drawing view'))
         for key,label in views:
             self.base.addItem(label,key)
         self.table=QtWidgets.QTableWidget(0,len(CIRCULAR_CSV_HEADER))
+        self.table.setAccessibleName(tr('Drawing circular tables'))
         self.table.setHorizontalHeaderLabels([tr('Table'),tr('ID'),'X (mm)','Y (mm)','⌀ (mm)'])
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -70,12 +72,16 @@ class DrawingTableReview(QtWidgets.QDialog):
 
 
 def export_drawing_table_csv(owner):
+    return export_file(owner, 'circular_csv')
+
+
+def circular_table_page(owner):
     tr=_translate(owner)
     manager=owner.action_manager
     context=_document_context(owner)
     graph=context[1]
     if graph is None or not owner._direct_model_allowed():
-        return False
+        raise ValueError('Create a reviewed circular feature table first.')
     views=[]
     for step in graph.features:
         if step.kind!=DRAWING_ANNOTATIONS_KIND or step.suppressed:
@@ -84,8 +90,7 @@ def export_drawing_table_csv(owner):
         if base is not None:
             views.append((step.id,base.name))
     if not views:
-        owner.report_status(tr('Create a reviewed circular feature table first.'))
-        return False
+        raise ValueError('Create a reviewed circular feature table first.')
     revision=graph.to_data()
 
     def check(pin=None):
@@ -104,28 +109,12 @@ def export_drawing_table_csv(owner):
         return circular_table_rows(value),(identity,value)
 
     review=DrawingTableReview(owner.window,views,read,tr)
-    try:
-        if owner.exec_viewport_tool(review)!=QtWidgets.QDialog.Accepted or review.pin is None:
+
+    def publish(target):
+        if review.pin is None:
             return False
         pin=review.pin
         check(pin)
-        dialog=QtWidgets.QFileDialog(owner.window,tr('Export Circular Tables CSV'),'Circular features.csv',
-                                     tr('CSV table (*.csv)'))
-        dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
-        dialog.setDefaultSuffix('csv')
-        dialog.setOption(QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
-        try:
-            choices=dialog.selectedFiles() if dialog.exec()==QtWidgets.QDialog.Accepted else ()
-        finally:
-            dialog.deleteLater()
-        if not choices:
-            return False
-        check(pin)
-        target=Path(choices[0]).absolute()
-        if not target.suffix:
-            target=target.with_suffix('.csv')
-        if target.suffix.casefold()!='.csv':
-            raise ValueError('Choose a .csv filename for the circular tables.')
         unchanged=review_export_targets(owner,(target,),identity='drawingTableCsvOverwrite',
                                         title=tr('Export Circular Tables CSV'),
                                         prompt='Replace the existing circular tables CSV?',translate=tr)
@@ -137,8 +126,12 @@ def export_drawing_table_csv(owner):
         write_circular_table_csv(target,review.rows,guard)
         owner.report_status(tr('Circular tables exported: {name}').format(name=target.name))
         return True
-    except (OSError,ValueError,RuntimeError) as exc:
-        owner.report_status(tr(str(exc)))
-        return False
-    finally:
-        review.deleteLater()
+
+    def save(target):
+        try:
+            return publish(target)
+        except (OSError, ValueError, RuntimeError) as exc:
+            owner.report_status(tr(str(exc)))
+            return False
+
+    return ExportPage(review, save, review.ok)

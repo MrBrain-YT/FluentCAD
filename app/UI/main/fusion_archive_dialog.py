@@ -1,9 +1,8 @@
 """Export a local F3D file or prepare a distributed F3Z archive."""
 
-from pathlib import Path
-
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.export_dialog import ExportPage, export_file
 from UI.main.export_overwrite_review import review_export_targets
 from UI.main.panel_inputs import run_viewport_tool, viewport_notice
 from UI.model.fusion_archive import archive_plan, prepare_fusion_archive
@@ -38,7 +37,7 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.history.setEnabled(has_history)
         self.base.setEnabled(bool(body_count))
         self.history.setChecked(has_history)
-        self.base.setChecked(not has_history)
+        self.base.setChecked(False)
         self.history_info = _label(
             'FluentCAD сохранит поддерживаемые эскизы и операции в локальном файле .f3d. '
             'Устанавливать Fusion не требуется.' if russian else
@@ -52,6 +51,10 @@ class FusionArchiveDialog(QtWidgets.QDialog):
             f'All solid bodies, including hidden ones ({body_count}), will be saved in one local .f3d file. '
             'Copies become independent solids. History, sketches, surface bodies and meshes are excluded.')
         layout.addWidget(self.single)
+        self.unavailable = _label(
+            'В проекте нет истории. Чтобы экспортировать только геометрию, выберите «Базовое тело».'
+            if russian else 'This design has no history. Select Base body to export geometry only.')
+        layout.addWidget(self.unavailable)
         self.scope = _label(
             f'Все твёрдые тела, включая скрытые ({body_count}). Передаются через STEP в мм, '
             'без истории, эскизов, поверхностей и сеток.' if russian else
@@ -86,6 +89,7 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         self.format.currentIndexChanged.connect(self._sync)
         self.history.toggled.connect(self._sync)
+        self.base.toggled.connect(self._sync)
         self.consent.toggled.connect(self._sync)
         if not body_count:
             self.format.removeItem(self.format.findData('f3z'))
@@ -102,24 +106,17 @@ class FusionArchiveDialog(QtWidgets.QDialog):
         self.single.setVisible(not distributed and self.base.isChecked())
         self.history_info.setVisible(not distributed and self.history.isChecked())
         self.prepare.setText(self.prepare_text if distributed else self.export_text)
-        self.prepare.setEnabled(not distributed or self.consent.isChecked())
+        self.unavailable.setVisible(not distributed and not self.history.isEnabled() and not self.base.isChecked())
+        self.prepare.setEnabled(self.consent.isChecked() if distributed else
+                                self.history.isChecked() or self.base.isChecked())
 
     def accept(self):
         if self.prepare.isEnabled():
             super().accept()
 
 
-def _save_f3d(owner, part, graph, verify, russian, *, history=False):
+def _save_f3d(owner, part, graph, verify, russian, target, *, history):
     title = 'Экспорт F3D' if russian else 'Export F3D'
-    filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-        owner.window, title, 'FluentCAD.f3d', 'Autodesk Fusion (*.f3d)',
-        options=QtWidgets.QFileDialog.DontConfirmOverwrite)
-    if not filename:
-        return False
-    verify()
-    target = Path(filename).absolute()
-    if target.suffix.casefold() != '.f3d':
-        target = target.with_suffix('.f3d')
     unchanged = review_export_targets(
         owner, (target,), identity='fusionF3DOverwriteReview', title=title,
         prompt='Заменить существующий файл F3D?' if russian else 'Replace the existing F3D file?',
@@ -187,7 +184,10 @@ def _show_instructions(owner, folder, russian):
 
 
 def export_fusion_archive(owner):
-    """Return True after saving the file or preparing an explicit Fusion job."""
+    return export_file(owner, 'f3d')
+
+
+def archive_page(owner, key):
     manager = owner.action_manager
     part = manager.current_part
     graph = getattr(manager, 'parametric_graph', None)
@@ -202,21 +202,21 @@ def export_fusion_archive(owner):
         return (manager.interaction_locked or manager.sketch_editing
                 or getattr(manager, 'selecting_sketch_plane', False) or getattr(manager, 'pending_sketch', False))
 
-    if busy():
-        return notify('Finish the active operation first.')
-    try:
-        plan = archive_plan(part, graph)
-    except (RuntimeError, ValueError) as error:
-        return notify(error)
+    if busy() or getattr(owner, 'timeline_preview', None) is not None:
+        raise ValueError('Finish the active operation first.')
+    plan = archive_plan(part, graph)
     features = graph.features if graph is not None else ()
     parameters = graph.parameters if features else None
+    single = key == 'f3d'
+    if not single and not plan.body_count:
+        raise ValueError('Create a solid body first.')
     if not plan.body_count and not (graph is not None and graph.latest_solid is None and any(
             step.kind in ('planar_sketch', 'rectangle_sketch') and step.id in graph.results
             for step in features)):
-        return notify('Завершите эскиз или создайте тело.' if russian else
+        raise ValueError('Завершите эскиз или создайте тело.' if russian else
                       'Finish a sketch or create a solid body first.')
 
-    def verify():
+    def verify(history=False):
         if (owner.action_manager is not manager or manager.current_part is not part or busy()
                 or getattr(manager, 'parametric_graph', None) is not graph
                 or getattr(getattr(owner, 'documents', None), 'current', None) is not document
@@ -228,26 +228,25 @@ def export_fusion_archive(owner):
     dialog = FusionArchiveDialog(plan.body_count, len(plan.parts), owner.window, russian=russian,
                                  has_history=bool(features),
                                  occurrence_count=sum(node.part is not None for node in plan.occurrences))
-    try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
-            return False
-        single = dialog.format.currentData() == 'f3d'
-        history = single and dialog.history.isChecked()
-        verify()
-        if single:
-            return _save_f3d(owner, part, graph, verify, russian, history=history)
-        if not dialog.consent.isChecked():
-            return False
-        directory = QtWidgets.QFileDialog.getExistingDirectory(
-            owner.window, 'Где создать папку скрипта Fusion?' if russian else 'Choose a location for the Fusion script')
-        if not directory:
-            return False
-        verify()
-        folder = prepare_fusion_archive(part, directory, 'f3z', graph=graph, cloud_consent=True,
-                                        russian=russian, verify_source=verify)
-    except (OSError, RuntimeError, ValueError) as error:
-        return notify(error)
-    finally:
-        dialog.deleteLater()
-    _show_instructions(owner, folder, russian)
-    return True
+
+    dialog.format.setCurrentIndex(dialog.format.findData(key))
+    dialog.format.hide()
+
+    def publish(path):
+        try:
+            history = single and dialog.history.isChecked()
+            verify(history)
+            if single:
+                if not (dialog.history.isChecked() or dialog.base.isChecked()):
+                    return False
+                return _save_f3d(owner, part, graph, lambda: verify(history), russian, path, history=history)
+            if not dialog.consent.isChecked():
+                return False
+            folder = prepare_fusion_archive(part, path, 'f3z', graph=graph, cloud_consent=True,
+                                            russian=russian, verify_source=verify)
+        except (OSError, RuntimeError, ValueError) as error:
+            return notify(error)
+        _show_instructions(owner, folder, russian)
+        return True
+
+    return ExportPage(dialog, publish, dialog.prepare)

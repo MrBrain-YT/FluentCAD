@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from export_ui_fixture import export_to
 from PySide6 import QtWidgets
 
 from UI.main.document_tabs import Document
@@ -20,6 +21,7 @@ _EXPORT = 'UI.main.portable_project_dialog'
 
 class ProjectPackageDialogTest(unittest.TestCase):
     def setUp(self):
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
@@ -33,7 +35,8 @@ class ProjectPackageDialogTest(unittest.TestCase):
 
     def export(self, accepted):
         with (patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(self.source), '')),
-              patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.package), '')),
+              export_to(self.package, before_accept=lambda d: d.page.widget.findChild(
+                  QtWidgets.QLineEdit).setText(str(self.source))),
               patch(f'{_EXPORT}.review_hosted_model_change', side_effect=accepted if callable(accepted) else None,
                     return_value=accepted) as review):
             result = export_current_package(self.owner)

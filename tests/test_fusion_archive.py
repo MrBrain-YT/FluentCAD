@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import build123d as cad
 from PySide6 import QtWidgets
+from export_ui_fixture import export_to
 
 from test_component_copy_export import design
 from UI.main.fusion_archive_dialog import FusionArchiveDialog, export_fusion_archive
@@ -244,8 +245,7 @@ class FusionArchiveTest(unittest.TestCase):
             return str(self.root)
 
         with patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
-                patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=consent), \
-                patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', side_effect=rename) as choose:
+                export_to(self.root, consent, format_key='f3z', before_accept=rename) as choose:
             self.assertFalse(export_fusion_archive(owner))
             choose.assert_called_once()
             self.assertIn('model changed', notice.call_args.args[2])
@@ -255,8 +255,10 @@ class FusionArchiveTest(unittest.TestCase):
         dialog = FusionArchiveDialog(3, 2, russian=True)
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(dialog.format.currentData(), 'f3d')
-        self.assertTrue(dialog.base.isChecked())
+        self.assertFalse(dialog.base.isChecked())
+        self.assertFalse(dialog.prepare.isEnabled())
         self.assertFalse(dialog.history.isEnabled())
+        dialog.base.click()
         self.assertEqual(dialog.prepare.text(), 'Экспорт')
         self.assertTrue(dialog.prepare.isEnabled())
         self.assertTrue(dialog.consent.isHidden())
@@ -305,8 +307,7 @@ class FusionArchiveTest(unittest.TestCase):
         from UI.model.f3d_history_writer import export_history_f3d
         from UI.model.f3d_timeline import verify_timeline
 
-        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose) as review, \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target.with_suffix('')), '')), \
+        with export_to(target.with_suffix(''), choose) as review, \
                 patch('UI.model.f3d_history_writer.export_history_f3d', wraps=export_history_f3d) as export:
             self.assertTrue(export_fusion_archive(owner))
         self.assertEqual(verify_timeline(target, ['datum_plane', 'planar_sketch', 'extrude']),
@@ -326,11 +327,12 @@ class FusionArchiveTest(unittest.TestCase):
 
         def cancel(host, dialog):
             self.assertFalse(dialog.history.isEnabled())
-            self.assertTrue(dialog.base.isChecked())
+            self.assertFalse(dialog.base.isChecked())
+            self.assertFalse(dialog.prepare.isEnabled())
             self.assertTrue(dialog.base.isEnabled())
             return QtWidgets.QDialog.Rejected
 
-        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=cancel) as review:
+        with export_to(None, cancel) as review:
             self.assertFalse(export_fusion_archive(owner))
         review.assert_called_once()
 
@@ -347,8 +349,7 @@ class FusionArchiveTest(unittest.TestCase):
             dialog.prepare.click()
             return dialog.result()
 
-        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose) as review, \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+        with export_to(target, choose) as review, \
                 patch('UI.model.f3d_history_writer.export_history_f3d', return_value=target) as export:
             self.assertTrue(export_fusion_archive(owner))
         review.assert_called_once()
@@ -367,8 +368,7 @@ class FusionArchiveTest(unittest.TestCase):
             verify_source()
             self.fail('Changed sketch accepted')
 
-        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+        with export_to(target), \
                 patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
                 patch('UI.model.f3d_history_writer.export_history_f3d', side_effect=edit_sketch) as export:
             self.assertFalse(export_fusion_archive(owner))
@@ -397,17 +397,13 @@ class FusionArchiveTest(unittest.TestCase):
             dialog.prepare.click()
             return dialog.result()
 
-        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose) as review, \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')) as save, \
+        with export_to(target, choose) as review, \
                 patch.object(QtWidgets.QFileDialog, 'getExistingDirectory') as folder, \
                 patch('UI.main.fusion_archive_dialog.prepare_fusion_archive') as prepare, \
                 patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
                 patch('UI.model.fusion_f3d.export_f3d', return_value=target) as export:
             self.assertTrue(export_fusion_archive(owner))
             review.assert_called_once()
-            save.assert_called_once()
-            self.assertIn('*.f3d', save.call_args.args[3])
-            self.assertEqual(save.call_args.kwargs['options'], QtWidgets.QFileDialog.DontConfirmOverwrite)
             folder.assert_not_called()
             prepare.assert_not_called()
             notice.assert_not_called()
@@ -424,6 +420,11 @@ class FusionArchiveTest(unittest.TestCase):
         with self.subTest(mode='history'):
             self.check_overwrite(self.history_owner(), 'UI.model.f3d_history_writer.export_history_f3d')
 
+    @staticmethod
+    def choose_available_mode(_, panel):
+        if not panel.history.isEnabled():
+            panel.base.click()
+
     def check_overwrite(self, owner, writer):
         target = self.root / 'design.f3d'
         target.write_bytes(b'old design')
@@ -432,8 +433,7 @@ class FusionArchiveTest(unittest.TestCase):
             path.write_bytes(b'another application saved here')
             verify_source()
 
-        with patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.root / 'design'), '')), \
+        with export_to(self.root / 'design', self.choose_available_mode), \
                 patch('UI.main.export_overwrite_review.run_viewport_tool', return_value=QtWidgets.QDialog.Rejected) as review, \
                 patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
                 patch(writer, side_effect=concurrent_save) as export:
@@ -461,8 +461,7 @@ class FusionArchiveTest(unittest.TestCase):
         target = self.root / 'model.f3d'
         for error in (ValueError, RuntimeError, OSError):
             with self.subTest(error=error), \
-                    patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
-                    patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+                    export_to(target, self.choose_available_mode), \
                     patch(writer, side_effect=error('Export failed')), \
                     patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
                     patch.object(owner, 'report_status', create=True) as status:
@@ -492,10 +491,8 @@ class FusionArchiveTest(unittest.TestCase):
             return QtWidgets.QDialog.Accepted
 
         with patch('UI.main.fusion_archive_dialog.run_viewport_tool', side_effect=choose), \
-                patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', return_value=str(self.root)), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName') as save:
+                export_to(self.root, choose, format_key='f3z'):
             self.assertTrue(export_fusion_archive(owner))
-            save.assert_not_called()
         folder, = seen
         job = json.loads((folder / 'job.json').read_text('utf-8'))
         self.assertEqual(job['language'], 'ru')
@@ -511,19 +508,17 @@ class FusionArchiveTest(unittest.TestCase):
             return str(self.root / 'model.f3d'), ''
 
         with patch('UI.main.fusion_archive_dialog.viewport_notice') as notice, \
-                patch('UI.main.fusion_archive_dialog.run_viewport_tool', return_value=QtWidgets.QDialog.Accepted), \
-                patch('UI.model.fusion_f3d.export_f3d') as export, \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=('', '')) as choose:
-            self.assertFalse(export_fusion_archive(owner))
+                patch('UI.model.fusion_f3d.export_f3d') as export:
+            with export_to(None):
+                self.assertFalse(export_fusion_archive(owner))
             notice.assert_not_called()
-            choose.side_effect = switch
-            self.assertFalse(export_fusion_archive(owner))
+            with export_to(self.root / 'model.f3d', self.choose_available_mode, before_accept=switch):
+                self.assertFalse(export_fusion_archive(owner))
             self.assertIn('model changed', notice.call_args.args[2])
             owner.action_manager.sketch_editing = True
             self.assertFalse(export_fusion_archive(owner))
             owner.action_manager.sketch_editing = False
             owner.action_manager.current_part = None
             self.assertFalse(export_fusion_archive(owner))
-            self.assertEqual(choose.call_count, 2)
             export.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])

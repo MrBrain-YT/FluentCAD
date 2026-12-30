@@ -1,6 +1,7 @@
 """Direct histories must work without Fusion, a replay script or a reference document."""
 
 from pathlib import Path
+import subprocess
 from struct import pack, pack_into
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,6 +14,7 @@ from UI.model import f3d_timeline
 from UI.model.f3d_history_writer import export_history_f3d
 from UI.model.f3d_relations import add_relations, _RELATION
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.fusion_f3d import _executable
 
 
 def _graph(h, z=0, width=17):
@@ -31,7 +33,15 @@ class DirectHistoryTest(unittest.TestCase):
         self.path = Path(folder.name) / 'История.f3d'
 
     def write(self, graph, **kwargs):
-        with patch('subprocess.run', side_effect=AssertionError('unexpected executable')):
+        run = subprocess.run
+
+        def only_local_codec(args, **options):
+            self.assertEqual(Path(args[0]), _executable())
+            self.assertEqual(args[1], 'convert')
+            self.assertFalse(options.get('shell'))
+            return run(args, **options)
+
+        with patch('subprocess.run', side_effect=only_local_codec):
             return export_history_f3d(graph.latest_solid, self.path, graph=graph, **kwargs)
 
     def test_native_plane_sketch_and_both_extrusion_directions(self):
@@ -77,9 +87,9 @@ class DirectHistoryTest(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_unsupported_operation_never_falls_back_to_flattened_body(self):
-        box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [1, 2, 3]})
+        sphere = Feature.create('Sphere', 'primitive', {'type': 'sphere', 'dimensions': [3]})
         with self.assertRaises(ValueError):
-            self.write(FeatureGraph([box]))
+            self.write(FeatureGraph([sphere]))
         self.assertFalse(self.path.exists())
 
     def test_constraint_index_and_multiple_sketch_containers(self):

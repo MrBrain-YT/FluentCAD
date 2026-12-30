@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import build123d as cad
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from PySide6.QtPdf import QPdfDocument
 
@@ -581,9 +582,8 @@ class DrawingAnnotationViewportTest(unittest.TestCase):
                 data,_=panel.reviewed
                 self.assertIn(b'annotation-tab',data)
                 panel.accept()
-            with (patch.object(QtWidgets.QFileDialog,'exec',return_value=QtWidgets.QDialog.Accepted),
-                  patch.object(QtWidgets.QFileDialog,'selectedFiles',return_value=[str(target)])):
-                self.assertTrue(self._invoke(owner,lambda:export_drawing_pdf(owner),review))
+            with export_to(target, lambda _, panel: review(panel)):
+                self.assertTrue(export_drawing_pdf(owner))
             self.assertTrue(target.read_bytes().startswith(b'%PDF'))
         self.assertIs(owner.action_manager.parametric_graph,graph)
         self.assertFalse(owner.action_manager.graph_undo)

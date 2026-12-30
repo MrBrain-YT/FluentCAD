@@ -12,6 +12,7 @@ from zipfile import ZipFile
 import build123d as cad
 import numpy as np
 import pyvista as pv
+from export_ui_fixture import set_target
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from test_component_copy_export import design
@@ -156,7 +157,9 @@ class MeshPreviewBodyScopeTest(unittest.TestCase):
         errors = []
 
         def drive():
-            dialog = owner.panel_inputs.active_dialog
+            host = self.app.activeModalWidget()
+            set_target(host, target)
+            dialog = host.page.widget
             try:
                 self.assertIsInstance(dialog, MeshExportDialog)
                 self.assertEqual(dialog.selected_indices(), allowed)
@@ -191,10 +194,10 @@ class MeshPreviewBodyScopeTest(unittest.TestCase):
                     self.assertIs(manager.current_part, world)
                     self.assertEqual(tuple(view.actors), live_names)
                     self.assertEqual(tuple(tuple(point) for point in view.camera_position), camera)
-                    owner.operation_panel.hosted_buttons[2].button(QtWidgets.QDialogButtonBox.Save).click()
+                    host.export.click()
             except BaseException as error:
                 errors.append(error)
-                dialog.reject()
+                host.reject()
 
         try:
             with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), 'STL mesh (*.stl)')), \

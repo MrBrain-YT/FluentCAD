@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import build123d as cad
 from OCP.BRep import BRep_Tool
 from OCP.TopLoc import TopLoc_Location
+from export_ui_fixture import export_to, set_target
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.mesh_export import MeshExportDialog, component_mesh_scope, save_mesh_command
@@ -139,8 +140,7 @@ class MeshExportTest(unittest.TestCase):
             dialog.structure.setCurrentIndex(1)
             return QtWidgets.QDialog.Accepted
 
-        with patch('UI.main.mesh_export.run_viewport_tool', side_effect=choose), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), 'STL mesh (*.stl)')):
+        with export_to(target, choose):
             save_mesh_command(owner)
         self.assertEqual(sorted(path.name for path in self.directory.iterdir()),
                          sorted(f'only-component-body-{index + 1}.stl' for index in allowed))
@@ -158,7 +158,9 @@ class MeshExportTest(unittest.TestCase):
         caught = []
 
         def accept():
-            dialog = self.app.activeModalWidget()
+            host = self.app.activeModalWidget()
+            set_target(host, out)
+            dialog = host.page.widget
             try:
                 self.assertIsInstance(dialog, MeshExportDialog)
                 self.assertEqual(dialog.selected_indices(), (0, 2))
@@ -171,10 +173,10 @@ class MeshExportTest(unittest.TestCase):
                 dialog.refinement.setCurrentIndex(2)
                 self.assertTrue(dialog.angle.isEnabled())
                 dialog.angle.setValue(12)
-                dialog.buttons.button(QtWidgets.QDialogButtonBox.Save).click()
+                host.export.click()
             except Exception as exc:
                 caught.append(exc)
-                dialog.reject()
+                host.reject()
 
         out = self.directory / 'subset'
         with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(out), 'STL mesh (*.stl)')), \

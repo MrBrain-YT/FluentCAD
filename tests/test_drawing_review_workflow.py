@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 
 import build123d as cad
+from export_ui_fixture import set_target
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.drawing_base_view_dialog import DrawingBaseViewDialog
@@ -172,13 +173,10 @@ class DrawingReviewWorkflowTest(unittest.TestCase):
                     if dialog is not None:
                         dialog.reject()
 
-            def fake_picker(dialog):
-                self.assertEqual(dialog.acceptMode(), QtWidgets.QFileDialog.AcceptMode.AcceptSave)
-                QtCore.QTimer.singleShot(0, finish)
-                return QtWidgets.QDialog.Accepted
-
             def review():
-                panel = owner.panel_inputs.active_dialog
+                host = self.app.activeModalWidget()
+                panel = host.page.widget
+                set_target(host, target)
                 try:
                     self.assertIsInstance(panel, DrawingSvgDialog)
                     self.assertFalse(panel.isWindow())
@@ -186,18 +184,17 @@ class DrawingReviewWorkflowTest(unittest.TestCase):
                     self.assertTrue(panel.ok.isEnabled(), panel.message.text())
                     if mode == 'switch':
                         owner.documents.current = Mock()
-                    owner.operation_panel.hosted_buttons[2].button(QtWidgets.QDialogButtonBox.Ok).click()
+                    else:
+                        QtCore.QTimer.singleShot(0, finish)
+                    host.export.click()
                 except BaseException as exc:
                     errors.append(exc)
-                    if panel is not None:
-                        panel.reject()
+                    host.reject()
 
             for mode in ('switch', 'cancel', 'race', 'apply'):
                 owner.documents.current = active
-                with (patch.object(QtWidgets.QFileDialog, 'exec', fake_picker),
-                      patch.object(QtWidgets.QFileDialog, 'selectedFiles', return_value=[str(target)])):
-                    QtCore.QTimer.singleShot(0, review)
-                    self.assertEqual(export_drawing_svg(owner), mode == 'apply', errors)
+                QtCore.QTimer.singleShot(0, review)
+                self.assertEqual(export_drawing_svg(owner), mode == 'apply', errors)
                 self.assertFalse(errors)
                 if mode in ('switch', 'cancel'):
                     self.assertEqual(target.read_bytes(), b'original')

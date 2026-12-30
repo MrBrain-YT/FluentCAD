@@ -5,7 +5,8 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.export_overwrite_review import review_export_targets
-from UI.main.panel_inputs import run_viewport_tool, viewport_notice
+from UI.main.panel_inputs import viewport_notice
+from UI.main.export_dialog import ExportPage, export_file
 from UI.model.mesh_export import MESH_REFINEMENT, mesh_output_paths, prepare_mesh, save_mesh
 from UI.model.mesh_export_quality import MAX_ASPECT_RATIO, MAX_EDGE_LENGTH_MM, MIN_EDGE_LENGTH_MM
 
@@ -96,8 +97,10 @@ class MeshPreviewImage(QtWidgets.QLabel):
 
 
 class MeshExportDialog(QtWidgets.QDialog):
-    def __init__(self, names, selection=(), parent=None, *, part=None, allowed_indices=None, source_name=None):
+    def __init__(self, names, selection=(), parent=None, *, part=None, allowed_indices=None, source_name=None,
+                 translate=str):
         super().__init__(parent)
+        self.translate = tr = translate
         self.setWindowTitle('Save As Mesh')
         self.resize(430, 410)
         self.part = part
@@ -108,13 +111,14 @@ class MeshExportDialog(QtWidgets.QDialog):
         self._preview_busy = False
         self._closed = False
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel('Bodies to export (world coordinates, millimeters)'))
+        layout.addWidget(QtWidgets.QLabel(tr('Bodies to export (world coordinates, millimeters)')))
         if source_name:
             scope = QtWidgets.QLabel(source_name)
             scope.setTextFormat(QtCore.Qt.PlainText)
+            scope.setProperty('shellLiteralText', True)
             layout.addWidget(scope)
         self.bodies = QtWidgets.QListWidget()
-        self.bodies.setAccessibleName('Bodies to export')
+        self.bodies.setAccessibleName(tr('Bodies to export'))
         offered = tuple(range(len(names))) if allowed_indices is None else tuple(allowed_indices)
         chosen = set(selection) or set(offered)
         for index in offered:
@@ -124,36 +128,37 @@ class MeshExportDialog(QtWidgets.QDialog):
         layout.addWidget(self.bodies)
         checks = QtWidgets.QHBoxLayout()
         for text, state in [('Select all', QtCore.Qt.Checked), ('Clear', QtCore.Qt.Unchecked)]:
-            button = QtWidgets.QPushButton(text)
+            button = QtWidgets.QPushButton(tr(text))
             button.clicked.connect(lambda _checked=False, state=state: self._check_all(state))
             checks.addWidget(button)
         checks.addStretch()
         layout.addLayout(checks)
         form = QtWidgets.QFormLayout()
         self.format = QtWidgets.QComboBox()
-        self.format.addItem('STL Binary', 'stl-binary')
-        self.format.addItem('STL ASCII', 'stl-ascii')
+        self.format.addItem(tr('STL Binary'), 'stl-binary')
+        self.format.addItem(tr('STL ASCII'), 'stl-ascii')
         self.format.addItem('3MF', '3mf')
-        form.addRow('Format', self.format)
+        form.addRow(tr('Encoding'), self.format)
+        self.encoding_label = form.labelForField(self.format)
         self.structure = QtWidgets.QComboBox()
-        self.structure.addItem('One file', False)
-        self.structure.addItem('One file per body', True)
-        form.addRow('Structure', self.structure)
+        self.structure.addItem(tr('One file'), False)
+        self.structure.addItem(tr('One file per body'), True)
+        form.addRow(tr('Structure'), self.structure)
         self.refinement = QtWidgets.QComboBox()
         for name in ('Standard', 'High', 'Custom'):
-            self.refinement.addItem(name, name.casefold())
-        form.addRow('Refinement', self.refinement)
+            self.refinement.addItem(tr(name), name.casefold())
+        form.addRow(tr('Refinement'), self.refinement)
         self.deviation = QtWidgets.QDoubleSpinBox()
         self.deviation.setDecimals(4)
         self.deviation.setRange(0.0001, 1000)
         self.deviation.setSingleStep(.01)
-        self.deviation.setSuffix(' mm')
-        form.addRow('Surface deviation', self.deviation)
+        self.deviation.setSuffix(tr(' mm'))
+        form.addRow(tr('Surface deviation'), self.deviation)
         self.angle = QtWidgets.QDoubleSpinBox()
         self.angle.setDecimals(1)
         self.angle.setRange(0.1, 90)
         self.angle.setSuffix('°')
-        form.addRow('Normal deviation', self.angle)
+        form.addRow(tr('Normal deviation'), self.angle)
         self.edge_enabled, self.max_edge = self._quality_row(
             form, 'Maximum edge length', MIN_EDGE_LENGTH_MM, MAX_EDGE_LENGTH_MM, 5., ' mm', 4,
             'Subdivide the existing triangles without changing the approximated surfaces.')
@@ -163,25 +168,26 @@ class MeshExportDialog(QtWidgets.QDialog):
             'May refine supported surfaces without changing the source model.')
         layout.addLayout(form)
 
-        self.preview_button = QtWidgets.QPushButton('Preview triangulation')
+        self.preview_button = QtWidgets.QPushButton(tr('Preview triangulation'))
         self.preview_button.clicked.connect(self._request_preview)
-        self.preview_status = QtWidgets.QLabel('Preview is optional. No files are written.')
+        self.preview_status = QtWidgets.QLabel(tr('Preview is optional. No files are written.'))
         self.preview_status.setWordWrap(True)
         self.preview_panel = QtWidgets.QWidget()
         self.preview_layout = QtWidgets.QVBoxLayout(self.preview_panel)
         self.preview_layout.setContentsMargins(0, 0, 0, 0)
         self.preview_body = QtWidgets.QComboBox()
         self.preview_body.setObjectName('meshPreviewBody')
-        self.preview_body.setAccessibleName('Bodies shown in preview')
-        self.preview_body.setToolTip('Change only the preview. The checked bodies above will still be exported.')
+        self.preview_body.setAccessibleName(tr('Bodies shown in preview'))
+        self.preview_body.setToolTip(tr('Change only the preview. The checked bodies above will still be exported.'))
         self.preview_layout.addWidget(self.preview_body)
         self.preview_body_stats = QtWidgets.QLabel()
         self.preview_body_stats.setWordWrap(True)
         self.preview_layout.addWidget(self.preview_body_stats)
         self.preview_body.currentIndexChanged.connect(self._render_preview_view)
         self.preview_orientation = QtWidgets.QComboBox()
+        self.preview_orientation.setAccessibleName(tr('Preview orientation'))
         for title, orientation in (('Isometric', 'iso'), ('Front', 'xz'), ('Top', 'xy'), ('Right', 'yz')):
-            self.preview_orientation.addItem(title, orientation)
+            self.preview_orientation.addItem(tr(title), orientation)
         self.preview_layout.addWidget(self.preview_orientation)
         self.preview_image = MeshPreviewImage()
         self.preview_layout.addWidget(self.preview_image)
@@ -208,8 +214,8 @@ class MeshExportDialog(QtWidgets.QDialog):
         self._selection_changed()
         self._refinement_changed()
 
-    @staticmethod
-    def _quality_row(form, title, lower, upper, initial, suffix, decimals, tooltip):
+    def _quality_row(self, form, title, lower, upper, initial, suffix, decimals, tooltip):
+        title, tooltip = self.translate(title), self.translate(tooltip)
         enabled = QtWidgets.QCheckBox(title)
         enabled.setToolTip(tooltip)
         value = QtWidgets.QDoubleSpinBox()
@@ -217,7 +223,7 @@ class MeshExportDialog(QtWidgets.QDialog):
         value.setDecimals(decimals)
         value.setRange(lower, upper)
         value.setValue(initial)
-        value.setSuffix(suffix)
+        value.setSuffix(self.translate(suffix))
         value.setToolTip(tooltip)
         row = QtWidgets.QWidget()
         layout = QtWidgets.QHBoxLayout(row)
@@ -263,10 +269,10 @@ class MeshExportDialog(QtWidgets.QDialog):
         self._preview_generation += 1
         self.prepared = None
         self._hide_preview()
-        self.preview_status.setText('Settings changed. Preview again to see the current triangulation.'
+        self.preview_status.setText(self.translate('Settings changed. Preview again to see the current triangulation.'
                                     if self._preview_busy else
                                     'Preview first to validate mesh quality limits. No files are written.'
-                                    if self._needs_quality_validation() else 'Preview is optional. No files are written.')
+                                    if self._needs_quality_validation() else 'Preview is optional. No files are written.'))
         self._sync_buttons()
 
     def _hide_preview(self):
@@ -289,10 +295,10 @@ class MeshExportDialog(QtWidgets.QDialog):
         job = _PreviewJob(self._preview_generation, self.part, self.selected_indices(), self.options())
         job.signals.finished.connect(self._show_preview, QtCore.Qt.QueuedConnection)
         if not _mesh_preview_pool().tryStart(job):
-            self.preview_status.setText('A previous preview is finishing. Try again in a moment.')
+            self.preview_status.setText(self.translate('A previous preview is finishing. Try again in a moment.'))
             return
         self._preview_busy = True
-        self.preview_status.setText('Preparing exact export triangles…')
+        self.preview_status.setText(self.translate('Preparing exact export triangles…'))
         self._sync_buttons()
 
     @QtCore.Slot(int, object, str)
@@ -304,20 +310,22 @@ class MeshExportDialog(QtWidgets.QDialog):
         if generation != self._preview_generation:
             return
         if result is None:
-            self.preview_status.setText(error)
+            self.preview_status.setText(self.translate(error))
             return
         self.prepared = result
         self._sync_buttons()
         count = len(result.key[0])
         label = 'body' if count == 1 else 'bodies'
         faces = 'face' if result.source_face_count == 1 else 'faces'
-        self.preview_status.setText(f'{count} {label} · {result.source_face_count:,} CAD {faces} · '
-                                    f'{result.triangle_count:,} triangles')
+        self.preview_status.setText(self.translate(
+            '{count} {label} · {faces:,} CAD {unit} · {triangles:,} triangles').format(
+                count=count, label=label, faces=result.source_face_count, unit=faces,
+                triangles=result.triangle_count))
         labels = {self.bodies.item(row).data(QtCore.Qt.UserRole): self.bodies.item(row).text()
                   for row in range(self.bodies.count())}
         with QtCore.QSignalBlocker(self.preview_body):
             self.preview_body.clear()
-            self.preview_body.addItem('Preview all checked bodies', None)
+            self.preview_body.addItem(self.translate('Preview all checked bodies'), None)
             for body in result.preview_bodies:
                 index = body.body_index
                 self.preview_body.addItem(f'{index + 1}. {labels[index]}', index)
@@ -332,7 +340,8 @@ class MeshExportDialog(QtWidgets.QDialog):
             self._render_preview_view()
         except (ValueError, RuntimeError, TypeError, ImportError) as exc:
             self._hide_preview()
-            self.preview_status.setText(f'{self.preview_status.text()}. View unavailable: {exc}')
+            message = self.translate('View unavailable: {error}').format(error=exc)
+            self.preview_status.setText(f'{self.preview_status.text()}. {message}')
 
     @QtCore.Slot()
     def _render_preview_view(self):
@@ -352,8 +361,9 @@ class MeshExportDialog(QtWidgets.QDialog):
                     body = next(body for body in self.prepared.preview_bodies if body.body_index == index)
                     geometries = (body.isolate(self.prepared.preview),)
                     faces = 'face' if body.source_face_count == 1 else 'faces'
-                    self.preview_body_stats.setText(f'{body.source_face_count:,} CAD {faces} · '
-                                                        f'{body.facet_count:,} triangles in view')
+                    self.preview_body_stats.setText(self.translate(
+                        '{faces:,} CAD {unit} · {triangles:,} triangles in view').format(
+                            faces=body.source_face_count, unit=faces, triangles=body.facet_count))
                 viewer.clear()
                 _add_preview_meshes(viewer, geometries)
                 self._displayed_body = scope
@@ -370,7 +380,7 @@ class MeshExportDialog(QtWidgets.QDialog):
             self.preview_body_stats.clear()
             viewer.clear()
             self._displayed_body = None
-            self.preview_status.setText(f'Could not draw the triangulation: {exc}')
+            self.preview_status.setText(self.translate('Could not draw the triangulation: {error}').format(error=exc))
 
     def done(self, result):
         self._closed = True
@@ -406,6 +416,10 @@ def component_mesh_scope(graph, occurrence):
 
 
 def save_mesh_command(owner, *, component=None):
+    return export_file(owner, 'stl', component=component)
+
+
+def solid_mesh_page(owner, key, *, component=None):
     manager = owner.action_manager
     tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     part = manager.current_part
@@ -420,32 +434,26 @@ def save_mesh_command(owner, *, component=None):
             owner.window.statusBar().showMessage(tr(message), 5000)
 
     if part is None or not (bodies := tuple(part.solids())):
-        status('Create a solid body first.')
-        return False
+        raise ValueError('Create a solid body first.')
     if manager.interaction_locked or manager.sketch_editing:
-        status('Finish the active operation first.')
-        return False
-    keys = tuple(manager.project_selection.keys())
+        raise ValueError('Finish the active operation first.')
+    keys = tuple(getattr(manager, 'project_selection', {}).keys())
     picked = {identity for kind, identity in keys if kind == 'component'}
     if component is None:
         if len(picked) > 1:
-            status('Select one component at a time to export as mesh.')
-            return False
+            raise ValueError('Select one component at a time to export as mesh.')
         if picked:
             component, = picked
     title, scope, allowed = None, None, None
-    try:
-        if component is not None:
-            if graph is None or graph.latest_solid is not part:
-                raise ValueError('The component display no longer matches the source model.')
-            title, scope = component_mesh_scope(graph, component)
-            allowed = tuple(index for index, _ in scope)
-    except ValueError as exc:
-        status(str(exc))
-        return False
+    if component is not None:
+        if graph is None or graph.latest_solid is not part:
+            raise ValueError('The component display no longer matches the source model.')
+        title, scope = component_mesh_scope(graph, component)
+        allowed = tuple(index for index, _ in scope)
 
     def verify_source():
         if (owner.action_manager is not manager or manager.current_part is not part
+                or manager.interaction_locked or manager.sketch_editing
                 or getattr(manager, 'parametric_graph', None) is not graph
                 or getattr(getattr(owner, 'documents', None), 'current', None) is not document):
             raise ValueError('The source model changed. Reopen Save As Mesh to export it.')
@@ -456,22 +464,28 @@ def save_mesh_command(owner, *, component=None):
         indices = set(allowed)
     else:
         indices = {index for kind, index in keys if kind == 'body'}
-        faces = set(manager.selected_face_ids) | {manager.selected_face_id}
-        topology = manager._cached_solid_topology()
+        faces = set(getattr(manager, 'selected_face_ids', ())) | {getattr(manager, 'selected_face_id', None)}
+        topology = manager._cached_solid_topology() if any(type(f) is int and f >= 0 for f in faces) else None
         if topology is not None:
             mapping = topology[1]
             indices.update(int(mapping[face]) for face in faces if type(face) is int and 0 <= face < len(mapping))
         indices.intersection_update(range(len(bodies)))
-    names = [f'Body {index + 1}' for index in range(len(bodies))]
+    names = [tr('Body {number}').format(number=index + 1) for index in range(len(bodies))]
     browser = getattr(owner, 'model_browser', None)
     if browser is not None:
         for index in range(len(bodies)):
             if (item := browser.object_rows.get(('body', index))) is not None:
                 names[index] = item.text(0)
-    dialog = MeshExportDialog(names, indices, owner.window, part=part, allowed_indices=allowed, source_name=title)
-    try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
-            return False
+    dialog = MeshExportDialog(names, indices, owner.window, part=part, allowed_indices=allowed, source_name=title, translate=tr)
+    dialog.bodies.setMaximumHeight(max(70, min(140, dialog.bodies.count() * 26 + 6)))
+    if key == 'stl':
+        dialog.format.removeItem(dialog.format.findData('3mf'))
+    else:
+        dialog.format.setCurrentIndex(dialog.format.findData('3mf'))
+        dialog.format.hide()
+        dialog.encoding_label.hide()
+
+    def publish(path):
         selected, options, prepared = dialog.selected_indices(), dialog.options(), dialog.prepared
         if not selected or allowed is not None and not set(selected).issubset(allowed):
             return False
@@ -479,13 +493,6 @@ def save_mesh_command(owner, *, component=None):
             return False
         verify_source()
         is_3mf = options['format_name'] == '3mf'
-        filter_name = '3MF model (*.3mf)' if is_3mf else 'STL mesh (*.stl)'
-        starter = ''.join('_' if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in (title or '')).strip(' .')[:100]
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, tr('Save As Mesh'), starter, filter_name,
-                                                        options=QtWidgets.QFileDialog.DontConfirmOverwrite)
-        if not path:
-            return False
-        verify_source()
         outputs = mesh_output_paths(path, selected, separate=options['separate'], format_name=options['format_name'])
         unchanged = review_export_targets(owner, outputs, identity='meshExportOverwriteReview',
                                           title='Replace mesh files?', prompt='Replace these existing mesh files?',
@@ -507,8 +514,12 @@ def save_mesh_command(owner, *, component=None):
                   before_replace=before_replace, **options)
         status(tr('Exported {count} mesh file(s).').format(count=len(outputs)))
         return True
-    except (ValueError, OSError, RuntimeError) as exc:
-        viewport_notice(owner, 'Save As Mesh', str(exc), warning=True)
-        return False
-    finally:
-        dialog.deleteLater()
+
+    def save(path):
+        try:
+            return publish(path)
+        except (ValueError, OSError, RuntimeError) as exc:
+            viewport_notice(owner, 'Save As Mesh', str(exc), warning=True)
+            return False
+
+    return ExportPage(dialog, save, dialog.buttons.button(QtWidgets.QDialogButtonBox.Save), title or '')

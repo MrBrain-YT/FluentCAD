@@ -191,9 +191,8 @@ def run_mesh_footprint(commands):
         def export():
             if not current():
                 raise ValueError(_CHANGED)
-            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-                owner.window, text('Save Footprint DXF…'), 'mesh-footprint.dxf', text('DXF (*.dxf)'),
-                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+            from UI.main.export_dialog import reviewed_destination
+            filename = reviewed_destination(owner, 'Save Footprint DXF…', 'mesh-footprint.dxf')
             if not filename:
                 return None
             from UI.model.document_mesh_sections import mesh_section_dxf_path

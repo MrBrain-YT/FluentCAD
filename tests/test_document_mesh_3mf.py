@@ -7,6 +7,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import numpy as np
+from export_ui_fixture import export_to
 from PySide6 import QtWidgets
 
 from UI.main.mesh_native_stl_dialog import export_native_stl
@@ -135,8 +136,7 @@ class Native3MFViewportTest(unittest.TestCase):
             return QtWidgets.QDialog.Accepted
         self.owner.exec_viewport_tool = options
         module = 'UI.main.mesh_native_stl_dialog'
-        with patch(module + '.review_hosted_model_change', return_value=True) as review, patch.object(
-                QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.path), '')):
+        with patch(module + '.review_hosted_model_change', return_value=True) as review, export_to(self.path, lambda _, d: options(d)):
             self.assertTrue(export_native_stl(self.commands, three_mf=True))
         self.assertEqual(review.call_args.kwargs['identity'], 'meshNative3MFReview')
         self.assertIn(f'Painted groups: {mesh.group_count}', review.call_args.kwargs['explanation'])

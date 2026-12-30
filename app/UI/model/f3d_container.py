@@ -1,4 +1,4 @@
-"""Complete the document container generated for a single Fusion Base Feature."""
+"""Complete a generated Fusion document for the desktop serializer."""
 
 from pathlib import Path, PurePosixPath
 import re
@@ -41,7 +41,7 @@ def _entry(name, *, directory=False):
     return entry
 
 
-def _material(data, *, sketch_only=False):
+def _material(data, *, sketch_only=False, generated_history=False):
     """Resolve the generated ProteinAssetManager to the bundled CC0 default material."""
     root = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else Path(__file__).resolve().parents[3]
     package = root / 'integrations/fusion_archive/base.protein'
@@ -52,9 +52,23 @@ def _material(data, *, sketch_only=False):
     expected = _MATERIAL_IDS[:1] if sketch_only else _MATERIAL_IDS
     if len(old_ids) != len(expected) or len(set(old_ids)) != len(old_ids):
         raise ValueError('Unexpected Fusion material bindings.')
+    # In a synthesized history, only the manager and paired GUID fields
+    # on the bodies are material references. An arbitrary sketch name or
+    # a parameter comment may contain the same GUID or material name.
+    split = link.start() if generated_history else 0
+    manager, records = data[:split], data[split:]
+    suffix = pack('<I', 36) if generated_history else b''
     for old, new in zip(old_ids, expected, strict=True):
-        data = data.replace(old, new.encode('utf-16le'))
-    data = data.replace('PrismMaterial-022'.encode('utf-16le'), 'PrismMaterial-018'.encode('utf-16le'))
+        manager = manager.replace(old, new.encode('utf-16le'))
+        records = records.replace(old + suffix, new.encode('utf-16le') + suffix)
+    old = 'PrismMaterial-022'.encode('utf-16le')
+    new = 'PrismMaterial-018'.encode('utf-16le')
+    if generated_history:
+        prefix = _GUID + re.escape(pack('<II', 0, 17))
+        records = re.sub(b'(?<=' + prefix + b')' + re.escape(old), new, records)
+    else:
+        records = records.replace(old, new)
+    data = manager + records
     name = _ASSET + 'ProteinAssets.BlobParts/' + link.group().decode('utf-16le')
     return data, name, package
 
@@ -130,7 +144,7 @@ def _desktop_parameters(meta, bulk):
     return bytes(data), bulk[:cut] + bulk[cut+4:]
 
 
-def _desktop_segments(raw, updated):
+def _desktop_segments(raw, updated, *, history_converter=None, asset_id=None):
     """Emit the two-segment document layout used by Fusion 2703.1.20.
 
     The document and stream schemas are 20 and 8 in both profiles. The
@@ -149,7 +163,11 @@ def _desktop_segments(raw, updated):
                 raise ValueError('Unexpected Fusion base types.')
             updated[name] = updated[name].replace(addon, pack('<I', 10) + b'CommonData')
     meta, bulk = _DESIGN + 'MetaStream.dat', _DESIGN + 'BulkStream.dat'
-    updated[meta], updated[bulk] = _desktop_parameters(updated[meta], updated[bulk])
+    profiles = None
+    if history_converter is None:
+        updated[meta], updated[bulk] = _desktop_parameters(updated[meta], updated[bulk])
+    else:
+        updated[meta], updated[bulk], profiles = history_converter(updated[meta], updated[bulk], asset_id)
     # The desktop reader uses these two module versions to migrate each segment.
     for folder, app, server in ((_DESIGN, 5, 7), (_ACT, 1, 1)):
         meta = folder + 'MetaStream.dat'
@@ -168,9 +186,10 @@ def _desktop_segments(raw, updated):
     if not stream.endswith(suffix):
         raise ValueError('Unexpected Fusion segment table.')
     updated[name] = stream[:-len(suffix)] + pack('<III', 0, 5, 2) + desktop
+    return profiles
 
 
-def package_design(source, target):
+def package_design(source, target, *, history_converter=None, shifts=()):
     """Emit the folder table before the streams, preserving model payloads."""
     with ZipFile(source) as raw:
         members = {entry.filename: entry for entry in raw.infolist()}
@@ -191,8 +210,22 @@ def package_design(source, target):
                 data = data.replace(_IDS[index], ids[index])
             updated[name] = data
         bulk = _DESIGN + 'BulkStream.dat'
-        updated[bulk], material_name, material = _material(raw.read(bulk))
-        _desktop_segments(raw, updated)
+        updated[bulk], material_name, material = _material(
+            raw.read(bulk), generated_history=history_converter is not None)
+        profiles = _desktop_segments(raw, updated, history_converter=history_converter, asset_id=ids[2])
+        offsets = None
+        if profiles is not None:
+            for suffix in ('.smb', '.smbh'):
+                streams = [name for name in members if name.endswith(suffix)]
+                if (len(streams) != 1 or not streams[0].startswith(_ASSET + 'Breps.BlobParts/')
+                        or updated[bulk].count(PurePosixPath(streams[0]).name.encode('utf-16le')) != 1):
+                    raise ValueError(f'Missing or inconsistent Fusion {suffix} stream.')
+            if material_name in members:
+                raise ValueError('Unexpected embedded Fusion material.')
+            if shifts:
+                from UI.model.f3d_coordinates import entity_offsets
+                history, = [name for name in members if name.endswith('.smbh')]
+                offsets = entity_offsets(raw.read(history), shifts)
         members = {name: info for name, info in members.items() if not name.startswith(_BROWSER)}
         # Desktop Fusion enumerates the asset and segment directories.
         # A collection of implicit ZIP parent paths is insufficient.
@@ -211,7 +244,8 @@ def package_design(source, target):
                 if entry.is_dir():
                     continue
                 if name.endswith(('.smb', '.smbh')):
-                    data = desktop_solid(raw.read(name), history=name.endswith('.smbh'))
+                    data = desktop_solid(raw.read(name), history=name.endswith('.smbh'),
+                                         profiles=profiles, offsets=offsets)
                     out.writestr(_entry(name), data)
                 elif name in updated:
                     out.writestr(_entry(name), updated[name])

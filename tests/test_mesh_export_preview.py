@@ -16,6 +16,7 @@ import numpy as np
 import pyvista as pv
 from OCP.BRep import BRep_Tool
 from OCP.TopLoc import TopLoc_Location
+from export_ui_fixture import set_target
 from PySide6 import QtCore, QtGui, QtWidgets
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
@@ -131,7 +132,9 @@ class MeshPreviewTest(unittest.TestCase):
         entered = []
 
         def set_up_real_preview():
-            dialog = self.app.activeModalWidget()
+            host = self.app.activeModalWidget()
+            set_target(host, path)
+            dialog = host.page.widget
             try:
                 self.assertIsInstance(dialog, MeshExportDialog)
                 self.assertEqual(dialog.selected_indices(), (0,))
@@ -163,10 +166,10 @@ class MeshPreviewTest(unittest.TestCase):
                 self.assertIs(manager.parametric_graph, graph)
                 preview.append(dialog.prepared)
                 self.assertFalse(list(self.directory.iterdir()))
-                dialog.buttons.button(QtWidgets.QDialogButtonBox.Save).click()
+                host.export.click()
             except Exception as error:
                 errors.append(error)
-                dialog.reject()
+                host.reject()
 
         path = self.directory / 'output.stl'
         with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), 'STL mesh (*.stl)')),                 patch('UI.model.mesh_export.prepare_mesh', side_effect=AssertionError('second mesh')):

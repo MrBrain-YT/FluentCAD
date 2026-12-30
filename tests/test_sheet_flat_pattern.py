@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import ezdxf
 import pyvista as pv
+from export_ui_fixture import export_to
 from PySide6 import QtWidgets
 
 from UI.main.content import LayoutManager
@@ -152,7 +153,7 @@ class FlatPatternWorkflowTest(unittest.TestCase):
                 prompt.assert_not_called()
             self.assertFalse(filename.exists())
             with patch.object(FlatPatternDialog, 'exec', write), \
-                    patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(filename), '')):
+                    export_to(filename):
                 button.click()
             drawing = ezdxf.readfile(filename)
             self.assertEqual(drawing.units, ezdxf.units.MM)

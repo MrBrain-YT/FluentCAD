@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import build123d as cad
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.parts_list import PartsListDialog, show_parts_list
@@ -128,7 +129,7 @@ class PartsListTest(unittest.TestCase):
                     self.assertEqual(dialog.table.rowCount(), 2)
                     self.assertEqual(dialog.table.item(0, 0).text(), '=SUM(10)')
                     self.assertEqual(dialog.table.item(0, 1).text(), '1')
-                    with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(filename, 'CSV')):
+                    with export_to(filename):
                         dialog.export_button.click()
                 except Exception as exc:
                     errors.append(exc)

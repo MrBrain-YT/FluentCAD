@@ -1,11 +1,12 @@
-"""Review the exact solid scope before opening a STEP destination."""
+"""Review the exact solid scope for STEP."""
 
 from dataclasses import dataclass
 
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.export_overwrite_review import review_export_targets
-from UI.main.panel_inputs import run_viewport_tool, viewport_notice
+from UI.main.panel_inputs import viewport_notice
+from UI.main.export_dialog import ExportPage, export_file
 from UI.model.component_graph import root_component_solids
 from UI.model.export import save_step_solids, step_output_path
 
@@ -53,6 +54,7 @@ class StepExportDialog(QtWidgets.QDialog):
         for index, name in enumerate(names):
             row = QtWidgets.QListWidgetItem(f'{index + 1}. {name}', self.bodies)
             row.setData(QtCore.Qt.UserRole, index)
+        self.bodies.setMaximumHeight(max(70, min(200, 26 * len(names) + 6)))
         layout.addWidget(self.bodies)
         self.summary = QtWidgets.QLabel()
         self.summary.setTextFormat(QtCore.Qt.PlainText)
@@ -113,6 +115,10 @@ class StepExportDialog(QtWidgets.QDialog):
 
 
 def export_step_command(owner):
+    return export_file(owner, 'step')
+
+
+def step_page(owner):
     manager = owner.action_manager
     part = manager.current_part
     graph = getattr(manager, 'parametric_graph', None)
@@ -125,24 +131,21 @@ def export_step_command(owner):
         return False
 
     if not solids:
-        return notify('Create a solid body first.')
+        raise ValueError('Create a solid body first.')
     if manager.interaction_locked or manager.sketch_editing:
-        return notify('Finish the active operation first.')
+        raise ValueError('Finish the active operation first.')
 
-    keys = tuple(manager.project_selection.keys())
+    keys = tuple(getattr(manager, 'project_selection', {}).keys())
     component_ids = {identity for kind, identity in keys if kind == 'component'}
     if len(component_ids) > 1:
-        return notify('Select one component occurrence at a time.')
+        raise ValueError('Select one component occurrence at a time.')
     chosen = frozenset(index for kind, index in keys
                        if kind == 'body' and type(index) is int and 0 <= index < len(solids))
     occurrence = None
     if component_ids:
-        try:
-            if graph is None or graph.latest_solid is not part:
-                raise ValueError('The selected component no longer matches the source model.')
-            occurrence = _occurrence_scope(graph, next(iter(component_ids)))
-        except ValueError as exc:
-            return notify(exc)
+        if graph is None or graph.latest_solid is not part:
+            raise ValueError('The selected component no longer matches the source model.')
+        occurrence = _occurrence_scope(graph, next(iter(component_ids)))
 
     def verify_source(check_occurrence):
         if (owner.action_manager is not manager or manager.current_part is not part
@@ -158,18 +161,12 @@ def export_step_command(owner):
     names = [(row.text(0) if (row := rows.get(('body', i))) is not None
               else tr('Body {number}').format(number=i + 1)) for i in range(len(solids))]
     dialog = StepExportDialog(names, chosen, occurrence, owner.window, translate=tr)
-    try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
-            return False
+
+    def publish(path):
         indices = dialog.indices()
         if not indices:
             return False
         scoped = dialog.scope.currentData() == 'component'
-        verify_source(scoped)
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, tr('Export STEP'), '',
-            tr('STEP model (*.step *.stp)'), options=QtWidgets.QFileDialog.DontConfirmOverwrite)
-        if not path:
-            return False
         verify_source(scoped)
         target = step_output_path(path).absolute()
         unchanged = review_export_targets(owner, (target,), identity='stepExportOverwriteReview',
@@ -190,7 +187,11 @@ def export_step_command(owner):
         else:
             owner.window.statusBar().showMessage(message, 5000)
         return True
-    except (ValueError, RuntimeError, OSError) as exc:
-        return notify(exc)
-    finally:
-        dialog.deleteLater()
+
+    def save(path):
+        try:
+            return publish(path)
+        except (ValueError, RuntimeError, OSError) as exc:
+            return notify(exc)
+
+    return ExportPage(dialog, save, dialog.buttons.button(QtWidgets.QDialogButtonBox.Save))

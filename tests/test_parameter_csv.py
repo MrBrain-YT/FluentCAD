@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.content import LayoutManager
@@ -169,7 +170,7 @@ class ParameterCsvDialogTest(unittest.TestCase):
 
         dialog = ParametersDialog(self.owner, updated)
         self.addCleanup(dialog.close)
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(self.exported), 'CSV')):
+        with export_to(self.exported):
             dialog.export_button.click()
         imported = merge_parameter_csv({}, parse_parameter_csv(self.exported.read_bytes()))
         self.assertEqual(imported, updated.parameters)

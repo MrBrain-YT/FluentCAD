@@ -243,9 +243,8 @@ def run_mesh_comparison(commands):
         def write():
             if not current():
                 raise ValueError('The compared meshes or their placement changed.')
-            filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-                owner.window, text('Save Comparison CSV…'), 'mesh-comparison.csv', text('CSV (*.csv)'),
-                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+            from UI.main.export_dialog import reviewed_destination
+            filename = reviewed_destination(owner, 'Save Comparison CSV…', 'mesh-comparison.csv')
             if not filename:
                 return None
             path = mesh_comparison_csv_path(filename)

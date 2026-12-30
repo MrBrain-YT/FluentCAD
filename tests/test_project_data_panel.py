@@ -12,6 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from build123d import Box
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
@@ -912,7 +913,7 @@ class ProjectDataPanelTest(unittest.TestCase):
                     if dialog is not None:
                         dialog.reject()
 
-            with (patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), '')) as choose,
+            with (export_to(target) as choose,
                   patch.object(QtWidgets.QFileDialog, 'getOpenFileName',
                                side_effect=AssertionError('unexpected source picker')),
                   patch.object(owner.documents, '_shared_folder_path', side_effect=AssertionError('shared access')),
@@ -925,7 +926,7 @@ class ProjectDataPanelTest(unittest.TestCase):
                 action.trigger()
                 if errors:
                     raise errors[0]
-                self.assertEqual(choose.call_args.args[2], str(offline / 'assembly-updated.fcadpack'))
+                self.assertEqual(choose.call_args.args[0], offline / 'assembly-updated.fcadpack')
                 if mode == 'collision':
                     self.assertIn('уже существует', warn.call_args.args[1])
                 else:

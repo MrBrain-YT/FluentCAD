@@ -13,8 +13,8 @@ def _ref(obj):
     return pack('<BQH', 1, obj, 0)
 
 
-def _row(code, obj, owner, mask, operands):
-    row = bytearray(pack('<I', len(code)) + code + pack('<QIBI', obj, 0, 1, len(operands)))
+def relation_data(owner, mask, operands):
+    row = bytearray(pack('<IBI', 0, 1, len(operands)))
     for member in sorted(operands):
         row.extend(_ref(member) + pack('<I', 0))
     row.extend(pack('<BI', 1, 1))
@@ -22,6 +22,10 @@ def _row(code, obj, owner, mask, operands):
         row.extend(pack('<I', len(label)) + label)
     row.extend(pack('<Q', 2) + _ref(owner) + pack('<QI', mask, len(operands)))
     return row + b''.join(map(_ref, operands)) + b'\x00'
+
+
+def _row(code, obj, owner, mask, operands):
+    return pack('<I', len(code)) + code + pack('<Q', obj) + relation_data(owner, mask, operands)
 
 
 def _insert(data, pos, count, entries, width):

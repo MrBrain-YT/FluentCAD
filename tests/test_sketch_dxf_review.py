@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import ezdxf
 import numpy as np
+from export_ui_fixture import export_to, set_target
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from test_history_sketch_dxf import sketch_graph
@@ -129,10 +130,9 @@ class SketchDXFReviewTest(unittest.TestCase):
                 before_replace()
             save_reviewed_sketch_dxf(candidate, path, before_replace=change)
 
-        with patch('UI.main.sketch_dxf_export.run_viewport_tool', side_effect=approve), \
+        with export_to(target.with_suffix(""), approve), \
                 patch('UI.main.export_overwrite_review.run_viewport_tool', side_effect=overwrite), \
                 patch('UI.main.sketch_dxf_export.save_reviewed_sketch_dxf', side_effect=concurrent), \
-                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target.with_suffix('')), '')), \
                 patch('UI.main.sketch_dxf_export.viewport_notice') as notice:
             self.assertFalse(save_sketch_dxf_command(owner, feature.id))
         self.assertIn('destination changed', notice.call_args.args[2])
@@ -169,12 +169,14 @@ class SketchDXFReviewTest(unittest.TestCase):
         destination = self.directory / 'historical.dxf'
 
         def drive(export):
-            dialog = owner.panel_inputs.active_dialog
+            host = self.app.activeModalWidget()
+            dialog = host.page.widget
+            set_target(host, destination)
             try:
                 self.assertIsInstance(dialog, SketchDXFExportDialog)
                 self.assertEqual(dialog.windowTitle(), 'Проверка экспорта эскиза в DXF')
                 self.assertIn(f'Шаг истории 3: {feature.name}',
-                              [label.text() for label in dialog.findChildren(QtWidgets.QLabel)])
+                              dialog.findChild(QtWidgets.QComboBox, 'exportSketch').currentText())
                 self.assertIn('Объектов DXF: 4', dialog.summary.text())
                 toggle = dialog.findChild(QtWidgets.QCheckBox, 'dxfIncludeConstruction')
                 self.assertTrue(toggle.isVisible())
@@ -184,12 +186,10 @@ class SketchDXFReviewTest(unittest.TestCase):
                 self.assertEqual(dialog.rows.topLevelItemCount(), 2)
                 self.assertFalse(destination.exists())
                 self.assertIs(owner.timeline_preview, preview)
-                panel_buttons = owner.operation_panel.hosted_buttons[2]
-                key = QtWidgets.QDialogButtonBox.Save if export else QtWidgets.QDialogButtonBox.Cancel
-                QtTest.QTest.mouseClick(panel_buttons.button(key), QtCore.Qt.LeftButton)
+                QtTest.QTest.mouseClick(host.export if export else host.cancel, QtCore.Qt.LeftButton)
             except BaseException as exc:
                 errors.append(exc)
-                dialog.reject()
+                host.reject()
 
         try:
             for export in (False, True):
@@ -200,7 +200,7 @@ class SketchDXFReviewTest(unittest.TestCase):
                     raise errors[0]
                 self.assertEqual(result, export)
                 self.assertEqual(destination.exists(), export)
-                self.assertEqual(files.call_count, int(export))
+                files.assert_not_called()
                 self.assertEqual(owner.timeline_widget.marker_row, 3)
                 self.assertEqual(tuple(tuple(point) for point in owner.plotter.camera_position), camera)
                 self.assertEqual(graph.to_data(), before)

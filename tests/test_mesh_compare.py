@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.mesh_compare_dialog import run_mesh_comparison
@@ -177,7 +178,7 @@ class MeshComparisonViewportTest(unittest.TestCase):
             return QtWidgets.QDialog.Rejected
 
         self.owner.exec_viewport_tool = drive
-        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), '')):
+        with export_to(path):
             self.assertTrue(run_mesh_comparison(self.commands), self.owner.report_status.call_args)
         self.assertEqual(captured, ['meshCompareOptions', 'meshCompareReport'])
         self.assertTrue(path.exists())

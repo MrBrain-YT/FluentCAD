@@ -1,6 +1,5 @@
 """Preview and export a supported flat pattern without changing the model."""
 import math
-from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -165,7 +164,7 @@ class FlatPatternDialog(QtWidgets.QDialog):
         else:
             note_text = translate('Two corner bends. The folded model stays unchanged. DXF is written in millimeters.' if two else
                                   'One supported bend. The folded model stays unchanged. DXF is written in millimeters.')
-        note = QtWidgets.QLabel(note_text)
+        self.note = note = QtWidgets.QLabel(note_text)
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
@@ -369,24 +368,36 @@ def update_saved_flat_patterns(owner):
 
 
 def open_flat_pattern(owner, *, edit_id=None):
+    try:
+        return _flat_pattern(owner, edit_id=edit_id)
+    except (OSError, ValueError, RuntimeError) as exc:
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        owner.report_status(tr(str(exc)))
+        return False
+
+
+def flat_export_page(owner, *, as_table=False):
+    return _flat_pattern(owner, output='bend_csv' if as_table else 'flat_dxf')
+
+
+def _flat_pattern(owner, *, edit_id=None, output=None):
+    from UI.main.export_dialog import ExportPage
     from UI.main.external_component_commands import _document_context
 
     if not owner._direct_model_allowed():
-        return False
+        raise ValueError('Finish the active operation first.')
     manager = owner.action_manager
     graph = manager.parametric_graph
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
     if (graph is None or getattr(manager, 'active_component_occurrence', None) is not None
             or graph.latest_solid is None or graph.latest_solid is not manager.current_part):
-        owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
-        return False
+        raise ValueError('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.')
 
     if edit_id is not None:
         existing = graph.feature_step(edit_id)
         if (existing is None or existing.kind != SHEET_FLAT_PATTERN_KIND or existing.suppressed
                 or existing.id not in graph.results):
-            owner.report_status(translate('The selected saved flat pattern is unavailable.'))
-            return False
+            raise ValueError('The selected saved flat pattern is unavailable.')
         feature = graph.feature_step(existing.input_id)
     else:
         feature = graph.feature_step(graph.latest_solid_id)
@@ -395,13 +406,8 @@ def open_flat_pattern(owner, *, edit_id=None):
                          and not item.suppressed), None)
     if (feature is None or feature.id not in graph.results or feature.suppressed
             or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, *STRIP_SHEET_KINDS, REFOLD_KIND)):
-        owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
-        return False
-    try:
-        spec = flat_pattern_input(graph, feature.id)
-    except ValueError as exc:
-        owner.report_status(translate(str(exc)))
-        return False
+        raise ValueError('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.')
+    spec = flat_pattern_input(graph, feature.id)
     original = graph.to_data()
     pin = _document_context(owner)
     unit = manager.document_units
@@ -409,51 +415,18 @@ def open_flat_pattern(owner, *, edit_id=None):
     dialog = FlatPatternDialog(owner, spec, unit, translate, saved=existing.parameters if existing else None,
                                source_name=f'{source_number}. {feature.name}',
                                historical=feature.id != graph.latest_solid_id)
-    try:
-        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
-            return False
 
-        def check_sheet():
-            if (owner.action_manager is not manager or not owner._direct_model_allowed()
-                    or getattr(manager, 'active_component_occurrence', None) is not None
-                    or manager.document_units != unit or manager.current_part is not graph.latest_solid
-                    or graph.to_data() != original
-                    or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))):
-                raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
+    def check_sheet():
+        if (owner.action_manager is not manager or not owner._direct_model_allowed()
+                or getattr(manager, 'active_component_occurrence', None) is not None
+                or manager.document_units != unit or manager.current_part is not graph.latest_solid
+                or graph.to_data() != original
+                or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))):
+            raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
 
+    def publish(destination, as_table, split):
         check_sheet()
-        if dialog.action == 'save':
-            params = flat_pattern_parameters(dialog.k.value(), dialog.centerline.isChecked(), dialog.extents.isChecked())
-            if existing is not None and existing.parameters == params:
-                return False
-            if existing is None:
-                saved = Feature.create(translate('Flat Pattern'), SHEET_FLAT_PATTERN_KIND, params, feature.id)
-                updated = graph.inserting(len(graph.features), [saved])
-            else:
-                saved = existing
-                updated = graph.with_flat_pattern_settings(existing.id, params)
-            if updated.latest_solid is not manager.current_part:
-                raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
-            if saved.id not in updated.results or graph.results.keys() - updated.results.keys():
-                raise ValueError('This change would break a later sheet operation.')
-            if manager.install_parametric_graph(updated, allow_empty=True, preserve_camera=True) is False:
-                return False
-            owner.report_status(translate('Flat pattern saved and linked to its bend.'))
-            return True
-        as_table, split = dialog.action == 'bend_table', dialog.action == 'split'
-        title = ('Export Bend Table CSV…' if as_table else
-                 'Choose Cutting DXF Destination' if split else 'Export Flat Pattern DXF')
-        name_filter = 'CSV files (*.csv)' if as_table else 'DXF files (*.dxf)'
-        extension = '.csv' if as_table else '.dxf'
         stamp_for = bend_table_destination_stamp if as_table else dxf_destination_stamp
-        answer, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, translate(title), '',
-                                                         translate(name_filter),
-                                                         options=QtWidgets.QFileDialog.DontConfirmOverwrite)
-        if not answer:
-            return False
-        destination = Path(answer)
-        if destination.suffix.casefold() != extension:
-            destination = destination.with_suffix(extension)
         if split:
             paths = split_flat_pattern_dxf_paths(destination)
             if any(dxf_destination_stamp(path) is not None for path in paths):
@@ -485,11 +458,67 @@ def open_flat_pattern(owner, *, edit_id=None):
         else:
             export_flat_pattern_dxf(dialog.pattern, destination, centerline=dialog.centerline.isChecked(),
                                     extents=dialog.extents.isChecked(), before_write=before_write)
-    except (OSError, ValueError, RuntimeError) as exc:
-        owner.report_status(translate(str(exc)))
-        return False
+        owner.report_status(translate('Bend table exported in millimeters and degrees.' if as_table
+                                      else 'Flat pattern exported in millimeters.'))
+        return True
+
+    if output:
+        as_table = output == 'bend_csv'
+        dialog.dimensions.setWordWrap(True)
+        separate = QtWidgets.QCheckBox(translate('Export Separate DXFs…'))
+        dialog.layout().insertWidget(1, separate)
+        separate.setVisible(not as_table)
+        dialog.centerline.setVisible(not as_table)
+        dialog.extents.setVisible(not as_table)
+        if as_table:
+            dialog.note.setText(translate('Bend table values are in millimeters and degrees.'))
+
+        def update():
+            available = dialog.centerline.isChecked() or dialog.extents.isChecked()
+            if not available:
+                separate.setChecked(False)
+            separate.setEnabled(available)
+
+        dialog.centerline.toggled.connect(update)
+        dialog.extents.toggled.connect(update)
+        update()
+
+        def save_file(destination):
+            try:
+                dialog.k.interpretText()
+                return publish(destination, as_table, separate.isChecked())
+            except (OSError, ValueError, RuntimeError) as exc:
+                owner.report_status(translate(str(exc)))
+                return False
+
+        return ExportPage(dialog, save_file)
+
+    try:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        check_sheet()
+        if dialog.action == 'save':
+            params = flat_pattern_parameters(dialog.k.value(), dialog.centerline.isChecked(), dialog.extents.isChecked())
+            if existing is not None and existing.parameters == params:
+                return False
+            if existing is None:
+                saved = Feature.create(translate('Flat Pattern'), SHEET_FLAT_PATTERN_KIND, params, feature.id)
+                updated = graph.inserting(len(graph.features), [saved])
+            else:
+                saved = existing
+                updated = graph.with_flat_pattern_settings(existing.id, params)
+            if updated.latest_solid is not manager.current_part:
+                raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
+            if saved.id not in updated.results or graph.results.keys() - updated.results.keys():
+                raise ValueError('This change would break a later sheet operation.')
+            if manager.install_parametric_graph(updated, allow_empty=True, preserve_camera=True) is False:
+                return False
+            owner.report_status(translate('Flat pattern saved and linked to its bend.'))
+            return True
+        from UI.main.export_dialog import reviewed_destination
+        as_table = dialog.action == 'bend_table'
+        title = ('Export Bend Table CSV…' if as_table else 'Export Flat Pattern DXF')
+        destination = reviewed_destination(owner, title, 'bends.csv' if as_table else 'flat.dxf')
+        return bool(destination and publish(destination, as_table, dialog.action == 'split'))
     finally:
         dialog.deleteLater()
-    owner.report_status(translate('Bend table exported in millimeters and degrees.' if as_table
-                                  else 'Flat pattern exported in millimeters.'))
-    return True

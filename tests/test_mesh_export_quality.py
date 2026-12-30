@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 import build123d as cad
 import numpy as np
+from export_ui_fixture import set_target
 from PySide6 import QtCore, QtWidgets
 
 from test_mesh_export import binary_facets
@@ -211,13 +212,15 @@ class MeshQualityTest(unittest.TestCase):
         errors, prepared = [], []
 
         def confirm():
-            dialog = self.app.activeModalWidget()
+            host = self.app.activeModalWidget()
+            set_target(host, target)
+            dialog = host.page.widget
             try:
                 self.assertEqual(dialog.selected_indices(), (1,))
                 dialog.refinement.setCurrentIndex(2)
                 dialog.edge_enabled.setChecked(True)
                 dialog.max_edge.setValue(1.5)
-                save = dialog.buttons.button(QtWidgets.QDialogButtonBox.Save)
+                save = host.export
                 self.assertFalse(save.isEnabled())
                 dialog.preview_button.click()
                 self.wait(lambda: not dialog._preview_busy)
@@ -226,7 +229,7 @@ class MeshQualityTest(unittest.TestCase):
                 save.click()
             except Exception as exc:
                 errors.append(exc)
-                dialog.reject()
+                host.reject()
 
         target = self.directory / 'native.stl'
         with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), 'STL')) as paths, \
@@ -235,7 +238,7 @@ class MeshQualityTest(unittest.TestCase):
             save_mesh_command(owner)
         if errors:
             raise errors[0]
-        paths.assert_called_once()
+        paths.assert_not_called()
         output = read_stl(target, False)
         np.testing.assert_array_equal(output, triangle_soup(prepared[0].preview[0]))
         self.assertLessEqual(edge_and_aspect(output)[0].max(), 1.5)

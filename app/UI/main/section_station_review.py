@@ -234,9 +234,8 @@ class SectionStationReview(QtWidgets.QDialog):
     def choose_export(self):
         if not self._complete:
             return False
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, self.text('Export Station CSV'), 'section-stations.csv', 'CSV (*.csv)',
-            options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+        from UI.main.export_dialog import reviewed_destination
+        path = reviewed_destination(self.owner, 'Export Station CSV', 'section-stations.csv', parent=self)
         return self.export_to(path) if path else False
 
     def export_to(self, path):

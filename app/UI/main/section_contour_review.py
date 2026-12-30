@@ -229,9 +229,8 @@ class SectionContourReview(QtWidgets.QDialog):
         except (ValueError, RuntimeError) as error:
             self.message.setText(self.text(str(error)))
             return False
-        title = self.text('Export Section DXF')
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, title, 'section.dxf', 'DXF (*.dxf)', options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+        from UI.main.export_dialog import reviewed_destination
+        path = reviewed_destination(self.owner, 'Export Section DXF', 'section.dxf', parent=self)
         if not path:
             return False
         return self.export_to(path)

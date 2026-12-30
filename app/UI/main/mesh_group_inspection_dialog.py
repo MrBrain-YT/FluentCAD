@@ -196,9 +196,8 @@ class MeshGroupInspectionDialog(QtWidgets.QDialog):
         return self.create_sketch(self.group, self)
 
     def choose_export(self):
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, self.translate('Export Mesh Group CSV'), 'mesh-groups.csv', 'CSV (*.csv)',
-            options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+        from UI.main.export_dialog import reviewed_destination
+        path = reviewed_destination(self.owner, 'Export Mesh Group CSV', 'mesh-groups.csv', parent=self)
         return self.export_to(path) if path else False
 
     def export_to(self, path):

@@ -19,9 +19,11 @@ class DrawingSvgDialog(QtWidgets.QDialog):
         self.graph, self.check, self.text = graph, check, translate
         self.reviewed = None
         self.base = QtWidgets.QComboBox()
+        self.base.setAccessibleName(translate('Base drawing view'))
         for caption, step in bases.items():
             self.base.addItem(caption, step.id)
         self.children = QtWidgets.QListWidget()
+        self.children.setAccessibleName(translate('Dependent views'))
         self.children.setMaximumHeight(105)
         self.sheet = DrawingSheetPreview()
         self.annotations = QtWidgets.QCheckBox(translate('Include reviewed drawing annotations'))

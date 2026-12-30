@@ -8,6 +8,7 @@ from uuid import uuid4
 import build123d as cad
 import numpy as np
 import pyvista as pv
+from export_ui_fixture import export_to
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.content import LayoutManager
@@ -777,8 +778,12 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             obj = Path(directory) / 'as-indexed.obj'
-            with patch.object(QtWidgets.QInputDialog, 'getItem', return_value=(f'2. {copy.name}', True)), \
-                    patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(obj), '')):
+            def select_copy(_owner, panel):
+                picker = panel.findChild(QtWidgets.QComboBox)
+                self.assertEqual(picker.itemText(1), f'2. {copy.name}')
+                picker.setCurrentIndex(1)
+
+            with export_to(obj, select_copy):
                 next(group.buttons['mesh_export_obj'] for group in groups if 'mesh_export_obj' in group.buttons).click()
             self.assertEqual(read_mesh(obj).geometry.pack(), copy.geometry.pack())
             path = Path(directory) / 'test.fcad'

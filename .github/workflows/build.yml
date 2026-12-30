@@ -26,6 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-cad
+      - name: Подготовить локальный кодек для сквозных тестов F3D
+        run: python scripts/prepare_f3d.py
       - name: Запустить автоматические тесты Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -130,7 +132,7 @@ jobs:
           --add-data "app/UI/images/slicer:UI/images/slicer"
           --add-data "example:example"
           --add-data "integrations/fusion_archive/FluentCADArchive.py:integrations/fusion_archive"
-          --add-data "integrations/fusion_archive/*.layout:integrations/fusion_archive"
+          --add-data "integrations/fusion_archive/Sketch.layout:integrations/fusion_archive"
           --add-data "integrations/fusion_archive/base.protein:integrations/fusion_archive"
           ${{ runner.os == 'Windows' && '--icon build/fluentcad.ico' || '' }}
           --collect-all build123d --collect-all OCP --collect-all pyvista

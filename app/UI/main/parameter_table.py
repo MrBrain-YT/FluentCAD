@@ -33,6 +33,7 @@ class FavoriteItem(QtWidgets.QTableWidgetItem):
 class ParametersDialog(QtWidgets.QDialog):
     def __init__(self, owner, graph):
         super().__init__(owner.window)
+        self.owner = owner
         self.graph = graph
         self.parameters = None
         self.model_candidate = None
@@ -155,23 +156,22 @@ class ParametersDialog(QtWidgets.QDialog):
         except (ValueError, RecursionError) as exc:
             self.message.setText(str(exc))
             return
-        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, 'Export User Parameters', 'user-parameters.csv', 'CSV (*.csv)')
+        from UI.main.export_dialog import reviewed_destination
+        from UI.main.export_overwrite_review import review_export_targets
+        from UI.main.export_tables import save_parameters
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        filename = reviewed_destination(self.owner, 'Export User Parameters', 'user-parameters.csv', parent=self)
         if not filename:
             return
-        file = QtCore.QSaveFile(filename)
-        file.setDirectWriteFallback(False)
-        if not file.open(QtCore.QIODevice.WriteOnly):
-            self.message.setText(file.errorString())
-            return
-        if file.write(data) != len(data):
-            self.message.setText(file.errorString())
-            file.cancelWriting()
-            return
-        if not file.commit():
-            self.message.setText(file.errorString())
-            return
-        self.message.setText('User parameters exported.')
+        try:
+            check = review_export_targets(self.owner, [filename], identity='parametersCsvOverwrite',
+                                          title='Export User Parameters', prompt='Replace the selected CSV file?',
+                                          parent=self, translate=tr)
+            if check:
+                save_parameters(filename, data, check)
+                self.message.setText(tr('User parameters exported.'))
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.message.setText(tr(str(exc)))
 
     def add_parameter(self):
         self.search.clear()
