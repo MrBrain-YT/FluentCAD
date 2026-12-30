@@ -3,6 +3,9 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
+import build123d as cad
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
 import pyvista as pv
 from PySide6 import QtWidgets
 
@@ -11,7 +14,8 @@ from UI.main.parametric_operations import commit_parametric_operation
 from UI.main.solid_detail_dialog import SolidDetailDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.thread_classes import CLASS_PROFILE, CLASS_PROFILE_V1
-from UI.model.modeled_unified_class import MODELED_UNIFIED_CLASS
+from UI.model.modeled_unified_class import MODELED_UNIFIED_CLASS, axial_material_intervals
+from UI.model.solid_details import thread_span
 from test_sketch_scene_constraints import dispose_viewport_test_widget
 import test_unified_bore_thread_class as bore
 import test_unified_external_thread_class as shaft
@@ -57,14 +61,35 @@ class ThreadClassDialogTest(TestCase):
         field = dialog.thread_tolerance
         self.assertIn('4g6g', choices(field))
         self.assertNotIn('6H', choices(field))
+
+        def verify_preview(tolerance, pitch_diameter):
+            solid = dialog.result_shape
+            self.assertIsNotNone(solid, dialog.message.text())
+            self.assertTrue(solid.is_valid)
+            face = graph.latest_solid.faces()[index]
+            axis, start, *_ = thread_span(face, None, None, length=5., designation='M6x1',
+                                          tolerance=tolerance, thread_class_profile=CLASS_PROFILE_V1)
+            frame = cad.Plane(start, z_dir=axis.direction)
+            # At the pitch diameter a 1 mm thread has 0.5 mm of material per turn.
+            rows = axial_material_intervals(solid, frame, pitch_diameter / 2, .29, .4, 4.6)
+            widths = [b - a for a, b in rows if a > .400001 and b < 4.599999]
+            self.assertGreaterEqual(len(widths), 2)
+            for width in widths:
+                self.assertAlmostEqual(width, .5, delta=.00016)
+            # Default non-adaptive quadrature on helical faces can obscure the
+            # small volume difference between two tolerance classes.
+            props = GProp_GProps()
+            error = BRepGProp.VolumeProperties_s(solid.wrapped, props, 1.e-9)
+            self.assertLess(error, 1.e-7)
+            return props.Mass()
+
         select(field, '6g')
         dialog.flush_preview()
-        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
-        before = dialog.result_shape.volume
+        before = verify_preview('6g', 5.268)
         select(field, '4g6g')
         dialog.remember_thread_size.setChecked(True)
         dialog.flush_preview()
-        self.assertGreater(dialog.result_shape.volume, before + .1)
+        self.assertGreater(verify_preview('4g6g', 5.2885), before + .1)
         self.assertIn('5.2885', dialog.external_class_summary.text())
         self.assertEqual(values, {})
         dialog.accept()

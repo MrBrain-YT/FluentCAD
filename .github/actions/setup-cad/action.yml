@@ -14,7 +14,9 @@ runs:
         sudo apt-get update
         sudo apt-get install -y libgl1 libegl1 libgl1-mesa-dri libxrender1 libxkbcommon-x11-0 \
           libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 \
-          libxcb-xinerama0 libxtst6 libsm6 libice6 libfontconfig1 xvfb xauth
+          libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1 libxcb-xfixes0 libxcb-randr0 \
+          libxcb-shape0 libxcb-sync1 libxcb-shm0 libxcb-glx0 libx11-xcb1 libxi6 \
+          libxtst6 libsm6 libice6 libfontconfig1 xvfb xauth
     - name: Установить зависимости
       shell: bash
       run: python -m pip install -r requirements.txt pyinstaller==6.16.0

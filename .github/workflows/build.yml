@@ -55,6 +55,14 @@ jobs:
       - uses: ./.github/actions/setup-cad
       - name: Проверить выбор мышью, пересчёт и повторное открытие
         run: |
+          python - <<'PY'
+          import ctypes
+          from pathlib import Path
+          from PySide6.QtCore import QLibraryInfo
+
+          plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
+          ctypes.CDLL(str(plugins / 'platforms' / 'libqxcb.so'))
+          PY
           status=0
           for module in test_native_form_t_mesh_editor test_native_generic_closest_trim_runs_pick \
                         test_native_generic_periodic_closest_pick test_native_exact_revolution_section_review \
