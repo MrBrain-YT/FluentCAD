@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   test:
+    needs: viewport
     name: Тесты (${{ matrix.os }}, ${{ matrix.shard }}/6)
     runs-on: ${{ matrix.os }}
     strategy:
@@ -41,11 +42,12 @@ jobs:
         run: xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24 +extension GLX' python scripts/run_test_suite.py --shard ${{ matrix.shard }} 6 --keep-going
 
   viewport:
-    name: Эскизы и T-сетки на отдельном дисплее X11
+    name: Эскизы, T-сетки, резьба и настройки на отдельном дисплее X11
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     env:
       QT_QPA_PLATFORM: xcb
+      QT_SCALE_FACTOR: '1'
       LIBGL_ALWAYS_SOFTWARE: '1'
       PYVISTA_OFF_SCREEN: 'false'
       FLUENTCAD_NATIVE_DRAG_TEST: isolated
@@ -64,7 +66,8 @@ jobs:
           ctypes.CDLL(str(plugins / 'platforms' / 'libqxcb.so'))
           PY
           status=0
-          for module in test_native_form_t_mesh_editor test_native_generic_closest_trim_runs_pick \
+          for module in test_shortcut_conflicts test_thread_class_dialogs \
+                        test_native_form_t_mesh_editor test_native_generic_closest_trim_runs_pick \
                         test_native_generic_periodic_closest_pick test_native_exact_revolution_section_review \
                         test_native_redefine_multiple_tracked_trim_groups test_native_recover_live_lost_sketch_support
           do
@@ -82,7 +85,7 @@ jobs:
           exit "$status"
 
   build:
-    needs: [test, viewport]
+    needs: test
     name: Проверка и сборка (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
